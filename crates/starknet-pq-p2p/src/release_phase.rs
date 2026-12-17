@@ -15,8 +15,8 @@ use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome};
 use crate::storage::StateStorage;
 use crate::transaction::Amount;
 use crate::tx_execution::{
-    BrokenInvariant, ExecutionParams, TxFailure, check_block_timestamp, config_in_force,
-    delayed_total_of, longest_active_alert_step_seconds, pay,
+    BrokenInvariant, ExecutionParams, TxFailure, check_block_timestamp, delayed_total_of,
+    longest_active_alert_step_seconds, pay, stored_config_in_force,
 };
 
 /// The least key: the head of the queue is the first row at or after it.
@@ -81,7 +81,7 @@ pub(crate) fn run_release_phase(
         budget = budget_left;
         let tx_id = delayed_transfer.tx_id();
         let sender_address = delayed_transfer.sender();
-        let config = config_in_force(state, params, now, sender_address)?
+        let config = stored_config_in_force(state, params, now, sender_address)?
             .ok_or(BrokenInvariant::DelayedTransferSenderHasNoConfig { tx_id })?;
         state
             .delete_delayed_transfer(key)

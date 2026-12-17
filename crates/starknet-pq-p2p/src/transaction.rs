@@ -54,9 +54,8 @@ pub(crate) mod test_support {
     use std::sync::{Mutex, OnceLock};
 
     use ledger_core::{
-        AccountAuthorization, AccountDeclaration, AccountDefinition, Authorization, GasEffect,
-        KeyHash, NetworkId, Salt, SignerSet, SigningKey, TransactionVersion, action_gas,
-        num_required_signatures,
+        AccountAuthorization, AccountDefinition, Authorization, GasEffect, KeyHash, NetworkId,
+        SignerSet, SigningKey, TransactionVersion, action_gas, num_required_signatures,
     };
 
     use super::*;
@@ -169,24 +168,15 @@ pub(crate) mod test_support {
         KeyHash(Digest(bytes))
     }
 
-    /// What test account `seed` declares in its first transaction: its one key signs alone,
-    /// with no delay, no watchtower and no guardian, under the salt of `seed` in every byte.
-    pub fn declaration(seed: u8) -> AccountDeclaration {
-        AccountDeclaration {
-            definition: AccountDefinition::single_key(key_hash(seed)),
-            salt: Salt([seed; 32]),
-        }
-    }
-
-    /// The address of test account `seed`: the address of its [`declaration`].
+    /// The address of test account `seed`: the hash of its one key, so with no config row
+    /// the account has the initial config of that key.
     pub fn address(seed: u8) -> Address {
-        declaration(seed).address()
+        Address(key_hash(seed).0)
     }
 
     /// A body of account `from` paying `amount` to account `to`, with a `priority` per unit of
     /// gas and a price that leaves room for all of it at any base price up to
-    /// [`MAX_BASE_PRICE`]. Signed by the owner alone, for [`TEST_NETWORK`]. At nonce 0 it
-    /// carries the account's [`declaration`], as an account's first transaction must.
+    /// [`MAX_BASE_PRICE`]. Signed by the owner alone, for [`TEST_NETWORK`].
     pub fn body(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> ActionBody {
         ActionBody {
             version: TransactionVersion::V1,
@@ -196,7 +186,6 @@ pub(crate) mod test_support {
             price: Amount(MAX_BASE_PRICE + priority),
             priority: Amount(priority),
             signer_set: SignerSet::Owner,
-            declaration: (nonce == 0).then(|| declaration(from)),
             action: Action::Transfers(
                 Transfers::new(vec![Transfer {
                     recipient: address(to),
@@ -247,7 +236,7 @@ pub(crate) mod test_support {
             num_to_create = num_to_create.saturating_sub(1);
             exists
         });
-        let definition = declaration(1).definition;
+        let definition = AccountDefinition::single_key(key_hash(1));
         action_gas(
             body,
             num_required_signatures(Some(&definition), None),
@@ -255,28 +244,15 @@ pub(crate) mod test_support {
         )
     }
 
-    /// The gas of a test account's first transaction, one transfer and its declaration, where
-    /// the recipient has a record already.
+    /// The gas of a test transaction, one transfer, where the recipient has a record already.
     pub fn one_transfer_gas() -> u64 {
         gas_of(&body(1, 0, 0, 2, 1), 0)
     }
 
-    /// The gas of a test account's first transaction whose transfer creates the recipient's
-    /// record: the most gas a test transaction has.
+    /// The gas of a test transaction whose transfer creates the recipient's record: the most
+    /// gas a test transaction has.
     pub fn one_transfer_gas_creating() -> u64 {
         gas_of(&body(1, 0, 0, 2, 1), 1)
-    }
-
-    /// The gas of a later transaction of a test account, one transfer and no declaration,
-    /// where the recipient has a record already.
-    pub fn later_transfer_gas() -> u64 {
-        gas_of(&body(1, 1, 0, 2, 1), 0)
-    }
-
-    /// The gas of a later transaction of a test account whose transfer creates the
-    /// recipient's record.
-    pub fn later_transfer_gas_creating() -> u64 {
-        gas_of(&body(1, 1, 0, 2, 1), 1)
     }
 }
 

@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ledger_core::{
-    AccountAuthorization, AlertLevel, BLOCK_GAS_LIMIT, Encode, SignerSet, TransactionVersion,
+    AccountAuthorization, AlertLevel, BLOCK_GAS_LIMIT, DefinitionChange, Encode, SignerSet,
+    TransactionVersion,
 };
 use serde_json::{Value, json};
 use starknet_pq_devnet::chain_params::{
@@ -26,6 +27,7 @@ use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, NODE_COM
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::hash::Address;
 use starknet_pq_p2p::release_outcome::release_commitment;
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::{
     Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
 };
@@ -41,7 +43,7 @@ const PARAMS: ChainParams = ChainParams {
     // Tests run unoptimized but for the hash itself: a block every few hundred milliseconds.
     difficulty: 100_000,
     // The scheme the devnet runs by default.
-    scheme: SignatureScheme::SlhBlake2s128s,
+    schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
     num_funded_accounts: 8,
     block_interval_secs: 10,
     difficulty_period_blocks: None,
@@ -57,7 +59,8 @@ const PRIORITY: u128 = 3;
 const AMOUNT: u128 = 1_234;
 
 /// A node of the test network: a producer when `producer_id` is given, else one that relays
-/// and keeps a pool. No process has a wallet, so the only transactions are the test's.
+/// and keeps a pool. No process is a transaction simulator, so the only transactions are the
+/// test's.
 fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -75,7 +78,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        wallet_accounts: None,
+        tx_simulator_accounts: None,
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
@@ -212,9 +215,28 @@ fn hex(bytes: &[u8]) -> String {
     hex
 }
 
+fn initial_config(address: &str, timestamp: u64) -> Value {
+    let single_key = json!({
+        "key_hashes": [address],
+        "threshold": 1,
+        "transfer_delay_seconds": 0,
+        "owner_delay_seconds": 0,
+        "recovery_delay_seconds": null,
+        "watchtowers": [],
+        "guardian": null,
+    });
+    json!({
+        "timestamp": timestamp,
+        "stored": single_key,
+        "in_force": single_key,
+        "cancel_count": 0,
+        "pending_change": null,
+        "transfers_blocked": false,
+    })
+}
+
 /// A transfer of `amount` from the payer to `recipient` at `nonce`, signed with the payer's
-/// key, whose price leaves room for the whole priority at the devnet's base price. At nonce
-/// 0 it carries the payer's declaration.
+/// key, whose price leaves room for the whole priority at the devnet's base price.
 fn transfer(node: &DevnetProducer, nonce: u64, recipient: Address, amount: u128) -> Transaction {
     signed(node, transfer_body(node, nonce, recipient, amount))
 }
@@ -233,7 +255,6 @@ fn transfer_body(
         price: Amount(u128::from(BASE_PRICE) + PRIORITY),
         priority: Amount(PRIORITY),
         signer_set: SignerSet::Owner,
-        declaration: (nonce == 0).then(|| node.accounts.declaration(PAYER).clone()),
         action: Action::Transfers(
             Transfers::new(vec![Transfer {
                 recipient,
@@ -319,8 +340,9 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "api_version": "0.1.0",
             "network_id": 45,
             "genesis_hash": genesis_hash,
+            "schemes": ["SLH-BLAKE2s-128s"],
             "scheme": "SLH-BLAKE2s-128s",
-            "tx_format": "action",
+            "tx_format": "action_v1",
             "block_interval_secs": 10,
             "max_future_timestamp_secs": 60,
             "funded_accounts": 8,
@@ -358,7 +380,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": true,
             "balance": FUNDED_BALANCE.to_string(),
             "nonce": 0,
-            "config": null,
+            "config": initial_config(&payer, PARAMS.genesis().timestamp),
             "pool_tx": null,
             "alert": null,
         })
@@ -371,7 +393,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": false,
             "balance": "0",
             "nonce": 0,
-            "config": null,
+            "config": initial_config(&recipient, PARAMS.genesis().timestamp),
             "pool_tx": null,
             "alert": null,
         })
@@ -553,8 +575,6 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "priority": PRIORITY.to_string(),
             "action": "transfers",
             "transfers": [{"recipient": recipient, "amount": AMOUNT.to_string()}],
-            // The payer's first transaction declares its account.
-            "definition": hex(&api_node.accounts.declaration(PAYER).definition.encode()),
             // The payer's transfers wait for nothing: the block paid it.
             "effect": "paid",
             "release_time": null,
@@ -588,15 +608,6 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     // transaction's.
     let gas = u128::from(block["gas"].as_u64().unwrap());
     let fee = gas * (u128::from(BASE_PRICE) + PRIORITY);
-    let single_key = json!({
-        "key_hashes": [hex(payer_key_hash.as_bytes())],
-        "threshold": 1,
-        "transfer_delay_seconds": 0,
-        "owner_delay_seconds": 0,
-        "recovery_delay_seconds": null,
-        "watchtowers": [],
-        "guardian": null,
-    });
     assert_eq!(
         result(api, "spq_getAccount", json!({"address": payer})).await,
         json!({
@@ -605,15 +616,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": true,
             "balance": (FUNDED_BALANCE - AMOUNT - fee).to_string(),
             "nonce": 1,
-            // Its first transaction declared the definition of its key alone.
-            "config": {
-                "timestamp": tip["timestamp"],
-                "stored": single_key,
-                "in_force": single_key,
-                "cancel_count": 0,
-                "pending_change": null,
-                "transfers_blocked": false,
-            },
+            "config": initial_config(&payer, tip["timestamp"].as_u64().unwrap()),
             "pool_tx": null,
             "alert": null,
         })
@@ -626,7 +629,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": true,
             "balance": AMOUNT.to_string(),
             "nonce": 0,
-            "config": null,
+            "config": initial_config(&recipient, tip["timestamp"].as_u64().unwrap()),
             "pool_tx": null,
             "alert": null,
         })
@@ -759,8 +762,8 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
     })
     .await;
 
-    // A watchtower of the devnet's whitelist raises an alert, in its first action, which
-    // declares it: the node takes it, where it refuses the same alert from any other account
+    // A watchtower of the devnet's whitelist raises an alert, in its first action:
+    // the node takes it, where it refuses the same alert from any other account
     // (`a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code`).
     let watchtower = usize::try_from(PARAMS.watchtower_indexes()[0]).unwrap();
     let alert = signed_by(
@@ -768,7 +771,6 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
         watchtower,
         ActionBody {
             sender: api_node.accounts.address(watchtower),
-            declaration: Some(api_node.accounts.declaration(watchtower).clone()),
             action: Action::Alert(AlertLevel::Low),
             ..transfer_body(&api_node, 0, Address::from([0xab; 32]), AMOUNT)
         },
@@ -830,37 +832,42 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
         .await
         .unwrap();
 
-    // The guardian's first transaction declares its account, which a co-signature needs.
-    let guardian_transfer = signed_by(
+    // The owner installs the policy. The guardian can co-sign at nonce zero.
+    let policy = api_node.accounts.definition(DELAYED_PAYER);
+    let setup = signed_by(
         &api_node,
-        GUARDIAN,
+        DELAYED_PAYER,
         ActionBody {
-            sender: api_node.accounts.address(GUARDIAN),
-            declaration: Some(api_node.accounts.declaration(GUARDIAN).clone()),
-            ..transfer_body(&api_node, 0, Address::from([0xad; 32]), AMOUNT)
+            sender: api_node.accounts.address(DELAYED_PAYER),
+            action: Action::ChangeDefinition(DefinitionChange {
+                transfer_delay_seconds: Some(policy.transfer_delay_seconds()),
+                owner_delay_seconds: Some(policy.owner_delay_seconds()),
+                recovery_delay: Some(policy.recovery_delay()),
+                guardian: Some(policy.guardian()),
+                ..DefinitionChange::default()
+            }),
+            ..transfer_body(&api_node, 0, Address::default(), AMOUNT)
         },
     );
-    let guardian_hash = hex(guardian_transfer.tx_hash().as_bytes());
-    let submitted = submit(api, &guardian_transfer).await;
-    assert_eq!(submitted["result"]["hash"], guardian_hash, "{submitted}");
-    wait_for("the guardian's transfer to be included", || async {
-        let status = result(
+    let setup_hash = hex(setup.tx_hash().as_bytes());
+    let submitted = submit(api, &setup).await;
+    assert_eq!(submitted["result"]["hash"], setup_hash, "{submitted}");
+    wait_for("the policy to take effect", || async {
+        let account = result(
             api,
-            "spq_getTransactionStatus",
-            json!({"hash": guardian_hash}),
+            "spq_getAccount",
+            json!({"address": hex(api_node.accounts.address(DELAYED_PAYER).as_bytes())}),
         )
         .await;
-        (status["status"] == "included").then_some(())
+        (account["config"]["in_force"]["guardian"]
+            == hex(api_node.accounts.address(GUARDIAN).as_bytes()))
+        .then_some(())
     })
     .await;
-
-    // The guarded account's first transaction, signed by its key and its guardian's: the
-    // transfer waits.
     let body = ActionBody {
         sender: api_node.accounts.address(DELAYED_PAYER),
         signer_set: SignerSet::Both,
-        declaration: Some(api_node.accounts.declaration(DELAYED_PAYER).clone()),
-        ..transfer_body(&api_node, 0, Address::from([0xac; 32]), AMOUNT)
+        ..transfer_body(&api_node, 1, Address::from([0xac; 32]), AMOUNT)
     };
     let transfer_id = body.action_hash();
     let sign = |account: usize| {

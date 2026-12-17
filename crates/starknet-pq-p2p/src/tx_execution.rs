@@ -16,8 +16,8 @@
 //!    names a recipient;
 //! 2. the nonce;
 //! 3. the sender's config in force at the block's timestamp
-//!    ([`AccountConfig::in_force`](ledger_core::AccountConfig::in_force)): the config its
-//!    first action declares, or the one its row gives. Every rule below reads this config,
+//!    ([`AccountConfig::in_force`](ledger_core::AccountConfig::in_force)) or its initial config
+//!    ([`ConfigInForce::initial`]) when it has no row. Every rule below reads this config,
 //!    and none reads the stored one;
 //! 4. the signers, one key per signer of the body's signer set: the set is one the action
 //!    may have on this account, the owner's key signs under the config in force, and for
@@ -45,7 +45,7 @@ use crate::authorization_record::{KeyBits, RecordSigners, SignerKeys};
 use crate::block_state::BlockState;
 pub use crate::broken_invariant::{BrokenInvariant, DelayedQueueError};
 use crate::hash::Address;
-use crate::storage::{AccountConfig, AccountDefinition, AccountRecord, StateStorage};
+use crate::storage::{AccountDefinition, AccountRecord, StateStorage};
 use crate::transaction::{Amount, Nonce, Transfers};
 use crate::transfer_status::DelayedRequest;
 use crate::tx_list_entry::EntryKeys;
@@ -108,17 +108,13 @@ pub enum TxFailure {
     NoRecipient,
     /// An action's nonce is not its sender's.
     Nonce { expected: u64, found: u64 },
-    /// A config has a delay outside the network's bounds: the config an account's first
-    /// action declares, or the one a config change gives.
+    /// A changed config has a delay outside the network's bounds.
     DelayNotAllowed(DefinitionDelayError),
-    /// A config names its own account as its guardian or among its watchtowers: the config an
-    /// account's first action declares, or the one a config change gives.
+    /// A changed config names its own account as guardian or watchtower.
     ConfigNamesItself,
     /// A config names `watchtower`, which is not on the network's whitelist; or an alert was
     /// sent by `watchtower`, which is not on it.
     WatchtowerNotOnWhitelist { watchtower: Address },
-    /// The sender set no config: an account past its first action that never declared one.
-    NoDefinition,
     /// The state breaks a rule of its own, which no transaction causes.
     BrokenInvariant(BrokenInvariant),
     /// The body's `signer_set` is not one this action may have on the sender's account: on an
@@ -144,8 +140,6 @@ pub enum TxFailure {
         signer_set: SignerSet,
         signers_signer_set: SignerSet,
     },
-    /// The guardian set no config, so nothing says which keys sign for it.
-    CustodianHasNoDefinition,
     /// A transfer of an account that has a pending config change which is not due.
     TransferBlockedByPendingChange,
     /// A config change gives no config: its result breaks this rule of the field table.
@@ -232,9 +226,23 @@ impl Fee {
 }
 
 /// The config in force of the account at `address` in a block stamped `now`, with what the
-/// rules read of the rest of its row; `None` for an account with no config row. The one way a
-/// rule reads a config.
+/// rules read of the rest of its row: of its row, or its initial config when it has none. The
+/// one way a rule of a transaction reads a config; the release phase, whose senders all have a
+/// row, reads [`stored_config_in_force`].
 pub(crate) fn config_in_force(
+    state: &mut BlockState<'_, impl StateStorage>,
+    params: &ExecutionParams,
+    now: u64,
+    address: Address,
+) -> Result<ConfigInForce, TxFailure> {
+    // The rule itself: an account with no config row has its initial config.
+    Ok(stored_config_in_force(state, params, now, address)?
+        .unwrap_or_else(|| ConfigInForce::initial(address)))
+}
+
+/// [`config_in_force`] for a stored row, or `None` if absent. For the release phase, where a sender with no row
+/// is a broken invariant that the initial config would hide.
+pub(crate) fn stored_config_in_force(
     state: &mut BlockState<'_, impl StateStorage>,
     params: &ExecutionParams,
     now: u64,
@@ -422,23 +430,7 @@ fn execute_action(
             found: *body.nonce,
         });
     }
-    // An account's first action declares its config, which is written whatever the action
-    // then does, and is in force from this transaction on. The body's own check bound it to
-    // the sender.
-    let config = match &body.declaration {
-        Some(declaration) => {
-            let definition = &declaration.definition;
-            check_config(params, body.sender, definition)?;
-            let config = AccountConfig::new(definition.clone());
-            state.set_account_config(body.sender, Some(config));
-            ConfigInForce {
-                definition: definition.clone(),
-                cancel_count: 0,
-                pending_change: None,
-            }
-        }
-        None => config_in_force(state, params, now, body.sender)?.ok_or(TxFailure::NoDefinition)?,
-    };
+    let config = config_in_force(state, params, now, body.sender)?;
     let (guardian_definition, resolved_signers) =
         check_signers(state, params, now, &config.definition, body, signers)?;
     // The guardian alone signs a recovery, and the account's threshold counts for no key.
@@ -651,8 +643,7 @@ fn fee_of(pricing: Pricing, gas: u64, price: Amount, priority: Amount) -> Result
 }
 
 /// Whether the account at `address` may hold `definition` as its config
-/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 3.1): what a declaration and the config a change
-/// gives are held to. Its delays are within the network's bounds, it names its own account
+/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 3.1). Its delays are within the network's bounds, it names its own account
 /// neither as its guardian nor among its watchtowers, and every watchtower it names is on the
 /// network's whitelist.
 fn check_config(
@@ -728,9 +719,7 @@ fn check_signers(
     let guardian = definition
         .guardian()
         .ok_or(TxFailure::SignerSetNotAllowed { signer_set })?;
-    let guardian_definition = config_in_force(state, params, now, guardian)?
-        .ok_or(TxFailure::CustodianHasNoDefinition)?
-        .definition;
+    let guardian_definition = config_in_force(state, params, now, guardian)?.definition;
     let (custody_keys, custodian) =
         check_key(SignerRole::Custodian, *custodian, &guardian_definition)?;
     let resolved = ResolvedSigners {

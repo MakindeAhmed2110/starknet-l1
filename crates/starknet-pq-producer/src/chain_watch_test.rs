@@ -1,4 +1,4 @@
-use starknet_pq_p2p::compact_target::CompactTarget;
+use starknet_pq_pow::compact_target::CompactTarget;
 use std::collections::{HashMap, HashSet};
 
 use proptest::collection::vec;
@@ -6,7 +6,7 @@ use proptest::prelude::*;
 use proptest::sample::Index;
 use starknet_pq_p2p::hash::Digest;
 use starknet_pq_p2p::storage::BlockStatus;
-use starknet_pq_p2p::units::Work;
+use starknet_pq_pow::work::Work;
 
 use super::*;
 

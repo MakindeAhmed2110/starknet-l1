@@ -28,7 +28,7 @@ export type ActivityItem =
  * The activity of the account at `address`, newest first.
  *
  * - A mint shows once, as a mint, and not again as an amount received in its block.
- * - A change that moved the account's nonce is its own transfer when this browser sent one at
+ * - A change that moved the account's nonce is its own transaction when this browser sent one at
  *   that nonce that the node neither refused nor lost track of. Otherwise it was sent from
  *   somewhere else: the wallet points it out, since two people on one account race each other's
  *   nonces.
@@ -45,7 +45,8 @@ export type ActivityItem =
  *   held, so the wallet does not guess.
  */
 export function activityOf(address: string, sent: SentTransaction[], changes: BalanceChange[]): ActivityItem[] {
-  const mine = sent.filter((entry) => entry.kind === "transfer" && entry.from === address);
+  // A config change, guardian setup included, moves the nonce as a transfer does, and pays no one.
+  const mine = sent.filter((entry) => entry.kind !== "mint" && entry.from === address);
   const mints = sent.filter((entry) => entry.kind === "mint" && paysTo(entry, address));
   // A transfer the node refused, or no longer knows (dropped from the pool, or a devnet that
   // started over), used no nonce: someone else's transaction at that nonce is not ours. Of two

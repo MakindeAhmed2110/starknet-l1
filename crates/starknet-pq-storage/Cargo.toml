@@ -17,6 +17,7 @@ starknet-pq-p2p = { path = "../starknet-pq-p2p" }
 # the demo's load; a production network may want another engine (for example RocksDB) behind the
 # same `Storage` trait.
 redb = { version = "4.5.0", default-features = false, features = ["std"] }
+starknet-pq-pow = { path = "../starknet-pq-pow" }
 tracing = { version = "0.1.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]

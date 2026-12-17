@@ -29,6 +29,7 @@ use starknet_pq_devnet::mining_rpc_config::MiningRpcConfig;
 use starknet_pq_devnet::rpc_miner::RpcMiner;
 use starknet_pq_devnet::rpc_miner_config::{RpcMinerConfig, RpcMinerCredential};
 use starknet_pq_miner::aux_rpc_endpoint::AuxRpcEndpoint;
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -80,7 +81,7 @@ fn relay_config() -> DevnetConfig {
             network: NetworkId(77),
             difficulty: 100_000,
             // The scheme the devnet runs by default.
-            scheme: SignatureScheme::SlhBlake2s128s,
+            schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             // The fewest a network may fund: nothing here pays, and every process derives the
             // funded accounts' keys when it starts.
             num_funded_accounts: 2,
@@ -96,7 +97,7 @@ fn relay_config() -> DevnetConfig {
         metrics_listen: Some(SocketAddr::from(([127, 0, 0, 1], 0))),
         api_listen: None,
         mining_rpc: None,
-        wallet_accounts: None,
+        tx_simulator_accounts: None,
         status_interval: Duration::from_secs(1),
         run_for: None,
         verbose: false,
@@ -174,8 +175,8 @@ async fn scrape_a_relay_at_genesis(printed: Printed) {
         (now - WAIT.as_secs()..=now).contains(&start_time),
         "{start_time}"
     );
-    // No wallet in this process.
-    assert!(!exposition.contains("spq_wallet_"));
+    // No transaction simulator in this process.
+    assert!(!exposition.contains("spq_tx_simulator_"));
     // Alone at genesis: no block joined, no message was carried, and nothing is on disk.
     assert_eq!(sample(exposition, "spq_chain_blocks_connected_total"), "0");
     assert_eq!(sample(exposition, "spq_chain_txs_connected_total"), "0");
@@ -416,7 +417,7 @@ async fn a_taken_metrics_address_fails_the_start() {
         metrics_listen: Some(taken.local_addr().unwrap()),
         api_listen: None,
         mining_rpc: None,
-        wallet_accounts: None,
+        tx_simulator_accounts: None,
         ..relay_config()
     };
     let mut out = Vec::new();
@@ -467,6 +468,7 @@ async fn scrape_a_producer_on_disk(printed: Printed, storage_file: std::path::Pa
         // The producer's own address, so that the blocks count as its own.
         reward_address: reward_address(1),
         num_threads: Some(NonZeroU16::MIN),
+        metrics_listen: None,
         status_interval: Duration::from_secs(1),
         run_for: None,
         verbose: false,

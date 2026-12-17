@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use starknet_pq_devnet::chain_params::{BLOCK_REWARD, ChainParams, FUNDED_BALANCE, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{AccountRecord, AlertLevel};
 use starknet_pq_p2p::transaction::{Amount, Nonce, SignatureScheme};
 use starknet_pq_p2p::units::{Height, NetworkId};
@@ -37,7 +38,7 @@ const PARAMS: ChainParams = ChainParams {
     network: NetworkId(43),
     difficulty: TEST_DIFFICULTY,
     // The scheme the devnet runs by default.
-    scheme: SignatureScheme::SlhBlake2s128s,
+    schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
     num_funded_accounts: 32,
     block_interval_secs: 10,
     difficulty_period_blocks: None,
@@ -61,7 +62,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        wallet_accounts: None,
+        tx_simulator_accounts: None,
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
@@ -93,15 +94,15 @@ where
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_state() {
-    // The first producer mines the wallet's transactions; the follower relays and holds its
-    // chain.
+    // The first producer mines the transaction simulator's transactions; the follower relays and
+    // holds its chain.
     let first_producer = launch(&config(vec![], Some(FIRST_PRODUCER))).await.unwrap();
     let first_addr = first_producer.handle().local_addr().unwrap();
     let first_miner = LocalMiner::launch(&first_producer, reward_address(FIRST_PRODUCER))
         .await
         .unwrap();
     let follower = launch(&config(vec![first_addr], None)).await.unwrap();
-    let wallet = launch(&DevnetConfig {
+    let tx_simulator = launch(&DevnetConfig {
         relay_txs: false,
         payment_interval: Some(Duration::from_millis(100)),
         ..config(vec![first_addr], None)
@@ -114,9 +115,9 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
     })
     .await;
 
-    // Partition: the wallet, the first producer and its miner go away and the follower's chain
-    // stands still.
-    wallet.shutdown().await;
+    // Partition: the transaction simulator, the first producer and its miner go away and the
+    // follower's chain stands still.
+    tx_simulator.shutdown().await;
     first_miner.shutdown().await;
     first_producer.shutdown().await;
     wait_for("the follower losing its peer", || async {

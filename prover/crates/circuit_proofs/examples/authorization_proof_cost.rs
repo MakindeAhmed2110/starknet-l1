@@ -57,10 +57,11 @@ fn prove(num_signatures: usize, proof_path: &str) -> Result<(), Box<dyn std::err
     let prove_time = start.elapsed();
     std::fs::write(proof_path, &proof)?;
     let num_leaves = num_signatures.div_ceil(config.leaf_signatures);
-    let num_folds = num_leaves.saturating_sub(1).max(1);
+    let num_leaf_folds = num_leaves.div_ceil(2);
+    let num_folds = num_leaf_folds.saturating_sub(1).max(1);
     let signature_bytes = SIGNATURE_BYTES * num_signatures;
     println!(
-        "signatures={num_signatures} leaves={num_leaves} folds={num_folds} setup_ms={} prove_ms={} proof_bytes={} signature_bytes={signature_bytes} proof_over_signatures={:.2}",
+        "signatures={num_signatures} leaves={num_leaves} leaf_folds={num_leaf_folds} folds={num_folds} setup_ms={} prove_ms={} proof_bytes={} signature_bytes={signature_bytes} proof_over_signatures={:.2}",
         setup_time.as_millis(),
         prove_time.as_millis(),
         proof.len(),

@@ -9,8 +9,8 @@
 use core::fmt;
 use core::num::NonZeroU64;
 
-use crate::hash::Digest;
-use crate::units::Work;
+use crate::work::Work;
+use ledger_core::Digest;
 use ledger_core::{Decode, DecodeError, Encode, Reader};
 use ruint::aliases::U256;
 

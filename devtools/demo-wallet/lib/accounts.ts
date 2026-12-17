@@ -1,5 +1,6 @@
 /** The accounts a wallet acts for, and the keys behind them. */
 
+import type { ChangeView } from "./signer/protocol";
 import type { TransferDelays } from "./nodeApi";
 
 /** Which key signs: a devnet's funded account, or a seed this browser drew. */
@@ -11,8 +12,7 @@ export type KeyRef =
       index: number;
       /**
        * The network's block interval, in seconds: a funded account of index 3 modulo 4 waits ten
-       * of them, held within the transfer delays, which its declaration, and so its address,
-       * holds.
+       * of them, held within the transfer delays.
        */
       blockIntervalSecs: number;
       /** The network's shortest transfer delay, which an account of index 1 modulo 4 waits. */
@@ -22,8 +22,7 @@ export type KeyRef =
   | { kind: "seed"; scheme: string; seed: string };
 
 /**
- * An account made in this browser: a single-key account of its key, under the signer's fixed
- * salt. Its seed stays in this browser's storage: devnet only.
+ * A single-key account whose seed stays in this browser. For devnet use only.
  */
 export interface OwnAccount {
   label: string;
@@ -31,8 +30,7 @@ export interface OwnAccount {
   /** The key's seed, 0x hex of the scheme's seed length. */
   seed: string;
   /**
-   * The account's address, as the signer derived it from the seed when this was stored: the
-   * address of its declaration. See `staleAddresses`.
+   * The last address derived from the seed. See `staleAddresses`.
    */
   address: string;
   /** When it was made, in milliseconds since the Unix epoch. */
@@ -57,9 +55,7 @@ export function mergeOwnAccounts(stored: OwnAccount[], held: OwnAccount[]): OwnA
 
 /**
  * The stored addresses of `accounts` that are not what `addressOf` derives from the account's
- * seed now, each with the derived one. A wallet that signed the earlier transaction format
- * stored each account under its key's own address; the account design's address is its
- * declaration's.
+ * seed now, each with the derived one. Earlier wallets stored declaration hashes.
  */
 export async function staleAddresses(
   accounts: readonly OwnAccount[],
@@ -77,7 +73,7 @@ export async function staleAddresses(
  * The funded indexes among `entries` whose stored address is not what `addressOf` derives for
  * the index now, each with the derived address. A watch entry added by index keeps the address
  * of the derivation it was added under; when the derivation changes, as it did when funded
- * accounts gained declarations and odd ones a guardian, the index names another address. An
+ * accounts moved to key hashes, the index names another address. An
  * entry added by address names that address, whatever derives it, and is left out, and so is an
  * index whose derivation fails (such as one whose address needs a block interval the node does
  * not report): it keeps its address, and the others move all the same.
@@ -151,6 +147,7 @@ export interface ActiveAccount {
   key: KeyRef;
   /** Its guardian, which co-signs its transfers; `undefined` for an account with none. */
   guardian?: Guardian;
+  setup?: ChangeView;
 }
 
 /** An account's guardian: its address, and the key the wallet co-signs with, when it has it. */
@@ -170,13 +167,10 @@ export const UNREPORTED_TRANSFER_DELAYS: TransferDelays = { minSecs: 2, maxSecs:
 /**
  * The key of funded account `index` of network `network` under `scheme`, on a network whose
  * blocks come every `blockIntervalSecs` seconds and whose transfer delays are `transferDelays`,
- * as the node reports them. An account of odd index waits the shortest delay, or at index 3
- * modulo 4 ten block intervals within the delays, so its address depends on them; one of even
- * index waits nothing, and a node that reports none of them is no obstacle. Delays the node does
- * not report are {@link UNREPORTED_TRANSFER_DELAYS}.
- *
- * @throws for an account of index 3 modulo 4 when the interval is unknown: its address cannot be
- *   derived.
+ * as the node reports them. The address is the key's alone; the delays set what an account of
+ * odd index's guardian setup requests: the shortest transfer delay, or at index 3 modulo 4 ten
+ * block intervals held within the transfer delays. Unreported delays are
+ * `UNREPORTED_TRANSFER_DELAYS`.
  */
 export function fundedKeyRef(
   network: number,
@@ -186,7 +180,7 @@ export function fundedKeyRef(
   transferDelays: TransferDelays | undefined,
 ): KeyRef {
   if (blockIntervalSecs === undefined && index % 4 === 3) {
-    throw new Error(`the node reports no block interval, which account ${index}'s address depends on`);
+    throw new Error(`the node reports no block interval, which account ${index}'s setup delay depends on`);
   }
   const delays = transferDelays ?? UNREPORTED_TRANSFER_DELAYS;
   return {

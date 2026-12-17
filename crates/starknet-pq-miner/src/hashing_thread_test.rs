@@ -1,7 +1,7 @@
+use ledger_core::Digest;
 use proptest::prelude::*;
-use starknet_pq_p2p::aux_pow::ChainId;
-use starknet_pq_p2p::compact_target::CompactTarget;
-use starknet_pq_p2p::hash::Digest;
+use starknet_pq_pow::aux_pow::ChainId;
+use starknet_pq_pow::compact_target::CompactTarget;
 
 use super::*;
 

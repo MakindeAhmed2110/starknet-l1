@@ -7,7 +7,7 @@
     reason = "a helper of a flow test fails the test by panicking"
 )]
 
-use starknet_pq_p2p::compact_target::CompactTarget;
+use starknet_pq_pow::compact_target::CompactTarget;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU64;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -17,7 +17,6 @@ use ledger_core::{
 };
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
 use starknet_pq_net::transport::NoSessionAuth;
-use starknet_pq_p2p::aux_pow::ChainId;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::hash::{Address, BlockHash};
@@ -25,10 +24,12 @@ use starknet_pq_p2p::merkle::tx_list_root;
 use starknet_pq_p2p::node::Node;
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage, WriteOp};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{NetworkId, ProtocolVersion};
 use starknet_pq_p2p::waiting::WaitingLimits;
+use starknet_pq_pow::aux_pow::ChainId;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 
@@ -60,8 +61,8 @@ fn node_config() -> NodeConfig {
     NodeConfig {
         network: NETWORK,
         relay_txs: true,
-        min_version: ProtocolVersion::V5,
-        max_version: ProtocolVersion::V5,
+        min_version: ProtocolVersion::V1,
+        max_version: ProtocolVersion::V1,
         genesis: BlockHeader {
             parent_hash: BlockHash::default(),
             tx_list_commitment: tx_list_root(&[]),
@@ -73,7 +74,7 @@ fn node_config() -> NodeConfig {
             difficulty_target: CompactTarget::EASIEST,
         },
         genesis_accounts: Vec::new(),
-        signature_scheme: SignatureScheme::SlhBlake2s128s,
+        signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         block_gas_limit: 10_000_000,
         delay_params: delay_params(),
         max_txs_per_block: 64,

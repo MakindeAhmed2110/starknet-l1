@@ -11,9 +11,10 @@
 # the producers do not know is refused at every call, which its status line counts under
 # `polls failed`.
 #
-# It keeps nothing and listens on nothing: no data volume (the Secret is its only mount), no Service, no probe, and no metrics
-# endpoint yet. Its log is its status line, every STATUS_SECS:
-# `miner: hashes … | proofs accepted … refused … failed … | polls failed …`.
+# It keeps nothing: no data volume (the Secret is its only mount), no Service and no probe.
+# It listens only for scrapes: GET /metrics on METRICS_PORT gives its hashes, proofs and
+# failed polls (pod-monitoring.yaml scrapes it). Its log has the same figures in its status
+# line, every STATUS_SECS: `miner: hashes … | proofs accepted … refused … failed … | polls failed …`.
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -31,6 +32,12 @@ spec:
     metadata:
       labels:
         app: spq-miner
+      # For a Prometheus that finds its targets by annotation. Google Managed Prometheus
+      # does not read these: it takes pod-monitoring.yaml.
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9464"
+        prometheus.io/path: /metrics
     spec:
       terminationGracePeriodSeconds: 30
       securityContext:
@@ -58,6 +65,10 @@ spec:
           envFrom:
             - configMapRef:
                 name: spq-network
+          ports:
+            # Keep equal to METRICS_PORT in config.yaml.
+            - name: metrics
+              containerPort: 9464
           resources:
             # Each hashing thread keeps one core busy; the calls take next to nothing.
             requests:

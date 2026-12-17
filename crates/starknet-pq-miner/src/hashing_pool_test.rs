@@ -1,9 +1,9 @@
 use std::time::Duration;
 
-use starknet_pq_p2p::aux_pow::ChainId;
-use starknet_pq_p2p::bitcoin_job::{BitcoinJob, BitcoinJobError};
-use starknet_pq_p2p::compact_target::CompactTarget;
-use starknet_pq_p2p::hash::{BlockHash, Digest};
+use ledger_core::{BlockHash, Digest};
+use starknet_pq_pow::aux_pow::ChainId;
+use starknet_pq_pow::bitcoin_job::{BitcoinJob, BitcoinJobError};
+use starknet_pq_pow::compact_target::CompactTarget;
 
 use super::*;
 

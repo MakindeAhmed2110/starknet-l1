@@ -1,5 +1,5 @@
 //! An action in the account design's transaction format (`ledger_core::transaction_kinds`,
-//! the API's `action`), built from the wallet's request: transfers, a definition change or an
+//! the API's `action_v1`), built from the wallet's request: transfers, a definition change or an
 //! alert, signed by the signer set the request names. Also its gas and fee as the node
 //! computes them, and its signed canonical encoding, which is what `spq_submitTransaction`
 //! takes.
@@ -10,16 +10,12 @@
 //! owner. This module signs whatever set the request names, so the wallet can send one the
 //! node refuses on purpose.
 //!
-//! The account's first action, at nonce 0, carries its declaration: the node writes the
-//! definition to the state then, so that action is larger and costs more gas than later ones.
-//! A recovery never carries one.
-
 use std::fmt;
 
 use ledger_core::transaction::MAX_RECIPIENTS;
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
-    AccountAuthorization, AccountDeclaration, Action, ActionBody, Address, AlertLevel, Amount,
+    AccountAuthorization, AccountDefinition, Action, ActionBody, Address, AlertLevel, Amount,
     DelayedTransfer, Encode, GasEffect, MAX_ALERT_LEVEL, NetworkId, Nonce, SignerSet, SigningError,
     SigningKey, TransactionVersion, Transfer, Transfers, TxHash, action_gas, action_least_gas,
     action_max_cost, action_max_gas, fee_in_block, max_fee, num_new_recipients,
@@ -41,8 +37,7 @@ pub struct ActionRequest {
     /// The id of the network the transaction is for, as `spq_getNetwork` gives it. It is part
     /// of what is signed: a node of another network never includes the transaction.
     pub network: u64,
-    /// The nonce the sender's account is at: the transaction uses it. At 0 the transaction is
-    /// the account's first and carries its declaration, unless the guardian signs it alone.
+    /// The nonce the sender's account is at: the transaction uses it.
     pub nonce: u64,
     /// The most the transaction pays per unit of gas.
     pub price: String,
@@ -216,14 +211,13 @@ impl From<SigningError> for ActionError {
 }
 
 /// The body of the action `request` asks for. The sender is the request's, or else the
-/// account `own_declaration` declares, whose declaration the body carries exactly at nonce 0
-/// unless the guardian signs alone.
+/// signing account at `own_address`.
 ///
 /// # Errors
 ///
 /// An [`ActionError`] for the first field that gives no valid body.
 pub fn action_body(
-    own_declaration: &AccountDeclaration,
+    own_address: Address,
     request: &ActionRequest,
 ) -> Result<ActionBody, ActionError> {
     let signer_set = SignerSet::from(request.signer_set);
@@ -232,11 +226,8 @@ pub fn action_body(
         None if signer_set == SignerSet::Guardian => {
             return Err(ActionError::RecoveryWithoutSender);
         }
-        None => own_declaration.address(),
+        None => own_address,
     };
-    let declares = request.nonce == 0
-        && signer_set != SignerSet::Guardian
-        && sender == own_declaration.address();
     Ok(ActionBody {
         version: TransactionVersion::V1,
         network: NetworkId(request.network),
@@ -245,7 +236,6 @@ pub fn action_body(
         price: Amount(amount_field("price", &request.price)?),
         priority: Amount(amount_field("priority", &request.priority)?),
         signer_set,
-        declaration: declares.then(|| own_declaration.clone()),
         action: action(&request.action)?,
     })
 }
@@ -311,10 +301,7 @@ fn amount_field(field: &str, text: &str) -> Result<u128, ActionError> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PreviewContext {
     /// The sender's config in force (`spq_getAccount`'s `config.in_force`). Absent, the
-    /// sender's definition is taken to be its declaration's, as it is until a config change:
-    /// for the signing key's own account only, and a page that shows an account that may have
-    /// changed its config passes the one in force, since a stale definition gives another
-    /// signature count, write and wait, and so another gas.
+    /// signing account defaults to its initial single-key policy.
     #[serde(default)]
     pub definition: Option<DefinitionView>,
     /// The guardian's own config in force, which says how many signatures it gives; needed
@@ -345,11 +332,6 @@ pub struct ActionPreview {
     pub waits: bool,
     /// Bytes of the encoded body.
     pub body_bytes: usize,
-    /// The part of `gas` that declaring the account costs, for the account's first action:
-    /// the declaration's bytes in the body and writing the definition to the state. `None`
-    /// when the body carries no declaration: a later action, or a recovery, which the guardian
-    /// signs alone at any nonce.
-    pub declaration_gas: Option<u64>,
     /// The gas the node charges in the state the context describes ([`action_gas`]).
     pub gas: u64,
     /// The least gas any state charges ([`action_least_gas`]).
@@ -376,14 +358,12 @@ pub struct ActionPreview {
 }
 
 /// The cost of sending `body` in the state `context` describes, where the sender's
-/// definition is `context.definition`, or, for the account `own_declaration` declares, that
-/// declaration's: its definition until it changes its config (see
-/// [`PreviewContext::definition`]).
+/// definition defaults to the initial config only for the signing account.
 ///
 /// # Errors
 ///
 /// [`ActionError::Definition`] for a malformed definition in the context,
-/// [`ActionError::NoSenderDefinition`] for a sender other than `own_declaration`'s account
+/// [`ActionError::NoSenderDefinition`] for a sender other than `own_address`
 /// and a context without its definition, [`ActionError::TooManyNewRecipients`] for more new
 /// recipients than a body holds transfers,
 /// [`ActionError::NoGuardianDefinition`] for a body the guardian signs and a context without
@@ -392,13 +372,13 @@ pub struct ActionPreview {
 /// of the context, and [`ActionError::Overflow`] when the most the fee can be, or its sum
 /// with the amounts, does not fit a `u128`.
 pub fn preview_action(
-    own_declaration: &AccountDeclaration,
+    own_address: Address,
     body: &ActionBody,
     context: &PreviewContext,
 ) -> Result<ActionPreview, ActionError> {
     let definition = match &context.definition {
         Some(view) => definition_from_view(view).map_err(ActionError::Definition)?,
-        None if body.sender == own_declaration.address() => own_declaration.definition.clone(),
+        None if body.sender == own_address => AccountDefinition::initial(own_address),
         None => return Err(ActionError::NoSenderDefinition),
     };
     let guardian_definition = match body.signer_set {
@@ -477,19 +457,9 @@ pub fn preview_action(
         fee.checked_sub(burned)
             .expect("the fee in the block is at least gas times the base price")
     });
-    // What the same action costs without the declaration, as it does at any later nonce.
-    let declaration_gas = body.declaration.is_some().then(|| {
-        let undeclared = ActionBody {
-            declaration: None,
-            ..body.clone()
-        };
-        gas.checked_sub(action_gas(&undeclared, num_signatures, effect))
-            .expect("a declaration adds gas for its bytes and its definition, and takes none away")
-    });
     Ok(ActionPreview {
         waits,
         body_bytes: body.encoded_len(),
-        declaration_gas,
         gas,
         least_gas: action_least_gas(body),
         max_gas: action_max_gas(body, num_signatures),

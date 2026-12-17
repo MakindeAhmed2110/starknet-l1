@@ -1,13 +1,15 @@
 //! The hash `H` as the peer protocol uses it, and the hash-sized identifiers.
 //!
-//! The hash, its digest and the identifiers of accounts and transactions are the ledger
-//! crate's, so that every party computes the same values. The hash function is a placeholder
+//! The hash, its digest and the identifiers of accounts, transactions and blocks are the
+//! ledger crate's, so that every party computes the same values. The hash function is a placeholder
 //! (BLAKE2s-256) until the protocol's is decided; everything here hashes through
 //! [`ledger_hash`], so the choice is the ledger crate's alone.
 
 use core::fmt;
 
-pub use ledger_core::{Address, DIGEST_LEN, Digest, DomainTag, MAX_DOMAIN_TAG_LEN, TxHash};
+pub use ledger_core::{
+    Address, BlockHash, DIGEST_LEN, Digest, DomainTag, MAX_DOMAIN_TAG_LEN, TxHash,
+};
 use ledger_core::{Decode, DecodeError, Encode, LedgerHash, LedgerHasher, Reader};
 
 /// `H(domain, parts[0] || parts[1] || …)`: the ledger hash of the parts, one after the other.
@@ -61,10 +63,6 @@ macro_rules! digest_newtype {
     };
 }
 
-digest_newtype!(
-    /// A block hash: `H` over the block header.
-    BlockHash
-);
 digest_newtype!(
     /// `H` over a transaction's authorization bytes. With the transaction hash, it keys the
     /// invalid-signature verdicts.

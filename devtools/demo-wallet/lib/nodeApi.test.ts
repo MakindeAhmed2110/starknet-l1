@@ -2,16 +2,20 @@ import { describe, expect, it } from "vitest";
 
 import {
   EDGE_REFUSED,
+  type AccountState,
   MAX_BLOCK_RELEASES,
   MAX_KEYS,
   MAX_NODE_TEXT,
   MAX_WATCHTOWERS,
+  MAX_WHITELISTED_WATCHTOWERS,
   NodeApi,
   NodeApiError,
+  accountIn,
   TIMED_OUT,
   parseAccount,
   parseBlock,
   parseBlockTx,
+  parseChange,
   parseDefinition,
   parseNetwork,
   parseStatus,
@@ -46,7 +50,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
         network_id: 1,
         genesis_hash: hash,
         scheme: "SLH-BLAKE2s-128s",
-        tx_format: "action",
+        tx_format: "action_v1",
         block_interval_secs: 60,
         max_future_timestamp_secs: 60,
         funded_accounts: 512,
@@ -58,7 +62,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       networkId: 1,
       genesisHash: hash,
       scheme: "SLH-BLAKE2s-128s",
-      txFormat: "action",
+      txFormat: "action_v1",
       blockIntervalSecs: 60,
       maxFutureTimestampSecs: 60,
       fundedAccounts: 512,
@@ -95,6 +99,20 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       }),
     ).toEqual({ address: "0x01", exists: true, balance: "1000000", nonce: 7, poolTx: hash, tipHeight: 1234, tipHash: hash });
     expect(parseAccount("0x02", { exists: false, balance: "0", nonce: 0, pool_tx: null }).poolTx).toBeUndefined();
+  });
+
+  it("read a watchtower's alert, and none for an account that never raised one", () => {
+    const account = { exists: true, balance: "5", nonce: 1, pool_tx: null };
+    expect(parseAccount("0x01", { ...account, alert: { level: 2, raised_at: 1_000, expires_at: 1_620 } }).alert).toEqual({
+      level: 2,
+      raisedAt: 1_000,
+      expiresAt: 1_620,
+    });
+    expect(parseAccount("0x01", { ...account, alert: null }).alert).toBeUndefined();
+    expect(parseAccount("0x01", account).alert).toBeUndefined();
+    expect(() => parseAccount("0x01", { ...account, alert: { level: "2", raised_at: 1_000, expires_at: 1_620 } })).toThrow(
+      NodeApiError,
+    );
   });
 
   it("refuse an account whose amounts are not decimal strings", () => {
@@ -186,6 +204,9 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
         watchtowers: ["0x" + "04".repeat(32)],
         guardian: "0x" + "00".repeat(32),
       },
+      timestamp: 1,
+      cancelCount: 0,
+      pendingChange: undefined,
       transfersBlocked: true,
     });
     expect(parseAccount("0x01", { ...account, config: null }).config).toBeUndefined();
@@ -199,6 +220,132 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     expect(() =>
       parseAccount("0x01", { ...account, config: { ...account.config, in_force: { ...definition, threshold: -1 } } }),
     ).toThrow(NodeApiError);
+  });
+
+  it("reads a pending change: the fields it sets, absent for one it leaves, null to turn off or remove", () => {
+    const definition = {
+      key_hashes: ["0x" + "0a".repeat(32)],
+      threshold: 1,
+      transfer_delay_seconds: 0,
+      owner_delay_seconds: 0,
+      recovery_delay_seconds: null,
+      watchtowers: [],
+      guardian: null,
+    };
+    const pending = {
+      change: { owner_delay_seconds: 60, watchtowers: ["0x" + "04".repeat(32)], recovery_delay_seconds: null, guardian: null },
+      signer_set: "owner",
+      requested_at: 100,
+      own_due_time: 164,
+      held_until: null,
+      due: false,
+    };
+    const config = (pending_change: unknown) => ({
+      timestamp: 120,
+      stored: definition,
+      in_force: definition,
+      cancel_count: 2,
+      pending_change,
+      transfers_blocked: true,
+    });
+    const account = { exists: true, balance: "5", nonce: 3, pool_tx: null, config: config(pending) };
+    expect(parseAccount("0x01", account).config?.pendingChange).toEqual({
+      change: {
+        keyHashes: null,
+        threshold: null,
+        transferDelaySeconds: null,
+        ownerDelaySeconds: 60,
+        recoveryDelay: "never",
+        watchtowers: ["0x" + "04".repeat(32)],
+        guardian: "clear",
+      },
+      signerSet: "owner",
+      requestedAt: 100,
+      ownDueTime: 164,
+      heldUntil: undefined,
+      due: false,
+    });
+    expect(parseAccount("0x01", account).config?.cancelCount).toBe(2);
+    // The trivial change sets nothing.
+    expect(
+      parseAccount("0x01", { ...account, config: config({ ...pending, change: {}, held_until: 200 }) }).config
+        ?.pendingChange,
+    ).toMatchObject({
+      change: {
+        keyHashes: null,
+        threshold: null,
+        transferDelaySeconds: null,
+        ownerDelaySeconds: null,
+        recoveryDelay: null,
+        watchtowers: null,
+        guardian: null,
+      },
+      heldUntil: 200,
+    });
+    expect(
+      parseAccount("0x01", {
+        ...account,
+        config: config({ ...pending, change: { recovery_delay_seconds: 600, guardian: "0x" + "05".repeat(32) } }),
+      }).config?.pendingChange?.change,
+    ).toMatchObject({ recoveryDelay: { after: 600 }, guardian: { set: "0x" + "05".repeat(32) } });
+    expect(() => parseAccount("0x01", { ...account, config: config({ ...pending, signer_set: "anyone" }) })).toThrow(
+      NodeApiError,
+    );
+    expect(() =>
+      parseAccount("0x01", { ...account, config: config({ ...pending, change: { watchtowers: "0x04" } }) }),
+    ).toThrow(NodeApiError);
+    // Hex of an odd number of digits is no whole number of bytes: the signer refuses it too.
+    for (const change of [{ watchtowers: ["0x" + "04".repeat(31) + "0"] }, { guardian: "0x123" }]) {
+      expect(() => parseAccount("0x01", { ...account, config: config({ ...pending, change }) })).toThrow(
+        "is not a whole number of bytes",
+      );
+    }
+  });
+
+  it("reads the network's config-change rules, and none from a node that reports them partly", () => {
+    const delayParams = {
+      min_transfer_delay_seconds: 180,
+      max_transfer_delay_seconds: 172_800,
+      max_owner_delay_seconds: 172_800,
+      max_recovery_delay_seconds: 604_800,
+      time_grid_seconds: 60,
+      alert_delays_seconds: [600, 3_600, 86_400],
+      watchtowers: ["0x" + "AB".repeat(32)],
+      max_config_change_tip: "10",
+      max_alert_tip: "20",
+    };
+    const network = { api_version: "0.1.0", network_id: 1, scheme: "SLH-BLAKE2s-128s", delay_params: delayParams };
+    expect(parseNetwork(network).delayParams).toEqual({
+      maxOwnerDelaySecs: 172_800,
+      maxRecoveryDelaySecs: 604_800,
+      timeGridSecs: 60,
+      alertDelaysSecs: [600, 3_600, 86_400],
+      watchtowers: ["0x" + "ab".repeat(32)],
+      maxConfigChangeTip: "10",
+      maxAlertTip: "20",
+    });
+    const { time_grid_seconds: _grid, ...withoutGrid } = delayParams;
+    expect(parseNetwork({ ...network, delay_params: withoutGrid }).delayParams).toBeUndefined();
+    expect(parseNetwork({ ...network, delay_params: { ...delayParams, watchtowers: "0xab" } }).delayParams).toBeUndefined();
+    expect(parseNetwork({ ...network, delay_params: { ...delayParams, watchtowers: ["0xabc"] } }).delayParams).toBeUndefined();
+    expect(parseNetwork({ ...network, delay_params: null }).delayParams).toBeUndefined();
+    // A grid of 0 seconds is no grid.
+    expect(parseNetwork({ ...network, delay_params: { ...delayParams, time_grid_seconds: 0 } }).delayParams).toBeUndefined();
+    expect(parseNetwork({ ...network, delay_params: { ...delayParams, time_grid_seconds: 1 } }).delayParams?.timeGridSecs).toBe(1);
+    // A whitelist or alert delays longer than the ledger's are no rules at all.
+    const tower = "0x" + "04".repeat(32);
+    const whitelist = (length: number) => Array.from({ length }, () => tower);
+    expect(
+      parseNetwork({ ...network, delay_params: { ...delayParams, watchtowers: whitelist(MAX_WHITELISTED_WATCHTOWERS) } })
+        .delayParams?.watchtowers,
+    ).toHaveLength(MAX_WHITELISTED_WATCHTOWERS);
+    expect(
+      parseNetwork({ ...network, delay_params: { ...delayParams, watchtowers: whitelist(MAX_WHITELISTED_WATCHTOWERS + 1) } })
+        .delayParams,
+    ).toBeUndefined();
+    expect(
+      parseNetwork({ ...network, delay_params: { ...delayParams, alert_delays_seconds: [60, 120, 180, 240] } }).delayParams,
+    ).toBeUndefined();
   });
 
   it("refuse a node's definition or hex value longer than the ledger's", () => {
@@ -217,10 +364,10 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     expect(parseDefinition(definition).watchtowers).toHaveLength(MAX_WATCHTOWERS);
     // One over either list's cap, or a hex value over 32 bytes, is refused.
     expect(() => parseDefinition({ ...definition, key_hashes: [...definition.key_hashes, keyHash] })).toThrow(
-      "the node lists 9 key hashes, above the 8 a definition holds",
+      "the node lists 9 key hashes, above the 8 it may",
     );
     expect(() => parseDefinition({ ...definition, watchtowers: [...definition.watchtowers, keyHash] })).toThrow(
-      "the node lists 9 watchtowers, above the 8 a definition holds",
+      "the node lists 9 watchtowers, above the 8 it may",
     );
     expect(() => parseDefinition({ ...definition, guardian: keyHash + "00" })).toThrow(
       "the node's guardian is longer than 32 bytes",
@@ -229,6 +376,14 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     expect(() =>
       parseTip({ hash: "0x" + "ab".repeat(33), height: 1, timestamp: 1, next_base_price: "1" }),
     ).toThrow("the node's tip hash is longer than 32 bytes");
+    // A pending change's lists have the definition's caps.
+    expect(parseChange({ key_hashes: definition.key_hashes }).keyHashes).toHaveLength(MAX_KEYS);
+    expect(() => parseChange({ key_hashes: [...definition.key_hashes, keyHash] })).toThrow(
+      "the node lists 9 key hashes, above the 8 it may",
+    );
+    expect(() => parseChange({ watchtowers: [...definition.watchtowers, keyHash] })).toThrow(
+      "the node lists 9 watchtowers, above the 8 it may",
+    );
   });
 });
 
@@ -632,7 +787,7 @@ describe("NodeApi.account", () => {
 
 /**
  * Block 1 of a local devnet of the action format, as spq-devnet answered it with bodies: the
- * first payment of a funded account, which declares it (`definition`).
+ * first payment of a funded account.
  */
 const PAYMENT = {
   hash: "0xf67dd043a92e26893edc8ccff945fd19fe68800732450cfca956b32209553a45",
@@ -642,7 +797,6 @@ const PAYMENT = {
   priority: "1",
   action: "transfers",
   transfers: [{ recipient: "0xfd3c701871f975836fd8fcfa5567c515a3cf80557a9f14fb2331aa7de19feabc", amount: "10000000" }],
-  definition: "0x010000005fffaf9bccfbf9c85217485ec5c907dc0ca36bcd4c57f9a777bf5fae4c1dc31d0100000000000000000000000000000000000000000000",
   effect: "paid",
   release_time: null,
 };
@@ -667,12 +821,8 @@ const BLOCK_1 = {
 };
 
 describe("parseBlockTx", () => {
-  it("reads a payment as the node answers it, with the declaration of an account's first", () => {
+  it("reads a payment as the node answers it", () => {
     expect(parseBlockTx(PAYMENT)).toEqual(parsedTx(PAYMENT));
-    // A later payment declares nothing, and the node may leave the field out.
-    const later = { ...PAYMENT, nonce: 1, definition: null };
-    expect(parseBlockTx(later)).toEqual(parsedTx(later));
-    expect(parseBlockTx({ ...later, definition: undefined })).toEqual(parsedTx(later));
   });
 
   it("reads whether a payment's transfers wait for their release", () => {
@@ -716,7 +866,6 @@ describe("parseBlockTx", () => {
     for (const tooLarge of [(2n ** 128n).toString(), `${largestU128}0`]) {
       expect(() => parseBlockTx({ ...PAYMENT, price: tooLarge })).toThrow("the node's price is not a decimal amount");
     }
-    expect(() => parseBlockTx({ ...PAYMENT, definition: "zz" })).toThrow("the node's declared definition is not 0x hex");
     expect(() => parseBlockTx({ ...PAYMENT, action: "alert" })).toThrow(
       "the node's transfers are in a transaction that is not a payment",
     );
@@ -804,5 +953,19 @@ describe("NodeApi.blocks", () => {
     expect(reads.missing).toEqual([2]);
     expect(reads.failed).toEqual([3, 4]);
     expect(reads.problem).toBe("block 3: NODE_STOPPED");
+  });
+});
+
+describe("accountIn", () => {
+  it("gives the state read for an address, and throws for one the node erred on or left out", () => {
+    const state = { balance: "5" } as AccountState;
+    const refusal = new NodeApiError(-32602, "INVALID_PARAMS", undefined);
+    const states = new Map<string, AccountState | NodeApiError>([
+      ["0x01", state],
+      ["0x02", refusal],
+    ]);
+    expect(accountIn(states, "0x01")).toBe(state);
+    expect(() => accountIn(states, "0x02")).toThrow(refusal);
+    expect(() => accountIn(states, "0x03")).toThrow("the node answered no result");
   });
 });

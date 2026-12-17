@@ -4,12 +4,13 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::net::IpAddr;
 
-use crate::aux_pow::AuxPow;
 use crate::hash::{BlockHash, Digest};
 use crate::recent::RecentSet;
 use crate::storage::StoredHeader;
 use crate::tx_list_entry::TxListEntry;
-use crate::units::{PeerId, ProtocolVersion, Work};
+use crate::units::{PeerId, ProtocolVersion};
+use starknet_pq_pow::aux_pow::AuxPow;
+use starknet_pq_pow::work::Work;
 
 /// Who opened the connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +76,11 @@ pub struct Peer {
     /// 4): a reply that continues from the old position and does not link is dropped, with no
     /// fault of the peer's.
     pub excuse_unlinked_headers: bool,
+    /// The peer announced a block that hangs from headers the node does not hold while the
+    /// node synced an interval (design §8.5): it is synced from once that sync ends, whatever
+    /// work its `Handshake` claimed, until a sync by signatures with it starts. An interval it
+    /// is asked for does not clear it, since it may decline.
+    pub announced_during_interval: bool,
 }
 
 impl Peer {
@@ -100,6 +106,7 @@ impl Peer {
             sync_queue: VecDeque::new(),
             sync_in_flight: BTreeSet::new(),
             excuse_unlinked_headers: false,
+            announced_during_interval: false,
         }
     }
 

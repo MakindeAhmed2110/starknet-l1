@@ -1,23 +1,32 @@
 "use client";
 
+import { errorText } from "@/lib/errorText";
 import { useState } from "react";
 
 import { type ActiveAccount, fundedKeyRef } from "@/lib/accounts";
-import { describeAmountInputError, formatAmount, parseAmountInput } from "@/lib/amounts";
+import { describeAmountInputError, formatAmount, offeredPrice, parseAmountInput } from "@/lib/amounts";
 import { formatDuration } from "@/lib/duration";
 import {
   type Expectation,
   FAULTS,
   type FaultContext,
   type FaultId,
-  answerMatches,
   applyFault,
   expectAnswer,
   expectHeld,
   faultUnavailable,
+  poolStop,
   tamperRaw,
 } from "@/lib/faults";
-import { type AccountState, type NodeApi, NodeApiError, type TransferDelays, type TxStatus } from "@/lib/nodeApi";
+import { longestActiveStep } from "@/lib/alerts";
+import {
+  type AccountState,
+  type DelayParams,
+  type NodeApi,
+  accountIn,
+  type TransferDelays,
+  type TxStatus,
+} from "@/lib/nodeApi";
 import { parseRecipient, shortAddress } from "@/lib/recipient";
 import { type SentTransaction, describeSent } from "@/lib/sentLog";
 import {
@@ -33,6 +42,7 @@ import { MAX_TRANSFERS, type TransferDraft, parseTransferLines, repeatedRecipien
 import { CopyChip } from "./Copy";
 import { FaultPicker } from "./FaultPicker";
 import { Icon } from "./Icons";
+import { NodeAnswer } from "./NodeAnswer";
 
 interface SendSheetProps {
   api: NodeApi;
@@ -43,6 +53,8 @@ interface SendSheetProps {
   blockIntervalSecs: number | undefined;
   /** The network's transfer delays, part of some funded accounts' addresses; `undefined` if the node reports none. */
   transferDelays: TransferDelays | undefined;
+  /** The network's delay parameters, for the alert steps; `undefined` if the node reports none. */
+  delayParams?: DelayParams | undefined;
   numFundedAccounts: number;
   /** The sending account. */
   me: ActiveAccount;
@@ -78,8 +90,13 @@ interface Review {
   request: TransferRequest;
   /** Who signs: the owner, or the owner and the account's guardian. */
   signerSet: SignerSetName;
-  /** The transfer delay in force, in seconds, when the account has declared its config. */
+  /** The transfer delay in force, in seconds. */
   transferDelaySeconds: number | undefined;
+  /**
+   * The longest step among the active alerts of the watchtowers the account follows, in
+   * seconds: the least its transfers wait from their request; `undefined` when none is active.
+   */
+  alertStepSeconds: number | undefined;
   preview: TransferPreview;
   /** The fault put in it; "none" with the checks on. */
   fault: FaultId;
@@ -182,27 +199,19 @@ export function SendSheet(props: SendSheetProps) {
         ...distinct,
         ...(guardian === undefined ? [] : [guardian.address]),
       ]);
-      const read = (address: string): AccountState => {
-        const state = accounts.get(address);
-        if (state === undefined) throw new NodeApiError(-32603, "the node answered no result", undefined);
-        if (state instanceof NodeApiError) throw state;
-        return state;
-      };
+      const read = (address: string): AccountState => accountIn(accounts, address);
       const mine = read(props.me.address);
-      if (mine.poolTx !== undefined) {
-        const text =
-          "This account has a transaction in the pool. The pool holds one per account: send once it is in a block.";
-        if (!props.checksOff) return fail(text);
-        warnings.push(text);
-      }
+      const poolError = poolStop(mine, props.checksOff, warnings);
+      if (poolError !== undefined) return fail(poolError);
       if (mine.config?.transfersBlocked === true) {
         const text =
           "A config change of this account waits and is not due: the node refuses its transfers until it is.";
         if (!props.checksOff) return fail(text);
         warnings.push(text);
       }
-      // On an account with a guardian the guardian co-signs, and needs a config of its own,
-      // which names its key: it declares one with its first transaction.
+      if (mine.config && mine.config.inForce.guardian !== (guardian?.address ?? null)) {
+        return fail("The guardian in force differs from this wallet’s signing keys. Refresh the account.");
+      }
       const signerSet: SignerSetName = guardian !== undefined && fault !== "withoutGuardian" ? "both" : "owner";
       let guardianDefinition: DefinitionView | undefined;
       if (signerSet === "both" && guardian !== undefined) {
@@ -211,9 +220,7 @@ export function SendSheet(props: SendSheetProps) {
         }
         guardianDefinition = read(guardian.address).config?.inForce;
         if (guardianDefinition === undefined) {
-          return fail(
-            `${guardian.label}, this account's guardian, has declared no config on this network yet, so no key of it can co-sign. It declares one with its first transaction.`,
-          );
+          return fail(`The node did not return a config for ${guardian.label}.`);
         }
       }
       // Gas creates a record once per distinct recipient without one, however often it is paid.
@@ -222,7 +229,7 @@ export function SendSheet(props: SendSheetProps) {
       const built: TransferRequest = {
         network: props.networkId,
         nonce: mine.nonce,
-        price: (BigInt(props.nextBasePrice) * 2n || 1n).toString(),
+        price: offeredPrice(props.nextBasePrice),
         priority: "1",
         transfers: transfers.map((transfer) => ({ recipient: transfer.recipient, amount: transfer.amount })),
       };
@@ -237,12 +244,15 @@ export function SendSheet(props: SendSheetProps) {
       const unavailable = faultUnavailable(fault, context);
       if (unavailable !== undefined) return fail(unavailable);
       const request = applyFault(fault, built, context);
-      // Whether the transfers wait, the signer reads from the definition: the one in force, or
-      // the declaration's for an account that has declared none yet.
+      // An active alert of a watchtower the account follows makes its transfers wait, whatever
+      // its transfer delay: the signer prices them so. Otherwise the signer reads whether they
+      // wait from the config in force.
+      const alertStepSeconds = await followedAlertStep(props.api, mine, props.delayParams);
       const preview = await props.signer.previewAction(props.me.key, paymentAction(request, signerSet), {
         definition: mine.config?.inForce,
         guardianDefinition,
         newRecipients,
+        ...(alertStepSeconds === undefined ? {} : { waits: true }),
         basePrice: props.nextBasePrice,
         balance: mine.balance,
       });
@@ -265,6 +275,7 @@ export function SendSheet(props: SendSheetProps) {
           request,
           signerSet,
           transferDelaySeconds: mine.config?.inForce.transferDelaySeconds,
+          alertStepSeconds,
           preview,
           fault,
           expectation: props.checksOff
@@ -426,7 +437,12 @@ export function SendSheet(props: SendSheetProps) {
               {MAX_TRANSFERS} transfers.
             </span>
             {props.checksOff && !pasting && (
-              <FaultPicker fault={pickedFault} context={polledContext} onChange={setFault} />
+              <FaultPicker
+                faults={FAULTS}
+                fault={pickedFault}
+                unavailable={(id) => faultUnavailable(id, polledContext)}
+                onChange={setFault}
+              />
             )}
             {step.error !== undefined && <p className="error">{step.error}</p>}
             <div className="sheet-actions">
@@ -574,9 +590,6 @@ function ReviewStep(props: {
             : review.createdRecords > 1
               ? `, ${formatAmount(String(review.createdRecords * 20_000))} of it for ${review.createdRecords} new accounts`
               : ""}
-          {/* An account's first transaction carries its declaration, which the node writes to the state. */}
-          {preview.declarationGas !== null &&
-            `, ${formatAmount(String(preview.declarationGas))} of it to declare this account, once`}
         </dd>
         <dt>Balance after</dt>
         <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
@@ -626,54 +639,35 @@ function ReviewStep(props: {
   );
 }
 
-/** The node's answer to a transfer sent with the checks off, against the answer its rules give. */
-function NodeAnswer(props: { expectation: Expectation; answer: SentTransaction["answer"]; fault: string | undefined }) {
-  const matches = answerMatches(props.expectation, props.answer);
-  const said =
-    props.answer.kind === "refused"
-      ? (props.answer.code ?? "a refusal the wallet does not know")
-      : props.answer.kind === "accepted"
-        ? `accepted, in the ${props.answer.where === "included" ? "chain" : props.answer.where}`
-        : "no answer";
-  return (
-    <div className="node-answer">
-      <div className="node-answer-head">
-        <span className="label">Node&apos;s answer</span>
-        <span className={`pill ${matches === true ? "now" : matches === false ? "bad" : "wait"}`}>
-          {matches === true ? "As expected" : matches === false ? "Not what the rules say" : "Unknown"}
-        </span>
-      </div>
-      <dl className="facts">
-        <dt>Fault</dt>
-        <dd>{props.fault ?? "none"}</dd>
-        <dt>Expected</dt>
-        <dd>{props.expectation.text}</dd>
-        <dt>Answered</dt>
-        <dd className="mono small">{said}</dd>
-      </dl>
-      {matches === false && (
-        <p className="note warn">
-          The node answered otherwise than its rules, as the wallet reads them, say. Worth a look: the bug may be in
-          the node or in the wallet.
-        </p>
-      )}
-    </div>
-  );
-}
-
 /** When the transfers are paid: in the next block, or after the account's transfer delay. */
 function timingText(review: Review, many: boolean): string {
   const subject = many ? "These transfers" : "This transfer";
   if (!review.preview.waits) {
     return `${subject} ${many ? "are" : "is"} paid in the next block, in one transaction: this account has no transfer delay.`;
   }
+  // The alert names the wait only when its step is longer than the transfer delay.
   const delay =
-    review.transferDelaySeconds === undefined
-      ? "the transfer delay its declaration sets"
-      : `its transfer delay, ${formatDuration(review.transferDelaySeconds)}`;
+    review.alertStepSeconds !== undefined && review.alertStepSeconds > (review.transferDelaySeconds ?? 0)
+      ? `at least ${formatDuration(review.alertStepSeconds)}: a watchtower this account follows raised an alert`
+      : review.transferDelaySeconds === undefined
+        ? "its transfer delay"
+        : `its transfer delay, ${formatDuration(review.transferDelaySeconds)}`;
   return `${subject} wait${many ? "" : "s"} out ${delay}, and a block then pays ${many ? "them" : "it"}. The fee is paid now; the balance must cover the amounts now and at the release. A config change before then cancels ${many ? "them" : "it"}.`;
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+/**
+ * The longest step among the alerts, active at the tip `account` was read at, of the watchtowers
+ * it follows; `undefined` when none is, or the network reports no delay parameters.
+ */
+async function followedAlertStep(
+  api: NodeApi,
+  account: AccountState,
+  delayParams: DelayParams | undefined,
+): Promise<number | undefined> {
+  const config = account.config;
+  if (config === undefined || delayParams === undefined || config.inForce.watchtowers.length === 0) return undefined;
+  const towers = await api.accounts(config.inForce.watchtowers);
+  const alerts = config.inForce.watchtowers.map((address) => accountIn(towers, address).alert);
+  return longestActiveStep(alerts, config.timestamp, delayParams);
 }
+

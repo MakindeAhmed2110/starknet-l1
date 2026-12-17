@@ -15,6 +15,7 @@ use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::interval_size::IntervalSize;
 use starknet_pq_p2p::node::{Node, ProvenTip};
 use starknet_pq_p2p::proven_range::ProvenRange;
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage, WriteOp};
 use starknet_pq_p2p::units::{Height, NetworkId};
 use starknet_pq_proof_verifier::ProofFormat;
@@ -29,7 +30,7 @@ const FORMAT: ProofFormat = ProofFormat::InsecureTest;
 const PARAMS: ChainParams = ChainParams {
     network: NetworkId(46),
     difficulty: 100_000,
-    scheme: PROVEN_SCHEME,
+    schemes: SchemeSet::single(PROVEN_SCHEME),
     num_funded_accounts: 2,
     block_interval_secs: 10,
     difficulty_period_blocks: None,

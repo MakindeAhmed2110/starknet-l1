@@ -1,9 +1,9 @@
-//! Fabricated payments for a development network's wallet: small amounts between the accounts
-//! the devnet's genesis funds ([`crate::chain_params`]), and for the accounts whose transfers
-//! wait long, config changes that cancel their payments and overdrafts that a release phase
-//! drops for insufficient funds unless the account received enough meanwhile, and for the
-//! account with recovery on, one recovery by its guardian. They exercise relay, signature
-//! verification, the pool, templates, the executor and its release phase.
+//! Fabricated payments for a development network's transaction simulator: small amounts
+//! between the accounts the devnet's genesis funds ([`crate::chain_params`]), and for the
+//! accounts whose transfers wait long, config changes that cancel their payments and overdrafts
+//! that a release phase drops for insufficient funds unless the account received enough
+//! meanwhile, and for the account with recovery on, one recovery by its guardian. They exercise
+//! relay, signature verification, the pool, templates, the executor and its release phase.
 //! The `MAX_FAKE_*` bounds and [`OVERDRAWN_AMOUNT`] shape the fabricated payments; they are
 //! not protocol values.
 
@@ -38,21 +38,19 @@ pub const FAKE_MAX_BASE_PRICE: u128 = 2 * BASE_PRICE as u128;
 /// amount from another account with a long delay can cover it, and the overdraft is then
 /// paid. A millionth of a funded balance.
 pub const OVERDRAWN_AMOUNT: u128 = 1_000_000_000;
-/// The least time between two payments of a wallet: 6000 a minute.
+/// The least time between two payments of the transaction simulator: 6000 a minute.
 pub const MIN_PAYMENT_INTERVAL: Duration = Duration::from_millis(10);
 /// The nonce of the one recovery of [`RECOVERED_ACCOUNT_INDEX`] ([`Order::Recover`]): the one
-/// after its first transaction, which declares it, since a recovery carries no declaration.
+/// after its owner installs the guardian and recovery delay.
 pub const RECOVERY_NONCE: u64 = 1;
 
-/// The gas of every fabricated payment after its account's first, from an account whose
-/// transfers do not wait: one transfer, signed by the account's one key, to an account the
-/// genesis funds and so creating no record. An account's first payment has more, since it
-/// carries the account's declaration, and so does one from an account whose transfers wait
-/// (every other funded account), which pays its guardian's signature and the weight of its
+/// The gas of a fabricated payment from an account whose transfers do not wait: one
+/// transfer to a funded recipient, signed by the owner. An account whose transfers wait
+/// (every other funded account) pays its guardian's signature and the weight of its
 /// release on top. It is computed on a stand-in body whose sender and recipient are the zero
 /// address, with [`action_least_gas`], which charges no record creation whatever the
 /// recipient. The body's encoding is fixed-width, so the network, the sender, the recipient,
-/// the nonce past zero, the amount and the priority do not change it.
+/// the nonce, the amount and the priority do not change it.
 pub fn fake_payment_gas() -> u64 {
     let body = ActionBody {
         version: TransactionVersion::V1,
@@ -62,7 +60,6 @@ pub fn fake_payment_gas() -> u64 {
         price: Amount(FAKE_MAX_BASE_PRICE + 1),
         priority: Amount(1),
         signer_set: SignerSet::Owner,
-        declaration: None,
         action: Action::Transfers(
             Transfers::new(vec![Transfer {
                 recipient: Address::default(),
@@ -127,17 +124,17 @@ impl FakePayments {
         }
     }
 
-    /// The order of paying account `account` at `nonce`. Every account pays at every nonce
-    /// but two. Account [`RECOVERED_ACCOUNT_INDEX`] sends, at [`RECOVERY_NONCE`], a recovery
-    /// ([`Order::Recover`]): its guardian alone makes the account's recovery key its one key,
-    /// and the wallet signs its later payments with that key once the recovery is in force.
-    /// One whose transfers wait long ([`has_long_delay`]) runs a cycle of four nonces:
+    /// Odd accounts first install their policy at nonce zero. Account [`RECOVERED_ACCOUNT_INDEX`]
+    /// sends, at [`RECOVERY_NONCE`], a recovery ([`Order::Recover`]): its guardian alone makes the
+    /// account's recovery key its one key, and the transaction simulator's wallet signs its later
+    /// payments with that key once the recovery is in force. One whose transfers wait long
+    /// ([`has_long_delay`]) runs a cycle of four nonces:
     ///
-    /// 0. the payment;
-    /// 1. a config change that changes nothing, which cancels that payment while it waits
+    /// 1. the payment;
+    /// 2. a config change that changes nothing, which cancels that payment while it waits
     ///    ([`Order::Cancel`]);
-    /// 2. the payment, of [`OVERDRAWN_AMOUNT`];
-    /// 3. an overdraft ([`Order::Overdraw`]), which spends that payment's amount while it
+    /// 3. the payment, of [`OVERDRAWN_AMOUNT`];
+    /// 4. an overdraft ([`Order::Overdraw`]), which spends that payment's amount while it
     ///    waits: a release phase pays that payment, then drops the overdraft for insufficient
     ///    funds, unless the account received enough meanwhile to cover it as well. One that
     ///    reaches the overdraft first, both being due in the same second, pays both, the
@@ -148,6 +145,9 @@ impl FakePayments {
     pub fn order(&self, account: usize, nonce: u64) -> Order {
         let mut payment = self.payment(account, nonce);
         let (price, priority) = (payment.price, payment.priority);
+        if nonce == 0 && account % 2 == 1 {
+            return Order::Configure { price, priority };
+        }
         if account as u64 == RECOVERED_ACCOUNT_INDEX && nonce == RECOVERY_NONCE {
             return Order::Recover { price, priority };
         }
@@ -155,9 +155,9 @@ impl FakePayments {
             return Order::Pay(payment);
         }
         match nonce % 4 {
-            0 => Order::Pay(payment),
-            1 => Order::Cancel { price, priority },
-            2 => {
+            1 => Order::Pay(payment),
+            2 => Order::Cancel { price, priority },
+            3 => {
                 let recipient = payment.transfers.as_slice()[0].recipient;
                 payment.transfers = Transfers::new(vec![Transfer {
                     recipient,
@@ -187,7 +187,7 @@ impl OrderSource for FakePayments {
 /// Whether the order of paying account `account` at `nonce` follows a payment of the account
 /// that it must reach a block before: a change or an overdraft ([`FakePayments::order`]).
 fn follows_a_payment(account: usize, nonce: u64) -> bool {
-    has_long_delay(account as u64) && nonce % 2 == 1
+    has_long_delay(account as u64) && nonce != 0 && nonce.is_multiple_of(2)
 }
 
 /// SplitMix64, the generator of Steele, Lea and Flood (2014); its output is uniform enough

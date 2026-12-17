@@ -1,5 +1,5 @@
-# The image of one Starknet L1 devnet process: the `spq-devnet` binary and the entrypoint that
-# turns a pod's environment into its command line (deploy/k8s/entrypoint.sh).
+# The image of one Starknet L1 devnet process: the `spq-devnet` and `spq-miner` binaries and the
+# entrypoint that turns a pod's environment into its command line (deploy/k8s/entrypoint.sh).
 #
 #   docker build --build-arg SPQ_NODE_COMMIT=$(git rev-parse --short HEAD) \
 #       -t <registry>/spq-devnet:<tag> .
@@ -18,6 +18,7 @@ RUN cargo build --release --locked -p starknet-pq-devnet
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN useradd --uid 10001 --create-home spq && mkdir /data && chown 10001 /data
 COPY --from=build /src/target/release/spq-devnet /usr/local/bin/spq-devnet
+COPY --from=build /src/target/release/spq-miner /usr/local/bin/spq-miner
 # The mode is set here, so the image does not depend on the mode of the file in the checkout.
 COPY --chmod=0755 deploy/k8s/entrypoint.sh /usr/local/bin/spq-entrypoint
 USER 10001

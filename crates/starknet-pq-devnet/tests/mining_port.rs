@@ -25,9 +25,10 @@ use starknet_pq_miner::aux_rpc_client::{AuxRpcClient, AuxRpcError};
 use starknet_pq_miner::aux_rpc_credentials::AuxRpcCredentials;
 use starknet_pq_miner::aux_rpc_endpoint::AuxRpcEndpoint;
 use starknet_pq_miner::hashing_thread::{AuxWork, ExtraNonceRun, HashingThread, StepOutcome};
-use starknet_pq_p2p::aux_pow::AuxPow;
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
+use starknet_pq_pow::aux_pow::AuxPow;
 use starknet_pq_producer::runner::RunError;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -44,7 +45,7 @@ fn config(data_dir: Option<PathBuf>, mining_rpc: MiningRpcConfig) -> DevnetConfi
         params: ChainParams {
             network: NetworkId(46),
             difficulty: 100_000,
-            scheme: SignatureScheme::SlhBlake2s128s,
+            schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             num_funded_accounts: 2,
             block_interval_secs: 10,
             difficulty_period_blocks: None,
@@ -60,7 +61,7 @@ fn config(data_dir: Option<PathBuf>, mining_rpc: MiningRpcConfig) -> DevnetConfi
         metrics_listen: None,
         api_listen: None,
         mining_rpc: Some(mining_rpc),
-        wallet_accounts: None,
+        tx_simulator_accounts: None,
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
@@ -249,7 +250,8 @@ async fn a_producer_hands_out_a_candidate_and_stores_the_block_of_its_proof() {
     let first = client.create_aux_block(&pool_address).await.unwrap();
     assert_eq!(first.chain_id, CHAIN_ID);
     assert_eq!(first.height.0, 1);
-    assert_eq!(u128::from(first.coinbase_value), BLOCK_REWARD);
+    // The reward in units of 10^-8 STRK, rounded down: the devnet's is below one of them.
+    assert_eq!(first.coinbase_value, 0);
     // The full target is the compact one's.
     assert_eq!(first.full_target, first.bits.full());
     // The same address is handed the same candidate again, and another address another.
@@ -363,7 +365,8 @@ async fn a_port_told_the_name_answers_the_full_target_as_underscore_target() {
         .map(String::as_str)
         .collect();
     fields.sort_unstable();
-    // Namecoin's seven fields, with `_target` where the default answer has `target`.
+    // Namecoin's seven fields, with `_target` where the default answer has `target`, and the
+    // exact credit, which is this port's own field.
     assert_eq!(
         fields,
         [
@@ -371,12 +374,21 @@ async fn a_port_told_the_name_answers_the_full_target_as_underscore_target() {
             "bits",
             "chainid",
             "coinbasevalue",
+            "coinbasevaluebaseunits",
             "hash",
             "height",
             "previousblockhash"
         ]
     );
     assert_eq!(answer["result"]["_target"].as_str().map(str::len), Some(64));
+    // The credit of a candidate on genesis is the block reward: a string of its base units,
+    // and a whole number of units of 10^-8 STRK, of which the devnet's reward is none.
+    assert_eq!(
+        answer["result"]["coinbasevaluebaseunits"],
+        BLOCK_REWARD.to_string()
+    );
+    assert_eq!(answer["result"]["coinbasevalue"], 0);
+    assert!(answer["result"]["coinbasevalue"].is_u64());
     // The stop of a node is the other test's to check.
     process.abort();
 }
@@ -423,7 +435,7 @@ async fn getnetworkinfo_answers_the_build_and_the_number_of_connected_peers() {
     // Every connection of this node is one a peer opened.
     let answer_with = |num_connections: u32| {
         format!(
-            r#"{{"error":null,"id":"1","result":{{"connections":{num_connections},"connections_in":{num_connections},"connections_out":0,"protocolversion":5,"subversion":"/starknet-pq-devnet:{}/","version":{version}}}}}"#,
+            r#"{{"error":null,"id":"1","result":{{"connections":{num_connections},"connections_in":{num_connections},"connections_out":0,"protocolversion":1,"subversion":"/starknet-pq-devnet:{}/","version":{version}}}}}"#,
             env!("CARGO_PKG_VERSION")
         )
     };

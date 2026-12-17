@@ -58,9 +58,10 @@ pub(crate) fn pad_and_preprocess<Value: IValue>(
 /// prover fixes it: the prover evaluates on a domain at least this much larger than the trace.
 const COMPOSITION_POLYNOMIAL_LOG_DEGREE_BOUND: u32 = 1;
 
-/// The FFT twiddles for proving circuits of `trace_log_size` rows under `pcs_config`: those of
-/// the largest domain the prover evaluates on. Every circuit of a tree has one trace size, so
-/// one set serves every proof of the tree.
+/// The FFT twiddles for proving circuits of up to `trace_log_size` rows under `pcs_config`:
+/// those of the largest domain the prover evaluates on. An FFT on a smaller domain reads the end
+/// of a larger one's twiddles, so one set, for the tree's largest circuit, serves every proof of
+/// the tree.
 pub(crate) fn precompute_twiddles(
     trace_log_size: u32,
     pcs_config: &PcsConfig,

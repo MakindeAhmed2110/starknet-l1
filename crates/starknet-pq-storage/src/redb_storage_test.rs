@@ -1,19 +1,17 @@
-use starknet_pq_p2p::compact_target::CompactTarget;
+use starknet_pq_pow::compact_target::CompactTarget;
 use std::num::NonZeroU64;
 
 use ledger_core::transaction::{Transfer, Transfers};
 use ledger_core::{
-    AccountAuthorization, AccountDeclaration, AccountDefinition, Action, ActionBody, AlertDelays,
-    AlertLevel, Amount, Authorization, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, Digest, KeyHash,
-    NetworkId, Nonce, PublicKey, Salt, Signature, SignatureScheme, SignerSet, TipCaps,
-    TransactionBody, TransactionVersion, WatchtowerWhitelist,
+    AccountAuthorization, AccountDefinition, Action, ActionBody, AlertDelays, AlertLevel, Amount,
+    Authorization, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, Digest, KeyHash, NetworkId, Nonce,
+    PublicKey, Signature, SignatureScheme, SignerSet, TipCaps, TransactionBody, TransactionVersion,
+    WatchtowerWhitelist,
 };
 use proptest::prelude::*;
 use redb::TableHandle;
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
-use starknet_pq_p2p::aux_pow::ChainId;
-use starknet_pq_p2p::bitcoin_job::BitcoinJob;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::executor::{Executor, SignedBody, StateFailure};
@@ -24,7 +22,9 @@ use starknet_pq_p2p::storage::{BlockStatus, MemoryStorage};
 use starknet_pq_p2p::transfer_status::{DelayedRequest, TransferStatusEntry};
 use starknet_pq_p2p::tx_execution::{ExecutionParams, Signers};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
-use starknet_pq_p2p::units::Work;
+use starknet_pq_pow::aux_pow::ChainId;
+use starknet_pq_pow::bitcoin_job::BitcoinJob;
+use starknet_pq_pow::work::Work;
 use tempfile::TempDir;
 
 use super::*;
@@ -40,17 +40,8 @@ fn public_key(sender: u8) -> PublicKey {
         .expect("the scheme's key length")
 }
 
-/// What account `sender` declares: the key of [`public_key`] signs alone.
-fn declaration(sender: u8) -> AccountDeclaration {
-    AccountDeclaration {
-        definition: AccountDefinition::single_key(public_key(sender).key_hash()),
-        salt: Salt([sender; 32]),
-    }
-}
-
-/// The address of account `sender`: the address of its [`declaration`].
 fn sender_address(sender: u8) -> Address {
-    declaration(sender).address()
+    public_key(sender).address()
 }
 
 /// The keys that signed a transaction of account `sender`, as a row without an authorization
@@ -62,7 +53,7 @@ fn signers(sender: u8) -> RecordSigners {
     }
 }
 
-/// A payment of account `sender` at `nonce`, with the account's declaration at nonce 0.
+/// A payment of account `sender` at `nonce`.
 /// Storage writes a transaction and reads it back and never verifies one, so its key and
 /// signature are bytes of the scheme's lengths that no key signed: `sender` repeated for the
 /// key, and the nonce's low byte for the signature.
@@ -81,7 +72,6 @@ fn transaction(sender: u8, nonce: u64) -> Transaction {
         price: Amount(3),
         priority: Amount(1),
         signer_set: SignerSet::Owner,
-        declaration: (nonce == 0).then(|| declaration(sender)),
         action: Action::Transfers(
             Transfers::new(vec![Transfer {
                 recipient: Address::from([9; 32]),
@@ -925,11 +915,7 @@ fn a_file_another_process_holds_open_is_refused() {
 }
 
 #[test]
-fn test_a_refused_file_of_an_earlier_build_keeps_every_row_it_held() {
-    // A file of a build before the format version restarted at 1, with what that build
-    // stored: a transaction marked as taken on a proof and held whole. This build refuses
-    // the file, so it must not migrate the transaction on the way, nor mark the file as its
-    // own.
+fn test_a_database_without_a_marker_is_refused_without_changing_its_rows() {
     let directory = TempDir::new().unwrap();
     let path = directory.path().join("chain.redb");
     let whole = transaction(1, 0);
@@ -940,7 +926,7 @@ fn test_a_refused_file_of_an_earlier_build_keeps_every_row_it_held() {
         {
             let mut chain_meta = write.open_table(CHAIN_META).unwrap();
             chain_meta
-                .insert(EARLIER_FORMAT_VERSION_KEY, 15_u64.to_be_bytes().as_slice())
+                .insert("unrelated", 15_u64.to_be_bytes().as_slice())
                 .unwrap();
             write
                 .open_table(TXS)
@@ -957,7 +943,7 @@ fn test_a_refused_file_of_an_earlier_build_keeps_every_row_it_held() {
     }
     let error = RedbStorage::open(&path).unwrap_err();
     assert!(
-        matches!(&error, OpenError::EarlierBuild { found } if *found == 15_u64.to_be_bytes()),
+        matches!(&error, OpenError::FormatVersion { found } if found.is_empty()),
         "{error}"
     );
 
@@ -980,11 +966,7 @@ fn test_a_refused_file_of_an_earlier_build_keeps_every_row_it_held() {
         &[9; 32]
     );
     assert_eq!(
-        chain_meta
-            .get(EARLIER_FORMAT_VERSION_KEY)
-            .unwrap()
-            .unwrap()
-            .value(),
+        chain_meta.get("unrelated").unwrap().unwrap().value(),
         15_u64.to_be_bytes().as_slice()
     );
     assert!(chain_meta.get(FORMAT_VERSION_KEY).unwrap().is_none());
@@ -993,88 +975,35 @@ fn test_a_refused_file_of_an_earlier_build_keeps_every_row_it_held() {
 }
 
 #[test]
-fn test_a_file_of_another_format_version_is_refused() {
-    assert_eq!(FORMAT_VERSION, 3);
-    // A refused file keeps its one table and its one row: nothing is created or written.
-    let only_row = |key: &str, version: u64| {
-        (
-            vec![CHAIN_META.name().to_string()],
-            vec![(key.to_string(), version.to_be_bytes().to_vec())],
-        )
-    };
-    // Version 1 is the one before the guardian's signatures alone had a form, and 2 the one
-    // before a block's AuxPoW had the layout of an auxpow; 4 is past this build's.
-    for other_version in [0_u64, 1, 2, 4] {
-        let directory = file_with_meta_row(FORMAT_VERSION_KEY, other_version);
+fn test_only_the_exact_storage_marker_is_accepted() {
+    assert_eq!(FORMAT_VERSION, 1);
+    let expected = b"SNPQ\x00\x00\x00\x00\x00\x00\x00\x01";
+    for marker in [
+        format_marker(0).to_vec(),
+        format_marker(2).to_vec(),
+        FORMAT_VERSION.to_be_bytes().to_vec(),
+        expected[..11].to_vec(),
+        [expected.as_slice(), &[0]].concat(),
+    ] {
+        let directory = file_with_meta_row(FORMAT_VERSION_KEY, &marker);
         let path = directory.path().join("chain.redb");
+        let before = tables_and_meta_rows(&path);
         let error = RedbStorage::open(&path).unwrap_err();
         assert!(
-            matches!(&error, OpenError::FormatVersion { found } if *found == other_version.to_be_bytes()),
+            matches!(&error, OpenError::FormatVersion { found } if found == &marker),
             "{error}"
         );
-        assert_eq!(
-            tables_and_meta_rows(&path),
-            only_row(FORMAT_VERSION_KEY, other_version)
-        );
+        assert_eq!(tables_and_meta_rows(&path), before);
     }
-    // A build before the count restarted wrote versions 1 to 15 under the earlier key: each
-    // is refused, 3 included, which is not this build's version 3.
-    for earlier_version in 1_u64..=15 {
-        let directory = file_with_meta_row(EARLIER_FORMAT_VERSION_KEY, earlier_version);
-        let path = directory.path().join("chain.redb");
-        let error = RedbStorage::open(&path).unwrap_err();
-        assert!(
-            matches!(&error, OpenError::EarlierBuild { found } if *found == earlier_version.to_be_bytes()),
-            "{error}"
-        );
-        assert_eq!(
-            tables_and_meta_rows(&path),
-            only_row(EARLIER_FORMAT_VERSION_KEY, earlier_version)
-        );
-    }
-    // A file of this build's version without the earlier key's row opens, and gains the row.
-    let directory = file_with_meta_row(FORMAT_VERSION_KEY, FORMAT_VERSION);
-    let path = directory.path().join("chain.redb");
-    drop(RedbStorage::open(&path).unwrap());
-    assert_eq!(
-        tables_and_meta_rows(&path).1,
-        vec![
-            (
-                EARLIER_FORMAT_VERSION_KEY.to_string(),
-                u64::MAX.to_be_bytes().to_vec()
-            ),
-            (
-                FORMAT_VERSION_KEY.to_string(),
-                FORMAT_VERSION.to_be_bytes().to_vec()
-            ),
-        ]
-    );
-}
-
-#[test]
-fn test_a_file_of_this_build_holds_a_version_every_earlier_build_refuses() {
-    // A build before the restart reads only the earlier key, takes a file without it for a
-    // new one and refuses any version but its own, 1 to 15. This build's file holds there a
-    // version no build had, so an earlier build refuses the file instead of writing its own
-    // version beside this build's rows; this build opens the file again.
     let directory = TempDir::new().unwrap();
     let path = directory.path().join("chain.redb");
-    drop(RedbStorage::open(&path).unwrap());
-    let read_versions = || {
-        let database = Database::create(&path).unwrap();
-        let read = database.begin_read().unwrap();
-        let chain_meta = read.open_table(CHAIN_META).unwrap();
-        let row = |key| chain_meta.get(key).unwrap().unwrap().value().to_vec();
-        (row(FORMAT_VERSION_KEY), row(EARLIER_FORMAT_VERSION_KEY))
-    };
-    let expected = (
-        FORMAT_VERSION.to_be_bytes().to_vec(),
-        u64::MAX.to_be_bytes().to_vec(),
-    );
-    assert_eq!(read_versions(), expected);
-
-    drop(RedbStorage::open(&path).unwrap());
-    assert_eq!(read_versions(), expected);
+    for _ in 0..2 {
+        drop(RedbStorage::open(&path).unwrap());
+        assert_eq!(
+            tables_and_meta_rows(&path).1,
+            vec![(FORMAT_VERSION_KEY.to_string(), expected.to_vec())]
+        );
+    }
 }
 
 #[test]
@@ -1403,7 +1332,6 @@ fn generated_txs(
                 price: Amount(4),
                 priority: Amount(1),
                 signer_set: SignerSet::Owner,
-                declaration: None,
                 action: Action::Transfers(
                     Transfers::new(vec![Transfer {
                         recipient: generated_address(*recipient),
@@ -1593,15 +1521,15 @@ proptest::proptest! {
 }
 
 /// A directory holding `chain.redb`, a file whose one row is the `chain_meta` row `key` with
-/// `version` in eight big-endian bytes.
-fn file_with_meta_row(key: &str, version: u64) -> TempDir {
+/// the given marker.
+fn file_with_meta_row(key: &str, marker: &[u8]) -> TempDir {
     let directory = TempDir::new().unwrap();
     let database = Database::create(directory.path().join("chain.redb")).unwrap();
     let transaction = database.begin_write().unwrap();
     transaction
         .open_table(CHAIN_META)
         .unwrap()
-        .insert(key, version.to_be_bytes().as_slice())
+        .insert(key, marker)
         .unwrap();
     transaction.commit().unwrap();
     directory

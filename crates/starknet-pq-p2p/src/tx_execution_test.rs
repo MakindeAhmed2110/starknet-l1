@@ -1,7 +1,8 @@
 use ledger_core::{
-    AccountDefinitionError, AccountDelays, ActionBodyError, BoundedVec, DefinitionChange,
-    DefinitionDelayError, DelayBounds, DelayParams, DelayedTransfer, DelayedTransferKey,
-    MAX_BLOCK_TIMESTAMP, PendingChange, PendingNotDue, RecoveryDelay, SignerSet,
+    AccountDefinitionError, AccountDelays, ActionBodyError, BoundedVec, ConfigInForce,
+    DefinitionChange, DefinitionDelayError, DelayBounds, DelayParams, DelayedTransfer,
+    DelayedTransferKey, MAX_BLOCK_TIMESTAMP, PendingChange, PendingNotDue, RecoveryDelay,
+    SignerSet,
 };
 
 use proptest::prelude::*;
@@ -9,11 +10,9 @@ use proptest::prelude::*;
 use crate::authorization_record::{KeyBits, RecordSigners, SignerKeys};
 use crate::executor::StateFailure;
 use crate::hash::Address;
-use crate::storage::{
-    AccountConfig, AccountDefinition, AccountRecord, AlertLevel, StateRow, Storage,
-};
+use crate::storage::{AccountConfig, AccountDefinition, AccountRecord, AlertLevel, Storage};
 use crate::test_world::{
-    DAY, FUNDS, GRID, HOUR, MIN_TRANSFER_DELAY, PRIORITY, PRODUCER, REWARD, START, STEPS, TIP_CAP,
+    DAY, FUNDS, GRID, HOUR, MIN_TRANSFER_DELAY, PRODUCER, REWARD, START, STEPS, TIP_CAP,
     TestAccount, Tx, World, account, account_of, alert, change, fee, fresh, guarded, key_hash,
     params, params_with, plain, record, tower, transfer, transfers, trivial_change,
 };
@@ -28,14 +27,10 @@ use crate::tx_execution::{
 // definition byte 64.
 
 /// What every action pays for: `num_signatures` signatures, the bytes of its body, the
-/// sender's balance change, and the bytes of the definition it declares.
+/// sender's balance change.
 fn base_gas(tx: &Tx, num_signatures: u64) -> u64 {
     let body = tx.action_body();
-    let num_declared_bytes = body
-        .declaration
-        .as_ref()
-        .map_or(0, |declaration| declaration.definition.encoded_len());
-    num_signatures * 50_000 + body.encoded_len() as u64 * 16 + 500 + num_declared_bytes as u64 * 64
+    num_signatures * 50_000 + body.encoded_len() as u64 * 16 + 500
 }
 
 /// A chain on which these have sent their first action: the guardian, an account it guards
@@ -44,8 +39,8 @@ fn guarded_world() -> (World, TestAccount, TestAccount) {
     let guardian = plain(9);
     let alice = guarded(1, &guardian, vec![tower(1).address]);
     let mut world = World::new();
-    for declared in [&guardian, &alice, &tower(1), &tower(2)] {
-        world.declare(declared);
+    for configured in [&guardian, &alice, &tower(1), &tower(2)] {
+        world.seed_configured(configured);
     }
     (world, guardian, alice)
 }
@@ -64,55 +59,10 @@ fn with_key(account: &TestAccount, seed: u8) -> AccountDefinition {
 }
 
 #[test]
-fn test_a_first_action_declares_its_account_and_pays() {
-    let alice = plain(1);
-    let recipient = fresh(0x51);
-    let mut world = World::new();
-    world.fund(alice.address);
-    let first = transfer(&alice, 0, &[(recipient, 700)]).first(&alice);
-
-    let applied = world.apply(START, core::slice::from_ref(&first)).unwrap();
-    // One signature, a body of 136 bytes and the declaration's 91, the sender's balance
-    // change, the declared definition's 59 bytes, one credit and one new record.
-    let gas = 50_000 + 227 * 16 + 500 + 59 * 64 + 500 + 20_000;
-    assert_eq!(applied.gas, vec![gas]);
-    assert_eq!(gas, 78_408);
-    assert_eq!(base_gas(&first, 1), gas - 20_500);
-    assert_eq!(world.balance(alice.address), FUNDS - 700 - fee(gas));
-    assert_eq!(world.nonce(alice.address), 1);
-    assert_eq!(world.record(recipient), record(700, 0));
-    assert_eq!(
-        world.config(alice.address),
-        Some(AccountConfig::new(alice.definition().clone()))
-    );
-    // The base fee is burned, and the producer has the priority fee and the reward.
-    assert_eq!(world.balance(PRODUCER), REWARD + u128::from(gas) * PRIORITY);
-    assert_eq!(world.queue(), vec![]);
-
-    // Undone: no record of the recipient, no config, and the first action is valid again.
-    world.revert(&applied);
-    assert_eq!(world.record(alice.address), record(FUNDS, 0));
-    assert_eq!(world.record(recipient), AccountRecord::default());
-    assert_eq!(world.record(PRODUCER), AccountRecord::default());
-    assert_eq!(world.config(alice.address), None);
-    world.apply(START, &[first]).unwrap();
-
-    // Its next transfer carries no declaration, and reads the config from the state.
-    let next = transfer(&alice, 1, &[(recipient, 5)]);
-    let applied = world
-        .apply(START + 1, core::slice::from_ref(&next))
-        .unwrap();
-    assert_eq!(applied.gas, vec![base_gas(&next, 1) + 500]);
-    assert_eq!(applied.gas, vec![50_000 + 136 * 16 + 500 + 500]);
-    assert_eq!(world.record(recipient), record(705, 0));
-    assert_eq!(world.nonce(alice.address), 2);
-}
-
-#[test]
 fn test_a_body_is_checked_on_its_own_before_the_state_is_read() {
     let alice = plain(1);
     let mut world = World::new();
-    world.declare(&alice);
+    world.seed_configured(&alice);
     let valid = transfer(&alice, 1, &[(fresh(0x51), 5)]);
     let other_network = valid
         .clone()
@@ -122,12 +72,6 @@ fn test_a_body_is_checked_on_its_own_before_the_state_is_read() {
         TxFailure::WrongNetwork {
             network: ledger_core::NetworkId(10)
         }
-    );
-    // No declaration at nonce 0, whatever the account's nonce is.
-    let no_declaration = valid.clone().with_body(|body| body.nonce = Nonce(0));
-    assert_eq!(
-        world.failure(START, &no_declaration),
-        TxFailure::Body(ActionBodyError::NoDeclarationAtNonceZero)
     );
     // The guardian alone signs a recovery and nothing else, on any account.
     let by_guardian = valid
@@ -142,12 +86,8 @@ fn test_a_body_is_checked_on_its_own_before_the_state_is_read() {
         world.failure(START, &zero_amount),
         TxFailure::Body(ActionBodyError::NonPositiveAmount)
     );
-    for nonce in [0, 2] {
-        let wrong_nonce = transfer(&alice, nonce, &[(fresh(0x51), 5)]).with_body(|body| {
-            if nonce == 0 {
-                body.declaration = Some(alice.declaration.clone());
-            }
-        });
+    let at_nonce = |nonce| transfer(&alice, nonce, &[(fresh(0x51), 5)]);
+    for (nonce, wrong_nonce) in [(0, at_nonce(0)), (2, at_nonce(2))] {
         assert_eq!(
             world.failure(START, &wrong_nonce),
             TxFailure::Nonce {
@@ -176,14 +116,14 @@ fn test_the_checks_of_a_body_alone_read_no_state() {
         check_body(network, no_recipient.action_body()),
         Err(TxFailure::NoRecipient)
     );
-    let no_declaration = no_recipient.with_body(|body| body.nonce = Nonce(0));
+    let by_guardian = no_recipient.with_body(|body| body.signer_set = SignerSet::Guardian);
     assert_eq!(
-        check_body(network, no_declaration.action_body()),
-        Err(TxFailure::Body(ActionBodyError::NoDeclarationAtNonceZero))
+        check_body(network, by_guardian.action_body()),
+        Err(TxFailure::Body(ActionBodyError::GuardianSignsOnlyChanges))
     );
     // A body that fails all three gets the failure of the first.
     assert_eq!(
-        check_body(other_network, no_declaration.action_body()),
+        check_body(other_network, by_guardian.action_body()),
         Err(TxFailure::WrongNetwork { network })
     );
 }
@@ -192,7 +132,7 @@ fn test_the_checks_of_a_body_alone_read_no_state() {
 fn test_a_transfer_names_at_least_one_recipient() {
     let alice = plain(1);
     let mut world = World::new();
-    world.declare(&alice);
+    world.seed_configured(&alice);
     let no_recipient = transfer(&alice, 1, &[]);
     assert_eq!(
         world.check(START, &no_recipient),
@@ -207,75 +147,148 @@ fn test_a_transfer_names_at_least_one_recipient() {
 }
 
 #[test]
-fn test_an_account_with_no_config_past_its_first_action_sends_nothing() {
+fn test_an_account_with_no_config_row_has_its_initial_config() {
     let alice = plain(1);
+    let recipient = fresh(0x51);
     let mut world = World::new();
-    world.seed(vec![StateRow::Account(alice.address, record(FUNDS, 1))]);
+    world.fund(alice.address);
+
+    // Its first action pays in its block and writes no config.
+    let first = transfer(&alice, 0, &[(recipient, 700)]);
+    let applied = world.apply(START, core::slice::from_ref(&first)).unwrap();
+    // One signature, a body of 135 bytes, the sender's balance change, one credit and one
+    // new record.
+    let gas = 50_000 + 135 * 16 + 500 + 500 + 20_000;
+    assert_eq!(applied.gas, vec![gas]);
+    assert_eq!(world.balance(alice.address), FUNDS - 700 - fee(gas));
+    assert_eq!(world.nonce(alice.address), 1);
+    assert_eq!(world.record(recipient), record(700, 0));
+    assert_eq!(world.config(alice.address), None);
+    assert_eq!(world.queue(), vec![]);
+
+    // So do its later ones. No other key signs for it, and it has the one signer set of an
+    // account with no guardian.
+    let next = transfer(&alice, 1, &[(recipient, 5)]);
     assert_eq!(
-        world.failure(START, &transfer(&alice, 1, &[(fresh(0x51), 1)])),
-        TxFailure::NoDefinition
+        world.failure(START, &next.clone().with_owner_signer(key_hash(7))),
+        TxFailure::NotAKey {
+            role: SignerRole::Owner,
+            key_hash: key_hash(7)
+        }
     );
+    assert_eq!(
+        world.failure(START, &next.clone().by_both(&plain(9))),
+        TxFailure::SignerSetNotAllowed {
+            signer_set: SignerSet::Both
+        }
+    );
+    world.apply(START + 1, &[next]).unwrap();
+    assert_eq!(world.record(recipient), record(705, 0));
+    assert_eq!(world.config(alice.address), None);
 }
 
 #[test]
-fn test_a_declared_config_is_within_the_bounds_and_names_whitelisted_watchtowers() {
+fn test_the_first_action_of_an_account_may_change_its_initial_config() {
+    let alice = plain(1);
+    let mut world = World::new();
+    world.fund(alice.address);
+    let first = change(&alice, 0, key_change(0x99));
+    let applied = world.apply(START, core::slice::from_ref(&first)).unwrap();
+
+    // The row holds the initial config with the change in its slot and a cancel count of 1.
+    let requested = ConfigInForce::initial(alice.address)
+        .with_change_requested(key_change(0x99), SignerSet::Owner, START)
+        .unwrap();
+    assert_eq!(world.config(alice.address), Some(requested));
+    // Undone: no config row, and the first action is valid again.
+    world.revert(&applied);
+    assert_eq!(world.config(alice.address), None);
+    assert_eq!(world.record(alice.address), record(FUNDS, 0));
+    world.apply(START, &[first]).unwrap();
+
+    // The initial config has no delay, so the change is in force from the next action on:
+    // the new key signs, and the key the address is the hash of signs nothing.
+    let next = transfer(&alice, 1, &[(fresh(0x51), 5)]);
+    assert_eq!(
+        world.failure(START, &next),
+        TxFailure::NotAKey {
+            role: SignerRole::Owner,
+            key_hash: key_hash(1)
+        }
+    );
+    world
+        .apply(START, &[next.with_owner_signer(key_hash(0x99))])
+        .unwrap();
+}
+
+#[test]
+fn test_a_guardian_with_no_config_row_signs_with_the_key_of_its_address() {
+    let guardian = plain(9);
+    let alice = guarded(1, &guardian, vec![]);
+    let mut world = World::new();
+    world.seed_configured(&alice);
+    let tx = transfer(&alice, 1, &[(fresh(0x51), 5)]).by_both(&guardian);
+    assert_eq!(
+        world.failure(START, &tx.clone().with_custodian_signer(key_hash(7))),
+        TxFailure::NotAKey {
+            role: SignerRole::Custodian,
+            key_hash: key_hash(7)
+        }
+    );
+    world.apply(START, &[tx]).unwrap();
+    assert_eq!(world.config(guardian.address), None);
+    assert_eq!(world.queue().len(), 1);
+}
+
+#[test]
+fn test_the_first_config_change_is_within_the_bounds_and_names_whitelisted_watchtowers() {
     let guardian = plain(9);
     let mut world = World::new();
-    world.declare(&guardian);
+    world.seed_configured(&guardian);
     // With a guardian the transfer delay is at least the network's shortest: the last
     // second below it is refused, and the bound itself accepted.
-    let delays = |transfer_delay_seconds| {
-        AccountDelays::new(transfer_delay_seconds, DAY, RecoveryDelay::Never).unwrap()
+    let first = |seed, delay| {
+        change(
+            &plain(seed),
+            0,
+            DefinitionChange {
+                transfer_delay_seconds: Some(delay),
+                owner_delay_seconds: Some(DAY),
+                guardian: Some(Some(guardian.address)),
+                ..DefinitionChange::default()
+            },
+        )
     };
-    let too_short = account(
-        1,
-        delays(MIN_TRANSFER_DELAY - 1),
-        vec![],
-        Some(guardian.address),
-    );
-    world.fund(too_short.address);
-    let first = |sender: &TestAccount| {
-        transfer(sender, 0, &[(fresh(0x51), 1)])
-            .first(sender)
-            .by_both(&guardian)
-    };
+    world.fund(plain(1).address);
     assert_eq!(
-        world.failure(START, &first(&too_short)),
+        world.failure(START, &first(1, MIN_TRANSFER_DELAY - 1)),
         TxFailure::DelayNotAllowed(DefinitionDelayError::TransferDelayTooShort {
             transfer_delay_seconds: MIN_TRANSFER_DELAY - 1,
             min_transfer_delay_seconds: MIN_TRANSFER_DELAY,
         })
     );
-    let shortest = account(
-        2,
-        delays(MIN_TRANSFER_DELAY),
-        vec![],
-        Some(guardian.address),
-    );
-    world.fund(shortest.address);
-    world.apply(START, &[first(&shortest)]).unwrap();
-
-    // A watchtower off the whitelist is refused, and one on it accepted.
+    world.fund(plain(2).address);
+    world.apply(START, &[first(2, MIN_TRANSFER_DELAY)]).unwrap();
     let off_whitelist = plain(0xb1).address;
-    let names_stranger = account(3, AccountDelays::NONE, vec![off_whitelist], None);
-    world.fund(names_stranger.address);
+    let watch = |seed, address| {
+        change(
+            &plain(seed),
+            0,
+            DefinitionChange {
+                watchtowers: Some(BoundedVec::new(vec![address]).unwrap()),
+                ..DefinitionChange::default()
+            },
+        )
+    };
+    world.fund(plain(3).address);
     assert_eq!(
-        world.failure(
-            START,
-            &transfer(&names_stranger, 0, &[(fresh(0x51), 1)]).first(&names_stranger)
-        ),
+        world.failure(START, &watch(3, off_whitelist)),
         TxFailure::WatchtowerNotOnWhitelist {
             watchtower: off_whitelist
         }
     );
-    let names_tower = account(4, AccountDelays::NONE, vec![tower(3).address], None);
-    world.fund(names_tower.address);
-    world
-        .apply(
-            START,
-            &[transfer(&names_tower, 0, &[(fresh(0x51), 1)]).first(&names_tower)],
-        )
-        .unwrap();
+    world.fund(plain(4).address);
+    world.apply(START, &[watch(4, tower(3).address)]).unwrap();
 }
 
 #[test]
@@ -283,7 +296,7 @@ fn test_a_config_names_its_own_account_neither_as_guardian_nor_as_watchtower() {
     // Tower 1 is on the whitelist, so only naming itself is wrong with its change.
     let itself = tower(1);
     let mut world = World::new();
-    world.declare(&itself);
+    world.seed_configured(&itself);
     let as_watchtower = change(
         &itself,
         1,
@@ -340,7 +353,7 @@ fn test_the_signer_is_a_key_of_the_config_and_one_signature_meets_its_threshold(
     // Either key of an account of two keys that asks for one signs for it.
     let alice = two_key_account(1);
     let mut world = World::new();
-    world.declare(&alice);
+    world.seed_configured(&alice);
     let tx = transfer(&alice, 1, &[(fresh(0x51), 5)]);
     assert_eq!(
         world.failure(START, &tx.clone().with_owner_signer(key_hash(7))),
@@ -377,7 +390,7 @@ fn test_the_signer_is_a_key_of_the_config_and_one_signature_meets_its_threshold(
     // no transaction that meets its threshold.
     let bob = two_key_account(2);
     let mut world = World::new();
-    world.declare(&bob);
+    world.seed_configured(&bob);
     for key in [key_hash(1), key_hash(2)] {
         assert_eq!(
             world.failure(
@@ -397,7 +410,7 @@ fn test_the_signer_is_a_key_of_the_config_and_one_signature_meets_its_threshold(
 fn test_each_action_has_the_signer_sets_its_account_allows() {
     let (mut world, guardian, alice) = guarded_world();
     let carol = plain(3);
-    world.declare(&carol);
+    world.seed_configured(&carol);
     let not_allowed = |signer_set| TxFailure::SignerSetNotAllowed { signer_set };
     // With a guardian: a transfer by the owner alone is refused, by both accepted.
     let owner_transfer = transfer(&alice, 1, &[(fresh(0x51), 5)]);
@@ -457,15 +470,9 @@ fn test_a_guardian_signs_under_its_own_config_in_force() {
     );
     let alice = guarded(1, &guardian, vec![]);
     let mut world = World::new();
-    world.fund(guardian.address);
-    world.declare(&alice);
+    world.seed_configured(&alice);
+    world.seed_configured(&guardian);
     let tx = transfer(&alice, 1, &[(fresh(0x51), 5)]).by_both(&guardian);
-    // A guardian that has not declared signs nothing.
-    assert_eq!(
-        world.failure(START, &tx),
-        TxFailure::CustodianHasNoDefinition
-    );
-    world.declare(&guardian);
     assert_eq!(
         world.failure(START, &tx.clone().with_custodian_signer(key_hash(7))),
         TxFailure::NotAKey {
@@ -530,8 +537,8 @@ fn recovery_world() -> (World, TestAccount, TestAccount) {
     let guardian = plain(9);
     let alice = recoverable(1, &guardian, vec![tower(1).address]);
     let mut world = World::new();
-    for declared in [&guardian, &alice, &tower(1)] {
-        world.declare(declared);
+    for configured in [&guardian, &alice, &tower(1)] {
+        world.seed_configured(configured);
     }
     (world, guardian, alice)
 }
@@ -634,8 +641,8 @@ fn test_a_recovery_is_signed_by_a_key_of_the_guardians_config_in_force_at_its_th
     );
     let alice = recoverable(1, &guardian, vec![]);
     let mut world = World::new();
-    world.declare(&guardian);
-    world.declare(&alice);
+    world.seed_configured(&guardian);
+    world.seed_configured(&alice);
     let recovery = trivial_change(&alice, 1).by_guardian(&guardian);
     // Any key of the guardian's signs: the gas counts the guardian's threshold and not the
     // account's beside it.
@@ -769,10 +776,10 @@ fn test_a_transfer_that_waits_is_queued_under_its_due_time_and_pays_its_weight()
     let rows_before = world.storage.state_rows();
     let now = START + 10;
 
-    // Two signatures, a body of 136 bytes, the sender's balance change, and the weight of
+    // Two signatures, a body of 135 bytes, the sender's balance change, and the weight of
     // the row: the row, one credit and one new record.
-    let gas = 2 * 50_000 + 136 * 16 + 500 + 20_000 + 500 + 20_000;
-    assert_eq!(gas, 143_176);
+    let gas = 2 * 50_000 + 135 * 16 + 500 + 20_000 + 500 + 20_000;
+    assert_eq!(gas, 143_160);
     // Due two hours after the request, rounded up to the grid.
     let release_time = START + 2 * HOUR + GRID;
     let at_tip = world.outcome_at_tip(now, &tx).unwrap();
@@ -921,8 +928,8 @@ fn test_an_alert_step_longer_than_the_longest_transfer_delay_holds_a_transfer_fo
     let guardian = plain(9);
     let alice = guarded(1, &guardian, vec![tower(1).address]);
     let mut world = World::on(params_with_steps_above_the_longest_transfer_delay());
-    for declared in [&guardian, &alice, &tower(1)] {
-        world.declare(declared);
+    for configured in [&guardian, &alice, &tower(1)] {
+        world.seed_configured(configured);
     }
     world
         .apply(START, &[alert(&tower(1), 1, AlertLevel::High)])
@@ -950,15 +957,15 @@ fn test_an_alert_step_longer_than_the_longest_transfer_delay_holds_a_transfer_fo
 fn test_an_account_with_no_delay_waits_under_an_active_alert_of_its_watchtower() {
     let bob = account(2, AccountDelays::NONE, vec![tower(2).address], None);
     let mut world = World::new();
-    world.declare(&bob);
-    world.declare(&tower(2));
+    world.seed_configured(&bob);
+    world.seed_configured(&tower(2));
     // With no alert it pays in its block.
     let applied = world
         .apply(START, &[transfer(&bob, 1, &[(fresh(0x51), 5)])])
         .unwrap();
     assert_eq!(world.balance(fresh(0x51)), 5);
     assert_eq!(world.queue(), vec![]);
-    assert_eq!(applied.gas, vec![50_000 + 136 * 16 + 500 + 500 + 20_000]);
+    assert_eq!(applied.gas, vec![50_000 + 135 * 16 + 500 + 500 + 20_000]);
     // An alert in a block acts on the transfers after it, in the same block included.
     let later = transfer(&bob, 2, &[(fresh(0x51), 7)]);
     let applied = world
@@ -1194,8 +1201,8 @@ fn test_both_replace_their_own_pending_change_after_the_spacing() {
         Some(guardian.address),
     );
     let mut world = World::new();
-    world.declare(&guardian);
-    world.declare(&alice);
+    world.seed_configured(&guardian);
+    world.seed_configured(&alice);
     world
         .apply(START, &[trivial_change(&alice, 1).by_both(&guardian)])
         .unwrap();
@@ -1268,7 +1275,7 @@ fn test_a_change_on_a_due_change_is_checked_under_it_and_folds_it_in() {
 fn test_two_changes_with_no_delay_in_one_block_each_take_effect_in_turn() {
     let carol = plain(3);
     let mut world = World::new();
-    world.declare(&carol);
+    world.seed_configured(&carol);
     let first = change(&carol, 1, key_change(0x31));
     let second = change(&carol, 2, key_change(0x32));
     // The first is in force for the second: the second is signed by the key the first set.
@@ -1342,7 +1349,7 @@ fn test_a_change_that_removes_the_guardian_waits_like_any_other() {
 }
 
 #[test]
-fn test_a_change_gives_a_config_a_declaration_would_accept() {
+fn test_a_change_checks_the_resulting_config() {
     let (mut world, _guardian, alice) = guarded_world();
     let threshold_of_three = change(
         &alice,
@@ -1415,7 +1422,7 @@ fn test_the_tip_of_a_change_and_of_an_alert_is_at_most_its_cap() {
     }
     // A transfer has no cap.
     let carol = plain(3);
-    world.declare(&carol);
+    world.seed_configured(&carol);
     world
         .apply(
             START + 1,
@@ -1516,8 +1523,8 @@ fn test_an_alert_raised_at_the_due_time_of_a_change_or_after_it_holds_nothing() 
 fn alerted_no_delay_world() -> (World, TestAccount) {
     let bob = account(2, AccountDelays::NONE, vec![tower(2).address], None);
     let mut world = World::new();
-    world.declare(&bob);
-    world.declare(&tower(2));
+    world.seed_configured(&bob);
+    world.seed_configured(&tower(2));
     world
         .apply(START, &[alert(&tower(2), 1, AlertLevel::Low)])
         .unwrap();
@@ -1614,17 +1621,18 @@ fn test_against_a_held_change_the_spacing_runs_until_the_hold_or_the_spacing_end
 #[test]
 fn test_an_alert_writes_its_level_and_the_time_it_was_raised_to_the_senders_record() {
     let mut world = World::new();
-    world.declare(&tower(1));
+    world.seed_configured(&tower(1));
     let rows_before = world.storage.state_rows();
     let raise = alert(&tower(1), 1, AlertLevel::Low);
     let now = START + 7;
     let applied = world.apply(now, &[raise]).unwrap();
-    // One signature, a body of 85 bytes, the sender's balance change, and nothing else.
-    assert_eq!(applied.gas, vec![50_000 + 85 * 16 + 500]);
+    // One signature, a body of 84 bytes, the sender's balance change, and nothing else.
+    let gas = 50_000 + 84 * 16 + 500;
+    assert_eq!(applied.gas, vec![gas]);
     assert_eq!(
         world.record(tower(1).address),
         AccountRecord {
-            balance: Amount(FUNDS - fee(51_860)),
+            balance: Amount(FUNDS - fee(gas)),
             nonce: Nonce(2),
             alert_level: AlertLevel::Low,
             alert_raised_at: now,
@@ -1643,8 +1651,8 @@ fn test_an_alert_writes_its_level_and_the_time_it_was_raised_to_the_senders_reco
 fn test_only_an_address_on_the_whitelist_raises_an_alert_at_a_level_that_names_a_step() {
     let stranger = plain(0xb1);
     let mut world = World::new();
-    world.declare(&stranger);
-    world.declare(&tower(1));
+    world.seed_configured(&stranger);
+    world.seed_configured(&tower(1));
     assert_eq!(
         world.failure(START, &alert(&stranger, 1, AlertLevel::Low)),
         TxFailure::WatchtowerNotOnWhitelist {
@@ -1659,7 +1667,7 @@ fn test_only_an_address_on_the_whitelist_raises_an_alert_at_a_level_that_names_a
     );
     // On a network of two steps, the second level is the last that names one.
     let mut world = World::on(params_with(&STEPS[..2], ledger_core::BLOCK_GAS_LIMIT));
-    world.declare(&tower(1));
+    world.seed_configured(&tower(1));
     assert_eq!(
         world.failure(START, &alert(&tower(1), 1, AlertLevel::High)),
         TxFailure::AlertLevelNamesNoStep {
@@ -1674,7 +1682,7 @@ fn test_only_an_address_on_the_whitelist_raises_an_alert_at_a_level_that_names_a
 #[test]
 fn test_an_alert_only_rises_while_it_is_active_and_keeps_the_time_it_was_raised() {
     let mut world = World::new();
-    world.declare(&tower(1));
+    world.seed_configured(&tower(1));
     let raised_at = START + 7;
     world
         .apply(raised_at, &[alert(&tower(1), 1, AlertLevel::Medium)])
@@ -1740,7 +1748,7 @@ fn test_nothing_executes_past_the_last_timestamp_a_block_may_carry() {
         assert_eq!(world.check(MAX_BLOCK_TIMESTAMP + 1, tx), Err(past_bound));
     }
     let mut watchtowers = World::new();
-    watchtowers.declare(&tower(1));
+    watchtowers.seed_configured(&tower(1));
     let raise = alert(&tower(1), 1, AlertLevel::High);
     watchtowers.check(MAX_BLOCK_TIMESTAMP, &raise).unwrap();
     assert_eq!(
@@ -1769,7 +1777,7 @@ fn test_nothing_executes_past_the_last_timestamp_a_block_may_carry() {
 fn test_fees_follow_the_base_price_and_a_price_below_it_is_refused() {
     let carol = plain(3);
     let mut world = World::new();
-    world.declare(&carol);
+    world.seed_configured(&carol);
     let tx = trivial_change(&carol, 1);
     assert_eq!(
         world.apply_at_price(START, 5, core::slice::from_ref(&tx)),
@@ -1866,16 +1874,20 @@ fn actors() -> (TestAccount, [TestAccount; 3]) {
 fn generated_world(block_release_gas_limit: u64) -> World {
     let (guardian, senders) = actors();
     let mut world = World::on(params_with(&STEPS, block_release_gas_limit));
-    world.declare(&guardian);
-    for declared in senders.iter().chain(&[tower(1), tower(2)]) {
-        world.declare(declared);
+    world.seed_configured(&guardian);
+    for configured in senders.iter().chain(&[tower(1), tower(2)]) {
+        world.seed_configured(configured);
     }
     world
 }
 
+/// One range per chain, above the actor seeds and below the towers'. A delayed transfer
+/// consumes a seed even while its recipient has no account row.
+const NEW_ADDRESS_SEEDS: std::ops::Range<u8> = 0x10..0xa0;
+
 /// `generated` as a transaction of its sender at `nonce`, with the signers its account's
 /// config asks for.
-fn generated_tx(generated: &GeneratedAction, nonce: u64, num_new_addresses: &mut u8) -> Tx {
+fn generated_tx(generated: &GeneratedAction, nonce: u64, seeds: &mut std::ops::Range<u8>) -> Tx {
     let (guardian, senders) = actors();
     match generated {
         GeneratedAction::Transfer {
@@ -1884,8 +1896,7 @@ fn generated_tx(generated: &GeneratedAction, nonce: u64, num_new_addresses: &mut
             to_new_address,
         } => {
             let recipient = if *to_new_address {
-                *num_new_addresses += 1;
-                fresh(*num_new_addresses)
+                fresh(seeds.next().expect("at most 13 blocks of four actions"))
             } else {
                 guardian.address
             };
@@ -1923,11 +1934,14 @@ fn generated_tx(generated: &GeneratedAction, nonce: u64, num_new_addresses: &mut
 
 /// The transactions of `actions` that a block stamped `now` on the tip of `world` holds:
 /// each is kept if it is valid after the ones kept before it.
-fn valid_txs(world: &World, now: u64, actions: &[GeneratedAction]) -> Vec<Tx> {
+fn valid_txs(
+    world: &World,
+    now: u64,
+    actions: &[GeneratedAction],
+    seeds: &mut std::ops::Range<u8>,
+) -> Vec<Tx> {
     let (_, senders) = actors();
     let mut txs: Vec<Tx> = Vec::new();
-    let mut num_new_addresses =
-        u8::try_from(world.storage.num_accounts()).expect("few accounts in a generated chain");
     for generated in actions {
         let sender = match generated {
             GeneratedAction::Transfer { sender_index, .. }
@@ -1939,7 +1953,7 @@ fn valid_txs(world: &World, now: u64, actions: &[GeneratedAction]) -> Vec<Tx> {
             .filter(|tx| tx.action_body().sender == sender)
             .count();
         let nonce = world.nonce(sender) + u64::try_from(num_kept_of_sender).unwrap();
-        txs.push(generated_tx(generated, nonce, &mut num_new_addresses));
+        txs.push(generated_tx(generated, nonce, seeds));
         let (_, gas) = world.releases_and_gas(now, 1, &txs);
         if gas.len() < txs.len() {
             txs.pop();
@@ -1967,12 +1981,13 @@ proptest! {
             ledger_core::BLOCK_GAS_LIMIT
         });
         let (_, senders) = actors();
+        let mut seeds = NEW_ADDRESS_SEEDS;
         let mut now = START;
         let mut applied_blocks = Vec::new();
         for (seconds_after_parent, actions) in &blocks {
             let parent_time = now;
             now += seconds_after_parent;
-            let txs = valid_txs(&world, now, actions);
+            let txs = valid_txs(&world, now, actions, &mut seeds);
             let rows_before = world.storage.state_rows();
             let supply_before = world.total_supply();
             let configs_before: Vec<_> = senders
@@ -2010,6 +2025,7 @@ proptest! {
         seconds_into_cell in proptest::collection::vec(0..GRID, 10),
     ) {
         let mut world = generated_world(ledger_core::BLOCK_GAS_LIMIT);
+        let mut seeds = NEW_ADDRESS_SEEDS;
         let mut now = START;
         for ((seconds_after_parent, actions), seconds_into_cell) in
             blocks.iter().zip(seconds_into_cell)
@@ -2019,8 +2035,9 @@ proptest! {
             // Another timestamp of the cell of `now`, above the parent's.
             let cell_start = now - now % GRID;
             let other_time = (cell_start + seconds_into_cell).max(parent_time + 1);
-            let txs = valid_txs(&world, now, actions);
-            let other_txs = valid_txs(&world, other_time, actions);
+            let mut other_seeds = seeds.clone();
+            let txs = valid_txs(&world, now, actions, &mut seeds);
+            let other_txs = valid_txs(&world, other_time, actions, &mut other_seeds);
             let bodies = |txs: &[Tx]| txs.iter().map(|tx| tx.body.clone()).collect::<Vec<_>>();
             prop_assert_eq!(bodies(&txs), bodies(&other_txs));
             let at_now = world.header_of(now, 1, &txs);
@@ -2064,8 +2081,8 @@ fn world_of_several_keys() -> (World, TestAccount, Tx) {
         .unwrap(),
     );
     let mut world = World::new();
-    world.declare(&guardian);
-    world.declare(&alice);
+    world.seed_configured(&guardian);
+    world.seed_configured(&alice);
     let tx = transfer(&alice, 1, &[(fresh(0x51), 5)])
         .with_body(|body| body.signer_set = SignerSet::Both)
         .signed_as(Signers::Both {
@@ -2112,7 +2129,7 @@ fn test_the_same_key_has_other_bits_once_another_config_is_in_force() {
         None,
     );
     let mut world = World::new();
-    world.declare(&bob);
+    world.seed_configured(&bob);
     let two_keys = DefinitionChange {
         key_hashes: Some(BoundedVec::new(vec![key_hash(1), key_hash(5)]).unwrap()),
         ..DefinitionChange::default()

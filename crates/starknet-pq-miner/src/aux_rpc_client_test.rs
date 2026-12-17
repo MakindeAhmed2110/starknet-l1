@@ -1,14 +1,13 @@
 use core::time::Duration;
+use ledger_core::{Digest, Height};
 use serde_json::json;
-use starknet_pq_p2p::aux_pow::ChainId;
-use starknet_pq_p2p::hash::Digest;
-use starknet_pq_p2p::units::Height;
+use starknet_pq_pow::aux_pow::ChainId;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 use super::*;
-use starknet_pq_p2p::compact_target::{CompactTarget, FullTarget};
+use starknet_pq_pow::compact_target::{CompactTarget, FullTarget};
 
 const HASH_HEX: &str = "02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021";
 const PREVIOUS_HASH_HEX: &str = "a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0";

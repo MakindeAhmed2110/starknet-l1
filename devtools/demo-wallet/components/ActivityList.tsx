@@ -217,7 +217,7 @@ function rowView(props: ActivityListProps & { item: ActivityItem }): RowView {
         amountClass: "",
         pill: "Included",
         pillClass: "now",
-        note: `The nonce went from ${item.change.nonceBefore} to ${item.change.nonceAfter} without a transfer this browser sent. Is someone else using this account?`,
+        note: `The nonce went from ${item.change.nonceBefore} to ${item.change.nonceAfter} without a transaction this browser sent. Is someone else using this account?`,
         details: <BlockCell height={item.change.height} {...props} />,
       };
     case "replaced":
@@ -247,6 +247,7 @@ function rowView(props: ActivityListProps & { item: ActivityItem }): RowView {
 function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProps): RowView {
   // A mint's sender is the faucet, whose nonce the wallet does not read.
   const state = sentState(entry, mint ? undefined : props.senderNonce);
+  const setup = entry.kind === "setup";
   const sign = mint ? "+" : "−";
   const void_ =
     state.pill === "Replaced" || state.pill === "Refused" || state.pill === "Unknown" || state.pill === "Dropped";
@@ -254,10 +255,11 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
   const recipients = recipientsOf(entry);
   const first = recipients[0] ?? "";
   const whom = recipients.length > 1 ? ` ${recipients.length} accounts` : "";
+  if (entry.kind === "change" || entry.kind === "alert") return actionView(entry, state, void_, status, props);
   return {
     icon: state.pill === "Refused" ? "x" : void_ ? "undo" : state.inFlight ? "clock" : mint ? "plus" : "out",
     tone: state.pill === "Refused" ? "refused" : void_ ? "replaced" : state.inFlight ? "pending" : mint ? "mint" : "out",
-    title: mint
+    title: setup ? "Guardian setup" : mint
       ? state.pill === "Refused"
         ? "Mint refused"
         : void_
@@ -266,12 +268,12 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
             ? "Minting from the faucet"
             : "Minted from the faucet"
       : `${state.pill === "Refused" ? "Not sent to" : state.inFlight ? "Sending to" : "Sent to"}${whom}`,
-    party: mint ? { value: entry.from, what: "faucet address" } : { value: first, what: "recipient address" },
-    more: mint ? 0 : recipients.length - 1,
+    party: setup ? undefined : mint ? { value: entry.from, what: "faucet address" } : { value: first, what: "recipient address" },
+    more: mint || setup ? 0 : recipients.length - 1,
     hash: entry.hash,
     where: state.where,
     at: entry.sentAt,
-    amount: `${sign}${formatAmount(entry.amount)}`,
+    amount: setup ? "" : `${sign}${formatAmount(entry.amount)}`,
     amountClass: void_ ? "void" : mint ? "plus" : "",
     pill: state.pill,
     pillClass: PILL_CLASS[state.pill],
@@ -330,6 +332,82 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
   };
 }
 
+/** A config change or an alert this browser sent: it pays no one, and moves the account's nonce. */
+function actionView(
+  entry: SentTransaction,
+  state: ReturnType<typeof sentState>,
+  void_: boolean,
+  status: Extract<SentTransaction["status"], { kind: "included" }> | undefined,
+  props: ActivityListProps,
+): RowView {
+  const alert = entry.kind === "alert";
+  const what = alert ? `Raise the alert to level ${entry.alertLevel ?? "?"}` : (entry.change ?? []).join(". ");
+  return {
+    icon: state.pill === "Refused" ? "x" : void_ ? "undo" : state.inFlight ? "clock" : "out",
+    tone: state.pill === "Refused" ? "refused" : void_ ? "replaced" : state.inFlight ? "pending" : "out",
+    title:
+      state.pill === "Refused"
+        ? alert
+          ? "Alert refused"
+          : "Config change refused"
+        : void_
+          ? alert
+            ? "Alert not included"
+            : "Config change not included"
+          : state.inFlight
+            ? alert
+              ? "Raising an alert"
+              : "Changing the config"
+            : alert
+              ? "Raised an alert"
+              : "Changed the config",
+    party: undefined,
+    more: 0,
+    hash: entry.hash,
+    where: state.where,
+    at: entry.sentAt,
+    amount: "",
+    amountClass: "",
+    pill: state.pill,
+    pillClass: PILL_CLASS[state.pill],
+    note: state.pill === "Included" ? what : state.note,
+    details: (
+      <>
+        <Cell wide label="Transaction">
+          <CopyFull value={entry.hash} what="transaction hash" />
+        </Cell>
+        <Cell wide label={alert ? "Alert" : "Change"}>
+          {what}
+        </Cell>
+        <Cell label="Nonce">
+          <span className="num">{entry.nonce}</span>
+        </Cell>
+        <Cell label="Fee, at most">
+          <span className="num">{formatAmount(entry.maxFee)}</span>
+        </Cell>
+        {status !== undefined && (
+          <Cell label="Block">
+            <BlockLink
+              height={status.height}
+              text={`${status.height.toLocaleString("en-US")} · position ${status.position}${depthText(
+                status.height,
+                props.tipHeight,
+                status.depth,
+              )}`}
+              onOpenBlock={props.onOpenBlock}
+            />
+          </Cell>
+        )}
+        <Cell label="Signed in">
+          <span className="num">{(entry.signingMs / 1_000).toFixed(2)} s</span>
+        </Cell>
+        {entry.coSignedBy !== undefined && <Cell label="Co-signed by">{entry.coSignedBy}, its guardian</Cell>}
+        {entry.fault !== undefined && <Cell label="Fault, on purpose">{entry.fault}</Cell>}
+      </>
+    ),
+  };
+}
+
 function receivedView(
   change: BalanceChange,
   amount: string,
@@ -369,7 +447,7 @@ function receivedView(
       }
   }
   if (besideMyTransfer) {
-    notes.push("This balance change also holds a transfer of yours, so this is the amount received net of its fee.");
+    notes.push("This balance change also holds a transaction of yours, so this is the amount received net of its fee.");
   }
   return {
     icon: "in",

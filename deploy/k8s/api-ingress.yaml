@@ -9,6 +9,11 @@
 # cert-manager fills the Secret `spq-api-tls`, which the Ingress reads its certificate from.
 # Without cert-manager, drop the four certificate annotations and create that Secret.
 #
+# The load balancer's address is a new one for every Ingress, and is released with it. To keep
+# an address across Ingresses, as when the devnet moves to another namespace
+# (move-devnet-to-namespace.sh), reserve a global address in the project and name it in the
+# commented annotation below; without it nothing changes for an Ingress that exists.
+#
 # The API is not authenticated and anyone who reaches it can read every account and send
 # transactions. To limit who does, or how often, attach a Cloud Armor policy in the
 # BackendConfig.
@@ -63,6 +68,8 @@ metadata:
   annotations:
     kubernetes.io/ingress.class: gce
     networking.gke.io/v1beta1.FrontendConfig: api
+    # A reserved global address, by its name in the project. One Ingress at a time can hold it.
+    # kubernetes.io/ingress.global-static-ip-name: <name of a reserved global address>
     # The certificate, from cert-manager. An issuer of this namespace; for one of the whole
     # cluster the annotation is cert-manager.io/cluster-issuer. With an HTTP-01 issuer, its
     # solver must answer through this Ingress (`http01.ingress.name: api` in the issuer, or

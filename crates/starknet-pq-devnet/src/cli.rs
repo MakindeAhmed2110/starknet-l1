@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use starknet_pq_p2p::scheme_set::{SchemeSet, SchemeSetError};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_proof_verifier::ProofFormat;
@@ -31,31 +32,29 @@ pub const DEFAULT_SEED: u64 = 2026;
 pub const DEFAULT_STATUS_SECS: u64 = 5;
 pub const MAX_STATUS_SECS: u64 = 3_600;
 
-/// Payments a wallet sends per block interval when `--txs-per-block` is not given.
-pub const DEFAULT_WALLET_TXS_PER_BLOCK: u64 = 5;
+/// Payments the transaction simulator sends per block interval when `--txs-per-block` is not
+/// given.
+pub const DEFAULT_TX_SIMULATOR_TXS_PER_BLOCK: u64 = 5;
 
 /// The usage text.
 pub const USAGE: &str = "\
 usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-dir DIR]
                       [--block-interval-secs N] [--difficulty N] [--fixed-difficulty]
-                      [--scheme NAME] [--network N] [--funded-accounts N]
+                      [--scheme NAME[,NAME]] [--network N] [--funded-accounts N]
                       [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
                       [--mining-listen ADDR] [--mining-user USER --mining-password PW]
                       [--mining-auth ENTRY]... [--mining-cookie-file PATH] [--mining-no-auth]
                       [--mining-target-name NAME]
                       [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
                       [--replace-signatures]
-       spq-devnet wallet [--listen ADDR] [--peer ADDR]... [--txs-per-block N] [--seed N]
-                      [--split-accounts] [--wallet-accounts N] [--data-dir DIR]
+       spq-devnet tx-simulator [--listen ADDR] [--peer ADDR]... [--txs-per-block N]
+                      [--seed N] [--split-accounts] [--tx-simulator-accounts N]
+                      [--data-dir DIR]
                       [--block-interval-secs N] [--difficulty N] [--fixed-difficulty]
-                      [--scheme NAME] [--network N] [--funded-accounts N]
+                      [--scheme NAME[,NAME]] [--network N] [--funded-accounts N]
                       [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
                       [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
                       [--replace-signatures]
-       spq-devnet miner --mining-rpc URL --reward-address HEX [--threads N]
-                      [--mining-user NAME --mining-password PASSWORD
-                      | --mining-cookie-file FILE] [--status-secs N] [--run-secs N]
-                      [--verbose]
 
 `run` runs one block producer of a Starknet L1 development network: the real producer (relay,
 sync, templates, signature verification, execution) with the devnet's parameters. A producer
@@ -63,14 +62,12 @@ does no proof of work: with --mining-listen it hands block candidates to the min
 its mining RPC, and has a block once one of them hands in a proof of work for one. A network
 without a miner makes no blocks.
 
-`miner` runs a miner, which is no node: it asks the producer whose mining RPC is at
---mining-rpc for work every second, does SHA-256d work for it on a simulated Bitcoin block
-header, and hands in each proof it finds. Its blocks pay --reward-address. It takes the flags
-of its usage line above and no other.
+The miner is its own binary, `spq-miner` (`spq-miner --help`).
 
-`wallet` runs the network's wallet: a node that follows the chain without producing blocks,
-holds the keys of the accounts the genesis state funds, sends signed payments between them to
-the producers it is connected to, and tracks their balances and nonces. Run one per network.
+`tx-simulator` runs the network's transaction simulator: a node that follows the chain without
+producing blocks, holds the keys of the accounts the genesis state funds, sends signed payments
+between them to the producers it is connected to, and tracks their balances and nonces. Run one
+per network.
 
 Every process of a network must be started with the same --network, --block-interval-secs,
 --difficulty, --fixed-difficulty, --scheme and --funded-accounts.
@@ -82,31 +79,20 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
                         repeatable. A peer that is not up yet is dialed again until it is
   --producer N          (run) produce blocks, with the reward address made from N (1 or more);
                         without it the process only relays
-  --mining-rpc URL      (miner) take work from the mining RPC at URL, an http URL. Required
-  --reward-address HEX  (miner) the address the miner's blocks pay: 64 hex
-                        digits, with or without 0x. Required
-  --threads N           (miner) threads that hash, 1 to 65535 (default: one
-                        per core of the machine)
-  --mining-user NAME, --mining-password PASSWORD
-                        (miner) what to authenticate with at the mining
-                        RPC, both or neither. Other users of the machine can read a command
-                        line
-  --mining-cookie-file FILE
-                        (miner) authenticate with the user and password in
-                        FILE, one line of user:password, such as the cookie file the server
-                        of a mining RPC writes. Read once, at the start: start the miner
-                        after that server. Not with --mining-user
-  --txs-per-block N     (wallet) payments to send per block interval, 1 to 1024 (default 5),
-                        spread evenly over it and at most 6000 a minute. A block holds at
-                        most one payment per funded account, and about 565 by its gas
-  --split-accounts      (wallet) announce each account's payments to one producer only, the
-                        accounts dealt out over the connected producers; the other producers
-                        learn them from that one. Without it, to all connected producers
-  --wallet-accounts N   (wallet) pay only between the first N funded accounts, 2 to
+  --txs-per-block N     (tx-simulator) payments to send per block interval,
+                        1 to 1024 (default 5), spread evenly over it and
+                        at most 6000 a minute. A block holds at most one payment per funded
+                        account, and about 565 by its gas
+  --split-accounts      (tx-simulator) announce each account's payments to one producer only,
+                        the accounts dealt out over the connected producers; the other
+                        producers learn them from that one. Without it, to all connected
+                        producers
+  --tx-simulator-accounts N
+                        (tx-simulator) pay only between the first N funded accounts, 2 to
                         --funded-accounts (default: all of them). The others are left to
-                        people: the wallet neither spends from them nor pays them, so their
-                        nonces and balances move only by what their users send
-  --seed N              (wallet) seed of the fabricated payments (default 2026)
+                        people: the simulator neither spends from them nor pays them, so
+                        their nonces and balances move only by what their users send
+  --seed N              (tx-simulator) seed of the fabricated payments (default 2026)
   --data-dir DIR        keep the chain, the state and the pool in DIR and continue from them
                         on the next run; without it they are in memory and every run starts
                         from genesis. One directory per process
@@ -120,11 +106,15 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
   --fixed-difficulty    keep the difficulty at --difficulty: no adjustment. The block interval
                         is then what the hash rate gives, and --block-interval-secs should
                         be set to it
-  --scheme NAME         signature scheme of the network's accounts: SLH-DSA-SHA2-128s,
-                        SLH-BLAKE2s-128s or SLH-BLAKE2s-128f (default SLH-BLAKE2s-128s)
+  --scheme NAME[,NAME]  signature schemes the network accepts, of SLH-DSA-SHA2-128s,
+                        SLH-BLAKE2s-128s, SLH-BLAKE2s-128f and SLH-DSA-SHA2-128f (default
+                        SLH-BLAKE2s-128s), separated by commas with no space, as in
+                        --scheme SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s. The funded accounts
+                        take them in turn
   --network N           network id (default 1)
-  --funded-accounts N   accounts the genesis state funds and the wallet pays from, 2 to 1024
-                        (default 256). Every process derives their keys when it starts
+  --funded-accounts N   accounts the genesis state funds and the transaction simulator pays
+                        from, 2 to 1024 (default 256). Every process derives their keys when
+                        it starts
   --metrics-listen ADDR answer GET /metrics on ADDR (ip:port) with the process's figures in
                         the Prometheus text format; without it there is no metrics endpoint.
                         Not authenticated: keep it inside the deployment
@@ -154,26 +144,26 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
                         software reads in its place
   --mining-no-auth      (run) serve the mining calls to every caller, with no credential
   --status-secs N       seconds between status lines, 1 to 3600 (default 5)
-  --run-secs N          stop after N seconds; 0 runs until Ctrl-C (default 0). With
-                        --mining-rpc, a year at most
+  --run-secs N          stop after N seconds; 0 runs until Ctrl-C (default 0)
   --verbose             log at debug level
   --insecure-test-proofs
-                        (run, wallet) take proofs of the insecure test format in place of the
-                        standard one: no security at all, for tests and local runs with a
-                        prover started the same way. Every node of a network must agree
-  --no-proofs           (run, wallet) give the node no proof verifier: it accepts no proof and
-                        asks its peers for none. By default a node verifies proofs of the
-                        standard format and asks its peers for proven ranges (design
+                        (run, tx-simulator) take proofs of the insecure test format in place
+                        of the standard one: no security at all, for tests and local runs
+                        with a prover started the same way. Every node of a network must
+                        agree
+  --no-proofs           (run, tx-simulator) give the node no proof verifier: it accepts no
+                        proof and asks its peers for none. By default a node verifies proofs
+                        of the standard format and asks its peers for proven ranges (design
                         section 8)
-  --replace-signatures  (run, wallet) drop the signatures of the transactions a verified chain
-                        proof covers, about 7.9 KB each, and keep their records (design
+  --replace-signatures  (run, tx-simulator) drop the signatures of the transactions a verified
+                        chain proof covers, about 7.9 KB each, and keep their records (design
                         section 8.7). The node then cannot serve them to a node that syncs by
                         signatures. Not with --no-proofs";
 
 /// A parsed command line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Run a block producer or a wallet.
+    /// Run a block producer or the transaction simulator.
     Run(Box<DevnetConfig>),
     /// Print the usage text.
     Help,
@@ -203,12 +193,14 @@ pub enum CliError {
     /// The flag's value is not an `ip:port` socket address, nor, for `--peer`, a `host:port`
     /// name.
     NotAnAddress { flag: String, value: String },
-    /// The value of `--scheme` names no signature scheme.
+    /// A name in the value of `--scheme` is not a signature scheme's.
     UnknownScheme(String),
-    /// `--wallet-accounts` names more accounts than the network funds (`--funded-accounts`,
+    /// The value of `--scheme` names this scheme more than once.
+    RepeatedScheme(SignatureScheme),
+    /// `--tx-simulator-accounts` names more accounts than the network funds (`--funded-accounts`,
     /// or its default).
-    WalletAccountsAboveFunded {
-        wallet_accounts: u64,
+    TxSimulatorAccountsAboveFunded {
+        tx_simulator_accounts: u64,
         funded_accounts: u64,
     },
     /// `--replace-signatures` with `--no-proofs`: the node would verify no proof to replace a
@@ -255,18 +247,22 @@ impl fmt::Display for CliError {
                     "`{flag}` needs an {forms} address, got `{value}`"
                 )
             }
-            Self::UnknownScheme(name) => write!(
-                formatter,
-                "unknown signature scheme `{name}`: SLH-DSA-SHA2-128s, SLH-BLAKE2s-128s or \
-                 SLH-BLAKE2s-128f"
-            ),
-            Self::WalletAccountsAboveFunded {
-                wallet_accounts,
+            Self::UnknownScheme(name) => {
+                write!(formatter, "unknown signature scheme `{name}`; the schemes:")?;
+                SignatureScheme::ALL
+                    .iter()
+                    .try_for_each(|scheme| write!(formatter, " {scheme}"))
+            }
+            Self::RepeatedScheme(scheme) => {
+                write!(formatter, "`--scheme` names {scheme} more than once")
+            }
+            Self::TxSimulatorAccountsAboveFunded {
+                tx_simulator_accounts,
                 funded_accounts,
             } => write!(
                 formatter,
-                "`--wallet-accounts` is {wallet_accounts}, above the {funded_accounts} accounts \
-                 the network funds"
+                "`--tx-simulator-accounts` is {tx_simulator_accounts}, above the {funded_accounts} \
+                 accounts the network funds"
             ),
             Self::ReplaceSignaturesWithoutProofs => write!(
                 formatter,
@@ -296,7 +292,7 @@ pub fn default_config() -> DevnetConfig {
         params: ChainParams {
             network: DEFAULT_NETWORK,
             difficulty: DEFAULT_DIFFICULTY,
-            scheme: DEFAULT_SCHEME,
+            schemes: SchemeSet::single(DEFAULT_SCHEME),
             num_funded_accounts: DEFAULT_NUM_FUNDED_ACCOUNTS,
             block_interval_secs: DEFAULT_BLOCK_INTERVAL_SECS,
             difficulty_period_blocks: Some(DIFFICULTY_PERIOD_BLOCKS),
@@ -310,7 +306,7 @@ pub fn default_config() -> DevnetConfig {
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        wallet_accounts: None,
+        tx_simulator_accounts: None,
         status_interval: Duration::from_secs(DEFAULT_STATUS_SECS),
         run_for: None,
         verbose: false,
@@ -319,8 +315,8 @@ pub fn default_config() -> DevnetConfig {
     }
 }
 
-/// Parses the arguments after the program name, as the operating system passed them. The
-/// `miner` command is not read here: [`crate::rpc_miner_config::parse_rpc_miner_args`] reads it.
+/// Parses the arguments after the program name, as the operating system passed them. The miner
+/// is another binary, whose command line [`crate::rpc_miner_config::parse_rpc_miner_args`] reads.
 ///
 /// # Errors
 ///
@@ -343,17 +339,17 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
     };
     let process = match command.as_str() {
         "run" => Process::Producer,
-        "wallet" => Process::Wallet,
+        "tx-simulator" => Process::TxSimulator,
         "help" | "--help" | "-h" => return Ok(Command::Help),
         other => return Err(CliError::UnknownCommand(other.to_string())),
     };
-    let wallet = process == Process::Wallet;
+    let tx_simulator = process == Process::TxSimulator;
     let mut config = default_config();
-    if wallet {
-        // A wallet's node keeps no pool of other people's transactions.
+    if tx_simulator {
+        // The transaction simulator's node keeps no pool of other people's transactions.
         config.relay_txs = false;
     }
-    let mut txs_per_block = DEFAULT_WALLET_TXS_PER_BLOCK;
+    let mut txs_per_block = DEFAULT_TX_SIMULATOR_TXS_PER_BLOCK;
     let mut mining_flags = MiningFlags::default();
     let producer = process == Process::Producer;
     let mut flags = flags.iter();
@@ -377,7 +373,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
             config.replace_proven_signatures = true;
             continue;
         }
-        if wallet && flag == "--split-accounts" {
+        if tx_simulator && flag == "--split-accounts" {
             config.split_accounts = true;
             continue;
         }
@@ -398,13 +394,13 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
             "--data-dir" => RunFlag::DataDir,
             "--difficulty" => RunFlag::Difficulty,
             "--scheme" => RunFlag::Scheme,
-            "--txs-per-block" if wallet => RunFlag::TxsPerBlock,
-            "--wallet-accounts" if wallet => RunFlag::WalletAccounts,
+            "--txs-per-block" if tx_simulator => RunFlag::TxsPerBlock,
+            "--tx-simulator-accounts" if tx_simulator => RunFlag::TxSimulatorAccounts,
             "--api-listen" => RunFlag::ApiListen,
             "--network" => RunFlag::Network,
             "--funded-accounts" => RunFlag::FundedAccounts,
             "--block-interval-secs" => RunFlag::BlockIntervalSecs,
-            "--seed" if wallet => RunFlag::Seed,
+            "--seed" if tx_simulator => RunFlag::Seed,
             "--metrics-listen" => RunFlag::MetricsListen,
             "--mining-listen" if producer => RunFlag::MiningListen,
             "--mining-user" if producer => RunFlag::MiningUser,
@@ -438,17 +434,12 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
             RunFlag::Difficulty => {
                 config.params.difficulty = parse_in_range(flag, value, MIN_DIFFICULTY, u64::MAX)?;
             }
-            RunFlag::Scheme => {
-                config.params.scheme = SignatureScheme::ALL
-                    .into_iter()
-                    .find(|scheme| scheme.name().eq_ignore_ascii_case(value))
-                    .ok_or_else(|| CliError::UnknownScheme(value.to_string()))?;
-            }
+            RunFlag::Scheme => config.params.schemes = parse_schemes(value)?,
             RunFlag::TxsPerBlock => {
                 txs_per_block = parse_in_range(flag, value, 1, MAX_FUNDED_ACCOUNTS)?;
             }
-            RunFlag::WalletAccounts => {
-                config.wallet_accounts = Some(parse_in_range(
+            RunFlag::TxSimulatorAccounts => {
+                config.tx_simulator_accounts = Some(parse_in_range(
                     flag,
                     value,
                     MIN_FUNDED_ACCOUNTS,
@@ -494,15 +485,15 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
         return Err(CliError::ReplaceSignaturesWithoutProofs);
     }
     // After every flag: the number of funded accounts may follow on the command line.
-    if let Some(wallet_accounts) = config.wallet_accounts
-        && wallet_accounts > config.params.num_funded_accounts
+    if let Some(tx_simulator_accounts) = config.tx_simulator_accounts
+        && tx_simulator_accounts > config.params.num_funded_accounts
     {
-        return Err(CliError::WalletAccountsAboveFunded {
-            wallet_accounts,
+        return Err(CliError::TxSimulatorAccountsAboveFunded {
+            tx_simulator_accounts,
             funded_accounts: config.params.num_funded_accounts,
         });
     }
-    if wallet {
+    if tx_simulator {
         // After every flag: the block interval may follow the payments on the command line.
         config.payment_interval = Some(payment_interval(
             txs_per_block,
@@ -528,7 +519,7 @@ pub fn payment_interval(txs_per_block: u64, block_interval_secs: u64) -> Duratio
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Process {
     Producer,
-    Wallet,
+    TxSimulator,
 }
 
 /// The start of a password written in one argument with its flag.
@@ -580,7 +571,7 @@ enum RunFlag {
     Difficulty,
     Scheme,
     TxsPerBlock,
-    WalletAccounts,
+    TxSimulatorAccounts,
     ApiListen,
     Network,
     FundedAccounts,
@@ -597,7 +588,25 @@ enum RunFlag {
     RunSecs,
 }
 
-fn parse_addr(flag: &str, value: &str) -> Result<SocketAddr, CliError> {
+/// The schemes `value` names, separated by commas, each as its standard writes it in any case.
+fn parse_schemes(value: &str) -> Result<SchemeSet, CliError> {
+    let schemes = value
+        .split(',')
+        .map(|name| {
+            SignatureScheme::ALL
+                .into_iter()
+                .find(|scheme| scheme.name().eq_ignore_ascii_case(name))
+                .ok_or_else(|| CliError::UnknownScheme(name.to_string()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    SchemeSet::new(&schemes).map_err(|error| match error {
+        SchemeSetError::Repeated(scheme) => CliError::RepeatedScheme(scheme),
+        SchemeSetError::Empty => unreachable!("splitting a string gives at least one name"),
+    })
+}
+
+/// The `ip:port` socket address `value` of `flag`.
+pub(crate) fn parse_addr(flag: &str, value: &str) -> Result<SocketAddr, CliError> {
     value.parse().map_err(|_| CliError::NotAnAddress {
         flag: flag.to_string(),
         value: value.to_string(),

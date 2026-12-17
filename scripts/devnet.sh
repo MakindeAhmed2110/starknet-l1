@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Runs a development network of block producers on localhost: N producers (default 3), each
-# serving the mining calls on 127.0.0.1:BASE_PORT+40+<i> with its cookie in
-# devnet-logs/producer-<i>.cookie, MINERS miners, a wallet that sends signed payments to the
-# first WALLET_PEERS of the producers (the others learn the transactions from those), and after
-# a minute a late joiner that only relays. A miner is no node: miner <i> is given the port and
-# the cookie of producer <i modulo N>, and mines there for blocks that pay that producer's
-# reward address, so that the producer counts them as its own.
-# Each producer logs to devnet-logs/producer-<i>.log, each miner to devnet-logs/miner-<i>.log,
-# and the wallet to devnet-logs/wallet.log (status lines and logs together).
+# Runs a development network of block producers on localhost: N producers (default 3), each serving
+# the mining calls on 127.0.0.1:BASE_PORT+40+<i> with its cookie in devnet-logs/producer-<i>.cookie,
+# MINERS miners, the transaction simulator, which sends signed payments to the first
+# TX_SIMULATOR_PEERS of the producers (the others learn the transactions from those), and after a
+# minute a late joiner that only relays. A miner is no node: miner <i> is given the port and the
+# cookie of producer <i modulo N>, and mines there for blocks that pay that producer's reward
+# address, so that the producer counts them as its own. Each producer logs to
+# devnet-logs/producer-<i>.log, each miner to devnet-logs/miner-<i>.log, and the transaction
+# simulator to devnet-logs/tx-simulator.log (status lines and logs together).
 #
 #   scripts/devnet.sh [N]
 #
@@ -16,10 +16,11 @@
 # adjustment corrects it for more), MINERS (default N, one on each producer; 0 makes no blocks;
 # with fewer than N, the producers without a miner make none), MINER_THREADS (threads each miner
 # hashes on, default 1), BASE_PORT (default 9000), RUN_SECS (0 = until this script is interrupted, default 0), LATE_JOINER_AFTER_SECS
-# (default 60, 0 for none), TXS_PER_BLOCK (payments the wallet sends per block interval,
-# default 5, 0 for no wallet), WALLET_PEERS (producers the wallet connects to, default 1), SPLIT_ACCOUNTS (1: the
-# wallet announces each account's payments to one of its producers only, default 0), WALLET_ACCOUNTS (the
-# wallet pays between the first that many funded accounts only and leaves the others to people; unset = all),
+# (default 60, 0 for none), TXS_PER_BLOCK (payments the transaction simulator sends per block
+# interval, default 5, 0 for no transaction simulator), TX_SIMULATOR_PEERS (producers the
+# simulator connects to, default 1), SPLIT_ACCOUNTS (1: the simulator announces each account's
+# payments to one of its producers only, default 0), TX_SIMULATOR_ACCOUNTS (the simulator pays
+# between the first that many funded accounts only and leaves the others to people; unset = all),
 # API_PORT (the first producer serves the JSON-RPC API on 127.0.0.1:API_PORT; unset = no API), DATA_DIR (a directory
 # where every node keeps its chain and state, in a subdirectory of its own, and continues
 # from them on the next run; unset = in memory, every run starts from genesis).
@@ -37,18 +38,18 @@ late_joiner_after=${LATE_JOINER_AFTER_SECS:-60}
 block_interval_secs=${BLOCK_INTERVAL_SECS:-10}
 txs_per_block=${TXS_PER_BLOCK:-5}
 data_dir=${DATA_DIR:-}
-wallet_peer_count=${WALLET_PEERS:-1}
+tx_simulator_peer_count=${TX_SIMULATOR_PEERS:-1}
 miner_threads=${MINER_THREADS:-1}
 # How long a producer may take to write its cookie file.
 cookie_wait_secs=30
 # The mining ports are BASE_PORT+40 and up: the late joiner, on BASE_PORT+N, must stay below
-# them, and they below the wallet, on BASE_PORT+99.
+# them, and they below the transaction simulator, on BASE_PORT+99.
 if [ "$count" -gt 39 ]; then
     echo "39 producers at most: their mining ports would reach others' ports" >&2
     exit 1
 fi
-if [ "$wallet_peer_count" -lt 1 ] || [ "$wallet_peer_count" -gt "$count" ]; then
-    echo "WALLET_PEERS must be between 1 and $count" >&2
+if [ "$tx_simulator_peer_count" -lt 1 ] || [ "$tx_simulator_peer_count" -gt "$count" ]; then
+    echo "TX_SIMULATOR_PEERS must be between 1 and $count" >&2
     exit 1
 fi
 network=1
@@ -56,6 +57,7 @@ network=1
 cd "$(dirname "$0")/.."
 cargo build --release -p starknet-pq-devnet
 node_bin=target/release/spq-devnet
+miner_bin=target/release/spq-miner
 mkdir -p devnet-logs
 
 pids=()
@@ -127,7 +129,7 @@ for ((i = 0; i < miner_count; i++)); do
     wait_for_cookie "$mined_producer"
     # The reward address of producer number p is p in 64 hex digits.
     reward_address=$(printf '%064x' "$((mined_producer + 1))")
-    "$node_bin" miner --mining-rpc "http://127.0.0.1:$((base_port + 40 + mined_producer))/" \
+    "$miner_bin" --mining-rpc "http://127.0.0.1:$((base_port + 40 + mined_producer))/" \
         --mining-cookie-file "devnet-logs/producer-$mined_producer.cookie" \
         --reward-address "$reward_address" \
         --threads "$miner_threads" --run-secs "$run_secs" \
@@ -138,26 +140,26 @@ for ((i = 0; i < miner_count; i++)); do
 done
 
 if [ "$txs_per_block" -gt 0 ]; then
-    wallet_peers=()
-    for ((i = 0; i < wallet_peer_count; i++)); do
-        wallet_peers+=(--peer "127.0.0.1:$((base_port + i))")
+    tx_simulator_args=()
+    for ((i = 0; i < tx_simulator_peer_count; i++)); do
+        tx_simulator_args+=(--peer "127.0.0.1:$((base_port + i))")
     done
     if [ -n "$data_dir" ]; then
-        wallet_peers+=(--data-dir "$data_dir/wallet")
+        tx_simulator_args+=(--data-dir "$data_dir/tx-simulator")
     fi
     if [ "${SPLIT_ACCOUNTS:-0}" = 1 ]; then
-        wallet_peers+=(--split-accounts)
+        tx_simulator_args+=(--split-accounts)
     fi
-    if [ -n "${WALLET_ACCOUNTS:-}" ]; then
-        wallet_peers+=(--wallet-accounts "$WALLET_ACCOUNTS")
+    if [ -n "${TX_SIMULATOR_ACCOUNTS:-}" ]; then
+        tx_simulator_args+=(--tx-simulator-accounts "$TX_SIMULATOR_ACCOUNTS")
     fi
-    "$node_bin" wallet --listen "127.0.0.1:$((base_port + 99))" --network "$network" \
+    "$node_bin" tx-simulator --listen "127.0.0.1:$((base_port + 99))" --network "$network" \
         --difficulty "$difficulty" --block-interval-secs "$block_interval_secs" \
         --run-secs "$run_secs" --txs-per-block "$txs_per_block" \
-        "${wallet_peers[@]}" >devnet-logs/wallet.log 2>&1 &
+        "${tx_simulator_args[@]}" >devnet-logs/tx-simulator.log 2>&1 &
     pids+=($!)
-    echo "wallet: pid $! on 127.0.0.1:$((base_port + 99)), $txs_per_block payments per block" \
-        "to the first $wallet_peer_count producer(s)"
+    echo "tx-simulator: pid $! on 127.0.0.1:$((base_port + 99)), $txs_per_block payments per block" \
+        "to the first $tx_simulator_peer_count producer(s)"
 fi
 
 if [ "$late_joiner_after" -gt 0 ]; then

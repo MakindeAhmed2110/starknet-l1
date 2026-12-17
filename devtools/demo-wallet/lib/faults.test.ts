@@ -9,6 +9,8 @@ import {
   expectAnswer,
   expectHeld,
   faultUnavailable,
+  POOL_TAKEN,
+  poolStop,
   tamperRaw,
 } from "./faults";
 import type { TransferRequest } from "./signer/protocol";
@@ -202,5 +204,18 @@ describe("answerMatches", () => {
     const accepted = expectAnswer("none", request, context, true);
     expect(answerMatches(accepted, { kind: "accepted", hash: "0x01", where: "pool" })).toBe(true);
     expect(answerMatches(accepted, { kind: "unconfirmed", hash: "0x01", reason: "timed out" })).toBeUndefined();
+  });
+});
+
+describe("poolStop", () => {
+  it("stops a review with the checks on, warns with them off, and says nothing of an empty pool", () => {
+    const warnings: string[] = [];
+    expect(poolStop({ poolTx: undefined }, false, warnings)).toBeUndefined();
+    expect(poolStop({ poolTx: undefined }, true, warnings)).toBeUndefined();
+    expect(warnings).toEqual([]);
+    expect(poolStop({ poolTx: { hash: "0x01" } }, false, warnings)).toBe(POOL_TAKEN);
+    expect(warnings).toEqual([]);
+    expect(poolStop({ poolTx: { hash: "0x01" } }, true, warnings)).toBeUndefined();
+    expect(warnings).toEqual([POOL_TAKEN]);
   });
 });

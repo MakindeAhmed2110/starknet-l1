@@ -9,12 +9,10 @@
 
 use core::fmt;
 
-use ledger_core::lower_hex_digit_value;
+use ledger_core::{BlockHash, DIGEST_LEN, Digest, Height, lower_hex_digit_value};
 use serde_json::{Map, Value};
-use starknet_pq_p2p::aux_pow::ChainId;
-use starknet_pq_p2p::compact_target::{CompactTarget, CompactTargetError, FullTarget};
-use starknet_pq_p2p::hash::{BlockHash, DIGEST_LEN, Digest};
-use starknet_pq_p2p::units::Height;
+use starknet_pq_pow::aux_pow::ChainId;
+use starknet_pq_pow::compact_target::{CompactTarget, CompactTargetError, FullTarget};
 
 /// The answer to `createauxblock`: a block candidate to commit to and what the producer says
 /// of it.
@@ -26,7 +24,8 @@ pub struct AuxBlock {
     pub chain_id: ChainId,
     /// `previousblockhash`: the block the candidate extends.
     pub previous_block_hash: BlockHash,
-    /// `coinbasevalue`: what the candidate pays its reward address, in the smallest unit.
+    /// `coinbasevalue`: what the candidate pays its reward address, in the unit the producer
+    /// answers it in (10^-8 of the coin, rounded down).
     pub coinbase_value: u64,
     /// `bits`: the target in compact form, one a header of this chain may hold.
     pub bits: CompactTarget,

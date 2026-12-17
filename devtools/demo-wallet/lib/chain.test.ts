@@ -36,7 +36,6 @@ function tx(hash: string, sender: string, transfers: [string, string][], nonce =
     priority: "1",
     action: "transfers",
     transfers: transfers.map(([recipient, amount]) => ({ recipient, amount })),
-    definition: null,
     delayed: false,
   };
 }
@@ -48,7 +47,7 @@ function block(height: number, transactions: BlockTx[] | undefined = [], branch 
     height,
     parentHash: hashOf(height - 1, parentBranch),
     timestamp: 1_000 + height * 10,
-    gas: 53_176 * (transactions?.length ?? 0),
+    gas: 53_160 * (transactions?.length ?? 0),
     basePrice: "3",
     rewardAddress: "0x" + "00".repeat(31) + "01",
     txHashes: transactions?.map((transaction) => transaction.hash) ?? [],
@@ -118,7 +117,7 @@ describe("summarize", () => {
       avgIntervalSecs: 20,
       txPerSec: 3 / 40,
       txsInSpan: 3,
-      avgFill: (53_176 * 4) / 3 / 1_000_000,
+      avgFill: (53_160 * 4) / 3 / 1_000_000,
       busiest: window[1],
       longestGap: { block: window[2], secs: 30 },
     });
@@ -157,8 +156,8 @@ describe("summarize", () => {
 describe("a block with transactions that are not payments", () => {
   const alert: BlockTx = { ...tx("0x06", other, []), action: "alert" };
   const change: BlockTx = { ...tx("0x07", me, []), action: "change_definition" };
-  const declaring: BlockTx = { ...tx("0x08", faucet, [[other, "5"]]), definition: "0x01" };
-  const mixed = block(7, [tx("0x01", other, [[me, "100"]]), alert, change, declaring]);
+  const payment = tx("0x08", faucet, [[other, "5"]]);
+  const mixed = block(7, [tx("0x01", other, [[me, "100"]]), alert, change, payment]);
 
   it("counts each sender once", () => {
     expect(blockStats(mixed, block(6))).toEqual({
@@ -167,7 +166,7 @@ describe("a block with transactions that are not payments", () => {
       // `other` twice, `me` and `faucet` once each.
       senders: 3,
       intervalSecs: 10,
-      burned: 53_176n * 4n * 3n,
+      burned: 53_160n * 4n * 3n,
       valueMoved: 105n,
     });
   });
@@ -198,7 +197,7 @@ describe("blockStats", () => {
       transfers: 4,
       senders: 2,
       intervalSecs: 10,
-      burned: 53_176n * 3n * 3n,
+      burned: 53_160n * 3n * 3n,
       valueMoved: 127n,
     });
   });
@@ -210,7 +209,7 @@ describe("blockStats", () => {
       transfers: undefined,
       senders: undefined,
       intervalSecs: undefined,
-      burned: 53_176n * 3n,
+      burned: 53_160n * 3n,
       valueMoved: undefined,
     });
   });

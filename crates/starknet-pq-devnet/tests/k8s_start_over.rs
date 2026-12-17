@@ -41,11 +41,19 @@ case "$1 $2" in
     "get statefulset") printf '%s' "${STUB_IMAGE_NOW:-}" ;;
     "get secret") [ -z "${STUB_SECRET_EXISTS:-}" ] || echo "secret/spq-mining" ;;
     "get -k") printf 'configmap/spq-network\nstatefulset.apps/producer\n' ;;
+    "get statefulset/wallet")
+        [ -z "${STUB_RENAMED_LEFT:-}" ] || printf 'service/wallet\nstatefulset.apps/wallet\n'
+        # An object that is there only from the second time they are listed.
+        if [ -n "${STUB_A_RENAMED_OBJECT_APPEARS:-}" ] && [ -e "$STUB_DIR/renamed-listed" ]; then
+            echo "statefulset.apps/wallet"
+        fi
+        touch "$STUB_DIR/renamed-listed"
+        ;;
     "get persistentvolumeclaim")
         case "$4" in
             app=spq-prover) echo "persistentvolumeclaim/data-prover-0" ;;
             *)
-                printf 'persistentvolumeclaim/data-producer-0\npersistentvolumeclaim/data-wallet-0\n'
+                printf 'persistentvolumeclaim/data-producer-0\npersistentvolumeclaim/data-tx-simulator-0\n'
                 # A claim that is there only from the second time the claims are listed.
                 if [ -n "${STUB_A_VOLUME_APPEARS:-}" ] && [ -e "$STUB_DIR/volumes-listed" ]; then
                     echo "persistentvolumeclaim/data-producer-3"
@@ -54,7 +62,7 @@ case "$1 $2" in
                 ;;
         esac
         ;;
-    "get pods") echo "wallet-0   0/1   CrashLoopBackOff" ;;
+    "get pods") echo "tx-simulator-0   0/1   CrashLoopBackOff" ;;
     "get --request-timeout="*)
         reads=$(cat "$STUB_DIR/reads" 2>/dev/null || echo 0)
         echo $((reads + 1)) >"$STUB_DIR/reads"
@@ -79,7 +87,7 @@ case "$1 $2" in
             exit 1
         fi
         ;;
-    "delete -k" | "delete persistentvolumeclaim/"* | "apply -k") ;;
+    "delete -k" | "delete persistentvolumeclaim/"* | "delete service/wallet" | "apply -k") ;;
     *) echo "the stand-in for kubectl has no answer to: $*" >&2; exit 1 ;;
 esac
 "##;
@@ -133,8 +141,8 @@ struct Run {
 }
 
 impl Run {
-    /// The calls that change something: every one but a read (`get`, `config`, `kustomize`,
-    /// `rollout status`).
+    /// The calls that change something: every one but a read (`get`, `rollout status`,
+    /// `kubectl config get-contexts`, `kubectl kustomize`).
     fn changes(&self) -> Vec<&str> {
         self.calls
             .iter()
@@ -214,6 +222,13 @@ fn start_over(args: &[&str], typed: &str, env: &[(&str, &str)]) -> Run {
         // A run that is refused exits without reading, and may have closed the pipe by now.
         .unwrap_or_default();
     let output = child.wait_with_output().unwrap();
+
+    // Whatever the outcome, nothing of the run is left: no copy, no Secret's file.
+    let left: Vec<_> = fs::read_dir(&tmp_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(left, Vec::<PathBuf>::new());
 
     let calls = fs::read_to_string(stub_dir.path().join("calls")).unwrap_or_default();
     Run {
@@ -308,7 +323,7 @@ fn deletion_and_apply() -> Vec<String> {
     vec![
         format!("{HERE} delete -k {COPY} --ignore-not-found --timeout=<left>"),
         format!(
-            "{HERE} delete persistentvolumeclaim/data-producer-0 persistentvolumeclaim/data-wallet-0 --ignore-not-found --timeout=<left>"
+            "{HERE} delete persistentvolumeclaim/data-producer-0 persistentvolumeclaim/data-tx-simulator-0 --ignore-not-found --timeout=<left>"
         ),
         format!("{HERE} apply -k {COPY}"),
     ]
@@ -329,11 +344,11 @@ fn a_dry_run_prints_every_change_and_makes_none() {
         ),
         format!("would run: {HERE} delete -k {COPY} --ignore-not-found --timeout=1200s"),
         format!(
-            "would run: {HERE} delete persistentvolumeclaim/data-producer-0 persistentvolumeclaim/data-wallet-0 --ignore-not-found --timeout=1200s"
+            "would run: {HERE} delete persistentvolumeclaim/data-producer-0 persistentvolumeclaim/data-tx-simulator-0 --ignore-not-found --timeout=1200s"
         ),
         format!("would run: {HERE} apply -k {COPY}"),
     ];
-    for workload in ["producer", "miner", "wallet", "api"] {
+    for workload in ["producer", "miner", "tx-simulator", "api"] {
         expected.push(format!(
             "would run: {HERE} rollout status statefulset/{workload} --timeout=1200s"
         ));
@@ -403,12 +418,12 @@ fn a_dry_run_with_the_prover_and_a_platform_prints_their_changes_too() {
         ),
         format!("would run: {HERE} delete -k {COPY} --ignore-not-found --timeout=90s"),
         format!(
-            "would run: {HERE} delete persistentvolumeclaim/data-producer-0 persistentvolumeclaim/data-wallet-0 --ignore-not-found --timeout=90s"
+            "would run: {HERE} delete persistentvolumeclaim/data-producer-0 persistentvolumeclaim/data-tx-simulator-0 --ignore-not-found --timeout=90s"
         ),
         format!("would run: {HERE} apply -k {COPY}"),
         format!("would run: {HERE} apply -k {COPY}/prover"),
     ];
-    for workload in ["producer", "miner", "wallet", "api", "prover"] {
+    for workload in ["producer", "miner", "tx-simulator", "api", "prover"] {
         expected.push(format!(
             "would run: {HERE} rollout status statefulset/{workload} --timeout=90s"
         ));
@@ -637,7 +652,7 @@ fn typing_the_namespace_starts_over_in_order_and_waits_for_the_chain() {
     let read = format!(
         "{HERE} get --request-timeout=<left> --raw /api/v1/namespaces/{NAMESPACE}/pods/api-0:9464/proxy/metrics"
     );
-    let mut expected: Vec<String> = ["producer", "miner", "wallet", "api"]
+    let mut expected: Vec<String> = ["producer", "miner", "tx-simulator", "api"]
         .iter()
         .map(|workload| format!("{HERE} rollout status statefulset/{workload} --timeout=<left>"))
         .collect();
@@ -753,7 +768,11 @@ fn a_push_that_fails_stops_the_run_before_anything_is_deleted() {
 
 #[test]
 fn a_pod_that_is_not_ready_fails_the_run_with_the_pods_it_saw() {
-    let run = start_over(&named(&["--yes"]), "", &[("STUB_NOT_READY", "wallet")]);
+    let run = start_over(
+        &named(&["--yes"]),
+        "",
+        &[("STUB_NOT_READY", "tx-simulator")],
+    );
     assert_eq!(run.exit_code, 1, "{}", run.stderr);
     assert!(
         run.stderr
@@ -762,13 +781,14 @@ fn a_pod_that_is_not_ready_fails_the_run_with_the_pods_it_saw() {
         run.stderr
     );
     assert!(
-        run.stderr.contains("wallet-0   0/1   CrashLoopBackOff\n"),
+        run.stderr
+            .contains("tx-simulator-0   0/1   CrashLoopBackOff\n"),
         "{}",
         run.stderr
     );
     assert!(
         run.stderr
-            .ends_with("FAIL  wait until the pods of wallet are ready\n"),
+            .ends_with("FAIL  wait until the pods of tx-simulator are ready\n"),
         "{}",
         run.stderr
     );
@@ -864,6 +884,32 @@ fn without_a_tag_the_image_is_named_after_the_commit() {
 }
 
 #[test]
+fn the_transaction_simulator_from_before_its_rename_is_shown_and_deleted() {
+    let run = start_over(
+        &named(&["--yes", "--tag", "v1", "--blocks", "0"]),
+        "",
+        &[("STUB_RENAMED_LEFT", "1")],
+    );
+    assert_eq!(run.exit_code, 0, "{}", run.stderr);
+    for line in ["    service/wallet", "    statefulset.apps/wallet"] {
+        assert!(
+            run.stdout.lines().any(|shown| shown == line),
+            "no line '{line}' in:\n{}",
+            run.stdout
+        );
+    }
+    // After the devnet's workloads and before its volumes, which include the old one's.
+    let mut expected = changes_of_a_whole_run("v1");
+    expected.insert(
+        4,
+        format!(
+            "{HERE} delete service/wallet statefulset.apps/wallet --ignore-not-found --timeout=<left>"
+        ),
+    );
+    assert_eq!(run.changes(), expected);
+}
+
+#[test]
 fn a_volume_that_appears_after_the_confirmation_stops_the_run_before_any_deletion() {
     let run = start_over(
         &named(&["--tag", "v1"]),
@@ -875,13 +921,40 @@ fn a_volume_that_appears_after_the_confirmation_stops_the_run_before_any_deletio
     assert!(!run.stdout.contains("data-producer-3"), "{}", run.stdout);
     assert_eq!(
         run.stderr,
-        "the volume claims with 'app in (spq-producer,spq-wallet,spq-api)' changed since they \
+        "the volume claims with 'app in (spq-producer,spq-tx-simulator,spq-wallet,spq-api)' changed since they \
          were shown; nothing was deleted. Now:\n    persistentvolumeclaim/data-producer-0\n    \
-         persistentvolumeclaim/data-wallet-0\n    persistentvolumeclaim/data-producer-3\n\
+         persistentvolumeclaim/data-tx-simulator-0\n    persistentvolumeclaim/data-producer-3\n\
          run again to see and confirm them\n\
          FAIL  check that the volumes are the ones that were shown\n"
     );
     // Only the image was built and pushed.
+    assert_eq!(run.changes(), changes_of_a_whole_run("v1")[..2].to_vec());
+}
+
+#[test]
+fn an_old_simulator_object_that_appears_after_the_confirmation_stops_the_run_before_any_deletion() {
+    let run = start_over(
+        &named(&["--tag", "v1"]),
+        "test-namespace\n",
+        &[
+            ("STUB_A_RENAMED_OBJECT_APPEARS", "1"),
+            ("STUB_SECRET_EXISTS", "1"),
+        ],
+    );
+    assert_eq!(run.exit_code, 1, "{}", run.stderr);
+    assert!(
+        !run.stdout.contains("statefulset.apps/wallet"),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(
+        run.stderr,
+        "the objects of the transaction simulator from before its rename changed since they were \
+         shown; nothing was deleted. Now:\n    statefulset.apps/wallet\n\
+         run again to see and confirm them\n\
+         FAIL  check that the transaction simulator's objects from before its rename are the \
+         ones shown\n"
+    );
     assert_eq!(run.changes(), changes_of_a_whole_run("v1")[..2].to_vec());
 }
 
@@ -895,4 +968,29 @@ fn a_cdpath_that_holds_the_repository_does_not_move_the_run() {
     );
     assert_eq!(run.exit_code, 0, "{}", run.stderr);
     assert_eq!(run.changes(), changes_of_a_whole_run("v1"));
+}
+
+#[test]
+fn the_largest_number_of_blocks_and_of_seconds_are_accepted() {
+    let run = start_over(
+        &named(&[
+            "--dry-run",
+            "--tag",
+            "v1",
+            "--blocks",
+            "999999",
+            "--timeout-secs",
+            "999999",
+        ]),
+        "",
+        &[],
+    );
+    assert_eq!(run.exit_code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout
+            .contains("until spq_chain_height has grown by 999999"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("--timeout=999999s"), "{}", run.stdout);
 }

@@ -1,14 +1,17 @@
 //! The pod entrypoint (`deploy/k8s/entrypoint.sh`) builds command lines the binary accepts:
-//! producer <i> produces as number i + 1 and dials the producers before it by name, and
-//! the wallet, an API node, a syncing node and the prover dial all of them. A proving
-//! worker dials the prover alone. A producer given who may call it serves the mining calls,
-//! and a miner is no node: it is given one producer's mining port and a credential.
+//! producer <i> produces as number i + 1 and dials the producers before it by name, and the
+//! transaction simulator, an API node, a syncing node and the prover dial all of them. A proving
+//! worker dials the prover alone. A producer given who may call it serves the mining calls, and a
+//! miner is no node: it is given one producer's mining port and a credential.
+//! Over several clusters (deploy/helm/starknet-l1) a producer is given its number and every
+//! node its peers, and a miner its producer's number and URL.
 
 #![expect(
     clippy::unwrap_used,
     reason = "a helper of a flow test fails the test by panicking"
 )]
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::Command as Process;
 use std::time::Duration;
@@ -19,6 +22,7 @@ use starknet_pq_devnet::devnet_producer::DevnetConfig;
 use starknet_pq_devnet::rpc_miner_config::{
     RpcMinerCommand, RpcMinerConfig, RpcMinerCredential, parse_rpc_miner_args,
 };
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_proof_verifier::ProofFormat;
@@ -82,7 +86,10 @@ fn a_producer_pod_mines_and_dials_the_producers_before_it() {
     assert_eq!(first.data_dir, Some("/data".into()));
     assert_eq!(first.params.network, NetworkId(7));
     assert_eq!(first.params.difficulty, 5000);
-    assert_eq!(first.params.scheme, SignatureScheme::SlhBlake2s128s);
+    assert_eq!(
+        first.params.schemes,
+        SchemeSet::single(SignatureScheme::SlhBlake2s128s)
+    );
     assert!(first.relay_txs && first.payment_interval.is_none());
     assert_eq!(first.metrics_listen, Some("0.0.0.0:9464".parse().unwrap()));
 
@@ -96,14 +103,14 @@ fn a_producer_pod_mines_and_dials_the_producers_before_it() {
 }
 
 #[test]
-fn the_wallet_pod_dials_every_producer_and_splits_its_accounts() {
-    let wallet = parsed(&[("ROLE", "wallet"), ("TXS_PER_BLOCK", "2")]);
-    assert_eq!(wallet.producer_id, None);
-    assert!(!wallet.relay_txs && wallet.split_accounts);
+fn the_tx_simulator_pod_dials_every_producer_and_splits_its_accounts() {
+    let tx_simulator = parsed(&[("ROLE", "tx-simulator"), ("TXS_PER_BLOCK", "2")]);
+    assert_eq!(tx_simulator.producer_id, None);
+    assert!(!tx_simulator.relay_txs && tx_simulator.split_accounts);
     // Two payments per block of the default 10 seconds.
-    assert_eq!(wallet.payment_interval, Some(Duration::from_secs(5)));
+    assert_eq!(tx_simulator.payment_interval, Some(Duration::from_secs(5)));
     assert_eq!(
-        wallet.peer_names,
+        tx_simulator.peer_names,
         vec![
             "producer-0.producers:9000",
             "producer-1.producers:9000",
@@ -112,7 +119,7 @@ fn the_wallet_pod_dials_every_producer_and_splits_its_accounts() {
     );
     // The names follow the StatefulSet, the Service and the port.
     let renamed = parsed(&[
-        ("ROLE", "wallet"),
+        ("ROLE", "tx-simulator"),
         ("SPLIT_ACCOUNTS", "false"),
         ("PRODUCER_PREFIX", "bp"),
         ("PEER_DOMAIN", "bps.spq.svc.cluster.local"),
@@ -124,28 +131,31 @@ fn the_wallet_pod_dials_every_producer_and_splits_its_accounts() {
 }
 
 #[test]
-fn the_wallet_pod_leaves_the_accounts_above_its_own_to_people() {
+fn the_tx_simulator_pod_leaves_the_accounts_above_its_own_to_people() {
     // Unset, it pays between all the funded accounts.
-    assert_eq!(parsed(&[("ROLE", "wallet")]).wallet_accounts, None);
-    let wallet = parsed(&[
-        ("ROLE", "wallet"),
+    assert_eq!(
+        parsed(&[("ROLE", "tx-simulator")]).tx_simulator_accounts,
+        None
+    );
+    let tx_simulator = parsed(&[
+        ("ROLE", "tx-simulator"),
         ("FUNDED_ACCOUNTS", "512"),
-        ("WALLET_ACCOUNTS", "500"),
+        ("TX_SIMULATOR_ACCOUNTS", "500"),
     ]);
-    assert_eq!(wallet.wallet_accounts, Some(500));
-    assert_eq!(wallet.params.num_funded_accounts, 512);
+    assert_eq!(tx_simulator.tx_simulator_accounts, Some(500));
+    assert_eq!(tx_simulator.params.num_funded_accounts, 512);
     // More than the genesis state funds: the binary refuses the command line, so the pod
     // does not start.
     let words = entrypoint(&[
-        ("ROLE", "wallet"),
+        ("ROLE", "tx-simulator"),
         ("FUNDED_ACCOUNTS", "256"),
-        ("WALLET_ACCOUNTS", "500"),
+        ("TX_SIMULATOR_ACCOUNTS", "500"),
     ])
     .unwrap();
     assert_eq!(
         parse_args(words.iter().map(Into::into)),
-        Err(CliError::WalletAccountsAboveFunded {
-            wallet_accounts: 500,
+        Err(CliError::TxSimulatorAccountsAboveFunded {
+            tx_simulator_accounts: 500,
             funded_accounts: 256,
         })
     );
@@ -155,8 +165,8 @@ fn the_wallet_pod_leaves_the_accounts_above_its_own_to_people() {
         &[("ROLE", "producer"), ("POD_NAME", "producer-0")],
     ] {
         let mut env = role.to_vec();
-        env.push(("WALLET_ACCOUNTS", "500"));
-        assert_eq!(parsed(&env).wallet_accounts, None);
+        env.push(("TX_SIMULATOR_ACCOUNTS", "500"));
+        assert_eq!(parsed(&env).tx_simulator_accounts, None);
     }
 }
 
@@ -164,7 +174,7 @@ fn the_wallet_pod_leaves_the_accounts_above_its_own_to_people() {
 fn an_api_pod_serves_the_api_relays_and_produces_nothing() {
     let api = parsed(&[("ROLE", "api")]);
     assert_eq!(api.api_listen, Some("0.0.0.0:9545".parse().unwrap()));
-    // Not a producer or the wallet: a node that follows the chain and relays the
+    // Not a producer or the transaction simulator: a node that follows the chain and relays the
     // transactions it is sent.
     assert_eq!(api.producer_id, None);
     assert!(api.relay_txs && api.payment_interval.is_none());
@@ -187,7 +197,7 @@ fn an_api_pod_serves_the_api_relays_and_produces_nothing() {
     assert_eq!(moved.api_listen, Some("0.0.0.0:8080".parse().unwrap()));
     // No other pod serves the API, whatever the shared configuration says.
     for role in [
-        &[("ROLE", "wallet")][..],
+        &[("ROLE", "tx-simulator")][..],
         &[("ROLE", "producer"), ("POD_NAME", "producer-0")],
         &[("ROLE", "sync")],
     ] {
@@ -206,12 +216,15 @@ fn an_api_pod_serves_the_api_relays_and_produces_nothing() {
 
 #[test]
 fn every_node_s_pod_serves_metrics_unless_the_port_is_zero() {
-    let wallet = parsed(&[("ROLE", "wallet")]);
-    assert_eq!(wallet.metrics_listen, Some("0.0.0.0:9464".parse().unwrap()));
-    let moved = parsed(&[("ROLE", "wallet"), ("METRICS_PORT", "9500")]);
+    let tx_simulator = parsed(&[("ROLE", "tx-simulator")]);
+    assert_eq!(
+        tx_simulator.metrics_listen,
+        Some("0.0.0.0:9464".parse().unwrap())
+    );
+    let moved = parsed(&[("ROLE", "tx-simulator"), ("METRICS_PORT", "9500")]);
     assert_eq!(moved.metrics_listen, Some("0.0.0.0:9500".parse().unwrap()));
     for role in [
-        &[("ROLE", "wallet")][..],
+        &[("ROLE", "tx-simulator")][..],
         &[("ROLE", "producer"), ("POD_NAME", "producer-1")],
         &[("ROLE", "api")],
     ] {
@@ -228,7 +241,8 @@ fn the_manifests_agree_on_the_metrics_port() {
     assert!(manifest("config.yaml").contains("\n  METRICS_PORT: \"9464\"\n"));
     for pods in [
         "producers.yaml",
-        "wallet.yaml",
+        "miner.yaml",
+        "tx-simulator.yaml",
         "api.yaml",
         "prover/prover.yaml",
         "prover/syncer.yaml",
@@ -238,12 +252,13 @@ fn the_manifests_agree_on_the_metrics_port() {
         assert!(pods.contains("        prometheus.io/port: \"9464\"\n"));
     }
     assert!(manifest("pod-monitoring.yaml").contains("    - port: metrics\n"));
-    // A miner is no node: it has no metrics port and no port to probe.
+    // A miner is no node: its one port is the metrics port, and it has none to probe.
     let miner = manifest("miner.yaml");
-    assert!(!miner.contains("containerPort") && !miner.contains("Probe:"));
+    assert_eq!(miner.matches("containerPort").count(), 1);
+    assert!(!miner.contains("Probe:"));
 }
 
-/// Each pod with a node (producers, wallet, API node, prover) keeps its chain on a
+/// Each pod with a node (producers, transaction simulator, API node, prover) keeps its chain on a
 /// persistent volume and reads it back before it opens its port, so each has the same startup
 /// probe: 15 minutes before the kubelet restarts it. A liveness probe alone would restart a pod
 /// that is still reading a long chain. The syncer starts from an empty chain, with the same
@@ -253,7 +268,7 @@ fn every_pod_has_fifteen_minutes_to_open_its_port() {
     let startup_probe = "          startupProbe:\n            tcpSocket:\n              port: p2p\n            periodSeconds: 10\n            failureThreshold: 90\n";
     for pods in [
         "producers.yaml",
-        "wallet.yaml",
+        "tx-simulator.yaml",
         "api.yaml",
         "prover/prover.yaml",
         "prover/syncer.yaml",
@@ -301,7 +316,7 @@ fn every_kind_of_pod_is_deployed_and_scraped() {
     for (pods, role, app) in [
         ("producers.yaml", "producer", "spq-producer"),
         ("miner.yaml", "miner", "spq-miner"),
-        ("wallet.yaml", "wallet", "spq-wallet"),
+        ("tx-simulator.yaml", "tx-simulator", "spq-tx-simulator"),
         ("api.yaml", "api", "spq-api"),
     ] {
         assert!(kustomization.contains(&format!("\n  - {pods}\n")), "{pods}");
@@ -329,13 +344,11 @@ fn every_kind_of_pod_is_deployed_and_scraped() {
         )));
         assert!(pods.contains(&format!("        app: {app}\n")));
     }
-    // Every pod with a node is scraped; a miner and a proving worker have no node and serve
-    // no metrics.
-    assert!(
-        manifest("pod-monitoring.yaml").contains(
-            "        values: [spq-producer, spq-wallet, spq-api, spq-prover, spq-syncer]\n"
-        )
-    );
+    // Every pod with a node is scraped, and so is a miner; a proving worker serves no metrics.
+    assert!(manifest("pod-monitoring.yaml").contains(
+        "        values: [spq-producer, spq-miner, spq-tx-simulator, spq-api, spq-prover, \
+         spq-syncer]\n"
+    ));
 }
 
 #[test]
@@ -347,22 +360,25 @@ fn the_network_s_block_interval_accounts_and_start_difficulty_reach_every_pod() 
     ];
     let mut producer_env = vec![("ROLE", "producer"), ("POD_NAME", "producer-1")];
     producer_env.extend(settings);
-    let mut wallet_env = vec![("ROLE", "wallet")];
-    wallet_env.extend(settings);
-    let (producer, wallet) = (parsed(&producer_env), parsed(&wallet_env));
+    let mut tx_simulator_env = vec![("ROLE", "tx-simulator")];
+    tx_simulator_env.extend(settings);
+    let (producer, tx_simulator) = (parsed(&producer_env), parsed(&tx_simulator_env));
     // All are of the same network.
-    assert_eq!(producer.params, wallet.params);
+    assert_eq!(producer.params, tx_simulator.params);
     assert_eq!(producer.params.block_interval_secs, 60);
     assert_eq!(producer.params.num_funded_accounts, 300);
     assert_eq!(producer.params.difficulty, 5000);
     // A pod's difficulty is adjusted: the entrypoint has no way to fix it.
     assert_eq!(producer.params.difficulty_period_blocks, Some(60));
     // 141 payments per block of a minute.
-    assert_eq!(wallet.payment_interval, Some(Duration::from_millis(425)));
+    assert_eq!(
+        tx_simulator.payment_interval,
+        Some(Duration::from_millis(425))
+    );
     assert_eq!(producer.payment_interval, None);
 
     // What is not set is the binary's default.
-    let default = parsed(&[("ROLE", "wallet"), ("DIFFICULTY", "")]);
+    let default = parsed(&[("ROLE", "tx-simulator"), ("DIFFICULTY", "")]);
     assert_eq!(default.params.block_interval_secs, 10);
     assert_eq!(default.params.num_funded_accounts, 256);
     assert_eq!(default.params.difficulty, 90_000_000);
@@ -401,7 +417,7 @@ fn the_shipped_configuration_is_a_minute_a_block_and_141_payments_per_block() {
             "METRICS_PORT",
             "TXS_PER_BLOCK",
             "SPLIT_ACCOUNTS",
-            "WALLET_ACCOUNTS",
+            "TX_SIMULATOR_ACCOUNTS",
             "API_PORT",
             "MINING_PORT",
             "PROOFS",
@@ -409,23 +425,32 @@ fn the_shipped_configuration_is_a_minute_a_block_and_141_payments_per_block() {
             "PROVER_WORKERS_PORT",
         ]
     );
-    let mut wallet_env = vec![("ROLE", "wallet")];
-    wallet_env.extend(entries.iter().copied());
-    let wallet = parsed(&wallet_env);
-    assert_eq!(wallet.params.network, NetworkId(1));
-    assert_eq!(wallet.params.scheme, SignatureScheme::SlhBlake2s128s);
-    assert_eq!(wallet.params.block_interval_secs, 60);
-    assert_eq!(wallet.params.difficulty_period_blocks, Some(60));
-    assert_eq!(wallet.params.difficulty, 36_000_000);
-    assert_eq!(wallet.params.num_funded_accounts, 512);
+    let mut tx_simulator_env = vec![("ROLE", "tx-simulator")];
+    tx_simulator_env.extend(entries.iter().copied());
+    let tx_simulator = parsed(&tx_simulator_env);
+    assert_eq!(tx_simulator.params.network, NetworkId(1));
+    assert_eq!(
+        tx_simulator.params.schemes,
+        SchemeSet::single(SignatureScheme::SlhBlake2s128s)
+    );
+    assert_eq!(tx_simulator.params.block_interval_secs, 60);
+    assert_eq!(tx_simulator.params.difficulty_period_blocks, Some(60));
+    assert_eq!(tx_simulator.params.difficulty, 36_000_000);
+    assert_eq!(tx_simulator.params.num_funded_accounts, 512);
     // 141 payments per block of a minute, each announced to one producer of the three.
-    assert_eq!(wallet.payment_interval, Some(Duration::from_millis(425)));
-    assert!(wallet.split_accounts);
+    assert_eq!(
+        tx_simulator.payment_interval,
+        Some(Duration::from_millis(425))
+    );
+    assert!(tx_simulator.split_accounts);
     // The last twelve accounts are left to people.
-    assert_eq!(wallet.wallet_accounts, Some(500));
-    assert_eq!(wallet.api_listen, None);
-    assert_eq!(wallet.peer_names.len(), 3);
-    assert_eq!(wallet.metrics_listen, Some("0.0.0.0:9464".parse().unwrap()));
+    assert_eq!(tx_simulator.tx_simulator_accounts, Some(500));
+    assert_eq!(tx_simulator.api_listen, None);
+    assert_eq!(tx_simulator.peer_names.len(), 3);
+    assert_eq!(
+        tx_simulator.metrics_listen,
+        Some("0.0.0.0:9464".parse().unwrap())
+    );
     // A miner pod takes the same file: of its entries it reads the number of producers, the
     // mining port and the status interval.
     let mut miner_env = vec![("ROLE", "miner"), ("POD_NAME", "miner-0")];
@@ -436,11 +461,11 @@ fn the_shipped_configuration_is_a_minute_a_block_and_141_payments_per_block() {
     let mut api_env = vec![("ROLE", "api")];
     api_env.extend(entries.iter().copied());
     let api = parsed(&api_env);
-    assert_eq!(api.params, wallet.params);
+    assert_eq!(api.params, tx_simulator.params);
     assert_eq!(api.api_listen, Some("0.0.0.0:9545".parse().unwrap()));
-    assert_eq!(api.wallet_accounts, None);
+    assert_eq!(api.tx_simulator_accounts, None);
     // Every node verifies proofs of the standard format, and drops the signatures they cover.
-    for node in [&wallet, &api] {
+    for node in [&tx_simulator, &api] {
         assert_eq!(node.proof_format, Some(ProofFormat::Standard));
         assert!(node.replace_proven_signatures);
     }
@@ -502,7 +527,7 @@ fn a_sync_pod_follows_every_producer_and_serves_nothing() {
 fn every_node_takes_the_network_s_proof_format() {
     let nodes = [
         &[("ROLE", "producer"), ("POD_NAME", "producer-1")][..],
-        &[("ROLE", "wallet")],
+        &[("ROLE", "tx-simulator")],
         &[("ROLE", "api")],
         &[("ROLE", "sync")],
     ];
@@ -524,7 +549,7 @@ fn every_node_takes_the_network_s_proof_format() {
         if let Some(proofs) = proofs {
             miner.push(("PROOFS", proofs));
         }
-        let words = entrypoint(&miner).unwrap();
+        let words = miner_entrypoint(&miner);
         assert!(
             !words
                 .iter()
@@ -554,7 +579,7 @@ fn every_node_but_producer_0_replaces_signatures_when_set() {
         for node in [
             &[("ROLE", "producer"), ("POD_NAME", "producer-1")][..],
             &[("ROLE", "producer"), ("POD_NAME", "producer-2")],
-            &[("ROLE", "wallet")],
+            &[("ROLE", "tx-simulator")],
             &[("ROLE", "api")],
             &[("ROLE", "sync")],
         ] {
@@ -581,7 +606,7 @@ fn every_node_but_producer_0_replaces_signatures_when_set() {
     // starts.
     for node in [
         &[("ROLE", "producer"), ("POD_NAME", "producer-1")][..],
-        &[("ROLE", "wallet")],
+        &[("ROLE", "tx-simulator")],
         &[("ROLE", "api")],
         &[("ROLE", "sync")],
     ] {
@@ -695,9 +720,17 @@ const MINING_AUTH: &str =
 const OTHER_REWARD_ADDRESS: &str =
     "00000000000000000000000000000000000000000000000000000000000003e8";
 
+/// The words after the program name of the entrypoint's command line for `env`, whose program
+/// must be `spq-miner`.
+fn miner_entrypoint(env: &[(&str, &str)]) -> Vec<String> {
+    let mut words = command_line(env).unwrap().into_iter();
+    assert_eq!(words.next().as_deref(), Some("spq-miner"));
+    words.collect()
+}
+
 /// The miner that the entrypoint's command line for `env` runs.
 fn parsed_miner(env: &[(&str, &str)]) -> RpcMinerConfig {
-    let words = entrypoint(env).unwrap();
+    let words = miner_entrypoint(env);
     let args: Vec<_> = words.iter().map(Into::into).collect();
     match parse_rpc_miner_args(&args) {
         Ok(RpcMinerCommand::Run(config)) => *config,
@@ -747,7 +780,7 @@ fn a_producer_pod_serves_the_mining_calls_only_when_told_who_may_call() {
     );
 
     // No other node serves them, whatever its environment holds.
-    for role in ["api", "sync", "wallet"] {
+    for role in ["api", "sync", "tx-simulator"] {
         let node = parsed(&[("ROLE", role), ("MINING_AUTH", MINING_AUTH)]);
         assert!(node.mining_rpc.is_none(), "{role}");
     }
@@ -756,16 +789,12 @@ fn a_producer_pod_serves_the_mining_calls_only_when_told_who_may_call() {
 #[test]
 fn a_miner_pod_is_no_node_and_mines_on_the_producer_of_its_ordinal_for_that_producer() {
     let env = [("ROLE", "miner")];
-    let words = entrypoint(&env).unwrap();
-    assert_eq!(words[0], "miner");
-    // None of a node's flags: the parser of this miner takes none and would refuse the line.
-    for node_flag in [
-        "--listen",
-        "--network",
-        "--data-dir",
-        "--peer",
-        "--metrics-listen",
-    ] {
+    // `spq-miner` takes its flags alone, with no command word before them.
+    let words = miner_entrypoint(&env);
+    assert!(words[0].starts_with("--"), "{words:?}");
+    // None of these flags of a node: the miner's parser takes none of them and would refuse
+    // the line. It takes `--metrics-listen`, checked below.
+    for node_flag in ["--listen", "--network", "--data-dir", "--peer"] {
         assert!(!words.contains(&node_flag.to_string()), "{words:?}");
     }
     let first = parsed_miner(&env);
@@ -782,6 +811,12 @@ fn a_miner_pod_is_no_node_and_mines_on_the_producer_of_its_ordinal_for_that_prod
     assert_eq!(first.num_threads.map(u16::from), Some(1));
     assert_eq!(first.status_interval, Duration::from_secs(30));
     assert_eq!(first.run_for, None);
+    // Its metrics on the port every node's are on, or none with that port at 0.
+    assert_eq!(first.metrics_listen, Some("0.0.0.0:9464".parse().unwrap()));
+    let moved = parsed_miner(&[("ROLE", "miner"), ("METRICS_PORT", "9500")]);
+    assert_eq!(moved.metrics_listen, Some("0.0.0.0:9500".parse().unwrap()));
+    let without = parsed_miner(&[("ROLE", "miner"), ("METRICS_PORT", "0")]);
+    assert_eq!(without.metrics_listen, None);
 
     // The replicas are spread over the three producers, and wrap around.
     for (pod, host_and_port, producer_id) in [
@@ -855,4 +890,200 @@ fn the_manifests_agree_on_the_mining_port_and_its_secret() {
     assert!(readme.contains("kubectl create secret generic spq-mining"));
     assert!(readme.contains("--from-file=\"$secret_dir/cookie\""));
     assert!(readme.contains("--from-file=\"$secret_dir/auth\""));
+}
+
+/// A network over several clusters (deploy/helm/starknet-l1): each producer's number is
+/// given, not taken from its pod's ordinal, and its pod's name is not needed.
+#[test]
+fn a_producer_pod_given_its_number_produces_as_it_whatever_its_pod() {
+    for (number, producer_id) in [("1", 1), ("2", 2), ("3", 3)] {
+        let producer = parsed(&[
+            ("ROLE", "producer"),
+            ("POD_NAME", "producer-0"),
+            ("PRODUCER_NUMBER", number),
+        ]);
+        assert_eq!(producer.producer_id, Some(producer_id), "{number}");
+        let unnamed = parsed(&[("ROLE", "producer"), ("PRODUCER_NUMBER", number)]);
+        assert_eq!(unnamed.producer_id, Some(producer_id), "{number}");
+    }
+    // Producer 1 keeps its signatures, whatever its pod's ordinal; the others drop them.
+    for (number, replaces) in [("1", false), ("2", true), ("3", true)] {
+        let producer = parsed(&[
+            ("ROLE", "producer"),
+            ("POD_NAME", "producer-0"),
+            ("PRODUCER_NUMBER", number),
+            ("REPLACE_SIGNATURES", "true"),
+        ]);
+        assert_eq!(producer.replace_proven_signatures, replaces, "{number}");
+    }
+    // Without PEERS it dials the producers before it by name, as one of the StatefulSet.
+    let third = parsed(&[("ROLE", "producer"), ("PRODUCER_NUMBER", "3")]);
+    assert_eq!(
+        third.peer_names,
+        vec!["producer-0.producers:9000", "producer-1.producers:9000"]
+    );
+}
+
+#[test]
+fn a_producer_number_outside_the_network_is_refused() {
+    for number in [
+        "0",
+        "4",
+        "-1",
+        "abc",
+        "1.5",
+        "01",
+        " 2",
+        "99999999999999999999",
+    ] {
+        let refused = entrypoint(&[("ROLE", "producer"), ("PRODUCER_NUMBER", number)]);
+        assert_eq!(
+            refused.unwrap_err(),
+            format!("PRODUCER_NUMBER must be one of the 3 producers, 1 to 3, got {number}\n"),
+            "{number:?}"
+        );
+    }
+    // A miner is refused the same, rather than mining on a producer that does not exist.
+    let miner = entrypoint(&[("ROLE", "miner"), ("PRODUCER_NUMBER", "4")]);
+    assert_eq!(
+        miner.unwrap_err(),
+        "PRODUCER_NUMBER must be one of the 3 producers, 1 to 3, got 4\n"
+    );
+}
+
+/// PEERS names every node's peers, addresses or names, in place of the producers' names.
+#[test]
+fn every_node_dials_exactly_the_peers_given() {
+    let peers = "203.0.113.11:9000 203.0.113.12:9000 producer-0.local-producers:9000";
+    let addresses: Vec<SocketAddr> = vec![
+        "203.0.113.11:9000".parse().unwrap(),
+        "203.0.113.12:9000".parse().unwrap(),
+    ];
+    for node in [
+        &[("ROLE", "producer"), ("PRODUCER_NUMBER", "2")][..],
+        &[("ROLE", "producer"), ("POD_NAME", "producer-2")],
+        &[("ROLE", "tx-simulator")],
+        &[("ROLE", "api")],
+        &[("ROLE", "sync")],
+    ] {
+        let mut env = node.to_vec();
+        env.push(("PEERS", peers));
+        let config = parsed(&env);
+        assert_eq!(config.peers, addresses, "{node:?}");
+        assert_eq!(
+            config.peer_names,
+            vec!["producer-0.local-producers:9000"],
+            "{node:?}"
+        );
+    }
+    // The prover is a node too; its line is `spq-prover prove`'s.
+    let words = command_line(&[("ROLE", "prover"), ("PEERS", peers)]).unwrap();
+    let dialed: Vec<&str> = words
+        .windows(2)
+        .filter(|pair| pair[0] == "--peer")
+        .map(|pair| pair[1].as_str())
+        .collect();
+    assert_eq!(
+        dialed,
+        vec![
+            "203.0.113.11:9000",
+            "203.0.113.12:9000",
+            "producer-0.local-producers:9000"
+        ]
+    );
+    // A proving worker and a miner are no nodes: they dial no peer.
+    for not_a_node in [
+        &[("ROLE", "prover-worker")][..],
+        &[("ROLE", "miner"), ("POD_NAME", "miner-0")],
+    ] {
+        let mut env = not_a_node.to_vec();
+        env.push(("PEERS", peers));
+        let words = command_line(&env).unwrap();
+        assert!(!words.iter().any(|word| word == "--peer"), "{words:?}");
+    }
+    // Set to nothing, none: a producer alone in its network dials no name of a StatefulSet
+    // it is not part of.
+    for node in [
+        &[("ROLE", "producer"), ("PRODUCER_NUMBER", "3")][..],
+        &[("ROLE", "api")],
+    ] {
+        for nothing in ["", " "] {
+            let mut env = node.to_vec();
+            env.push(("PEERS", nothing));
+            let alone = parsed(&env);
+            assert!(
+                alone.peers.is_empty() && alone.peer_names.is_empty(),
+                "{env:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_peer_that_is_not_host_and_port_is_refused() {
+    for peer in ["203.0.113.11", "host:", ":9000", "host:port", "a:1:2"] {
+        let refused = entrypoint(&[("ROLE", "api"), ("PEERS", peer)]);
+        assert_eq!(
+            refused.unwrap_err(),
+            format!("PEERS must be host:port or IPv4:port separated by spaces, got {peer}\n"),
+            "{peer:?}"
+        );
+    }
+    // A peer on a later line is dialed, and a bad one there is refused too.
+    let config = parsed(&[
+        ("ROLE", "api"),
+        ("PEERS", "203.0.113.11:9000\n203.0.113.12:9000"),
+    ]);
+    assert_eq!(
+        config.peers,
+        vec![
+            "203.0.113.11:9000".parse::<SocketAddr>().unwrap(),
+            "203.0.113.12:9000".parse().unwrap(),
+        ]
+    );
+    let refused = entrypoint(&[("ROLE", "api"), ("PEERS", "203.0.113.11:9000\nhost:")]);
+    assert_eq!(
+        refused.unwrap_err(),
+        "PEERS must be host:port or IPv4:port separated by spaces, got host:\n"
+    );
+}
+
+/// A miner given its producer's number and URL mines there and pays that producer, whatever
+/// its pod is called: a Deployment's pod name has no ordinal.
+#[test]
+fn a_miner_pod_given_its_producer_and_url_mines_there_for_that_producer() {
+    let miner = parsed_miner(&[
+        ("ROLE", "miner"),
+        ("POD_NAME", "miner-5d8f9c7b6-x2x9q"),
+        ("PRODUCER_NUMBER", "2"),
+        (
+            "MINING_RPC_URL",
+            "http://spq-producer-mining.devnet.svc:9550/",
+        ),
+    ]);
+    assert_eq!(
+        miner.endpoint.host_and_port(),
+        "spq-producer-mining.devnet.svc:9550"
+    );
+    assert_eq!(miner.endpoint.path(), "/");
+    assert_eq!(miner.reward_address, reward_address(2));
+    // The number alone: that producer's name.
+    let named = parsed_miner(&[("ROLE", "miner"), ("PRODUCER_NUMBER", "3")]);
+    assert_eq!(named.endpoint.host_and_port(), "producer-2.producers:9550");
+    assert_eq!(named.reward_address, reward_address(3));
+    // The URL alone: the producer of its ordinal still chooses the reward address.
+    let url_alone = parsed_miner(&[
+        ("ROLE", "miner"),
+        ("POD_NAME", "miner-1"),
+        ("MINING_RPC_URL", "http://elsewhere:9600/"),
+    ]);
+    assert_eq!(url_alone.endpoint.host_and_port(), "elsewhere:9600");
+    assert_eq!(url_alone.reward_address, reward_address(2));
+    // A given reward address wins over both.
+    let paid = parsed_miner(&[
+        ("ROLE", "miner"),
+        ("PRODUCER_NUMBER", "3"),
+        ("REWARD_ADDRESS", OTHER_REWARD_ADDRESS),
+    ]);
+    assert_eq!(paid.reward_address, reward_address(1000));
 }

@@ -11,11 +11,8 @@ use starknet_pq_p2p::message::{MAX_MESSAGE_BYTES, Message};
 use starknet_pq_p2p::units::NetworkId;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// The first bytes of every connection: the protocol's name and its generation. A build of
-/// another generation is refused before its first message. Generation 3 restarted the
-/// protocol version at 1, so a build before it, whatever version it speaks, gets no further
-/// than the preamble.
-pub const MAGIC: [u8; 4] = *b"SPQ3";
+/// Identifies the protocol before either peer reads a message.
+pub const MAGIC: [u8; 4] = *b"SNPQ";
 
 /// Why a frame could not be read.
 #[derive(Debug)]

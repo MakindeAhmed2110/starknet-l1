@@ -12,53 +12,61 @@ browser's storage, and must never touch anything of value.
 It signs and prices transactions with `ledger_core` itself, compiled to WebAssembly, so its
 encoding, hashes, signatures and gas are the node's.
 
-It signs the account design's transaction format, which the node API names `action`
+It signs the account design's transaction format, which the node API names `action_v1`
 (`tx_format` of `spq_getNetwork`): a payment is an action of transfers, signed by the owner, or
 on an account with a guardian by the owner and the guardian together. Against a node that names
 another format it says it needs an update, and sends nothing the node would take.
 
 ## Accounts and Mint
 
-- **An account is a key and a declaration.** An address is the hash of a declaration: a
-  definition (one key, with its delays, watchtowers and guardian) and a salt. An account made in
-  the browser is one key that signs alone, with no delay and no guardian.
-  The account's first transaction carries the declaration, and the node writes the definition to
-  the state then: that transaction is 91 bytes longer and costs 5,232 more gas than later ones
-  (58,408 against 53,176 for one transfer to an account that has a record).
-- **Accounts made in the browser.** A random seed of the scheme's length, drawn with
-  `crypto.getRandomValues` and kept in the browser's storage. The salt is 32 zero bytes: the
-  wallet keeps one account per key, so the seed alone gives the address back. The first
-  transfer into the address creates its record, and the account's own first transaction
-  declares it. An account stored by a wallet of the earlier transaction format, under its key's
-  own address, gets its declared address when the wallet loads it; it holds nothing there until
-  it is paid again.
-- **Funded accounts.** The devnet funds each at the address of its declaration: the key it
-  derives from the network id and the index, and that index's definition, under a salt it
-  derives from the same two. The signer keeps a copy of these derivations.
+- **Addresses.** Genesis funds the hash of each original public key. An account starts with
+  one key, no guardian and no delay. A payment to an existing recipient costs 53,160 gas
+  whether it is the first payment or a later one.
+- **Accounts made in the browser.** The wallet draws the seed with `crypto.getRandomValues`
+  and stores it in this browser. On load it re-derives addresses from saved seeds. Start a
+  fresh devnet after the address change. Balances at old addresses do not migrate.
 - **Even and odd funded accounts.** A funded account of even index is its key alone, with no
-  delay. One of odd index names account 0 as its guardian, which co-signs its transfers, and
+  delay. For a fresh odd account, choose **Set up guardian** to sign an owner-only config
+  change at nonce zero. Once it lands, account 0 co-signs transfers and
   they wait: the network's shortest transfer delay (3 minutes), or ten block intervals within the
   transfer delays for one of index 3 modulo
   4, which is why the signer's derivation takes the block interval and the transfer delays the
   node reports (`spq_getNetwork`'s `delay_params`; a node that reports none was built when they
   were 2 seconds to 7 days). For an odd one the wallet derives account 0's key too and signs
-  with both: Send says so and its button reads "Sign with both keys". Account 0 must have
-  declared its config, which names its key, with a transaction of its own; the devnet's load
-  wallet sends from it. The block that includes the transfer takes its fee; a later block, the
+  with both: Send says so and its button reads "Sign with both keys". Account 0 can co-sign before sending its own
+  first transaction. The block that includes the transfer takes its fee; a later block, the
   first stamped at or after its release time, pays the amounts. Activity shows it as Delayed,
   then Released, or Dropped when a config change canceled it or the balance no longer covered
   it. A recipient's Activity shows the amount as received in the block that released it, and
   names its sender from the block that included it: the release block lists the transaction
   (`spq_getBlock` with `releases`), and its status gives that block's height.
+- **Config.** The account's Config sheet shows its config in force (its delays, recovery,
+  guardian and watchtowers) and the change it requested last. It sends a change of the
+  transfer delay, the owner delay or the watchtowers it follows, from the network's list, or the
+  change that sets nothing, which cancels the account's waiting transfers and does nothing else.
+  Every change cancels them, and waits its signers' delay: the transfer delay when the owner and
+  the guardian sign, the owner delay when the owner signs alone. Until it is due the node refuses
+  the account's transfers, and the account shows when that is. A later change replaces one that
+  waits: at once if stronger signers sign it, and if the same ones do, once the network's
+  shortest transfer delay has passed since the first, rounded up to the network's time grid.
+- **Alerts.** A funded account that is one of the network's watchtowers has an Alert button. It
+  raises the watchtower's alert to a level of the network's table, signed by the watchtower alone.
+  An alert only rises: a level at or below the active one is refused, and it ends when it expires,
+  its level's step after it was first raised, rounded up to the network's time grid. While it is
+  active, a transfer of an account that follows the watchtower waits at least that step from its
+  request, whatever the account's transfer delay, and a change of that account not yet due when
+  the alert is raised, and due before the alert expires, waits until it does. The watchtower shows
+  its alert, a follower the active alerts of the watchtowers it follows, and Send prices a
+  follower's transfer as one that waits.
 - **The faucet.** One account the genesis funds, the last even one by default (510 of 512), whose
   key every wallet derives, as anyone can derive a devnet's funded keys. Mint is a transfer from
   the faucet to your account; the faucet pays the fee. It sends one transaction per block, since the pool holds one per
   account: when it is busy, Mint waits for the next block and tries again, up to 5 times.
 - **The last twelve funded accounts** (500 to 511 of 512) are left to people: the faucet and,
   for people who want a funded key, the other eleven. The wallet reads how many accounts the
-  devnet funds from the node. The devnet's load wallet stays off them when it runs with
-  `--wallet-accounts` set to the funded count less twelve (`WALLET_ACCOUNTS=500` of 512);
-  otherwise it races anyone using those accounts for their nonces, the faucet included.
+  devnet funds from the node. The devnet's transaction simulator stays off them when it runs
+  with `--tx-simulator-accounts` set to the funded count less twelve (`TX_SIMULATOR_ACCOUNTS=500`
+  of 512); otherwise it races anyone using those accounts for their nonces, the faucet included.
 
 ## Checks off
 
@@ -71,7 +79,14 @@ refuses it when it is submitted, so the refusal is what there is to see.
   A **Break it** list puts one fault in the transfer on purpose: an amount above the balance or of
   0, a spent nonce or one ahead, a price below the base price, a replacement that does not
   outbid the pool transaction, a transfer of an account with a guardian signed by the owner
-  alone, a broken signature, or bytes one short or one too many (`lib/faults.ts`).
+  alone, a broken signature, or bytes one short or one too many (`lib/faults.ts`). Config has a
+  list of its own (`lib/configChange.ts`): a spent nonce or one ahead, a delay above the
+  network's longest, a config that names its own account or a watchtower the network does not
+  list, a change weaker than the one that waits or inside the spacing after it, a priority above
+  the network's cap for a change, a broken signature, or bytes one short.
+  So does Alert (`lib/alerts.ts`): a spent nonce or one ahead, a level that names no step, one not
+  above the active alert, a priority above the network's cap for an alert, a broken signature, or
+  bytes one short.
 - **What it expects.** The review gives the answer the node's rules give the transfer, in the
   order `spq_submitTransaction` checks: the bytes, the signature, whether the node already holds
   this very transaction (the same body), the Amount rule, the nonce, the signer set, a pending
@@ -94,7 +109,7 @@ when it gets a 403.
 
 | Path | What |
 | --- | --- |
-| `signer/` | A Rust crate in a Cargo workspace of its own: `ledger_core` compiled to WebAssembly with wasm-bindgen. It derives the devnet's funded accounts (`funded_account.rs`, a copy of the devnet's derivations, checked against addresses the devnet's tests pin too) and accounts from browser-drawn seeds, builds, prices and signs payments, and decodes transactions of every kind. |
+| `signer/` | A Rust crate in a Cargo workspace of its own: `ledger_core` compiled to WebAssembly with wasm-bindgen. It derives the devnet's funded accounts (`funded_account.rs`, a copy of the devnet's derivations, checked against addresses the devnet's tests pin too) and accounts from browser-drawn seeds, holds the reference implementation of the wallets' key derivation from a mnemonic (`mnemonic_account.rs`, `docs/WALLET_KEY_DERIVATION.md`; the wallet's pages do not use it yet), builds, prices and signs payments, and decodes transactions of every kind. |
 | `lib/` | The TypeScript side: the node API client (`nodeApi.ts`), the chain panel's figures (`chain.ts`), the faults and the answers they should get (`faults.ts`), accounts and the faucet, the signer worker (`signer/`), amounts, balance tracking and the log of sent transactions. |
 | `components/`, `app/` | The Next.js app: the wallet screen (`WalletApp`), its activity rows (`ActivityList`), the status line and chain panel (`ChainPanel`), the copy chips (`Copy`), and the Send and Mint flows. |
 | `scripts/` | `build-signer.sh` builds `signer/` into `signer-pkg/` and `public/signer/`; `vercel-build.sh` is Vercel's build; `verify-devnet.mjs` sends payments signed by the built signer to a running devnet. |
@@ -121,7 +136,7 @@ that serves the API at that URL, such as a devnet from the repository root, whos
 accounts leave 244 to 255 to people:
 
 ```bash
-API_PORT=9545 WALLET_ACCOUNTS=244 scripts/devnet.sh 1
+API_PORT=9545 TX_SIMULATOR_ACCOUNTS=244 scripts/devnet.sh 1
 ```
 
 | Variable | What | Default |
@@ -157,8 +172,14 @@ node scripts/verify-devnet.mjs
 It pays an account made on the spot from the last funded account, sends that account's first
 payment and its second, then a payment of the odd funded account beside the faucet, co-signed by
 account 0, and checks that each is included at the gas the signer previewed and that the
-co-signed one waits for its release. It takes the node API's URL as its argument when that is
-not the default.
+co-signed one waits for its release. Then that account cancels the transfer with a change that
+sets nothing, which the node must report dropped, and the account made on the spot sets an
+owner delay and follows a watchtower, in force from its block on. That watchtower then raises
+an alert, which its record must hold until the level's step after it was first raised, rounded
+up to the network's time grid, and the account made on the spot pays: though it has no transfer
+delay, the transfer must wait at least the alert's step. When a rerun finds the watchtower's
+alert ending within four block intervals, too soon to check that wait, it sends no payment and
+exits with 2, not a pass: run it again once the alert has ended. It takes the node API's URL as its argument when that is not the default.
 
 ## Deploy on Vercel
 

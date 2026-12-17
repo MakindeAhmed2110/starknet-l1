@@ -11,8 +11,8 @@
 import type { SubmitOutcome } from "./nodeApi";
 
 /**
- * How many of the last funded accounts a devnet leaves to people: dev-01's load wallet pays
- * between the first 500 of its 512 (`--wallet-accounts 500`).
+ * How many of the last funded accounts a devnet leaves to people: dev-01's transaction simulator pays
+ * between the first 500 of its 512 (`--tx-simulator-accounts 500`).
  */
 export const NUM_PEOPLE_ACCOUNTS = 12;
 
@@ -49,7 +49,7 @@ export interface PeopleAccounts {
 
 /**
  * The last `NUM_PEOPLE_ACCOUNTS` of the `numFundedAccounts` a devnet funds (500 to 511 of 512),
- * which its load wallet stays off. Only those of even index sign alone: one of odd index has
+ * which its transaction simulator stays off. Only those of even index sign alone: one of odd index has
  * account 0 as its guardian, which co-signs its transfers, and its transfers wait. So the
  * faucet, which mints at once, is `faucetIndex` when that is one of them and even, and the last
  * even one otherwise, and a person may pick any of the others: the wallet co-signs for an odd

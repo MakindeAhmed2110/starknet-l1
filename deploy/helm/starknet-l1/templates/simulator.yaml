@@ -1,0 +1,76 @@
+{{- if .Values.simulator.enabled }}
+{{- $name := include "spq.name" . -}}
+# The transaction simulator (deploy/k8s/tx-simulator.yaml): a node that follows the chain without
+# producing blocks, holds the keys of the funded accounts and pays between them. ONE per
+# network, in one cluster: two sign different transactions for the same accounts and nonces.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-simulator
+  labels:
+    {{- include "spq.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "spq.selector" (dict "root" . "app" "spq-simulator") | nindent 4 }}
+  ports:
+    - name: p2p
+      port: {{ .Values.ports.p2p }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}-simulator
+  labels:
+    {{- include "spq.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ $name }}-simulator
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "spq.selector" (dict "root" . "app" "spq-simulator") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "spq.selector" (dict "root" . "app" "spq-simulator") | nindent 8 }}
+      annotations:
+        {{- include "spq.scrapeAnnotations" . | nindent 8 }}
+        checksum/network: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      terminationGracePeriodSeconds: 30
+      {{- include "spq.podSecurityContext" . | nindent 6 }}
+      {{- include "spq.affinity" (dict "families" (list "n4")) | nindent 6 }}
+      containers:
+        - name: simulator
+          image: {{ include "spq.image" (dict "image" .Values.images.simulator "name" "simulator") | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          env:
+            - name: ROLE
+              value: tx-simulator
+            # This cluster's producer, then the producers of the other clusters.
+            - name: PEERS
+              value: {{ include "spq.nodePeers" . | quote }}
+            - name: TXS_PER_BLOCK
+              value: {{ .Values.simulator.txsPerBlock | quote }}
+            - name: SPLIT_ACCOUNTS
+              value: {{ .Values.simulator.splitAccounts | quote }}
+            {{- with .Values.simulator.accounts }}
+            - name: TX_SIMULATOR_ACCOUNTS
+              value: {{ . | quote }}
+            {{- end }}
+          envFrom:
+            - configMapRef:
+                name: {{ $name }}-network
+          ports:
+            - name: p2p
+              containerPort: {{ .Values.ports.p2p }}
+            - name: metrics
+              containerPort: {{ .Values.ports.metrics }}
+          resources:
+            {{- toYaml .Values.simulator.resources | nindent 12 }}
+          {{- include "spq.nodeProbes" . | nindent 10 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  {{- include "spq.dataVolumeClaim" (dict "storage" .Values.simulator.storage) | nindent 2 }}
+{{- end }}

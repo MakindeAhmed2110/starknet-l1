@@ -1,10 +1,11 @@
 # Tells Google Managed Prometheus (GKE's managed collection) to scrape every pod of the
-# devnet that is a node (a miner is none, and has no metrics endpoint). Not part of the kustomization, because a cluster without managed collection has no
+# devnet that serves metrics: the nodes and the miners. Not part of the kustomization, because a cluster without managed collection has no
 # PodMonitoring kind and would refuse the whole apply:
 #
 #   kubectl apply -n <namespace> -f pod-monitoring.yaml
 #
-# The samples carry the labels `namespace` and `pod` (producer-0, wallet-0, api-0, prover-0, …).
+# The samples carry the labels `namespace` and `pod` (producer-0, miner-0, tx-simulator-0, api-0,
+# prover-0, …).
 apiVersion: monitoring.googleapis.com/v1
 kind: PodMonitoring
 metadata:
@@ -14,7 +15,7 @@ spec:
     matchExpressions:
       - key: app
         operator: In
-        values: [spq-producer, spq-wallet, spq-api, spq-prover, spq-syncer]
+        values: [spq-producer, spq-miner, spq-tx-simulator, spq-api, spq-prover, spq-syncer]
   endpoints:
     - port: metrics
       path: /metrics

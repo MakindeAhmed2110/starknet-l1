@@ -1,6 +1,5 @@
 //! The signing key of an account made in the wallet, from a seed the browser drew: random bytes
-//! of the scheme's seed length, kept in the browser's storage. The account itself is the key
-//! with its declaration ([`crate::WalletAccount`]).
+//! of the scheme's seed length, kept in the browser's storage. The public key hash is the address.
 
 use std::fmt;
 

@@ -419,7 +419,7 @@ fn account_configs_are_rows_of_their_own_table() {
         alert_raised_at: 0,
     };
 
-    // A row as an account's declaration writes it, and one with a count and a pending change.
+    // A row without a pending change, and one with a count and a pending change.
     let (first_config, second_config) = (
         AccountConfig::new(account_definition(7, 0)),
         AccountConfig::from_parts(

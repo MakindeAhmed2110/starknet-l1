@@ -38,12 +38,12 @@ scheme must be SLH-BLAKE2s-128s, the one the proofs cover. The prover's own proc
 nothing: without a worker, nothing is proven.
 
 `work` runs a proving worker: a process without a node that connects to a prover, proves the
-ranges it is given and sends the proofs back. It takes about 29 GB of memory and every core.
+ranges it is given and sends the proofs back. It takes about 93 GiB of memory and every core.
 The connection is not authenticated or encrypted; the prover's node verifies every proof.
 
   --workers-listen ADDR  (prove) the address its proving workers connect to
   --range-signatures N   (prove) close a range at the first block that brings it to N
-                         signatures, 1 to 16384 (default 96)
+                         signatures, 1 to 16384 (default 480)
   --range-blocks K       (prove) close a range that holds a signature at its Kth block, 1 to
                          1024 (default 360); a range with no signature stays open
   --range-depth D        (prove) take a block into a range once D blocks are above it, 0 to
@@ -58,7 +58,7 @@ The connection is not authenticated or encrypted; the prover's node verifies eve
                          name is resolved at every dial
   --insecure-test-proofs make and check proofs of the insecure test format: one signature per
                          leaf, a small trace and 4 queries, so no security at all, in about
-                         3.8 GB. For tests and local runs only. A prover and its workers must
+                         4.2 GB. For tests and local runs only. A prover and its workers must
                          agree
 
 The other flags of `prove` are those of `spq-devnet run`, but `--no-proofs`, since a prover's
@@ -86,7 +86,7 @@ pub enum ProverCliError {
     MissingWorkersListen,
     /// `prove` with `--producer`: a prover does not mine.
     ProverMines,
-    /// `prove` on a network whose scheme the proofs do not cover.
+    /// `prove` on a network that accepts this scheme, which the proofs do not cover.
     SchemeNotProven(SignatureScheme),
     /// A flag of `prove`, of `work` or of the devnet node has no value, or a wrong one.
     Flag(CliError),
@@ -218,8 +218,14 @@ fn parse_prove_args(
         Command::Help => return Ok(ProverCommand::Help),
         Command::Run(devnet) => *devnet,
     };
-    if devnet.params.scheme != PROVEN_SCHEME {
-        return Err(ProverCliError::SchemeNotProven(devnet.params.scheme));
+    // Every scheme the network accepts must be one the proofs cover.
+    if let Some(unproven) = devnet
+        .params
+        .schemes
+        .iter()
+        .find(|&scheme| scheme != PROVEN_SCHEME)
+    {
+        return Err(ProverCliError::SchemeNotProven(unproven));
     }
     if devnet.producer_id.is_some() {
         return Err(ProverCliError::ProverMines);

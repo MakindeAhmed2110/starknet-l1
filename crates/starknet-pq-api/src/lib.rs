@@ -28,6 +28,7 @@
 //! - [`mining_credential`]: what a caller presents, and whether it is asked to.
 //! - [`aux_calls`]: the calls of the mining port: `createauxblock` and `submitauxblock`, and
 //!   beside them `help` and `getnetworkinfo`.
+//! - [`coinbase_value`]: a candidate's credit in the unit pool software reads it in.
 //! - [`help_call`]: `help`, which tells a caller the methods the port serves.
 //! - [`mining_call`]: one call on the mining port and its answer, as pool software writes
 //!   and reads them.
@@ -45,6 +46,7 @@
 pub mod api_error;
 pub mod api_server;
 pub mod aux_calls;
+pub mod coinbase_value;
 pub mod config_result;
 pub mod help_call;
 pub mod hex_param;

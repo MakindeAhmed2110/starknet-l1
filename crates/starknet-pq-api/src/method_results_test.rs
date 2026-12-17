@@ -1,11 +1,10 @@
 use ledger_core::{
-    AccountConfig, AccountDeclaration, AccountDefinition, AlertLevel, ConfigInForce,
-    ConfigRowError, Encode, KeyHash, NetworkId, Salt, SignerSet, TransactionVersion,
+    AccountConfig, AccountDefinition, AlertLevel, ConfigInForce, ConfigRowError, KeyHash,
+    NetworkId, SignerSet, TransactionVersion,
 };
 use serde_json::json;
 use starknet_pq_net::service::MissingReleaseList;
 use starknet_pq_p2p::block::BlockHeader;
-use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::{BlockHash, Digest};
 use starknet_pq_p2p::node::ConfigAtTip;
 use starknet_pq_p2p::release_outcome::ReleaseOutcome;
@@ -13,7 +12,9 @@ use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
 use starknet_pq_p2p::transaction::{ActionBody, Amount, Nonce, Transfer, Transfers};
 use starknet_pq_p2p::transfer_status::{DelayedStatusError, TransferEffect};
 use starknet_pq_p2p::tx_list_entry::EntryKeys;
-use starknet_pq_p2p::units::{Height, Work};
+use starknet_pq_p2p::units::Height;
+use starknet_pq_pow::compact_target::CompactTarget;
+use starknet_pq_pow::work::Work;
 
 use super::*;
 use crate::network_info::DelayParamsInfo;
@@ -69,7 +70,10 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
             nonce: Nonce(u64::MAX),
             ..AccountRecord::default()
         },
-        config: Ok(None),
+        config: Ok(ConfigAtTip::initial(
+            Address(Digest([4; 32])),
+            1_764_750_000,
+        )),
         pool_tx: Some(TxHash(Digest([5; 32]))),
     };
     assert_eq!(
@@ -83,7 +87,7 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
             "exists": true,
             "balance": "340282366920938463463374607431768211455",
             "nonce": u64::MAX,
-            "config": null,
+            "config": ConfigResult::from(&ConfigAtTip::initial(Address(Digest([4; 32])), 1_764_750_000)),
             "pool_tx": hex_of(5),
             "alert": null,
         })
@@ -109,7 +113,7 @@ fn an_address_without_a_record_does_not_exist() {
     let account = AccountAtTip {
         tip: tip(0),
         record: AccountRecord::default(),
-        config: Ok(None),
+        config: Ok(ConfigAtTip::initial(Address::default(), 1_764_750_000)),
         pool_tx: None,
     };
     let result = serde_json::to_value(
@@ -145,7 +149,10 @@ fn test_an_account_shows_its_last_alert_and_when_it_expires_on_the_grid() {
             alert_raised_at,
             ..AccountRecord::default()
         },
-        config: Ok(None),
+        config: Ok(ConfigAtTip::initial(
+            Address(Digest([9; 32])),
+            1_764_750_000,
+        )),
         pool_tx: None,
     };
     let alert_of = |account: &AccountAtTip| {
@@ -206,11 +213,11 @@ fn test_an_account_shows_its_config_and_fails_on_a_row_that_gives_none() {
             nonce: Nonce(1),
             ..AccountRecord::default()
         },
-        config: Ok(Some(config.clone())),
+        config: Ok(config.clone()),
         pool_tx: None,
     };
     let result = AccountResult::new(Address(Digest([4; 32])), &account, &delay_params()).unwrap();
-    assert_eq!(result.config, Some(ConfigResult::from(&config)));
+    assert_eq!(result.config, ConfigResult::from(&config));
     assert_eq!(
         serde_json::to_value(&result).unwrap()["config"]["stored"]["key_hashes"],
         json!([hex_of(0xc1)])
@@ -368,7 +375,7 @@ fn a_submission_names_the_hash_and_the_place() {
     );
 }
 
-/// A body of account 7 at nonce 3 that does `action`, with no declaration.
+/// A body of account 7 at nonce 3 that does `action`.
 fn body_with(action: Action) -> TransactionBody {
     TransactionBody::Action(Box::new(ActionBody {
         version: TransactionVersion::V1,
@@ -378,7 +385,6 @@ fn body_with(action: Action) -> TransactionBody {
         price: Amount(30),
         priority: Amount(2),
         signer_set: SignerSet::Owner,
-        declaration: None,
         action,
     }))
 }
@@ -400,26 +406,16 @@ fn body() -> TransactionBody {
 }
 
 #[test]
-fn test_a_body_names_its_action_and_the_definition_it_declares() {
-    // An account's first transaction: its declaration's definition, as hex.
-    let declaration = AccountDeclaration {
-        definition: AccountDefinition::single_key(KeyHash(Digest([4; 32]))),
-        salt: Salt([5; 32]),
-    };
+fn test_a_body_names_its_action_and_sender() {
     let TransactionBody::Action(transfers) = body();
     let first = TransactionBody::Action(Box::new(ActionBody {
-        sender: declaration.address(),
+        sender: Address(Digest([4; 32])),
         nonce: Nonce(0),
-        declaration: Some(declaration.clone()),
         ..*transfers
     }));
     let result = BodyResult::new(&first, None);
     assert_eq!(result.action, ActionName::Transfers);
-    assert_eq!(result.sender, to_hex(declaration.address().as_bytes()));
-    assert_eq!(
-        result.definition,
-        Some(to_hex(&declaration.definition.encode()))
-    );
+    assert_eq!(result.sender, to_hex(Address(Digest([4; 32])).as_bytes()));
     // An alert moves nothing: no transfers, and its own name.
     let alert = body_with(Action::Alert(AlertLevel::Low));
     let result = BodyResult::new(&alert, None);
@@ -507,7 +503,6 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
             {"recipient": hex_of(8), "amount": "340282366920938463463374607431768211455"},
             {"recipient": hex_of(9), "amount": "1"},
         ],
-        "definition": null,
         // No effects read: a block off the current chain.
         "effect": null,
         "release_time": null,

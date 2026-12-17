@@ -48,7 +48,7 @@ once.
 | Consensus | Proof-of-work chain with difficulty adjustment. Blocks are mined with a Bitcoin-format header and coinbase, verified as AuxPoW. | Real mining pools (the miner uses a simulated Bitcoin job). A limit on how deep a reorg can go (an open question). |
 | Networking | Transaction and block relay, header sync, transaction pool. One TCP connection per peer. | Peer discovery (vendored in `third_party/reth-discv5`, not yet wired in; peers are given by address). Session authentication. |
 | Transactions and fees | Transfers from one account to many. The base fee is burned, the priority fee goes to the block producer, plus a fixed block reward. | Open fee questions, such as a maximum fee. |
-| Signatures | Three hash-based schemes: SLH-DSA-SHA2-128s, and SLH-BLAKE2s at the 128s and 128f parameters (our FIPS 205 implementation, checked against the official SHAKE vectors for both parameter sets, then instantiated with BLAKE2s, which has no official vectors and is not a NIST parameter set). A network uses one. | Final choice of scheme. |
+| Signatures | Four hash-based schemes: SLH-DSA-SHA2 and SLH-BLAKE2s, each at the 128s and 128f parameters (SLH-BLAKE2s is our FIPS 205 implementation, checked against the official SHAKE vectors for both parameter sets, then instantiated with BLAKE2s, which has no official vectors and is not a NIST parameter set). A network accepts a set of them, and an account's keys may be of any scheme of the set, so one network holds accounts of different schemes. | Final choice of scheme. |
 | Accounts | The account transaction (transfers, a config change or an alert), account configs with key hashes, a guardian, delays and watchtowers, and a queue of delayed transfers in storage. The rules for executing them, tested. | Running those rules on the node. Authorizations with several signatures, for a threshold above one. Recovery by the guardian. |
 | Authorization proofs | Recursive STARK proofs that a range of blocks is correctly signed, a prover that follows the chain, and proving workers that spread the work across machines. Fast sync from the prover's checkpoints. | Proofs of state. |
 | STRK bridge | — | Not started. |
@@ -66,8 +66,8 @@ Run the tests:
 cargo nextest run --workspace --all-targets --locked
 ```
 
-Start a local development network (three block producers, a miner on each, a wallet and a late-joining
-node). Logs go to `devnet-logs/`; stop it with Ctrl-C:
+Start a local development network (three block producers, a miner on each, the transaction
+simulator and a late-joining node). Logs go to `devnet-logs/`; stop it with Ctrl-C:
 
 ```bash
 scripts/devnet.sh 3
@@ -92,18 +92,19 @@ See [`docs/DEVNET.md`](docs/DEVNET.md) for more on running a devnet.
 
 | Path | Contents |
 |---|---|
-| `crates/ledger_core` | Shared core: transactions, encodings and hashes, accounts, signature schemes, gas. |
+| `crates/ledger_core` | Shared core: transactions, encodings and hashes, accounts, signature schemes, gas, block hashes and heights. |
 | `crates/starknet-pq-p2p` | Peer protocol logic without I/O: pool, relay, sync, validation, execution and state. |
 | `crates/starknet-pq-net` | The peer protocol over TCP. |
 | `crates/starknet-pq-producer`, `-miner`, `-wallet` | Block producer, miner and wallet, as libraries. |
 | `crates/starknet-pq-storage` | Chain and state storage on disk. |
 | `crates/starknet-pq-api` | JSON-RPC API for wallets and explorers. |
+| `crates/starknet-pq-pow` | Proof of work: the merge-mined AuxPoW and its check, targets and work, a simulated mining job. |
 | `crates/starknet-pq-authorization-proof` | Authorization proof values and the verifier trait, shared by the protocol, the prover and the verifier. |
 | `crates/starknet-pq-proof-verifier` | Verifier for authorization proofs. |
-| `crates/starknet-pq-devnet` | The `spq-devnet` binary. |
+| `crates/starknet-pq-devnet` | The `spq-devnet` binary, a node, and the `spq-miner` binary, a miner. |
 | `crates/fakes`, `crates/starknet-pq-metrics` | Test fixtures and shared metric types. |
 | `prover/` | Separate workspace (nightly toolchain): authorization proofs and the `spq-prover` binary. |
-| `docs/` | Devnet guide and design notes. |
+| `docs/` | Devnet guide, wallet key derivation and design notes. |
 | `deploy/` | Kubernetes manifests, dashboard and runbook. |
 | `devtools/demo-wallet` | A web wallet for testing transactions on a devnet by hand. Devnet keys only. |
 | `scripts/` | Devnet and verification scripts. |

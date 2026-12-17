@@ -2,7 +2,7 @@ use super::test_support::extend;
 use super::*;
 use crate::block::test_support::header;
 use crate::storage::{MemoryStorage, WriteOp};
-use crate::units::Work;
+use starknet_pq_pow::work::Work;
 
 fn genesis() -> BlockHeader {
     header(BlockHash::default(), 0)

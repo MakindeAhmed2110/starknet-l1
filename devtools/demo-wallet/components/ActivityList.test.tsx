@@ -37,7 +37,7 @@ function sent({ to, ...overrides }: Partial<SentTransaction> & { to?: string }):
     nonce: 1,
     transfers: [{ to: to ?? "0x" + "0f94".repeat(16), amount }],
     amount,
-    gas: 53_176,
+    gas: 53_160,
     maxFee: "106096",
     sentAt: now - 84_000,
     signingMs: 620,
@@ -144,7 +144,7 @@ describe("ActivityList", () => {
     fireEvent.click(within(row).getByRole("button", { name: "Show details" }));
     expect(
       within(row).getByText(
-        "Reading the block for who sent it… This balance change also holds a transfer of yours, so this is the amount received net of its fee.",
+        "Reading the block for who sent it… This balance change also holds a transaction of yours, so this is the amount received net of its fee.",
       ),
     ).toBeDefined();
   });

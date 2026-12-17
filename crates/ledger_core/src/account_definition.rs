@@ -2,14 +2,10 @@
 //! (`docs/agents/WORKING_DESIGN.md`, items 28 and 31; requirements AS-N-01 and AS-N-04 to
 //! AS-N-09).
 //!
-//! An [`AccountDefinition`] is what the state holds for a declared account. An
-//! [`AccountDeclaration`] is a definition with a salt: what the account's first transaction
-//! carries, and whose hash is the account's address ([`AccountDeclaration::address`]). A
-//! [`DefinitionChange`] is what a later transaction carries to change some of the definition's
-//! fields ([`AccountDefinition::with_change`]).
+//! Accounts start with [`AccountDefinition::initial`]. A [`DefinitionChange`] updates the config.
 //!
 //! A definition holds each of its keys as the key's hash
-//! ([`PublicKey::key_hash`](crate::PublicKey::key_hash)), and so does a declaration and a
+//! ([`PublicKey::key_hash`](crate::PublicKey::key_hash)), and so does a
 //! change: a key's hash is 32 bytes whatever the scheme's key size. The keys themselves are carried
 //! by the authorizations they sign, and are checked against the hashes here.
 //!
@@ -28,7 +24,6 @@
 
 use core::fmt;
 
-use crate::LedgerHasher;
 use crate::account_delays::{
     AccountDelays, AccountDelaysError, MAX_ACCOUNT_DELAYS_BYTES, MAX_RECOVERY_DELAY_BYTES,
     RecoveryDelay,
@@ -37,18 +32,13 @@ use crate::encoding::{
     BoundedVec, Decode, DecodeError, Encode, Reader, decode_list, decode_option,
     decode_option_with, encode_list, encode_option, encode_option_with,
 };
-use crate::hash::{DIGEST_LEN, DomainTag, LedgerHash};
+use crate::hash::DIGEST_LEN;
 use crate::transaction::{Address, KeyHash};
 
 /// Most keys in a definition (AS-N-01). Placeholder.
 pub const MAX_KEYS: usize = 8;
 /// Most watchtowers in a definition (AS-N-08). Placeholder.
 pub const MAX_WATCHTOWERS: usize = 8;
-/// Bytes of a [`Salt`].
-pub const SALT_BYTES: usize = 32;
-/// Domain tag of an account's address: H(`DEFINITION_ADDRESS_TAG`, encoding of its
-/// declaration). Distinct from the default definition's `ADDRESS_TAG` over a key.
-pub const DEFINITION_ADDRESS_TAG: DomainTag = DomainTag::new("SNPQ/ACCOUNT/v0");
 
 /// Longest encoded [`AccountDefinition`], in bytes: every list full, a recovery delay and a
 /// guardian. Every field is capped, so no definition encodes longer.
@@ -60,8 +50,6 @@ pub const MAX_ACCOUNT_DEFINITION_BYTES: usize = 4
     + MAX_WATCHTOWERS * DIGEST_LEN
     + 1
     + DIGEST_LEN;
-/// Longest encoded [`AccountDeclaration`], in bytes: the longest definition and the salt.
-pub const MAX_ACCOUNT_DECLARATION_BYTES: usize = MAX_ACCOUNT_DEFINITION_BYTES + SALT_BYTES;
 /// Longest encoded [`DefinitionChange`], in bytes: every field present, every list full, a
 /// recovery delay and a guardian set.
 pub const MAX_DEFINITION_CHANGE_BYTES: usize = 1
@@ -84,33 +72,6 @@ pub const MAX_DEFINITION_CHANGE_BYTES: usize = 1
 const CHANGE_CUSTODY_KEPT: u8 = 0;
 const CHANGE_CUSTODY_CLEARED: u8 = 1;
 const CHANGE_CUSTODY_SET: u8 = 2;
-
-/// A value the owner picks so that one set of keys and rules can have several accounts. It
-/// has no other meaning, and a definition change cannot touch it.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
-pub struct Salt(pub [u8; SALT_BYTES]);
-
-impl fmt::Debug for Salt {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "Salt({})", hex(&self.0))
-    }
-}
-
-impl Encode for Salt {
-    fn encode_to(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.0);
-    }
-}
-
-impl Decode for Salt {
-    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        reader.take_array().map(Self)
-    }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
 
 /// Why fields are not an account definition (AS-N-04, AS-N-05).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,7 +143,8 @@ impl fmt::Display for AccountDefinitionError {
 impl std::error::Error for AccountDefinitionError {}
 
 /// An account definition: the fields of the requirements' field table, within their allowed
-/// values, with at most one guardian. What the state holds for a declared account.
+/// values, with at most one guardian. What the state holds for an account that
+/// changed its config.
 /// Built only through [`Self::new`] or decoding, which check the fields.
 ///
 /// Each key that may sign is held as its hash, so the encoding is 27 bytes, 8 more with a
@@ -261,6 +223,12 @@ impl AccountDefinition {
             watchtowers: Vec::new(),
             guardian: None,
         }
+    }
+
+    /// The initial definition of the account at `address`, which it has while it has no
+    /// config row. Only the original key signs for it.
+    pub fn initial(address: Address) -> Self {
+        Self::single_key(KeyHash(address.0))
     }
 
     /// The hashes of the keys that may sign for the account, in increasing order (AS-N-01).
@@ -357,48 +325,6 @@ impl AccountDefinition {
             + self.watchtowers.len() * DIGEST_LEN
             + 1
             + self.guardian.map_or(0, |_| DIGEST_LEN)
-    }
-}
-
-/// What the account's first transaction carries: its definition and a salt. The
-/// account's address is the ledger hash of this under [`DEFINITION_ADDRESS_TAG`], so the
-/// address is fixed before any transaction exists, and the declaration is checked by hashing
-/// it. The nonce is the transaction body's, not part of this.
-///
-/// Encoded as the definition, then the salt.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct AccountDeclaration {
-    pub definition: AccountDefinition,
-    pub salt: Salt,
-}
-
-impl AccountDeclaration {
-    /// The address of the account this declares: the ledger hash under
-    /// [`DEFINITION_ADDRESS_TAG`] of the encoding. A later change of the definition
-    /// leaves the address as it is.
-    pub fn address(&self) -> Address {
-        Address(LedgerHasher::hash(DEFINITION_ADDRESS_TAG, &self.encode()))
-    }
-
-    /// The length of the encoding, in bytes, computed without encoding it.
-    pub fn encoded_len(&self) -> usize {
-        self.definition.encoded_len() + SALT_BYTES
-    }
-}
-
-impl Encode for AccountDeclaration {
-    fn encode_to(&self, out: &mut Vec<u8>) {
-        self.definition.encode_to(out);
-        self.salt.encode_to(out);
-    }
-}
-
-impl Decode for AccountDeclaration {
-    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
-            definition: AccountDefinition::decode_from(reader)?,
-            salt: Salt::decode_from(reader)?,
-        })
     }
 }
 

@@ -9,7 +9,7 @@ use starknet_pq_authorization_proof::ProofBytes;
 
 fn sample_handshake() -> Handshake {
     Handshake {
-        version: ProtocolVersion::V5,
+        version: ProtocolVersion::V1,
         network: NetworkId(7),
         relay_txs: true,
         tip: BlockHash::from([3; 32]),
@@ -156,8 +156,6 @@ fn kinds_are_named_in_tag_order() {
         ]
     );
     assert_eq!(Message::GetBlockTxIds(vec![]).kind(), 7);
-    // The tags of the two messages of a miner that was a peer, 9 and 10 in version 1, went
-    // to the messages after them.
     assert_eq!(Message::GetBodies(vec![]).kind(), 9);
     assert_eq!(Message::Bodies(BodiesReply::default()).kind(), 10);
     assert_eq!(
@@ -215,20 +213,14 @@ fn the_handshake_flag_is_one_byte_after_the_network() {
     assert_eq!(bytes.len(), 1 + 2 + 8 + 1 + 32 + 32);
 }
 
-/// A handshake of version 1 had a second flag, which said the sender was a miner: it is one
-/// byte longer and does not decode, whatever the flag was.
 #[test]
-fn a_handshake_of_version_1_does_not_decode() {
-    let handshake = Handshake {
-        version: ProtocolVersion(1),
-        ..sample_handshake()
-    };
-    let bytes = Message::Handshake(handshake).encode();
-    for seals_candidates in [0, 1] {
-        let mut of_version_1 = bytes.clone();
-        of_version_1.insert(1 + 2 + 8 + 1, seals_candidates);
+fn a_handshake_with_an_extra_flag_does_not_decode() {
+    let bytes = Message::Handshake(sample_handshake()).encode();
+    for extra_flag in [0, 1] {
+        let mut with_extra_flag = bytes.clone();
+        with_extra_flag.insert(1 + 2 + 8 + 1, extra_flag);
         assert_eq!(
-            decode_exact::<Message>(&of_version_1),
+            decode_exact::<Message>(&with_extra_flag),
             Err(DecodeError::TrailingBytes { num_bytes: 1 })
         );
     }

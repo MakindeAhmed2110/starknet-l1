@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_AMOUNT, formatAmount, formatDelta, parseAmountInput } from "./amounts";
+import { MAX_AMOUNT, formatAmount, formatDelta, offeredPrice, parseAmountInput } from "./amounts";
 
 describe("formatAmount", () => {
   it("groups digits by threes", () => {
@@ -38,5 +38,13 @@ describe("parseAmountInput", () => {
     expect(parseAmountInput("0")).toEqual({ error: "zero" });
     expect(parseAmountInput("0,000")).toEqual({ error: "zero" });
     expect(parseAmountInput((MAX_AMOUNT + 1n).toString())).toEqual({ error: "too-large" });
+  });
+});
+
+describe("offeredPrice", () => {
+  it("offers twice the base price, and 1 at a base price of 0", () => {
+    expect(offeredPrice("7")).toBe("14");
+    expect(offeredPrice("0")).toBe("1");
+    expect(offeredPrice("340282366920938463463374607431768211455")).toBe("680564733841876926926749214863536422910");
   });
 });

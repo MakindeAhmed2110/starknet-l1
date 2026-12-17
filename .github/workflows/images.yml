@@ -1,0 +1,56 @@
+name: Images
+
+# Builds the two container images, without pushing them, so a change that breaks an image fails
+# in its own pull request and not at the next deploy. It runs when a file changes that an image
+# build reads apart from the crates' sources: the Dockerfiles, the entrypoint, the pinned
+# toolchains, the manifests and lockfiles, and the prover's cargo configuration.
+on:
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - prover/Dockerfile
+      - .dockerignore
+      - deploy/k8s/entrypoint.sh
+      - rust-toolchain.toml
+      - prover/rust-toolchain.toml
+      - Cargo.toml
+      - Cargo.lock
+      - prover/Cargo.toml
+      - prover/Cargo.lock
+      - prover/.cargo/config.toml
+      - .github/workflows/images.yml
+  pull_request:
+    paths:
+      - Dockerfile
+      - prover/Dockerfile
+      - .dockerignore
+      - deploy/k8s/entrypoint.sh
+      - rust-toolchain.toml
+      - prover/rust-toolchain.toml
+      - Cargo.toml
+      - Cargo.lock
+      - prover/Cargo.toml
+      - prover/Cargo.lock
+      - prover/.cargo/config.toml
+      - .github/workflows/images.yml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'PR' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        dockerfile: [Dockerfile, prover/Dockerfile]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: docker build (no push)
+        run: docker build -f "${{ matrix.dockerfile }}" .

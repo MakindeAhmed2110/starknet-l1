@@ -1,5 +1,4 @@
-//! An account's config as `spq_getAccount` shows it: the row the state holds for an account
-//! that set a definition, and the config in force at the tip
+//! The stored and effective configs at the tip. Without a row both show the initial key
 //! (`docs/agents/ACCOUNT_TX_DESIGN.md`, 3.2 and 3.6).
 
 use ledger_core::{AccountDefinition, DefinitionChange, RecoveryDelay, SignerSet};

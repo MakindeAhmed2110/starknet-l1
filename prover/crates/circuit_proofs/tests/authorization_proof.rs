@@ -1,11 +1,12 @@
-//! Recursive authorization proofs end to end, under a small config so they prove in seconds on a
-//! laptop: one signature per leaf, a 2^19-row trace and 4 FRI queries, which is no security at all
-//! but the same circuits, tree and checks as the standard config. On a CI runner each takes
-//! minutes, so they are ignored there except in the merge queue.
+//! Recursive authorization proofs end to end, under small configs so they prove in seconds on a
+//! laptop: one signature per leaf padded to 2^19 G-gate rows, or four on a larger trace than the
+//! folds', folds padded to 2^18, and 4 FRI queries, which is no security at all but the same
+//! circuits, tree and checks as the standard config. On a CI runner each takes minutes, so they are ignored there except in the
+//! merge queue.
 //!
-//! Three transactions make three leaves: the first two fold, and the third is carried up and
-//! folded with that fold. The proof verifies for exactly their `(tx_id, key_hash)` entries, in
-//! order. A reordered, shortened, extended or changed list, a verifier of another config, and
+//! Three transactions make three leaves: the leaf fold folds the first two, and the third with
+//! itself, then the fold folds those two leaf folds. The proof verifies for exactly their
+//! `(tx_id, key_hash)` entries, in order. A reordered, shortened, extended or changed list, a verifier of another config, and
 //! changed, truncated or extended proof bytes are each refused with their exact error.
 //!
 //! A proof whose transactions are pushed one by one as they arrive is the same proof, and a
@@ -25,7 +26,6 @@ use ledger_core::{
     Authorization, AuthorizationError, Digest, KeyHash, Signature, SignatureScheme, TxHash,
 };
 use starknet_pq_authorization_proof::AuthorizationEntry;
-use stwo::core::fri::FriConfig;
 
 /// The first byte after the 16-byte channel salt, where the serializer writes the trace
 /// commitment today. The tamper check does not depend on that layout: a flipped bit anywhere in
@@ -102,6 +102,7 @@ fn test_a_proof_verifies_for_its_own_list_only() {
 #[test]
 #[ignore = "proves: minutes on a CI runner, so only the merge queue runs it"]
 fn test_one_transaction_is_a_leaf_folded_with_itself() {
+    // Then that leaf fold is folded with itself, so the root is a proof of the fold.
     let config = small_config(1, 1 << 19);
     let prover = AuthorizationProver::new(&config).expect("the config fits");
     let verifier = verifier_of(&config);
@@ -120,12 +121,13 @@ fn test_one_transaction_is_a_leaf_folded_with_itself() {
 #[test]
 #[ignore = "proves: minutes on a CI runner, so only the merge queue runs it"]
 fn test_a_proof_pushed_as_transactions_arrive_is_the_same_proof_and_another_config_refuses_it() {
-    // Two signatures per leaf: three transactions make the leaves [a, b] and [c, c], so the
-    // last leaf is filled with its last transaction.
-    let config = small_config(2, 1 << 20);
+    // Four signatures per leaf, on a 2^21-row trace, larger than the folds' 2^20: five
+    // transactions make the leaves [a, b, c, d] and [e, e, e, e], so the last leaf is filled
+    // with its last transaction.
+    let config = small_config(4, 1 << 21);
     let prover = AuthorizationProver::new(&config).expect("the config fits");
     let verifier = verifier_of(&config);
-    let signatures = signed(3);
+    let signatures = signed(5);
     let list: Vec<AuthorizationEntry> = signatures.iter().map(TxSignature::entry).collect();
 
     assert_eq!(prover.start().finish(), Err(ProveError::Empty));
@@ -165,17 +167,19 @@ fn test_a_proof_pushed_as_transactions_arrive_is_the_same_proof_and_another_conf
     for signature in &signatures[1..] {
         proof.push(signature).expect("authorized");
     }
-    assert_eq!(proof.num_signatures(), 3);
+    assert_eq!(proof.num_signatures(), 5);
     let pushed = proof.finish().expect("proves");
 
     assert_eq!(verifier.verify(&pushed, &list), Ok(()));
-    let at_once = prover.prove(&signatures).expect("all three are authorized");
+    let at_once = prover.prove(&signatures).expect("all five are authorized");
     assert!(
         pushed == at_once,
         "the pushed proof differs from the one proven at once"
     );
 
-    // A verifier of another config, here one signature per leaf on a smaller trace, rejects it.
+    // A verifier of another config, here one signature per leaf on a smaller leaf trace, rejects
+    // it: the folds' layout is the same, so the bytes are a proof in that layout, but not under
+    // that config's circuits.
     let one_per_leaf = verifier_of(&small_config(1, 1 << 19));
     assert_eq!(
         one_per_leaf.verify(&pushed, &list),
@@ -305,26 +309,27 @@ fn test_the_proofs_of_three_lists_combine_into_one_proof_of_those_lists_in_order
     );
 }
 
-/// A config with `leaf_signatures` per leaf and every component padded to at most `max_rows`,
-/// under a 4-query FRI config with 10 bits of grinding.
-fn small_config(leaf_signatures: usize, max_rows: usize) -> AuthorizationProofConfig {
+/// A config with `leaf_signatures` per leaf and every component of the leaf padded to at most
+/// `leaf_max_rows`, with the folds and the FRI config (4 queries, 10 bits of grinding) of the
+/// insecure test format: `small_config(1, 1 << 19)` is that format's config.
+fn small_config(leaf_signatures: usize, leaf_max_rows: usize) -> AuthorizationProofConfig {
+    let insecure_test = ProofFormat::InsecureTest.config();
     AuthorizationProofConfig {
         leaf_signatures,
-        fri_config: FriConfig {
-            pow_bits: 10,
-            log_blowup_factor: 1,
-            log_last_layer_degree_bound: 0,
-            n_queries: 4,
-            fold_step: 4,
+        leaf_target_sizes: ComponentSizes {
+            eq: leaf_max_rows >> 5,
+            qm31_ops: leaf_max_rows >> 1,
+            m31_to_u32: leaf_max_rows >> 4,
+            triple_xor: leaf_max_rows >> 2,
+            blake_g_gate: leaf_max_rows,
         },
-        target_sizes: ComponentSizes {
-            eq: max_rows >> 5,
-            qm31_ops: max_rows >> 1,
-            m31_to_u32: max_rows >> 4,
-            triple_xor: max_rows >> 2,
-            blake_g_gate: max_rows,
-        },
+        ..insecure_test
     }
+}
+
+#[test]
+fn test_the_small_config_of_one_signature_a_leaf_is_the_insecure_test_format() {
+    assert_eq!(small_config(1, 1 << 19), ProofFormat::InsecureTest.config());
 }
 
 /// The signatures of `count` transactions, each from a fresh account and signed by it with

@@ -1,21 +1,9 @@
 # Account transactions: implementation design
 
-**A working document of the coding agents, not a specification.** It turns the account security proposal
-(owner, guardian and watchtowers, with delays) into rules to implement. It was written against the rules of
-`docs/agents/WORKING_DESIGN.md` before step 1, which it cites by item and section as **today**.
-
-**Where the code is.** Step 1 is built: stages 1 to 6 have merged, a node carries, applies and serves the
-transactions of part 1 on the rules of parts 2 to 4 and 6, and `WORKING_DESIGN.md` describes them
-(items 28 to 35). Step 2, recovery, is stage 7 (5.3), and it is built: a node carries and applies a
-recovery (tasks 7.1 to 7.6), the fakes and the wallet sign one (task 7.7), and the devnet's wallet
-recovers one funded account and pays from it with its recovery key, which the smoke test checks
-(task 7.8).
-
-- Parts 1 to 4 and 6 are the rules. Part 5 is the work plan and its tests. Part 7 is what is still open.
-- A rule marked **(open)** follows the recommendation of its question in part 7. Every other rule is settled.
-- A stage that changes a rule moves that rule into `WORKING_DESIGN.md` in the same pull request.
-
----
+This document describes how the node authorizes account actions, queues delayed transfers
+and applies policy changes. [WORKING_DESIGN.md](WORKING_DESIGN.md) describes the wider
+protocol. Part 5 records the current formats and test cases. Rules marked **(open)** follow
+the recommendations in part 7.
 
 ## Part 1. The model
 
@@ -27,16 +15,23 @@ recovers one funded account and pays from it with its recovery key, which the sm
 | Guardian | An account the owner names in its config. Optional | Co-signs transfers and config changes. Alone, only a recovery, if the owner enabled it |
 | Watchtower | An account on the network's whitelist that the owner names in its config | Nothing of the account's. It raises its own alert |
 
-**Names.** The code said custody guardian (`custody_guardian`) and AI guardian (`ai_guardians`). They are
-`guardian` and `watchtowers` now, renamed across the code ahead of the change that re-encodes the
-definition. The word "custodian" stays in the names of today's rules that stage 3 removes or rewrites.
-"Config" and "definition" are the same thing; the code keeps one name.
+The code calls the account policy its **config** or **definition**.
+
+**Address and initial config.** For an address with no row in `account_configs`, the address
+itself is the only authorized key hash. The threshold is one, the transfer and owner delays
+are zero, recovery is off, and there are no guardians or watchtowers. This rule applies to
+both the sender and any guardian it names. Rotating keys changes who may sign while the
+address stays fixed.
+
+A funded account can pay at nonce zero. It can also start with an owner-signed config change,
+for example to install a guardian. The initial owner delay is zero, so the change is due at
+its request. A later action in the same block already uses the new config. A first payment
+leaves the initial config in force, so the owner can still install a policy at a later nonce.
 
 **One kind of transaction, three actions.** A **transfer**, a **config change** or an **alert**, with a
-sender and the sender's next nonce. Today's `cancel` and `execute` kinds (item 28) are removed.
+sender and the sender's next nonce.
 
-**The signer set** of an action is named in its body and covered by the hash every signer signs. It replaces
-today's flag "signed with the custodian" (item 30).
+Every signer signs the hash of the body, including the **signer set**.
 
 | Signer set | Signatures | Strength |
 |---|---|---|
@@ -57,7 +52,7 @@ today's flag "signed with the custodian" (item 30).
 | Action | `owner` | `both` | `guardian` |
 |---|---|---|---|
 | Transfer | Invalid | Valid; waits `transfer_delay`, longer under an alert | Invalid |
-| Config change | Valid; due after `owner_delay` | Valid; due after `transfer_delay` | From step 2 (5.2): valid if recovery is on; due after `recovery_delay`; changes the owner's key hashes and threshold only (6.2) |
+| Config change | Valid; due after `owner_delay` | Valid; due after `transfer_delay` | Valid if recovery is on; due after `recovery_delay`; changes the owner's key hashes and threshold only (6.2) |
 | Alert | Valid: the sender's own keys | Invalid | Invalid |
 
 An account with no guardian has one signer set, `owner`, for everything (6.1).
@@ -82,14 +77,14 @@ An account with no guardian has one signer set, `owner`, for everything (6.1).
   a request at `T` on the grid is due at `T + 7,200`, and one at `T + 1` at `T + 7,260`. So no state computed
   at one timestamp is ever used for a block with another (4.5).
 
-**Network parameters.** Parameters of a network, checked together where its configuration is built, like
-today's `DelayParams`; never constants of the code. A devnet sets seconds where production sets hours.
+**Network parameters.** The node checks `DelayParams` when it builds the network configuration.
+Devnets can use shorter delays than production.
 
 | Parameter | Production value | Refused unless |
 |---|---|---|
 | `MIN_TRANSFER_DELAY` | 30 minutes | At least 1 and at most `MAX_TRANSFER_DELAY` |
 | `MAX_TRANSFER_DELAY` | 2 days | At most `MAX_OWNER_DELAY` |
-| `MAX_OWNER_DELAY`, `MAX_RECOVERY_DELAY` | 365 days | `MAX_OWNER_DELAY` at most `MAX_RECOVERY_DELAY`, which is at most 365 days: one constant of the code (`MAX_DELAY_BOUND_SECONDS`), which replaced the placeholder of 30 days |
+| `MAX_OWNER_DELAY`, `MAX_RECOVERY_DELAY` | 365 days | `MAX_OWNER_DELAY` at most `MAX_RECOVERY_DELAY`, which is at most 365 days: one constant of the code (`MAX_DELAY_BOUND_SECONDS`) |
 | `TIME_GRID` | 60 seconds | At least 1 and at most `MIN_TRANSFER_DELAY` |
 | The alert steps (6.3) | 6 hours, 1 day, 7 days | At most 3 steps, the ones an alert's level can name, each at least 1, increasing, the longest at most 365 days (`MAX_DELAY_BOUND_SECONDS`). The longest is the requirements' `MAX_DELAY_PERIOD`, the most an alert holds a transfer, and may exceed `MAX_TRANSFER_DELAY` |
 | The whitelist of watchtowers (6.3) | A list of addresses | |
@@ -139,7 +134,7 @@ calls them yet.
 | Operation | Who calls it | What it does |
 |---|---|---|
 | `push_delayed(release_time, row)` | A transfer that waits (4.1) | Takes the next sequence number, writes the row |
-| `first_delayed(from)` | The release phase, a template | The first row at or after the key `from`, with its key; from the lowest key it is the first row of the table. The key lets the overlay step past rows its own block deleted (task 1.5) |
+| `first_delayed(from)` | The release phase, a template | The first row at or after the key `from`, with its key; from the lowest key it is the first row of the table. The key lets the overlay step past rows its own block deleted |
 | `delete_delayed(key)` | The release phase | Deletes the row |
 | Reschedule | The release phase | `delete_delayed`, then `push_delayed` with the later time |
 
@@ -193,14 +188,14 @@ release (config reads, credits) is in no number.
 ### 2.5 What bounds the queue
 
 - **Gas.** A transfer that waits pays for its row at its request (4.2). A transfer names at least one
-  recipient (4.2), so the cheapest request is to one existing record: 73,176 gas at today's placeholder
-  costs, and a block of 30,000,000 gas takes 409.
+  recipient (4.2), so the cheapest request is to one existing record: 73,160 gas at the placeholder
+  costs, and a block of 30,000,000 gas takes 410.
 - **The longest wait.** A row's release time is less than `max(MAX_TRANSFER_DELAY, the longest alert
   step) + TIME_GRID` after its request: no `transfer_delay` is longer than `MAX_TRANSFER_DELAY`, no alert
   holds a transfer longer than the longest step (6.3), and `due` rounds up by less than one grid step.
   With production's values, the longest step of 7 days is the larger, so the rows that are not due yet
-  are at most 7 days and a minute of full blocks of requests: about 24.7 million at today's costs and
-  blocks of 10 seconds (409 × 8,640 × 7). Rows that are due and that the release budget has not reached (4.2) come on top.
+  are at most 7 days and a minute of full blocks of requests: about 24.8 million at the costs and
+  blocks of 10 seconds (410 × 8,640 × 7). Rows that are due and that the release budget has not reached (4.2) come on top.
 - **No cap on the whole queue (open, question 34).** If the bound is too high, the lever is the cost of a
   delayed row.
 
@@ -210,16 +205,14 @@ release (config reads, credits) is in no number.
 
 ### 3.1 The config
 
-Today's account definition (item 31), with these fields changed:
+| Field | Value |
+|---|---|
+| Owner | One to eight key hashes and a signing threshold |
+| Delays | `transfer_delay` and `owner_delay` in seconds, and `recovery_delay` in seconds or "never" |
+| `guardian` | An optional account address |
+| `watchtowers` | Up to eight addresses (6.3) |
 
-| Field | Today | Here |
-|---|---|---|
-| Owner key hashes and threshold | Up to 8 keys, a threshold | Unchanged |
-| The delays | The three of this column since task 2.4; one delay, `delay_seconds`, before it | `transfer_delay`, `owner_delay`, and `recovery_delay`, a `u64` or "never" |
-| `custody_guardian` | An optional address | Renamed `guardian` |
-| `ai_guardians` | Up to 8 addresses | Renamed `watchtowers` (6.3) |
-
-- **Bounds** are checked where a config enters, a declaration or a config change, against the network's
+- **Bounds** are checked on each config change against the network's
   parameters (part 1). With a guardian: `MIN_TRANSFER_DELAY ≤ transfer_delay ≤ MAX_TRANSFER_DELAY`,
   `transfer_delay ≤ owner_delay ≤ MAX_OWNER_DELAY`, and `recovery_delay` is "never" or
   `owner_delay ≤ recovery_delay ≤ MAX_RECOVERY_DELAY`. With no guardian the lower bound
@@ -227,22 +220,25 @@ Today's account definition (item 31), with these fields changed:
   "never" (6.1).
 - An account names neither itself as its guardian nor itself among its watchtowers, and names only
   watchtowers on the network's whitelist.
-- **The layout is final from step 1.** An address is the hash of the account's declaration, so every change
-  of the layout moves every address. The three delays and the signer set of three values arrive once (5.1);
-  step 2 adds only what the `guardian` signer set may do.
+- The original public key hash remains the address through every config change.
 
 ### 3.2 The state: one slot
 
 `account_configs`: address → the config, the cancel count (2.1), and the **pending change** or none.
 
+The account record (balance, nonce and alert) and the config row are independent. Funding an
+address or sending a payment creates no config row. Until the first accepted config change,
+reads return the initial config with cancel count zero and no pending change. That change
+creates the row under the usual rules of 3.3, including the increment of the cancel count.
+Reverting it removes the row and restores the initial config implicitly.
+
 | Field of the pending change | |
 |---|---|
-| `change` | The fields the change names, as its transaction carries them: today's `DefinitionChange`, each field present or absent. Empty for the trivial change (3.7) |
+| `change` | The fields the change names, as its transaction carries them: `DefinitionChange`, each field present or absent. Empty for the trivial change (3.7) |
 | `signer_set` | `both`, `owner` or `guardian`: who signed it |
 | `requested_at` | The timestamp of the block that included it |
 
-- An account has at most one pending change. Today's four slots for definition changes, their rows in
-  `delayed_actions` and the `execute` that releases one are removed.
+- An account has at most one pending change.
 - **The time it is due is computed, not stored.** Its **own due time** is `due(requested_at, delay)`, where
   `delay` is the stored config's `transfer_delay` for `both`, `owner_delay` for `owner` and
   `recovery_delay` for `guardian`. The stored config is the config in force at the request: a change that
@@ -254,24 +250,22 @@ Today's account definition (item 31), with these fields changed:
 
 ### 3.3 A config change, step by step
 
-The checks of item 30 stay in their order, and its payer and nonce checks are unchanged. What a config
-change checks, and where it differs from today:
+The sender pays the fee and uses its next nonce (item 30 of the working design).
 
 1. **Body.** It names its signer set and the fields it changes. A change that names no field is valid: the
    **trivial change** (3.7). So is one that sets a field to the value it already has. A `guardian` change,
-   a **recovery**, may name the owner's key hashes and threshold and no other field (6.2), and carries no
-   declaration: what it may do is checked on the body alone.
+   a **recovery**, may name the owner's key hashes and threshold and no other field (6.2).
+   These restrictions are checked on the body alone.
 2. **The sender's config in force is computed** (3.6). Everything below uses it.
 3. **Signers.** They are the signer set's (part 1). `both` and `guardian` are invalid on an account with no
-   guardian. `guardian` is invalid until step 2 (5.2); from then it is invalid when `recovery_delay` is
+   guardian. `guardian` is invalid when `recovery_delay` is
    "never".
-4. **The config it gives** is the config in force with the change's fields replaced. It must be one a
-   declaration would accept (3.1).
+4. **The resulting config** must satisfy the bounds in 3.1 after applying the changed fields.
 5. **Against a pending change that is not due** (3.4): invalid when its signer set is weaker than the pending
    change's, and when it is the same and the block is stamped before the end of the spacing.
 6. **Limits and fee.** Invalid when its
    priority fee per unit of gas is above `MAX_CONFIG_CHANGE_TIP` (6.4). The fee is the sender's, whoever
-   signed, and the transaction is invalid when the sender's balance does not cover it, as today. Its gas
+   signed, and the transaction is invalid when the sender's balance does not cover it. Its gas
    is the base and the bytes of the config it gives, at the cost of a definition byte.
 7. **Effects**, once every check has passed. Steps 1 to 6 write nothing: a transaction that fails one is not
    in a block and pays nothing.
@@ -376,11 +370,8 @@ Rules:
 
 ### 3.7 No cancel transaction, and the trivial change
 
-- **There is no cancel.** The `cancel` kind, its body and its gas are removed (part 5). Nothing cancels one
-  transfer.
-- **The trivial change is the cancel.** A config change that names no field is valid, where today the
-  executor refuses it (`TxFailure::ChangesNothing`). Its stored change is empty, and it does what every
-  config change does:
+- **Cancellation.** An account cannot cancel just one transfer. A config change that names
+  no fields leaves the policy unchanged and has the usual effects of a config change.
   - it cancels all the account's delayed transfers (3.5);
   - it replaces a pending change of a weaker signer set, or of its own after the spacing (3.4), which is how
     a pending change is withdrawn;
@@ -423,9 +414,11 @@ A block's execution starts with it, before the block's first transaction, on the
 
 1. Read the first row of the queue. If there is none, or its release time is above `now`, the phase ends.
 2. If the row's weight (4.2) is above `budget`, the phase ends. Otherwise subtract it.
-3. Compute the sender's config in force (3.6). A row whose sender has no config row is a broken invariant:
-   the block fails with a typed error that names it, and the row is never skipped or read as an empty config.
-   If the row's cancel count is not the account's, delete the row: outcome **dropped, canceled**. Go to 1.
+3. Read the sender's stored config row and compute the config in force (3.6). An initial account
+   pays immediately, so every queued transfer must have a sender with a stored policy. If the row
+   is missing, fail the block with `BrokenInvariant::DelayedTransferSenderHasNoConfig`. Falling
+   back to the initial config here would hide inconsistent state.
+   If the queued transfer’s cancel count differs from the account’s, delete the row: outcome **dropped, canceled**. Go to 1.
 4. Compute the release point: `due(requested at, wait)`, where `wait` is the longer of the
    `transfer_delay` of the config in force (step 3) and the longest alert step active at this block among
    the watchtowers that config names (6.3). If it is
@@ -449,19 +442,19 @@ A block's execution starts with it, before the block's first transaction, on the
   request counts at the request;
 - it pays its whole fee in this block, the weight of its release included (4.2).
 
-A transfer whose wait is zero pays in its block, as today, and never enters the queue; only an account with
+A transfer whose wait is zero pays in its block, and never enters the queue; only an account with
 no guardian can have one (6.1).
 
 ### 4.2 How many a block releases
 
 - **Weight.** A delayed transfer of `n` recipients, of which `c` had no record at the request, has the weight
   `DELAYED_ROW_GAS + n × BALANCE_CHANGE_GAS + c × RECORD_CREATE_GAS`: 20,500 for one existing recipient,
-  40,500 for one new one and 348,000 for 16 new ones, at today's placeholder costs. `c` is in the row. `DELAYED_ROW_GAS` covers the row's write and deletion
+  40,500 for one new one and 348,000 for 16 new ones, at the placeholder costs. `c` is in the row. `DELAYED_ROW_GAS` covers the row's write and deletion
   and the sender's debit at the release.
 - **A transfer names at least one recipient.** A transfer action with an empty list is refused with a
   typed failure, whatever the account's delay: it would move nothing, and a row lighter than one
   recipient's would raise the two bounds of 2.5 and of the limit below.
-- **The request pays it.** The gas of a transfer that waits is today's base plus exactly this weight, at the
+- **The request pays it.** The gas of a transfer that waits is the base plus exactly this weight, at the
   prices of the request's block. A release, a reschedule and a drop charge nothing.
 - **The limit is a budget of its own**, `block_release_gas_limit`, a consensus parameter equal to
   `block_gas_limit`: at 30,000,000, up to 1,463 releases a block of the lightest transfer. A network is
@@ -492,8 +485,7 @@ no guardian can have one (6.1).
   examined it is the constant root of the empty list.
 - A block is invalid when the field is not what the node's own release phase gives. The protocol has no
   state root (item 5), so without the field two nodes whose release phases disagree would diverge silently.
-- The block hash covers the header, so it covers the field. `BlockHeader::ENCODED_BYTES` grows from 136 to
-  168.
+- The block hash covers the header, so it covers the field. `BlockHeader::ENCODED_BYTES` is 156.
 - A path proves that an outcome is in the list, and nothing about its position: the header does not carry
   the number of leaves.
 
@@ -505,7 +497,7 @@ transaction. A release needs no signature, no record and no proof entry.
 **`spq_getBlock`** gains:
 
 - `release_commitment`: the header's field.
-- `releases`, when asked for with a `releases` parameter, like `bodies` today: the phase's outcomes in order.
+- `releases`, when asked for with a `releases` parameter, like `bodies`: the phase's outcomes in order.
 
   | Field | |
   |---|---|
@@ -533,7 +525,12 @@ reverted. It is not state. A node that does not hold it for a block answers `nul
   that was released or dropped keeps that status. Two point reads; the queue is not read.
 - No Merkle path is served. A client that does not trust its node computes one from the block's `releases`.
 
-**`spq_getAccount`** gains the stored config, the cancel count, the pending change (the fields it changes,
+**`spq_getAccount`** always returns a `config` object. The `exists` flag reports whether the
+address has an account record. Even when `exists` is false, the wallet can read the initial
+policy. With no config row, `stored` and `in_force` both show that policy, `cancel_count` is
+zero, `pending_change` is null and `transfers_blocked` is false.
+
+The response includes the stored config, the cancel count, the pending change (the fields it changes,
 its signer set, `requested_at`, its own due time, whether an alert holds it and until when, whether it is
 due), the config in force at the tip, whether transfers are blocked: whether a pending change is not due,
 and the account's own last alert (its level, when it was raised and when it expires), for a wallet to show a
@@ -547,12 +544,11 @@ change weaker than the pending one; a config change inside the spacing; a signer
 allow; a priority fee above its cap; a watchtower that is not on the whitelist; a config that names the
 account itself as its guardian or among its watchtowers; an alert whose level names no step or is not
 above the active one; a recovery on an account whose recovery
-delay is "never" (stage 7).
+delay is "never".
 
 ### 4.5 The pool, admission and templates
 
-These are a node's own policy, not consensus rules. Before stage 5 the pool and templates carried the original
-transfer only; stage 5 built these for the new transactions.
+These rules govern local node policy.
 
 - **The pool takes all three actions**, transfers that wait included, one transaction per account.
 - **Admission checks a transaction against the tip's state, with no release phase**, before it verifies the
@@ -564,8 +560,8 @@ transfer only; stage 5 built these for the new transactions.
   the replaced config is admitted and fails in the template. The wallet offers a refused one again a
   block later.
 - **A stronger signer set wins the account's place in the pool.** A transaction of the same account and
-  nonce signed by a stronger signer set replaces the held one whatever the prices. Otherwise today's
-  rule holds: the price and the priority fee both higher by at least `replace_bump`.
+  nonce signed by a stronger signer set replaces the held one whatever the prices. Otherwise both
+  the price and priority fee must rise by at least `replace_bump`.
 - **A pool transaction that fails in a template is dropped**, unless it failed only because it did not fit
   the block's gas.
 - **A template runs the release phase and then its selection, once, and the result is reused inside a grid
@@ -577,262 +573,42 @@ transfer only; stage 5 built these for the new transactions.
 
 ---
 
-## Part 5. The work plan
+## Part 5. Implementation and tests
 
-Two steps.
+### 5.1 Transaction format and gas
 
-| Step | What it does |
-|---|---|
-| 1. The mechanism, in the final layout | Removes `cancel` and `execute`. Adds the queue, the cancel count, the single slot, the release phase, the header field and the API fields. The config has its final layout, with the rules of part 1 for `owner` and `both`. Alerts only rise and expire |
-| 2. Recovery | Adds what the `guardian` signer set may do: an authorization with no owner signature, and the recovery change |
+An action body starts with version 1, then the network, sender, nonce, price, priority,
+signer set and action. The version byte is part of the signed hash under
+`SNPQ/TX/ACTION/v0`. The decoder rejects unknown versions. The maximum body is 855 bytes.
 
-### 5.1 Step 1
+An immediate transfer to one existing account with one signature has a 135-byte body.
+It costs 53,160 gas at any nonce. Creating a recipient record adds 20,000 gas. For a
+transfer that waits, section 4.2 explains how the request pays for release.
 
-**Removed.**
+### 5.2 Node and wallet
 
-| What | Where |
-|---|---|
-| The `cancel` and `execute` kinds: bodies, encodings, execution, gas | `CancelBody`, `ExecuteBody`, `TransactionBody::{Cancel, Execute}`, `cancel_gas`, `release_gas`; items 28, 30 |
-| The table of delayed actions by request hash | `delayed_actions` (item 29) |
-| The slots per account | `delayed_by_account`, `ledger_core::delayed_slots`, `MAX_DELAYED_TRANSFER_SLOTS` and `DelayParams::max_pending_transfers`, `MAX_PENDING_CHANGES` |
-| Delayed definition changes and the delayed lowering of an alert | Item 30 |
-| The refusal of a config change that changes nothing | `TxFailure::ChangesNothing` in `starknet-pq-p2p/src/tx_execution.rs` |
-| The flag "signed with the custodian" and the single delay | `ActionBody::signed_with_custodian`, `AccountDefinition::transfer_delay_seconds`, `own_delay_seconds` |
+Genesis funds the original key hashes. Even-indexed devnet accounts can pay immediately.
+The owner of an odd-indexed account installs its delays and guardian at nonce zero. The
+demo wallet offers **Set up guardian** for this change. Once the policy is in force, the
+owner and account 0 co-sign payments. Account 0 can sign without having sent a transaction.
 
-**Added.**
+The demo wallet checks `spq_getNetwork.tx_format` against `action_v1` and warns on a
+mismatch. It reads the policy through `spq_getAccount` (4.4). Peers speak protocol 1
+and nodes store the chain in storage format 1.
 
-| What | Where |
-|---|---|
-| `delayed_transfers` and `delayed_meta` (2.1), with the ordered read, on both `Storage` implementations and the overlay | `starknet-pq-p2p` storage trait, `starknet-pq-storage` |
-| The config row's cancel count and pending change (3.2) | `account_configs` |
-| The time an alert was raised, beside its level | The account record, `ledger_core::account` |
-| The signer set in the body; the three delays in the definition; the renames | `ledger_core` |
-| The network parameters of part 1 | `DelayParams` |
-| The config in force as a function, and every read through it (3.6) | The executor |
-| The release phase as the first step of block execution (4.1) | `Executor::apply_kinds` |
-| The config change as 3.3 to 3.7, for the signer sets `owner` and `both` | The executor |
-| The transfer blocked while a change is pending (3.5) | The executor |
-| The weight in the request's gas (4.2) | `ledger_core::gas` |
-| `release_commitment` in the header (4.3) | `BlockHeader` |
-| The alert that only rises and expires, the whitelist, the tip caps (6.3, 6.4) | The executor |
-| The new transactions on a node: messages, pool, templates, block application (4.5) | `starknet-pq-p2p/src/node.rs`, the prover, the wallet, the devnet |
-| The local tables of outcomes and of statuses, and the API fields (4.4) | `starknet-pq-api`, the node |
+### 5.3 Authorization and recovery checks
 
-**Who else builds on these types today.** `fakes`, `starknet-pq-wallet` and `starknet-pq-devnet` (the
-declaration and the definition), the tests and storage rows of `starknet-pq-p2p` and `starknet-pq-storage`,
-and the demo wallet's signer (`devtools/demo-wallet/signer`, a workspace of its own). The compiler finds
-the rest: a change of these types fixes every caller in the same pull request.
+- Check the encoded body, its hash and the signer set against fixed values. Reject a
+  mismatched authorization, an unknown version and a truncated body.
+- Exercise the initial policy with a first payment, a first config change and a guardian
+  with no config row. Revert the change and check that the row disappears.
+- Check a guardian-only recovery with recovery enabled and disabled. Reject changes to
+  fields other than the owner's key hashes and threshold. Check the old and new keys on
+  both sides of the due time, including a change held by an alert.
+- Verify the authorization proof against its pinned keys and the transaction IDs and
+  signer key hashes derived from the same inputs.
 
-### 5.2 Step 2: recovery
-
-The signer set `guardian`. It changes authorization at its root, and is separate so that it can be reviewed
-alone.
-
-- An authorization that carries the guardian's signatures and none of the owner's. Today every authorization
-  has the owner's.
-- Its form in a block's transaction list, whose entries name the keys of each copy (`WORKING_DESIGN.md`,
-  item 35), and in the authorization record, which says which keys of a definition signed a transaction.
-  The entries an authorization proof is of name a key and no role, so a proof is the same for a key of the
-  guardian's as for one of the owner's.
-- What a recovery may alter: the owner's key hashes and threshold, and nothing else (6.2). The guardian
-  may replace its own pending recovery once the spacing has passed, as the owner may replace its own
-  pending change (3.4).
-
-### 5.3 The stages
-
-| Stage | Changes consensus rules | Network restarts from genesis |
-|---|---|---|
-| 1. State and storage | No | Yes: the storage format version rises |
-| 2. Transactions and the config layout | The formats, and the bounds of 3.1 on a config that enters | Yes: the transaction version rises and every address moves |
-| 3. The switch | Yes | Yes |
-| 4. Clean-up | No | Yes: the storage format version rises again |
-| 5. The node runs them | Yes, for a node: it applies blocks with `Executor::apply_kinds`, so a block whose release phase examines rows, with the `release_commitment` that gives, becomes valid | Yes |
-| 6. API | No | No |
-| 7. Recovery (step 2) | Yes | Yes |
-
-- Until stage 5 a node applied its blocks with `Executor::apply`, the original transfer's path, and never
-  called `Executor::apply_kinds`, so the rules of the new transactions stayed out of a node's reach. What
-  reached a node before that was the storage format (stages 1 and 4), any stored or hashed encoding stage 2
-  changed, and the header field of stage 3: each a restart from genesis, as the table says.
-- Stage 1 adds new rows and extends two existing ones, the config row and the account record (tasks 1.2 and
-  1.3). Stage 2 changes forms and encodings, checks a config against the bounds of 3.1, and leaves today's
-  other rules in force (task 2.5). The two are independent of each other. Stage 3 needs both; stage 4 needs
-  stage 3; stage 5 needs stage 3; stages 6 and 7 need stage 5.
-- Every stage that changes an encoding, a stored record or a rule updates `docs/agents/WORKING_DESIGN.md` in
-  its own pull request: stage 1 the stored rows and the storage format version (item 29), stage 2 the
-  transaction body, its checks and the definition (items 28, 30 and 31), stage 3 as task 3.9 lists, stage 4
-  the tables it deletes and the format version, stage 5 what a node carries and applies.
-- `cancel` and `execute` are removed in stage 3 and not before: until the release phase exists, an `execute`
-  is the only thing that releases a delayed action, and the executor's tests rely on it.
-- A stage lands as small pull requests, stacked in the order of its tasks: about 500 new lines each where
-  the work allows it. A change of rules that cannot be split (stage 3) stays one.
-- Every pull request runs the repository's verification commands and the devnet smoke test before it is
-  pushed. One that touches `ledger_core` also runs the prover workspace's suite with its ignored tests and
-  the demo wallet's checks.
-
-**Stage 1: state and storage.** It adds the new rows beside the old ones. Nothing writes them yet.
-
-| # | Task | Where |
-|---|---|---|
-| 1.1 | Row types with canonical encodings: the queue key (release time, sequence number); the queue row (transaction ID, sender, time of request, cancel count, records paid for, transfers); the pending change (the change's fields, signer set, requested at) | `ledger_core`, one new module per type |
-| 1.2 | The config row holds the definition, the cancel count and the pending change. An address with no declaration has no row | `StateRow::AccountConfig` in `starknet-pq-p2p/src/storage.rs` |
-| 1.3 | The account record gains the time its alert was raised | `ledger_core/src/account.rs` |
-| 1.4 | `StateRow` and `StateRowKey` gain the queue row and the sequence counter. The undo record's key order extends with them, after the existing variants | `storage.rs` |
-| 1.5 | `StateStorage` gains the ordered read: the first queue row at or after a key, and the next sequence number. "At or after a key", because the overlay must step past rows its own block deleted | `storage.rs` |
-| 1.6 | The in-memory storage keeps the queue in an ordered map | `storage.rs` |
-| 1.7 | The on-disk storage gains the tables `delayed_transfers` and `delayed_meta`, their row codecs and the undo record's codec. `FORMAT_VERSION` rises | `starknet-pq-storage`: `redb_storage.rs`, `table_rows.rs` |
-| 1.8 | The block overlay answers the ordered read by merging the rows its block wrote and deleted with what storage returns, under the same checkpoints as the other tables | `starknet-pq-p2p/src/block_state.rs` |
-
-- Tests.
-  - Each new encoding: a property-based round trip; truncated, over-long and non-canonical bytes refused
-    with a typed error.
-  - Differential: the in-memory and the on-disk storage on generated writes, deletes and ordered reads
-    (generators in `generated_state_rows.rs`).
-  - The overlay against a plain ordered map, on generated writes, deletes, checkpoints and rollbacks.
-  - Undo: a block's rows written and reverted leave both storages as they were, the sequence counter
-    included.
-  - A database of the earlier format version is refused with the format error.
-  - The last sequence number is accepted; the next is a typed error and writes nothing.
-- Done when the full suite and the devnet smoke test pass and no existing test changed its expected values.
-
-**Stage 2: transactions and the config layout.** It changes what a transaction and a definition say.
-
-| # | Task | Where |
-|---|---|---|
-| 2.1 | The action body names its signer set, `both`, `owner` or `guardian`, in place of the flag `signed_with_custodian`. The field is covered by the hash every signer signs. `guardian` is encoded now, so the format changes once, and was refused by the checks until stage 7 built its rule | `ActionBody` in `ledger_core/src/transaction_kinds.rs` |
-| 2.2 | A new transaction version, `V1`, for the new body. A body of version `V0` is refused | `TransactionVersion`, same file |
-| 2.3 | The signature checks read the signer set: `owner` carries the sender's authorization alone, `both` carries the guardian's beside it | `check_signer_keys`, the decoder |
-| 2.4 | The definition takes its final layout: `transfer_delay`, `owner_delay`, `recovery_delay` (a `u64` or "never"), `guardian`, `watchtowers`, with the bounds of 3.1. `custody_guardian` and `ai_guardians` are renamed everywhere: the code, the API and the docs | `ledger_core/src/account_definition.rs` and every reader |
-| 2.5 | Until stage 3, today's rules read `transfer_delay` where they read `delay_seconds` and the signer set `both` where they read the flag. `owner_delay` and `recovery_delay` are checked, held to the network's bounds (2.6) and stored, and no rule of how long an action waits reads them yet | `ledger_core/src/action_wait.rs` |
-| 2.6 | The network parameters of part 1, built and checked together. The bounds of the three delays and the grid come first, as a type of their own (`DelayBounds`); `DelayParams` takes it with the definition's new layout (2.4). The whitelist, the tip caps, the bound on the alert steps and the release limit join `DelayParams` in stage 3, each with the rule that reads it | `ledger_core/src/delay_bounds.rs`, `delay_params.rs`, the node's config |
-| 2.7 | `due(t, d)`: the rounding to the grid, the zero delay; no overflow, by the bound on a block's timestamp (`MAX_BLOCK_TIMESTAMP`) | `ledger_core/src/time_grid.rs` |
-| 2.8 | The weight of a delayed transfer as a function of its recipients and of the records it creates. Defined and tested here, charged from stage 3 | `ledger_core/src/gas.rs` |
-| 2.9 | Everything that builds a transaction or a definition moves to the new forms | `fakes`, `starknet-pq-wallet`, `starknet-pq-devnet`, the demo wallet's signer, the tests of `starknet-pq-p2p` and `starknet-pq-storage`, and whatever else the compiler finds, the prover workspace included |
-
-- Order. Tasks 2.6 to 2.8 only add and land first. The body (2.1 to 2.3) and the definition (2.4, 2.5) are
-  two encodings and land apart, each with its callers (2.9) and the format versions it changes. The
-  renames of 2.4 change no encoding and land on their own, ahead of the layout. The layout holds the
-  order of the three delays and the ceiling of 365 days in the definition's type; the bounds a network
-  sets on them (3.1, `DelayBounds`) are enforced where a definition enters the state since `DelayParams`
-  took them (2.6), in the change after the layout.
-- Tests.
-  - A property-based round trip of a body with each signer set and of a definition; an unknown signer-set
-    byte and a `V0` body refused with typed errors.
-  - Two bodies that differ only in the signer set have different hashes, against exact values.
-  - An `owner` body with a guardian authorization attached is refused, and a `both` body without one.
-  - Each bound of 3.1 and of the parameters: the largest value within it is accepted, the first past it gets
-    the typed error.
-  - `due`: zero, a time on the grid, one second past it, the last time that fits and the first that does
-    not.
-  - Weight, exact values: 20,500, 40,500 and 348,000. The release limit's own bound, the heaviest weight
-    accepted and one below it refused, is tested in stage 3, where the limit arrives.
-- Done when the full suite, the prover workspace's suite with its ignored tests, the demo wallet's checks
-  and the devnet smoke test all pass.
-
-**Stage 3: the switch.** The one change of consensus rules of step 1, in one pull request.
-
-| # | Task | Where |
-|---|---|---|
-| 3.1 | The config in force as a function of a config row, its watchtowers' records and a timestamp, with the hold of an active alert; every read of a config through it; the stored config unreachable outside its module | `check_signers` and the reads of `starknet-pq-p2p/src/tx_execution.rs` |
-| 3.2 | The release phase runs first in a block's execution | `Executor::apply_kinds` in `executor.rs` |
-| 3.3 | A transfer that waits: the balance covers fee and amounts; the row is written under `due(timestamp, wait)` with an active alert counted; it pays its weight. A transfer with no recipient is refused. A transfer is refused while its account has a pending change that is not due | `request_transfers` in `tx_execution.rs` |
-| 3.4 | The config change: one slot of three fields, replacement by signer-set strength, the spacing, the cancel count raised, the due change folded in, the trivial change valid, no special case for a zero delay, the tip cap | `request_change`, same file |
-| 3.5 | `cancel` and `execute` are refused as unknown kinds. Their execution paths go: `execute_cancel`, `execute_release`, the slot bookkeeping | Same file |
-| 3.6 | An alert's level names a step of the table. An alert only rises and expires at `due(raised at, step)`, and keeps the time it was raised when it rises while active. Only an address on the whitelist raises one, and a config names only such addresses. The tip cap. The delayed lowering goes | `request_alert` in `tx_execution.rs`; the lowering's wait in `ledger_core/src/action_wait.rs` |
-| 3.7 | The header gains `release_commitment`, a Merkle root over the release outcomes. The encoded header grows from 136 to 168 bytes, and a block whose field differs from the node's own release phase is invalid. Every producer sets it: until stage 5 a node's blocks go through `Executor::apply`, which examines no row, so its templates carry the root of the empty list and a block with any other value is refused | `BlockHeader` in `block.rs`, `merkle.rs` |
-| 3.8 | New typed failures: a transfer with no recipient; a transfer blocked by a pending change; a change weaker than the pending one; a change inside the spacing; a signer set not allowed; a priority fee above its cap; a watchtower not on the whitelist; an alert whose level names no step; an alert whose step is not above the active one; a config that names the account itself as its guardian or among its watchtowers; the broken invariant of a queue row whose sender has no config row | `TxFailure` |
-| 3.9 | The working design document is updated in the same pull request: items 28 to 31, section 6, the tables of section 5, the executor of section 4.2, and the `Cancel` and `Execute` rows of section 8.3 | `docs/agents/WORKING_DESIGN.md` |
-
-- Tests: 5.4.
-- Done when they pass. The devnet flow of 5.4 waits for stage 5.
-
-**Stage 4: clean-up.** It deletes what stage 3 stopped using and changes no behavior.
-
-| What goes | Where |
-|---|---|
-| `CancelBody`, `ExecuteBody`, their hash tags, `TransactionBody::{Cancel, Execute}`, `cancel_gas`, `release_gas` | `ledger_core` |
-| The modules of delayed actions and of slots per account | `ledger_core/src/delayed_action.rs`, `delayed_slots.rs` |
-| `StateRow::{DelayedAction, DelayedByAccount}` and their reads | `starknet-pq-p2p/src/storage.rs`, `block_state.rs` |
-| The tables `delayed_actions` and `delayed_by_account`; `FORMAT_VERSION` rises | `starknet-pq-storage` |
-| The `cancel` and `execute` entries of the authorization record | `starknet-pq-p2p/src/authorization_record.rs` |
-
-**Stage 5: the node runs them.** The first time a node carries these transactions; nothing of the original
-transfer's handling is kept beside it. After it a delayed transfer works end to end on a devnet.
-
-- Messages and relay: a node announces, serves and stores the new transactions, and applies a block of them
-  through `Executor::apply_kinds`.
-- Pool and admission (4.5).
-- Templates (4.5): the release phase and the selection executed once, the result kept per tip, selection and
-  grid cell, with no state.
-- The prover and the authorization record: records and proof entries from the new transactions' signatures.
-- Fakes: the fake accounts and signed transactions gain delayed transfers and config changes.
-- Wallet: it signs the new transfers and follows one from included, to waiting, to released or dropped.
-- Devnet: genesis funds accounts that have delays and a guardian, and the fabricated payments include
-  delayed ones.
-- The working design gains the item that describes the node's handling.
-- Smoke test: `scripts/verify-devnet.sh` drives a transfer that is released, one canceled by a trivial
-  change and one dropped for funds.
-- Done when a devnet of several producers stays in agreement through blocks that release, reschedule and
-  drop.
-- It lands as several pull requests in the order above; the node switches from the original transfer in
-  the one that changes the messages.
-
-**Stage 6: API** (4.4).
-
-- `spq_getBlock`: `release_commitment`, the `releases` list, and `effect` on the block's own transfers.
-- The local table of each block's outcomes, written with the block and removed when it is reverted.
-- The status index, keyed by transfer ID and block; `spq_getTransactionStatus` with the `delayed` field, a
-  canceled transfer reported at once by two point reads.
-- `spq_getAccount`: the stored config, the pending change with the time it is due, the config in force, and
-  whether transfers are blocked, with the hold of an alert shown (4.4); and the account's own last alert.
-- One error code per refusal of 4.4.
-- The API version rises, and `docs/DEVNET.md` lists the new fields.
-- The demo wallet shows a transfer as waiting, released or dropped.
-
-**Stage 7: recovery.** Step 2 (5.2). It changes a rule, the encoding of a transaction's authorization and
-the entries of a block's transaction list, so the network restarts from genesis.
-
-| # | Task | Where |
-|---|---|---|
-| 7.1 | The body: a `guardian` action is a config change that names the owner's key hashes, the threshold, both or neither, and carries no declaration. Every other `guardian` body is invalid on its own, with a typed error for each rule, in place of today's refusal of every `guardian` body | `ActionBody::check` in `ledger_core/src/transaction_kinds.rs` |
-| 7.2 | An authorization holds exactly the signatures its body's signer set names: the owner's, the owner's and the guardian's, or the guardian's alone. Its encoding says which, and a transaction whose authorization is not of its body's signer set does not decode, as today for the guardian's beside the owner's. The signature checks and the signer key hashes take the guardian's alone | `AccountAuthorization`, `check_signer_keys`, `signer_key_hashes`, same file |
-| 7.3 | A block's entry names the keys of its copy in the same three forms. The leaf of `tx_list_commitment`, the messages that carry entries and the table `block_txs` change with it, so the protocol version and the storage format version rise | `TxListEntry`, `merkle.rs`, the messages of `starknet-pq-p2p`, `starknet-pq-storage` |
-| 7.4 | The authorization record of a recovery names no owner key. The entries a proof covers for it are the guardian's keys; nothing of the proof's format or of the circuits changes | `authorization_record.rs`, `RecordSigners` |
-| 7.5 | Execution: a `guardian` change is allowed when the sender's config in force names a guardian and has a `recovery_delay` that is not "never", with a new typed failure for recovery off. The guardian's keys are checked under the guardian's own config in force, at its threshold, and no key of the owner's signs. The rest is the config change as it stands: the delay, the hold of an alert, the replacement and the spacing of 3.4, the cancel count, the block on transfers and the fee from the sender. The protocol version rises again, so that a node of 7.2 to 7.4 and a node of this rule, which disagree on a block with a recovery, do not connect. The storage format version does not: every chain the earlier rule accepts, this one accepts too | `is_signer_set_allowed` and `check_signers` in `starknet-pq-p2p/src/tx_execution.rs` |
-| 7.6 | Admission takes a recovery as any change. One API error code for each new refusal, and `docs/DEVNET.md` lists them | `starknet-pq-api`, `docs/DEVNET.md` |
-| 7.7 | Fakes and the wallet: a recovery signed by the guardian's keys, and an account's orders signed with the key its config in force names once a recovery is in force | `fakes`, `starknet-pq-wallet` |
-| 7.8 | Devnet: one funded account with recovery on, under the devnet's shortest delay. The wallet sends one recovery for it that replaces its key, and pays from it with the new key once the recovery is in force; the smoke test checks the recovery is pending | `starknet-pq-devnet`, `scripts/verify-devnet.sh` |
-| 7.9 | The working design, in each pull request that changes what it describes: items 28, 30, 31, 34 and 35, and the record of section 8 | `docs/agents/WORKING_DESIGN.md` |
-
-- Order: the body (7.1); the authorization, the entry and the record (7.2 to 7.4), one change of
-  encodings with every caller that builds one, the demo wallet's signer included, and one rise of the
-  protocol version and of the storage format version; the rule (7.5, 7.6), with a second rise of the
-  protocol version; the flow (7.7, 7.8). Until 7.5 execution refuses a `guardian` action as a signer set
-  not allowed, so the pull requests before it change formats and no rule.
-- Tests.
-  - The body: a `guardian` transfer, alert and declaration refused, each with its typed error; a `guardian`
-    change that names any other field refused, a field at a time; the key hashes alone, the threshold
-    alone, both, and the trivial change accepted.
-  - The authorization: a property-based round trip of each form; an authorization of another form than the
-    body's signer set refused at decode, in each direction.
-  - The entries: a round trip of each form; the commitment of a list with an entry of the guardian's alone
-    against exact values.
-  - Execution, each at its boundary: recovery off refused; a `guardian` change on an account with no
-    guardian refused; the guardian's keys read under a due change of the guardian's own config; fewer
-    signatures than the guardian's threshold refused; a recovery not in force at `T - 1` and in force at
-    `T`, after which the replaced owner key signs nothing and the new one signs; each row of 3.4 with
-    `guardian` on either side, the spacing at its last second and at its end; the cancel count raised and
-    transfers blocked; an alert that holds a recovery; a reorg that removes a recovery's block restores the
-    config row.
-  - Fast sync: a listing with a recovery's record extends the proven chain, and a record that names an
-    owner key for an entry of the guardian's alone is the listing's fault.
-  - The devnet flow of 7.8.
-- Done when the full suite, the prover workspace's suite with its ignored tests, the demo wallet's checks
-  and the devnet smoke test all pass.
-
-### 5.4 Tests step 1 needs
-
-By `.claude/rules/testing.md`:
+### 5.4 Queue and execution checks
 
 - Property: applying a block and undoing it leaves the state as it was, with a queue, reschedules and config
   changes in the generated blocks, and with timestamps on both sides of a time a change is due.
@@ -879,7 +655,7 @@ By `.claude/rules/testing.md`:
 - A priority fee at the cap accepted, and one above it refused, for a config change and for an alert.
 - The commitment: the root of the empty list, of one outcome and of an odd number of them against exact
   values; a path that verifies, and the same path refused for another outcome or another header.
-- From stage 5, the flow on a running devnet (`scripts/verify-devnet.sh`): a delayed transfer that is
+- The flow on a running devnet (`scripts/verify-devnet.sh`): a delayed transfer that is
   released, one that is canceled by a trivial change, one that is dropped for funds.
 
 ---
@@ -900,21 +676,18 @@ By `.claude/rules/testing.md`:
   The config it gives must meet the bounds of an account with a guardian.
 - A guardian is an account. Its own keys, threshold and rotation are its own config; an account it guards
   names its address and is not touched when it rotates.
-- **The guardian's signers are checked under the guardian's own config in force.** A `both` or `guardian`
-  transaction is invalid when the guardian has no config row, as today
-  (`TxFailure::CustodianHasNoDefinition`). A config may name a guardian that has not declared yet: until
-  it does, the account moves by `owner` changes alone, which can name another guardian.
+- **The guardian's signers are checked under the guardian's own config in force.** A guardian with no
+  config row has its initial config: the one key whose hash is its address, at threshold 1
+  (`AccountDefinition::initial`). So a guardian whose address is the hash of one key, and that never sent a transaction, signs with
+  that key.
 
 ### 6.2 Recovery
-
-Step 2 (5.2).
 
 - A `guardian` change is valid only when `recovery_delay` is not "never", and may replace the owner's key
   hashes and threshold and nothing else. It cannot change the guardian, the delays or the watchtowers, so
   these stay as the owner set them: a guardian acting alone cannot name another guardian, shorten the
   delay of its next recovery, or drop the watchtowers whose alerts hold a change. Recovery is for the
   owner's keys, and only they move.
-- It carries no declaration: a recovery is of an account that exists.
 - It cancels the account's delayed transfers and blocks new ones, like every change (3.5).
 - The account pays its fee. The spacing holds a guardian to one recovery change per `MIN_TRANSFER_DELAY`
   (3.4); the owner ends it with an `owner` change, which the guardian cannot replace, and should name the
@@ -926,10 +699,10 @@ Step 2 (5.2).
 
 ### 6.3 Watchtowers and alerts
 
-- **The steps are a table of the network**: today's `AlertDelays`, a network parameter, of at most 3
+- **The steps are a table of the network**: the `AlertDelays`, a network parameter, of at most 3
   durations, since an alert's level is encoded as 1 to 3, each at least 1, increasing, the longest at most 365 days. The longest step is the most an alert can make a transfer wait after its request (`MAX_DELAY_PERIOD` of the requirements). It is not bound by `MAX_TRANSFER_DELAY`: an alert may hold a transfer longer than its owner could set. An alert names a step by its level, never
   a duration, and one whose level names no step of the table is invalid.
-- **The whitelist is a parameter of the network, in force from step 1**: the addresses that may raise an
+- **The whitelist is a parameter of the network**: the addresses that may raise an
   alert. An alert from any other sender is invalid, and a config may name only addresses on it.
 - **A watchtower's record holds its level and the time it was raised.** The alert is **active** from the
   block that raised it and expires at `due(raised at, the step)`. An alert that rises while it is active
@@ -951,9 +724,8 @@ Step 2 (5.2).
 - It acts on releases from the next block on (4.1). It cancels nothing.
 - **An alert can hold a pending config change**, under the conditions of 3.6: it is active, of a watchtower
   the stored config names, and was raised before the change's own due time. It holds the change until it
-  expires, where a transfer waits from its own request: a change has no row to reschedule. Today (item 30)
-  an alert delays every delayed definition change, whenever it was raised; here one raised at or after the
-  own due time holds nothing, so that a change that is due stays due.
+  expires, where a transfer waits from its own request: a change has no row to reschedule. An alert raised
+  at or after the change's own due time cannot hold it.
 
 ### 6.4 Fees and tips
 
@@ -985,7 +757,7 @@ they have gaps: the questions decided since are rules above.
 |---|---|---|---|
 | 8 | Is there a "maintenance" change that cancels nothing? | Defer: it is a second kind of change, with its own risks. Not designed here | |
 | 12 | Delays of an account with no guardian | No lower bound | 6.1 |
-| 15 | The values of the two tip caps; the default delays a wallet offers; who maintains the watchtower whitelist; several owner keys in one transaction; every key stolen | None blocks step 1 | Part 1, 6.3, 6.4 |
+| 15 | The values of the two tip caps; the default delays a wallet offers; who maintains the watchtower whitelist; several owner keys in one transaction; every key stolen | Open for discussion | Part 1, 6.3, 6.4 |
 | 34 | Is there a cap on the whole queue? | None: gas and `max(MAX_TRANSFER_DELAY, the longest alert step) + TIME_GRID` bound the rows that are not due, and the rows that are due come on top until the release budget reaches them (2.5). One can be added later as one more check at a request | 2.5 |
 
 **Where the rules depart from the proposal, on purpose.**

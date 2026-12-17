@@ -72,15 +72,13 @@ const MAX_EFFECT_GAS: u64 = {
 };
 
 /// The largest gas a transaction of the account design can have ([`action_gas`]):
-/// an account's first action, with the longest declaration
-/// and the longest payload, signed by every key of the account and of its guardian,
+/// the longest payload, signed by every key of the account and of its guardian,
 /// with the dearest effect. Every such transaction is within it in every state, since every
 /// field is capped. A network's block gas limit is at least it, so every transaction
 /// fits a block of its own.
 pub const KIND_GAS_MAX: u64 = 2 * MAX_KEYS as u64 * SIGNATURE_VERIFICATION_GAS
     + MAX_ACTION_BODY_BYTES as u64 * BODY_BYTE_GAS
     + BALANCE_CHANGE_GAS
-    + MAX_ACCOUNT_DEFINITION_BYTES as u64 * DEFINITION_BYTE_GAS
     + MAX_EFFECT_GAS;
 const _: () = assert!(
     KIND_GAS_MAX <= BLOCK_GAS_LIMIT,
@@ -133,7 +131,7 @@ pub fn num_new_recipients(
 
 /// `S` of the gas table: how many signatures the state asks of an action. Built
 /// only inside this module: by [`num_required_signatures`], from at most two thresholds of at
-/// most [`MAX_KEYS`] each, and by the fewest a body allows, at most `MAX_KEYS + 1`. So it is at
+/// most [`MAX_KEYS`] each, or from one signature per signer for the lower bound. So it is at
 /// most `2 × MAX_KEYS`.
 ///
 /// ```compile_fail,E0423
@@ -155,26 +153,6 @@ pub fn num_required_signatures(
     };
     // Two `u8` thresholds sum to at most 510, which a `u16` holds.
     NumRequiredSignatures(threshold(owner_definition) + threshold(custodian_definition))
-}
-
-const _: () = assert!(
-    MAX_KEYS < 2 * MAX_KEYS,
-    "MAX_KEYS + 1, the most NumRequiredSignatures::fewest builds, fits the cap of 2 × MAX_KEYS"
-);
-
-impl NumRequiredSignatures {
-    /// Fewest signatures any state can require of an action whose body declares
-    /// `declared` (`None` if it declares none): the declared threshold or 1, plus 1 when
-    /// `signed_with_custodian`, since every threshold is at least 1. A recovery declares
-    /// nothing and is not signed with the custodian beside the owner: 1, the least of the
-    /// guardian's threshold. At most `MAX_KEYS + 1`, within the cap.
-    fn fewest(declared: Option<&AccountDefinition>, signed_with_custodian: bool) -> Self {
-        // A `u8` threshold and one more fit a `u16`.
-        Self(
-            u16::from(declared.map_or(1, AccountDefinition::threshold))
-                + u16::from(signed_with_custodian),
-        )
-    }
 }
 
 /// What a transaction of the account design does to the state when it executes, as far as gas
@@ -307,9 +285,7 @@ impl GasEffect {
 }
 
 /// Gas for `body` with the signature count from [`num_required_signatures`] and the
-/// [`GasEffect`] determined by the block state. Writing a declared definition costs gas
-/// whatever the action does. At most [`KIND_GAS_MAX`]: every count it reads is within its
-/// cap.
+/// [`GasEffect`] determined by the block state. At most [`KIND_GAS_MAX`].
 pub fn action_gas(
     body: &ActionBody,
     num_signatures: NumRequiredSignatures,
@@ -317,10 +293,7 @@ pub fn action_gas(
 ) -> u64 {
     let num_body_bytes = u16::try_from(body.encoded_len())
         .expect("an action body encodes to at most MAX_ACTION_BODY_BYTES, which fits a u16");
-    let declared_gas = body.declaration.as_ref().map_or(0, |declaration| {
-        GasEffect::writes(&declaration.definition).gas()
-    });
-    base_gas(num_signatures.0, num_body_bytes) + declared_gas + effect.gas()
+    base_gas(num_signatures.0, num_body_bytes) + effect.gas()
 }
 
 /// What every transaction of the account design pays for: `num_signatures` signature
@@ -332,20 +305,15 @@ const fn base_gas(num_signatures: u16, num_body_bytes: u16) -> u64 {
         + BALANCE_CHANGE_GAS
 }
 
-/// Lower bound on the gas of the action with body `action` in any state: no state charges
-/// less. It counts the fewest signatures (the
-/// declared threshold or 1, plus 1 if signed with the custodian) and the action's cheapest
+/// Lower bound on the gas of the action with body `action` in any state.
+/// It counts one signature per signer and the cheapest possible
 /// effect. Transfers pay in the block to records that exist, which costs less than waiting;
 /// an alert has no effect. A config change counts no effect, since what it writes depends on
 /// the state.
 ///
 /// Exact for transfers: some state charges this much.
 pub fn action_least_gas(action: &ActionBody) -> u64 {
-    let declared = action
-        .declaration
-        .as_ref()
-        .map(|declaration| &declaration.definition);
-    let num_signatures = NumRequiredSignatures::fewest(declared, action.signed_with_custodian());
+    let num_signatures = NumRequiredSignatures(if action.signed_with_custodian() { 2 } else { 1 });
     let effect = match &action.action {
         Action::Transfers(transfers) => GasEffect::pays(transfers, |_| true),
         Action::ChangeDefinition(_) | Action::Alert(_) => GasEffect::NOTHING,

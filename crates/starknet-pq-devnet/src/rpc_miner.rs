@@ -1,7 +1,7 @@
-//! The miner `spq-devnet miner --mining-rpc URL` runs: the hashing threads and the task that
+//! The miner `spq-miner --mining-rpc URL` runs: the hashing threads and the task that
 //! fetches their work from one producer's mining RPC and hands in their proofs (design §6.8,
-//! `starknet-pq-miner`'s `aux_work_fetcher`), with status lines. It runs no node: all it
-//! knows of the chain is the work the producer answers.
+//! `starknet-pq-miner`'s `aux_work_fetcher`), with status lines and, if asked, a metrics
+//! endpoint. It runs no node: all it knows of the chain is the work the producer answers.
 
 use core::fmt;
 use core::num::{NonZeroU16, NonZeroU32};
@@ -16,10 +16,16 @@ use std::time::{Duration, Instant};
 use starknet_pq_miner::aux_rpc_client::AuxRpcClient;
 use starknet_pq_miner::aux_work_fetcher::{self, FetcherConfig, FetcherConfigError, FetcherStats};
 use starknet_pq_miner::hashing_pool::{HashingPool, HashingPoolConfig, HashingStats};
+use starknet_pq_net::unix_clock::now_secs;
+use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
-use tracing::info;
+use tracing::{info, warn};
 
+use crate::metrics_endpoint::{
+    ACCEPT_RETRY_DELAY, MAX_CONCURRENT_SCRAPES, MinerInfo, answer_scrape, next_scrape, render_miner,
+};
 use crate::rpc_miner_config::{CookieFileError, MAX_RUN_SECS, RpcMinerConfig};
 
 /// Header nonces a thread hashes before it looks for other work: a few milliseconds of one
@@ -45,7 +51,8 @@ pub enum RpcMinerError {
     /// The config's `run_for` is longer than [`MAX_RUN_SECS`] seconds.
     RunTooLong,
     /// A line could not be written to `out`, the line that says what is mined on or a
-    /// status line; or the handler of a signal could not be installed.
+    /// status line; the handler of a signal could not be installed; or the config's
+    /// `metrics_listen` could not be bound.
     Io(io::Error),
 }
 
@@ -205,14 +212,16 @@ fn random_extra_nonce_start() -> u64 {
     RandomState::new().build_hasher().finish()
 }
 
-/// Runs the miner of `config`: writes what it mines on to `out`, then a status line every
-/// `config.status_interval`, for `config.run_for` or until Ctrl-C or SIGTERM, and returns the
-/// last status. The miner is stopped however the run ends.
+/// Runs the miner of `config`: writes what it mines on to `out`, and where its metrics are if
+/// `config.metrics_listen` is set, then a status line every `config.status_interval`, for
+/// `config.run_for` or until Ctrl-C or SIGTERM, and returns the last status. Meanwhile it
+/// answers scrapes of `GET /metrics` at `config.metrics_listen` with [`render_miner`]'s
+/// figures. The miner is stopped however the run ends.
 ///
 /// # Errors
 ///
-/// See [`RpcMinerError`]. A config with a zero `status_interval`, or a `run_for` past
-/// [`MAX_RUN_SECS`] seconds, starts nothing.
+/// See [`RpcMinerError`]. A config with a zero `status_interval`, a `run_for` past
+/// [`MAX_RUN_SECS`] seconds, or a `metrics_listen` that cannot be bound starts nothing.
 pub async fn run(
     config: RpcMinerConfig,
     out: &mut (impl Write + ?Sized),
@@ -225,6 +234,11 @@ pub async fn run(
     if run_for.is_some_and(|run_for| run_for > Duration::from_secs(MAX_RUN_SECS)) {
         return Err(RpcMinerError::RunTooLong);
     }
+    // Bound before the launch, so a taken metrics port fails before any call is made.
+    let metrics_listener = match config.metrics_listen {
+        Some(metrics_listen) => Some(TcpListener::bind(metrics_listen).await?),
+        None => None,
+    };
     let mining_rpc = config.endpoint.host_and_port().to_owned();
     let mut miner = RpcMiner::launch(config)?;
     writeln!(
@@ -232,6 +246,14 @@ pub async fn run(
         "mining the work of {mining_rpc} on {} threads",
         miner.num_threads()
     )?;
+    if let Some(metrics_listener) = &metrics_listener {
+        writeln!(out, "metrics on {}", metrics_listener.local_addr()?)?;
+    }
+    let info = MinerInfo {
+        num_threads: miner.num_threads(),
+        start_time_secs: now_secs(),
+    };
+    let scrape_slots = Arc::new(Semaphore::new(MAX_CONCURRENT_SCRAPES));
     let deadline = run_for.map(|run_for| {
         Instant::now()
             .checked_add(run_for)
@@ -253,6 +275,22 @@ pub async fn run(
     loop {
         tokio::select! {
             _ = ticker.tick() => writeln!(out, "{}", miner.status())?,
+            scrape = next_scrape(metrics_listener.as_ref()) => match scrape {
+                Ok(stream) => {
+                    // Beyond the slots the connection is dropped: the scraper asks again.
+                    if let Ok(slot) = Arc::clone(&scrape_slots).try_acquire_owned() {
+                        let metrics = render_miner(&info, &miner.status());
+                        tokio::spawn(async move {
+                            answer_scrape(stream, metrics).await;
+                            drop(slot);
+                        });
+                    }
+                }
+                Err(error) => {
+                    warn!(target: "devnet::metrics", %error, "metrics connection not accepted");
+                    tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
+                }
+            },
             how = miner.fetcher_stopped() => return Err(RpcMinerError::FetcherStopped(how)),
             () = &mut until_deadline => break,
             _ = interrupt.recv() => break,

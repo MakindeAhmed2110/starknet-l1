@@ -10,7 +10,7 @@ import type { KeyRef } from "../accounts";
 export interface TransferRequest {
   /** The id of the network the transaction is for, from spq_getNetwork: it is part of what is signed. */
   network: number;
-  /** The nonce the sender is at. At 0 the transaction is the account's first and carries its declaration. */
+  /** The nonce the sender is at. */
   nonce: number;
   price: string;
   priority: string;
@@ -40,7 +40,7 @@ export type ActionKindRequest =
 /** What the wallet asks an account to do (the signer crate's `ActionRequest`). */
 export interface ActionRequest {
   network: number;
-  /** The sender's nonce. At 0 the action carries the declaration, unless the guardian signs alone. */
+  /** The sender's nonce. */
   nonce: number;
   price: string;
   priority: string;
@@ -55,7 +55,7 @@ export interface ActionRequest {
 
 /** What an action's gas depends on beyond its body (the signer crate's `PreviewContext`). */
 export interface PreviewContext {
-  /** The sender's config in force; absent for an account not declared yet. */
+  /** The sender's config in force; defaults to the initial policy for the signing account. */
   definition?: DefinitionView;
   /** The guardian's own config in force: needed when the guardian signs. */
   guardianDefinition?: DefinitionView;
@@ -90,12 +90,13 @@ export function paymentAction(request: TransferRequest, signerSet: SignerSetName
 
 /** A key the worker now holds, with the account it signs for. */
 export interface KeyInfo {
-  /** The account's address: the address of its declaration, not of the key. */
+  /** Hash of the original public key. */
   address: string;
   publicKey: string;
   scheme: string;
-  /** The guardian its declaration names, which co-signs its transfers; `null` for none. */
+  /** The requested guardian for a funded account. */
   guardian: string | null;
+  setup: ChangeView | null;
   /** How long deriving the key took, in milliseconds; 0 when the worker already held it. */
   loadMs: number;
 }
@@ -115,11 +116,6 @@ export interface ActionPreview {
   /** Whether it was priced as transfers that wait for their release; `false` for a change or an alert. */
   waits: boolean;
   bodyBytes: number;
-  /**
-   * The part of `gas` that declaring the account costs, for the account's first transaction,
-   * which carries its declaration; `null` for a later one.
-   */
-  declarationGas: number | null;
   /** The gas in the state the context describes. */
   gas: number;
   /** The least gas any state charges. */
@@ -167,15 +163,6 @@ export interface DefinitionView {
   guardian: string | null;
 }
 
-/** The declaration an account's first action carries (the signer crate's `DeclarationView`). */
-export interface DeclarationView {
-  /** The address the declaration hashes to. */
-  address: string;
-  definition: DefinitionView;
-  salt: string;
-  declarationBytes: number;
-}
-
 /**
  * The fields a definition change sets (the signer crate's `ChangeView`); `null` is a field it
  * leaves as it is.
@@ -208,7 +195,6 @@ export interface TransactionView {
   change: ChangeView | null;
   /** The level an alert sets, 0 to 3. */
   alertLevel: number | null;
-  declaration: DeclarationView | null;
   /** The owner's signature; null for a recovery, which the guardian signs alone. */
   owner: SignerView | null;
   custody: SignerView | null;

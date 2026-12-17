@@ -1,5 +1,5 @@
-use crate::compact_target::CompactTarget;
 use proptest::prelude::*;
+use starknet_pq_pow::compact_target::CompactTarget;
 
 use super::*;
 use crate::hash::{Digest, TxHash};
@@ -7,7 +7,8 @@ use crate::merkle::tx_list_root;
 use crate::producer::BlockContent;
 use crate::storage::ChainTip;
 use crate::tx_list_entry::test_support::entry_of_id;
-use crate::units::{Height, Work};
+use crate::units::Height;
+use starknet_pq_pow::work::Work;
 
 /// When [`template`]'s blocks are stamped.
 const TIMESTAMP: u64 = 10;

@@ -5,6 +5,8 @@
 //! not encrypted, and it answers one small request per connection.
 
 use core::fmt::{self, Write as _};
+use core::num::NonZeroU16;
+use std::io;
 use std::time::Duration;
 
 use starknet_pq_api::mining_counters::{
@@ -17,13 +19,15 @@ use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::node::NodeMetrics;
-use starknet_pq_p2p::transaction::SignatureScheme;
-use starknet_pq_p2p::units::{NetworkId, Work};
+use starknet_pq_p2p::scheme_set::SchemeSet;
+use starknet_pq_p2p::units::NetworkId;
+use starknet_pq_pow::work::Work;
 use starknet_pq_wallet::wallet::WalletTimings;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
 
 use crate::devnet_producer::DevnetStatus;
+use crate::rpc_miner::RpcMinerStatus;
 
 /// The path a scrape asks for.
 pub const METRICS_PATH: &str = "/metrics";
@@ -33,6 +37,9 @@ pub const MAX_REQUEST_BYTES: usize = 8 * 1024;
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Scrapes answered at the same time; a connection beyond them is closed unanswered.
 pub const MAX_CONCURRENT_SCRAPES: usize = 16;
+/// How long the endpoint waits after an accept that failed: one that fails for lack of file
+/// descriptors fails again at once.
+pub const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 /// The end of a request's head.
 const HEAD_END: &[u8] = b"\r\n\r\n";
@@ -45,9 +52,11 @@ pub enum Role {
     /// Relays and validates without producing blocks.
     Relay,
     /// Follows the chain and sends payments.
-    Wallet,
+    TxSimulator,
     /// Follows the chain and proves its authorizations (design §8.9): `spq-prover prove`.
     Prover,
+    /// Hashes the work of one producer's mining calls and runs no node: `spq-miner`.
+    Miner,
 }
 
 impl Role {
@@ -56,8 +65,9 @@ impl Role {
         match self {
             Self::Producer => "producer",
             Self::Relay => "relay",
-            Self::Wallet => "wallet",
+            Self::TxSimulator => "tx-simulator",
             Self::Prover => "prover",
+            Self::Miner => "miner",
         }
     }
 }
@@ -66,7 +76,8 @@ impl Role {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProcessInfo {
     pub network: NetworkId,
-    pub scheme: SignatureScheme,
+    /// The signature schemes the network accepts.
+    pub schemes: SchemeSet,
     pub role: Role,
     /// Expected hashes per block at the genesis block's target.
     pub difficulty: u64,
@@ -74,13 +85,13 @@ pub struct ProcessInfo {
     pub block_interval_secs: u64,
     /// When the process started, in seconds since the Unix epoch.
     pub start_time_secs: u64,
-    /// The payments the wallet sends; `None` for a process without a wallet.
-    pub wallet_load: Option<WalletLoad>,
+    /// The payments the transaction simulator sends; `None` for a process that is not one.
+    pub tx_simulator_load: Option<TxSimulatorLoad>,
 }
 
-/// The payments a wallet sends: what it asks of the chain.
+/// The payments the transaction simulator sends: what it asks of the chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WalletLoad {
+pub struct TxSimulatorLoad {
     /// The time between two payments, to the millisecond.
     pub payment_interval: Duration,
     /// The gas of each payment.
@@ -110,8 +121,9 @@ pub struct MetricsSnapshot {
     /// Size of the database file; `None` for a process that keeps its chain in memory, or if
     /// the file could not be read.
     pub storage_file_bytes: Option<u64>,
-    /// How long the wallet's transactions took; `None` for a process without a wallet.
-    pub wallet_timings: Option<WalletTimings>,
+    /// How long the transaction simulator's transactions took; `None` for a process that is not
+    /// one.
+    pub tx_simulator_timings: Option<WalletTimings>,
 }
 
 /// The first six bytes of `block_hash` as a big-endian number. Six bytes are exact in the
@@ -281,9 +293,67 @@ pub fn render_mining_port(counts: &MiningCounts) -> String {
     out.0
 }
 
+/// What does not change while a miner runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MinerInfo {
+    /// Threads that hash.
+    pub num_threads: NonZeroU16,
+    /// When the process started, in seconds since the Unix epoch.
+    pub start_time_secs: u64,
+}
+
+/// A miner's figures (`spq-miner`) in the Prometheus text exposition format: the body
+/// of the answer to a scrape of a miner. A miner runs no node, so it has none of [`render`]'s
+/// figures, and its `spq_info` has the role alone: it knows no network id or signature scheme.
+/// The counters count since the process started and wrap, as the status line's do.
+pub fn render_miner(info: &MinerInfo, status: &RpcMinerStatus) -> String {
+    let mut out = Exposition::new();
+    out.open(
+        "spq_info",
+        "gauge",
+        "The process's role, miner; always 1. A miner runs no node: it has no network id or \
+         signature scheme.",
+    );
+    out.sample("spq_info", &format!("role=\"{}\"", Role::Miner.name()), 1);
+    out.gauge(
+        "spq_process_start_time_seconds",
+        "When the process started, in seconds since the Unix epoch.",
+        info.start_time_secs,
+    );
+    out.gauge("spq_miner_threads", "Threads that hash.", info.num_threads);
+    out.counter(
+        "spq_miner_hashes_total",
+        "SHA-256d hashes of simulated Bitcoin block headers, by all the threads.",
+        status.hashes,
+    );
+    let name = "spq_miner_proofs_total";
+    out.open(
+        name,
+        "counter",
+        "Proofs of work the miner found, by outcome: accepted and refused, the producer \
+         answered submitauxblock with true and with false; failed, the call failed or timed \
+         out, or the miner dropped the proof without a call because its work was no longer \
+         among the producer's answers it remembers.",
+    );
+    for (outcome, count) in [
+        ("accepted", status.proofs_accepted),
+        ("refused", status.proofs_refused),
+        ("failed", status.submits_failed),
+    ] {
+        out.sample(name, &format!("outcome=\"{outcome}\""), count);
+    }
+    out.counter(
+        "spq_miner_polls_failed_total",
+        "Calls of createauxblock that gave no work: the call failed, timed out or answered \
+         what is not work.",
+        status.polls_failed,
+    );
+    out.0
+}
+
 /// `snapshot` and `info` in the Prometheus text exposition format: the body of the answer to
-/// a scrape. Counters and histograms count since the process started. The wallet's metrics
-/// are there only for a process with a wallet, the tip header's only when
+/// a scrape. Counters and histograms count since the process started. The transaction
+/// simulator's metrics are there only for the transaction simulator, the tip header's only when
 /// `snapshot.tip_header` is set, and the storage's only when `snapshot.storage_file_bytes` is.
 pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
     let mut out = Exposition::new();
@@ -293,13 +363,13 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
     let info_labels = format!(
         "network=\"{}\",scheme=\"{}\",role=\"{}\"",
         info.network.0,
-        info.scheme.name(),
+        info.schemes,
         info.role.name()
     );
     out.open(
         "spq_info",
         "gauge",
-        "The process's network id, signature scheme and role; always 1.",
+        "The process's network id, signature schemes (names joined by commas) and role; always 1.",
     );
     out.sample("spq_info", &info_labels, 1);
     out.gauge(
@@ -440,6 +510,25 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         "Authorization proofs of listings that did not verify.",
         snapshot.proof_checks.num_rejected,
     );
+    out.open(
+        "spq_interval_syncs_total",
+        "counter",
+        "Syncs of an interval from proofs, by how each ended: committed, declined by its peer \
+         (no interval, none in time, or one the node does not take), a fault of its peer, or \
+         abandoned when its peer left.",
+    );
+    for (outcome, count) in [
+        ("committed", node.intervals_committed),
+        ("declined", node.intervals_declined),
+        ("faulted", node.intervals_faulted),
+        ("abandoned", node.intervals_abandoned),
+    ] {
+        out.sample(
+            "spq_interval_syncs_total",
+            &format!("outcome=\"{outcome}\""),
+            count,
+        );
+    }
     out.counter(
         "spq_proof_verification_seconds_total",
         "Time spent verifying authorization proofs, on threads of their own: not part of \
@@ -542,86 +631,86 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         );
     }
 
-    if let Some(wallet) = &snapshot.status.wallet {
+    if let Some(tx_simulator) = &snapshot.status.tx_simulator {
         out.gauge(
-            "spq_wallet_accounts",
-            "Accounts the wallet holds keys of.",
-            wallet.num_accounts,
+            "spq_tx_simulator_accounts",
+            "Accounts the transaction simulator holds keys of.",
+            tx_simulator.num_accounts,
         );
         out.gauge(
-            "spq_wallet_balance",
-            "Sum of the wallet's balances at the tip.",
-            wallet.balance,
+            "spq_tx_simulator_balance",
+            "Sum of the transaction simulator's balances at the tip.",
+            tx_simulator.balance,
         );
         out.counter(
-            "spq_wallet_txs_sent_total",
-            "Transactions the wallet signed and sent.",
-            wallet.sent,
+            "spq_tx_simulator_txs_sent_total",
+            "Transactions the transaction simulator signed and sent.",
+            tx_simulator.sent,
         );
         out.gauge(
-            "spq_wallet_txs_confirmed",
+            "spq_tx_simulator_txs_confirmed",
             "Sent transactions the chain includes now; a reorg can lower it.",
-            wallet.confirmed,
+            tx_simulator.confirmed,
         );
         out.gauge(
-            "spq_wallet_txs_pending",
+            "spq_tx_simulator_txs_pending",
             "Sent transactions waiting for a block.",
-            wallet.pending,
+            tx_simulator.pending,
         );
         out.counter(
-            "spq_wallet_rebroadcasts_total",
+            "spq_tx_simulator_rebroadcasts_total",
             "Announcements repeated because a transaction was not included in time.",
-            wallet.rebroadcasts,
+            tx_simulator.rebroadcasts,
         );
         out.counter(
-            "spq_wallet_txs_reverted_total",
+            "spq_tx_simulator_txs_reverted_total",
             "Times a reorg took a confirmed transaction out of the chain.",
-            wallet.reverted,
+            tx_simulator.reverted,
         );
         out.gauge(
-            "spq_wallet_transfers_waiting",
+            "spq_tx_simulator_transfers_waiting",
             "Delayed transfers the chain includes that no release phase released or dropped yet.",
-            wallet.waiting,
+            tx_simulator.waiting,
         );
         out.gauge(
-            "spq_wallet_transfers_released",
+            "spq_tx_simulator_transfers_released",
             "Delayed transfers the chain released now; a reorg can lower it.",
-            wallet.released,
+            tx_simulator.released,
         );
         out.gauge(
-            "spq_wallet_transfers_dropped",
+            "spq_tx_simulator_transfers_dropped",
             "Delayed transfers the chain dropped now; a reorg can lower it.",
-            wallet.dropped,
+            tx_simulator.dropped,
         );
     }
-    if let Some(wallet_load) = &info.wallet_load {
+    if let Some(tx_simulator_load) = &info.tx_simulator_load {
         let payment_interval_ms =
-            u64::try_from(wallet_load.payment_interval.as_millis()).unwrap_or(u64::MAX);
+            u64::try_from(tx_simulator_load.payment_interval.as_millis()).unwrap_or(u64::MAX);
         out.gauge(
-            "spq_wallet_payment_interval_seconds",
-            "Time between two of the wallet's payments: the block interval over it is the \
-             payments per block the wallet asks for.",
+            "spq_tx_simulator_payment_interval_seconds",
+            "Time between two of the transaction simulator's payments: the block interval over \
+             it is the payments per block the simulator asks for.",
             seconds_from_millis(payment_interval_ms),
         );
         out.gauge(
-            "spq_wallet_payment_gas",
-            "Gas of each of the wallet's payments from an account that pays in its block; one \
-             from an account whose transfers wait has its guardian's signature and the weight \
-             of its release on top. Times the payments per block, about the gas per block the \
-             wallet asks for.",
-            wallet_load.payment_gas,
+            "spq_tx_simulator_payment_gas",
+            "Gas of each of the transaction simulator's payments from an account that pays in \
+             its block; one from an account whose transfers wait has its guardian's signature \
+             and the weight of its release on top. Times the payments per block, about the gas \
+             per block the simulator asks for.",
+            tx_simulator_load.payment_gas,
         );
     }
-    if let Some(wallet_timings) = &snapshot.wallet_timings {
+    if let Some(tx_simulator_timings) = &snapshot.tx_simulator_timings {
         out.histogram(
-            "spq_wallet_inclusion_seconds",
+            "spq_tx_simulator_inclusion_seconds",
             "Time from sending a transaction to first observing it included.",
-            &wallet_timings.inclusion,
+            &tx_simulator_timings.inclusion,
         );
         out.histogram(
-            "spq_wallet_signing_seconds",
+            "spq_tx_simulator_signing_seconds",
             "Time to sign a transaction.",
-            &wallet_timings.signing,
+            &tx_simulator_timings.signing,
         );
     }
     out.0
@@ -691,6 +780,18 @@ fn response(status: &str, content_type: &str, body: &str) -> Vec<u8> {
         body.len()
     )
     .into_bytes()
+}
+
+/// The next connection to the metrics endpoint `metrics_listener`; never, without an endpoint.
+///
+/// # Errors
+///
+/// The accept failed. The caller waits [`ACCEPT_RETRY_DELAY`] before it accepts again.
+pub async fn next_scrape(metrics_listener: Option<&TcpListener>) -> io::Result<TcpStream> {
+    match metrics_listener {
+        Some(metrics_listener) => metrics_listener.accept().await.map(|(stream, _)| stream),
+        None => std::future::pending().await,
+    }
 }
 
 /// Reads one request from `stream` and answers it with [`respond`], then closes the

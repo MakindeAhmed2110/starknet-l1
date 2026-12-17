@@ -1,7 +1,7 @@
 use ledger_core::gas::RECORD_CREATE_GAS;
 use ledger_core::{
-    AccountDeclaration, AccountDelays, Action, ActionBody, BLOCK_GAS_LIMIT, Digest, GasEffect,
-    KeyHash, NetworkId, Salt, SignerSet, TransactionVersion, action_gas, num_required_signatures,
+    AccountDelays, Action, ActionBody, BLOCK_GAS_LIMIT, Digest, GasEffect, KeyHash, NetworkId,
+    SignerSet, TransactionVersion, action_gas, num_required_signatures,
 };
 use proptest::prelude::*;
 
@@ -41,17 +41,10 @@ fn key_hash(seed: u8) -> KeyHash {
     KeyHash(Digest([seed; 32]))
 }
 
-/// What the first action of test account `seed` declares: its one key, no delay, no
-/// watchtowers or guardian.
-fn declaration(seed: u8) -> AccountDeclaration {
-    AccountDeclaration {
-        definition: AccountDefinition::single_key(key_hash(seed)),
-        salt: Salt([seed; 32]),
-    }
-}
-
+/// The address of test account `seed`: the hash of its one key, so with no config row the
+/// account has the initial config of that key.
 fn address(seed: u8) -> Address {
-    declaration(seed).address()
+    Address(key_hash(seed).0)
 }
 
 /// A transaction as a test builds it: its body, and the key said to have signed it.
@@ -74,7 +67,7 @@ fn signed(transactions: &[Tx]) -> Vec<SignedBody<'_>> {
     transactions.iter().map(Tx::signed).collect()
 }
 
-/// A body of `sender` at `nonce` paying each (recipient, amount) of `list`, with no declaration,
+/// A body of `sender` at `nonce` paying each (recipient, amount) of `list`,
 /// a `priority` per unit of gas and a price that leaves room for all of it at any base price up
 /// to [`MAX_BASE_PRICE`].
 fn transfer_body(
@@ -98,18 +91,13 @@ fn transfer_body(
         price: Amount(MAX_BASE_PRICE + priority),
         priority: Amount(priority),
         signer_set: SignerSet::Owner,
-        declaration: None,
         action: Action::Transfers(Transfers::new(transfers).expect("within the cap")),
     }
 }
 
-/// A body of account `from` paying `amount` to account `to`. At nonce 0 it is the account's
-/// first, which declares it.
+/// A body of account `from` paying `amount` to account `to`.
 fn body(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> ActionBody {
-    ActionBody {
-        declaration: (nonce == 0).then(|| declaration(from)),
-        ..transfer_body(address(from), nonce, priority, &[(address(to), amount)])
-    }
+    transfer_body(address(from), nonce, priority, &[(address(to), amount)])
 }
 
 /// `body` signed by the key of test account `signer`.
@@ -131,7 +119,7 @@ fn gas_with(body: &ActionBody, record_exists: impl FnMut(&Address) -> bool) -> u
     let Action::Transfers(transfers) = &body.action else {
         unreachable!("a test body is a transfer");
     };
-    let one_key = num_required_signatures(Some(&declaration(1).definition), None);
+    let one_key = num_required_signatures(Some(&AccountDefinition::single_key(key_hash(1))), None);
     u128::from(action_gas(
         body,
         one_key,
@@ -139,8 +127,7 @@ fn gas_with(body: &ActionBody, record_exists: impl FnMut(&Address) -> bool) -> u
     ))
 }
 
-/// The gas of a test transaction at `nonce` whose recipient has a record. At nonce 0 its body
-/// carries the declaration, and pays to write it.
+/// The gas of a test transaction at `nonce` whose recipient has a record.
 fn gas_updating(nonce: u64) -> u128 {
     gas_with(&body(1, nonce, 0, 2, 1), |_| true)
 }
@@ -264,19 +251,19 @@ fn apply_moves_amounts_burns_the_base_fee_and_pays_the_producer_the_priority_fee
     let gas = gas_creating(0);
     let header = block(9, gas);
     let ops = apply(&mut executor, &storage, &header, &[tx]).unwrap();
-    // Three account rows, the definition the sender's first action declares, the undo
-    // record, the keys that signed (the one key of the sender's config), and the list of
-    // releases: none, the queue is empty.
-    assert_eq!(ops.len(), 7);
+    // Three account rows, the undo record, the keys that signed (the one key of the sender's
+    // initial config), and the list of releases: none, the queue is empty. The sender gets
+    // no config row.
+    assert_eq!(ops.len(), 6);
     assert_eq!(
-        ops[6],
+        ops[5],
         WriteOp::PutBlockReleases {
             block_hash: header.hash(),
             releases: Vec::new(),
         }
     );
     assert_eq!(
-        ops[5],
+        ops[4],
         WriteOp::PutBlockSignerKeys {
             block_hash: header.hash(),
             signer_keys: vec![SignerKeys {
@@ -286,16 +273,15 @@ fn apply_moves_amounts_burns_the_base_fee_and_pays_the_producer_the_priority_fee
         }
     );
     assert_eq!(
-        ops[4],
+        ops[3],
         WriteOp::PutBlockUndo {
             block_hash: header.hash(),
             undo: {
-                // The sender as it was, and the three rows the block created as absent ones.
+                // The sender as it was, and the two rows the block created as absent ones.
                 let mut rows_before = vec![
                     StateRow::Account(address(1), record(FUNDS, 0)),
                     StateRow::Account(address(2), AccountRecord::default()),
                     StateRow::Account(address(9), AccountRecord::default()),
-                    StateRow::AccountConfig(address(1), None),
                 ];
                 rows_before.sort_by_key(StateRow::key);
                 BlockUndo { rows_before }
@@ -470,10 +456,7 @@ fn gas_charges_for_a_record_only_where_the_transfer_creates_it() {
 fn two_transfers_of_one_transaction_to_a_new_address_create_it_once() {
     let storage = funded(&[(1, FUNDS)]);
     let executor = Executor::new(16);
-    let twice = ActionBody {
-        declaration: Some(declaration(1)),
-        ..transfer_body(address(1), 0, 0, &[(address(7), 1), (address(7), 2)])
-    };
+    let twice = transfer_body(address(1), 0, 0, &[(address(7), 1), (address(7), 2)]);
     // As if the address had a record, and one record.
     let one_record = gas_with(&twice, |_| true) + u128::from(RECORD_CREATE_GAS);
     assert_eq!(
@@ -789,7 +772,9 @@ fn check_kind_at_tip_names_each_outcome() {
         WriteOp::PutStateRow(StateRow::Account(address(1), record(FUNDS, 4))),
         WriteOp::PutStateRow(StateRow::AccountConfig(
             address(1),
-            Some(AccountConfig::new(declaration(1).definition)),
+            Some(AccountConfig::new(AccountDefinition::single_key(key_hash(
+                1,
+            )))),
         )),
     ]);
     assert_eq!(
@@ -980,7 +965,7 @@ fn the_undo_record_holds_a_row_once_however_many_times_the_block_wrote_it() {
     let storage = funded(&[(1, FUNDS), (2, FUNDS)]);
     let mut executor = Executor::new(16);
     // Account 1 is debited twice and credited once; account 2 is credited once and debited
-    // once; account 9 is the producer. The first actions of 1 and 2 declare their definitions.
+    // once; account 9 is the producer.
     let txs = [
         transaction(1, 0, 1, 2, 100),
         transaction(2, 0, 1, 1, 30),
@@ -992,14 +977,12 @@ fn the_undo_record_holds_a_row_once_however_many_times_the_block_wrote_it() {
         StateRow::Account(address(1), record(FUNDS, 0)),
         StateRow::Account(address(2), record(FUNDS, 0)),
         StateRow::Account(address(9), AccountRecord::default()),
-        StateRow::AccountConfig(address(1), None),
-        StateRow::AccountConfig(address(2), None),
     ];
     rows_before.sort_by_key(StateRow::key);
-    // Five state rows, the undo record, the keys that signed and the list of releases.
-    assert_eq!(ops.len(), 8);
+    // Three state rows, the undo record, the keys that signed and the list of releases.
+    assert_eq!(ops.len(), 6);
     assert_eq!(
-        ops[5],
+        ops[3],
         WriteOp::PutBlockUndo {
             block_hash: header.hash(),
             undo: BlockUndo { rows_before },
@@ -1130,7 +1113,7 @@ fn total_balance(storage: &MemoryStorage) -> u128 {
         .map(|row| match row {
             StateRow::Account(_, record) => *record.balance,
             // No generated block writes these: the rules that do come with the
-            // transactions that declare or change a definition and those that delay a
+            // transactions that change a definition and those that delay a
             // transfer.
             StateRow::AccountConfig(..)
             | StateRow::DelayedTransfer(..)

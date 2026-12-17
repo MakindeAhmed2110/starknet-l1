@@ -53,6 +53,7 @@ function handle(request: SignerRequest): unknown {
         publicKey: key.publicKey,
         scheme: key.scheme,
         guardian: key.guardian ?? null,
+        setup: key.guardian === undefined ? null : JSON.parse(key.setupChange()),
         loadMs,
       };
       return info;
@@ -66,7 +67,6 @@ function handle(request: SignerRequest): unknown {
       return { ...signed, signingMs: performance.now() - started };
     }
     case "previewAction": {
-      // The account's own key: its first action is priced with its declaration.
       const { key } = loadKey(request.key);
       return JSON.parse(key.previewAction(JSON.stringify(request.request), JSON.stringify(request.context)));
     }

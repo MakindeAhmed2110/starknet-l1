@@ -9,7 +9,7 @@
 //! strings as `0x` and lowercase hex.
 //!
 //! It builds the transaction format the node runs, `ledger_core::transaction_kinds`, which
-//! the API names `action`; the account's first action carries its declaration.
+//! the API names `action_v1`.
 
 mod action;
 mod decimal_amount;
@@ -17,6 +17,7 @@ mod definition_fields;
 mod funded_account;
 mod hex_bytes;
 mod js_api;
+mod mnemonic_account;
 mod seed_key;
 mod transaction_view;
 mod wallet_account;
@@ -27,12 +28,15 @@ pub use action::{
 };
 pub use decimal_amount::{AmountError, parse_amount};
 pub use definition_fields::{DefinitionFieldError, change_from_view, definition_from_view};
-pub use funded_account::{FUNDED_KEY_TAG, FUNDED_SALT_TAG, funded_salt, funded_seed};
+pub use funded_account::{FUNDED_KEY_TAG, funded_seed};
 pub use hex_bytes::{HexError, from_hex, from_hex_capped, parse_address, parse_digest, to_hex};
 pub use js_api::WalletKey;
+pub use mnemonic_account::{
+    AccountIndex, AccountIndexError, BIP39_SEED_BYTES, MAX_ACCOUNT_INDEX, key_of_mnemonic_account,
+};
 pub use seed_key::{SeedKeyError, key_from_seed_hex};
 pub use transaction_view::{
-    ChangeView, DeclarationView, DefinitionView, GuardianChange, RecoveryChange, SignerView,
-    TransactionView, TransferView, change_view, definition_view, view_transaction,
+    ChangeView, DefinitionView, GuardianChange, RecoveryChange, SignerView, TransactionView,
+    TransferView, change_view, definition_view, view_transaction,
 };
-pub use wallet_account::{OWN_ACCOUNT_SALT, WalletAccount};
+pub use wallet_account::WalletAccount;

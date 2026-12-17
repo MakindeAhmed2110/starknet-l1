@@ -1,10 +1,8 @@
 use proptest::prelude::*;
 
 use super::*;
-use crate::account_definition::{
-    AccountDeclaration, AccountDefinition, DefinitionChange, SALT_BYTES, Salt,
-};
-use crate::account_delays::{AccountDelays, RecoveryDelay};
+use crate::account_definition::DefinitionChange;
+use crate::account_delays::RecoveryDelay;
 use crate::authorization::{PublicKey, Signature, SignatureScheme, SigningKey};
 use crate::encoding::{BoundedVec, decode_exact};
 use crate::hash::{Digest, DomainTag};
@@ -24,28 +22,6 @@ fn key(seed_byte: u8) -> SigningKey {
         .expect("a seed of the scheme's length")
 }
 
-/// The definition of a single-key account of `signer`, with no delay, no
-/// watchtowers and no guardian.
-fn definition_of(signer: &SigningKey) -> AccountDefinition {
-    AccountDefinition::new(
-        vec![signer.public_key().key_hash()],
-        1,
-        AccountDelays::without_recovery(0).unwrap(),
-        vec![],
-        None,
-    )
-    .expect("valid")
-}
-
-/// The declaration of a single-key account of `signer`, with no delay, no
-/// watchtowers and no guardian.
-fn declaration_of(signer: &SigningKey) -> AccountDeclaration {
-    AccountDeclaration {
-        definition: definition_of(signer),
-        salt: Salt([0; SALT_BYTES]),
-    }
-}
-
 fn one_transfer() -> Transfers {
     Transfers::new(vec![Transfer {
         recipient: Address(digest(0x33)),
@@ -54,7 +30,7 @@ fn one_transfer() -> Transfers {
     .expect("one transfer")
 }
 
-/// One transfer, no declaration.
+/// One transfer.
 fn sample_action_body(sender: Address) -> ActionBody {
     ActionBody {
         version: TransactionVersion::V1,
@@ -64,7 +40,6 @@ fn sample_action_body(sender: Address) -> ActionBody {
         price: Amount(5),
         priority: Amount(3),
         signer_set: SignerSet::Owner,
-        declaration: None,
         action: Action::Transfers(one_transfer()),
     }
 }
@@ -146,7 +121,7 @@ fn sample_action() -> Transaction {
 }
 
 #[test]
-fn an_action_body_encodes_its_fields_then_its_declaration_and_action() {
+fn an_action_body_encodes_its_fields_then_its_action() {
     let sender = Address(digest(0x11));
     let transfers = sample_action_body(sender);
     let mut expected = Vec::new();
@@ -157,43 +132,11 @@ fn an_action_body_encodes_its_fields_then_its_declaration_and_action() {
     expected.extend(5u128.to_le_bytes());
     expected.extend(3u128.to_le_bytes());
     expected.push(0); // The signer set: the owner.
-    expected.push(0); // No declaration.
     expected.push(0); // Transfers.
     expected.extend(one_transfer().encode());
     assert_eq!(transfers.encode(), expected);
     assert_eq!(transfers.encoded_len(), expected.len());
     assert_eq!(decode_exact::<ActionBody>(&expected), Ok(transfers));
-
-    // The account's first transaction: its declaration, the definition with the salt, and an
-    // action in the same transaction.
-    let declaration = declaration_of(&key(1));
-    let declare = ActionBody {
-        version: TransactionVersion::V1,
-        network: TEST_NETWORK,
-        sender,
-        nonce: Nonce(0),
-        price: Amount(5),
-        priority: Amount(3),
-        signer_set: SignerSet::Owner,
-        declaration: Some(declaration.clone()),
-        action: Action::Transfers(one_transfer()),
-    };
-    let mut expected = Vec::new();
-    expected.push(1); // Version 1.
-    expected.extend(9u64.to_le_bytes()); // The network.
-    expected.extend([0x11; 32]);
-    expected.extend(0u64.to_le_bytes());
-    expected.extend(5u128.to_le_bytes());
-    expected.extend(3u128.to_le_bytes());
-    expected.push(0); // The signer set: the owner.
-    expected.push(1); // A declaration follows.
-    expected.extend(declaration.encode());
-    expected.push(0); // Transfers.
-    expected.extend(one_transfer().encode());
-    assert_eq!(declare.encode(), expected);
-    assert_eq!(declare.encoded_len(), expected.len());
-    assert!(expected.len() <= MAX_ACTION_BODY_BYTES);
-    assert_eq!(decode_exact::<ActionBody>(&expected), Ok(declare));
 
     // A change of one field.
     let change = DefinitionChange {
@@ -209,7 +152,6 @@ fn an_action_body_encodes_its_fields_then_its_declaration_and_action() {
         price: Amount(5),
         priority: Amount(3),
         signer_set: SignerSet::Owner,
-        declaration: None,
         action: Action::ChangeDefinition(change.clone()),
     };
     let mut expected = Vec::new();
@@ -220,7 +162,6 @@ fn an_action_body_encodes_its_fields_then_its_declaration_and_action() {
     expected.extend(5u128.to_le_bytes());
     expected.extend(3u128.to_le_bytes());
     expected.push(0); // The signer set: the owner.
-    expected.push(0);
     expected.push(1); // A definition change.
     expected.extend(change.encode());
     assert_eq!(change_body.encode(), expected);
@@ -236,7 +177,6 @@ fn an_action_body_encodes_its_fields_then_its_declaration_and_action() {
         price: Amount(5),
         priority: Amount(3),
         signer_set: SignerSet::Owner,
-        declaration: None,
         action: Action::Alert(AlertLevel::Medium),
     };
     let mut expected = Vec::new();
@@ -247,7 +187,6 @@ fn an_action_body_encodes_its_fields_then_its_declaration_and_action() {
     expected.extend(5u128.to_le_bytes());
     expected.extend(3u128.to_le_bytes());
     expected.push(0); // The signer set: the owner.
-    expected.push(0);
     expected.push(2); // An alert.
     expected.push(2); // Medium.
     assert_eq!(alert.encode(), expected);
@@ -307,11 +246,10 @@ fn test_a_body_of_more_transfers_than_the_cap_is_refused_before_they_are_read() 
 }
 
 #[test]
-fn an_action_is_one_of_three_and_the_declaration_is_optional() {
+fn an_action_is_one_of_three() {
     let body = sample_action_body(Address(digest(0x11)));
     let signer_set_byte_at = 1 + 8 + DIGEST_LEN + NONCE_BYTES + 2 * AMOUNT_BYTES;
-    let declaration_tag_at = signer_set_byte_at + 1;
-    let action_tag_at = declaration_tag_at + 1;
+    let action_tag_at = signer_set_byte_at + 1;
     let mut encoded = body.encode();
     assert_eq!(encoded[action_tag_at], 0);
     encoded[action_tag_at] = 3;
@@ -320,16 +258,6 @@ fn an_action_is_one_of_three_and_the_declaration_is_optional() {
         Err(DecodeError::UnknownTag {
             type_name: "Action",
             tag: 3
-        })
-    );
-    let mut encoded = body.encode();
-    assert_eq!(encoded[declaration_tag_at], 0);
-    encoded[declaration_tag_at] = 2;
-    assert_eq!(
-        decode_exact::<ActionBody>(&encoded),
-        Err(DecodeError::UnknownTag {
-            type_name: "ActionBody.declaration",
-            tag: 2
         })
     );
     let mut encoded = body.encode();
@@ -364,10 +292,6 @@ fn the_version_is_the_first_byte_of_every_body_and_an_unknown_one_is_rejected() 
         TransactionVersion::from_number(1),
         Some(TransactionVersion::V1)
     );
-    // Version 0 is the format whose action body had a flag where this one names its signer
-    // set: it is unknown, as a version that was never defined is.
-    assert_eq!(TransactionVersion::from_number(0), None);
-    assert_eq!(TransactionVersion::from_number(2), None);
     assert_eq!(TransactionVersion::V1.encode(), vec![1]);
     assert_eq!(TransactionVersion::V1.to_string(), "1");
 
@@ -424,8 +348,8 @@ fn a_transaction_encodes_as_its_kind_byte_then_its_parts() {
 #[test]
 fn test_a_body_is_its_transaction_without_the_authorization() {
     let transaction = sample_action();
-    // The kind byte and the sample action's body of 136 bytes.
-    let body_length = 1 + 136;
+    // The kind byte and the sample action's body of 135 bytes.
+    let body_length = 1 + 135;
     let body = transaction.body();
     // The transaction's hash covers its body alone.
     assert_eq!(body.tx_hash(), transaction.tx_hash());
@@ -440,8 +364,8 @@ fn test_a_body_is_its_transaction_without_the_authorization() {
     assert_eq!(&transaction_bytes[..encoded.len()], &encoded[..]);
     assert_eq!(decode_exact::<TransactionBody>(&encoded), Ok(body.clone()));
     assert_eq!(transaction.into_body(), body);
-    // The kind byte and the longest action body, of 1,467 bytes.
-    assert_eq!(TransactionBody::MAX_ENCODED_BYTES, 1_468);
+    // The kind byte and the longest action body, of 855 bytes.
+    assert_eq!(TransactionBody::MAX_ENCODED_BYTES, 856);
 }
 
 #[test]
@@ -592,7 +516,6 @@ fn a_co_signed_action_carries_the_signatures_its_body_names() {
     flagged.extend(5u128.to_le_bytes());
     flagged.extend(3u128.to_le_bytes());
     flagged.extend([1]); // The signer set: both.
-    flagged.push(0); // No declaration.
     flagged.push(0); // Transfers.
     flagged.extend(one_transfer().encode());
     assert_eq!(body.encode(), flagged);
@@ -627,9 +550,8 @@ fn a_co_signed_action_carries_the_signatures_its_body_names() {
         })
     );
 
-    // The body and the authorization disagree: the custody authorization stripped from a
-    // body that says it is there, and one added to a body that says it is not. Neither
-    // passes the check of its signer keys, and neither decodes.
+    // Adding or removing the guardian's authorization changes the signer set without
+    // changing the body. Both the signer-set check and the decoder reject the mismatch.
     let mismatch = Err(DecodeError::Invalid {
         type_name: "Transaction",
         reason: "an action's authorization carries the signatures of the signer set its body \
@@ -640,7 +562,7 @@ fn a_co_signed_action_carries_the_signatures_its_body_names() {
         authorization: owner_only(&signer, &body),
     };
     assert_eq!(
-        stripped.check_signer_keys(),
+        stripped.check_signer_set_matches(),
         Err(VerifyError::SignerSetMismatch {
             signer_set: SignerSet::Both,
             authorization_signer_set: SignerSet::Owner,
@@ -652,7 +574,7 @@ fn a_co_signed_action_carries_the_signatures_its_body_names() {
         body: Box::new(alone_body),
     };
     assert_eq!(
-        added.check_signer_keys(),
+        added.check_signer_set_matches(),
         Err(VerifyError::SignerSetMismatch {
             signer_set: SignerSet::Owner,
             authorization_signer_set: SignerSet::Both,
@@ -679,13 +601,11 @@ fn a_co_signed_action_carries_the_signatures_its_body_names() {
     );
 }
 
-/// The first body of the single-key account of `signer`: one transfer, with its declaration.
+/// The first body of the single-key account of `signer`: one transfer.
 fn first_action_body(signer: &SigningKey) -> ActionBody {
-    let declaration = declaration_of(signer);
     ActionBody {
         nonce: Nonce(0),
-        declaration: Some(declaration.clone()),
-        ..sample_action_body(declaration.address())
+        ..sample_action_body(signer.address())
     }
 }
 
@@ -696,54 +616,6 @@ fn a_body_is_held_to_its_own_rules_before_any_state_or_signature() {
     assert_eq!(sample_action_body(sender).check(), Ok(()));
     let first = first_action_body(&signer);
     assert_eq!(first.check(), Ok(()));
-
-    // A declaration is present exactly at nonce 0.
-    assert_eq!(
-        ActionBody {
-            declaration: None,
-            ..first.clone()
-        }
-        .check(),
-        Err(ActionBodyError::NoDeclarationAtNonceZero)
-    );
-    assert_eq!(
-        ActionBody {
-            nonce: Nonce(1),
-            ..first.clone()
-        }
-        .check(),
-        Err(ActionBodyError::DeclarationAfterNonceZero { nonce: Nonce(1) })
-    );
-
-    // The declaration hashes to the sender. Another account's declaration, however valid,
-    // declares nothing for this sender: not for the address of the key that signs, and not
-    // for an address that differs in one bit.
-    let declared = first.sender;
-    for other_sender in [sender, Address(digest(0x11)), {
-        let mut bytes = *declared.as_bytes();
-        bytes[31] ^= 1;
-        Address(Digest(bytes))
-    }] {
-        assert_eq!(
-            ActionBody {
-                sender: other_sender,
-                ..first.clone()
-            }
-            .check(),
-            Err(ActionBodyError::DeclarationNotSenders { declared })
-        );
-    }
-    // The same definition under another salt is another account.
-    let mut salted = first.clone();
-    salted
-        .declaration
-        .as_mut()
-        .expect("a first body carries its declaration")
-        .salt = Salt([1; SALT_BYTES]);
-    assert!(matches!(
-        salted.check(),
-        Err(ActionBodyError::DeclarationNotSenders { declared: other }) if other != declared
-    ));
 
     // An alert is the account's keys' alone, at every level.
     for level in AlertLevel::ALL {
@@ -846,26 +718,6 @@ fn a_body_is_held_to_its_own_rules_before_any_state_or_signature() {
             "{other_field:?}"
         );
     }
-    // A recovery is of an account that exists: one that carries the account's declaration,
-    // at nonce 0 and for its own account, is refused. The same body signed by the owner is
-    // accepted, so the refusal is the recovery's own.
-    let first_recovery = ActionBody {
-        signer_set: SignerSet::Guardian,
-        action: Action::ChangeDefinition(DefinitionChange::default()),
-        ..first.clone()
-    };
-    assert_eq!(
-        first_recovery.check(),
-        Err(ActionBodyError::RecoveryWithDeclaration)
-    );
-    assert_eq!(
-        ActionBody {
-            signer_set: SignerSet::Owner,
-            ..first_recovery
-        }
-        .check(),
-        Ok(())
-    );
     // A transfer and a definition change may be signed with the custodian.
     for action in [
         Action::Transfers(one_transfer()),
@@ -915,35 +767,10 @@ fn a_body_is_held_to_its_own_rules_before_any_state_or_signature() {
             "{amounts:?}"
         );
     }
-
-    // The declaration comes first: a body that breaks two rules reports that one.
-    assert_eq!(
-        ActionBody {
-            sender,
-            signer_set: SignerSet::Both,
-            action: Action::Alert(AlertLevel::High),
-            ..first
-        }
-        .check(),
-        Err(ActionBodyError::DeclarationNotSenders { declared })
-    );
 }
 
 #[test]
 fn body_errors_display_their_cause() {
-    let account = Address(digest(0x11));
-    assert_eq!(
-        ActionBodyError::NoDeclarationAtNonceZero.to_string(),
-        "an action at nonce 0 carries no declaration"
-    );
-    assert_eq!(
-        ActionBodyError::DeclarationAfterNonceZero { nonce: Nonce(7) }.to_string(),
-        "an action at nonce 7 carries a declaration"
-    );
-    assert_eq!(
-        ActionBodyError::DeclarationNotSenders { declared: account }.to_string(),
-        format!("the declaration is the one of {account}, not of the sender")
-    );
     assert_eq!(
         ActionBodyError::AlertSignedWithCustodian.to_string(),
         "an alert that is signed with the custodian"
@@ -953,10 +780,6 @@ fn body_errors_display_their_cause() {
         "an action other than a config change that the guardian alone signs"
     );
     assert_eq!(
-        ActionBodyError::RecoveryWithDeclaration.to_string(),
-        "a recovery that carries a declaration"
-    );
-    assert_eq!(
         ActionBodyError::RecoveryChangesOtherFields.to_string(),
         "a recovery that changes more than the owner's key hashes and threshold"
     );
@@ -964,76 +787,6 @@ fn body_errors_display_their_cause() {
         ActionBodyError::NonPositiveAmount.to_string(),
         "a transfer of no amount"
     );
-}
-
-#[test]
-fn a_first_action_is_signed_by_its_declared_key_and_a_later_one_declares_nothing() {
-    // The account's address is its declaration's hash, never its key's.
-    let signer = key(1);
-    let declaration = declaration_of(&signer);
-    let account = declaration.address();
-    assert_ne!(account, signer.address());
-
-    // Its first action carries the declaration.
-    let first_body = ActionBody {
-        nonce: Nonce(0),
-        declaration: Some(declaration.clone()),
-        ..sample_action_body(account)
-    };
-    let first = Transaction::Action {
-        authorization: owner_only(&signer, &first_body),
-        body: Box::new(first_body.clone()),
-    };
-    let signed_by_the_signer = Ok(SignerKeyHashes {
-        owner: Some(signer.public_key().key_hash()),
-        custodian: None,
-    });
-    assert_eq!(first.verify_signatures(), signed_by_the_signer);
-    assert_eq!(
-        decode_exact::<Transaction>(&first.encode()),
-        Ok(first.clone())
-    );
-    // The same declaration for a sender it does not hash to.
-    let stolen_body = ActionBody {
-        sender: Address(digest(0x11)),
-        ..first_body
-    };
-    assert_eq!(
-        stolen_body.check(),
-        Err(ActionBodyError::DeclarationNotSenders { declared: account })
-    );
-
-    // A later action declares nothing: which definition its key must be of is the state's
-    // to say.
-    let later_body = sample_action_body(account);
-    let later = Transaction::Action {
-        authorization: owner_only(&signer, &later_body),
-        body: Box::new(later_body),
-    };
-    assert_eq!(later.verify_signatures(), signed_by_the_signer);
-}
-
-#[test]
-fn a_declaration_decodes_exactly_at_nonce_zero() {
-    let misplaced = Err(DecodeError::Invalid {
-        type_name: "ActionBody",
-        reason: "a declaration is present exactly at nonce 0",
-    });
-    let sender = Address(digest(0x11));
-    let first_without = ActionBody {
-        nonce: Nonce(0),
-        ..sample_action_body(sender)
-    };
-    assert_eq!(
-        decode_exact::<ActionBody>(&first_without.encode()),
-        misplaced
-    );
-    let later_with = ActionBody {
-        declaration: Some(declaration_of(&key(1))),
-        ..sample_action_body(sender)
-    };
-    assert_eq!(later_with.nonce, Nonce(7));
-    assert_eq!(decode_exact::<ActionBody>(&later_with.encode()), misplaced);
 }
 
 #[test]
@@ -1072,7 +825,6 @@ fn test_the_hash_is_the_bodys_hash_under_the_actions_tag() {
     action_preimage.extend(5u128.to_le_bytes());
     action_preimage.extend(3u128.to_le_bytes());
     action_preimage.push(0); // The signer set: the owner.
-    action_preimage.push(0); // No declaration.
     action_preimage.push(0); // Transfers.
     action_preimage.extend(1u32.to_le_bytes());
     action_preimage.extend([0x33; 32]);
@@ -1080,7 +832,7 @@ fn test_the_hash_is_the_bodys_hash_under_the_actions_tag() {
     assert_eq!(
         action.action_hash(),
         TxHash(LedgerHasher::hash(
-            DomainTag::new("SNPQ/ACTION/v0"),
+            DomainTag::new("SNPQ/TX/ACTION/v0"),
             &action_preimage
         ))
     );
@@ -1098,7 +850,7 @@ fn test_the_hash_is_the_bodys_hash_under_the_actions_tag() {
         assert_eq!(
             under_the_set.action_hash(),
             TxHash(LedgerHasher::hash(
-                DomainTag::new("SNPQ/ACTION/v0"),
+                DomainTag::new("SNPQ/TX/ACTION/v0"),
                 &preimage
             ))
         );
@@ -1212,13 +964,13 @@ fn verifying_the_signatures_gives_the_keys_that_signed() {
         })
     );
 
-    // A first action, by a key its declaration lists.
+    // A first action, by the initial key.
     let first_body = first_action_body(&signer);
     let first = Transaction::Action {
         authorization: owner_only(&signer, &first_body),
         body: Box::new(first_body),
     };
-    assert_eq!(first.check_signer_keys(), Ok(()));
+    assert_eq!(first.check_signer_set_matches(), Ok(()));
     assert_eq!(
         first.verify_signatures(),
         Ok(SignerKeyHashes {
@@ -1235,18 +987,18 @@ fn a_signature_that_does_not_verify_is_refused_whichever_it_is() {
     let invalid = Err(VerifyError::Authorization(
         AuthorizationError::InvalidSignature,
     ));
-    // The owner's signature tampered with, alone and co-signed. The keys are as they were,
-    // so the check on the keys alone passes: it verifies no signature.
+    // Tampering with the owner's signature leaves the signer set unchanged, whether
+    // the owner signs alone or with the guardian.
     for transaction in [sample_action(), co_signed_action(&signer, &guardian)] {
         let mut tampered_owner = transaction.clone();
         tamper_with_owner_signature(&mut tampered_owner);
-        assert_eq!(tampered_owner.check_signer_keys(), Ok(()));
+        assert_eq!(tampered_owner.check_signer_set_matches(), Ok(()));
         assert_eq!(
             tampered_owner.verify_signatures(),
             invalid,
             "{transaction:?}"
         );
-        // What the keys are is not verified: the same keys.
+        // Extracting the key hashes does not verify the signatures.
         assert_eq!(
             tampered_owner.signer_key_hashes(),
             transaction.signer_key_hashes()
@@ -1257,7 +1009,7 @@ fn a_signature_that_does_not_verify_is_refused_whichever_it_is() {
     let Transaction::Action { authorization, .. } = &mut tampered_custody;
     let custody = custody_mut(authorization);
     *custody = tampered(custody);
-    assert_eq!(tampered_custody.check_signer_keys(), Ok(()));
+    assert_eq!(tampered_custody.check_signer_set_matches(), Ok(()));
     assert_eq!(tampered_custody.verify_signatures(), invalid);
     // The guardian's signature on the hash of another body: the one not signed with
     // the custodian.
@@ -1289,7 +1041,7 @@ fn a_signature_that_does_not_verify_is_refused_whichever_it_is() {
     let Transaction::Action { authorization, .. } = &mut all_ones_custody;
     let custody = custody_mut(authorization);
     *custody = all_ones(custody);
-    assert_eq!(all_ones_custody.check_signer_keys(), Ok(()));
+    assert_eq!(all_ones_custody.check_signer_set_matches(), Ok(()));
     assert_eq!(all_ones_custody.verify_signatures(), invalid);
     tamper_with_owner_signature(&mut all_ones_custody);
     assert_eq!(all_ones_custody.verify_signatures(), invalid);
@@ -1336,7 +1088,11 @@ fn test_an_authorization_is_of_the_signer_set_its_body_names() {
                 signer_set,
                 authorization_signer_set,
             });
-            assert_eq!(transaction.check_signer_keys(), expected, "{transaction:?}");
+            assert_eq!(
+                transaction.check_signer_set_matches(),
+                expected,
+                "{transaction:?}"
+            );
             assert_eq!(
                 transaction.verify_signatures(),
                 expected.map(|()| SignerKeyHashes::default()),
@@ -1408,87 +1164,6 @@ fn test_a_body_names_any_signer_set_and_a_transaction_carries_its_signatures() {
 }
 
 #[test]
-fn a_first_action_is_signed_by_a_key_its_declaration_lists() {
-    // The account's first action carries its declaration, the definition its signers are
-    // checked against: signed by another key, it is refused on the transaction alone, though
-    // the signature itself is good.
-    let signer = key(1);
-    let forger = key(2);
-    let first_body = first_action_body(&signer);
-    let forged = Transaction::Action {
-        authorization: owner_only(&forger, &first_body),
-        body: Box::new(first_body.clone()),
-    };
-    let not_a_key = Err(VerifyError::NotAnAccountKey {
-        key_address: forger.address(),
-    });
-    assert_eq!(forged.check_signer_keys(), not_a_key);
-    assert_eq!(
-        forged.verify_signatures(),
-        not_a_key.map(|()| SignerKeyHashes::default())
-    );
-    // A forger's tampered signature is refused for the key first: the key needs no
-    // cryptography.
-    let mut tampered_forgery = forged.clone();
-    tamper_with_owner_signature(&mut tampered_forgery);
-    assert_eq!(tampered_forgery.check_signer_keys(), not_a_key);
-    assert_eq!(
-        tampered_forgery.verify_signatures(),
-        not_a_key.map(|()| SignerKeyHashes::default())
-    );
-
-    // A custody authorization the body does not announce is reported before the key.
-    let added_custody = Transaction::Action {
-        authorization: with_custody_authorization(&forger, &first_body, &forger),
-        body: Box::new(first_body),
-    };
-    assert_eq!(
-        added_custody.check_signer_keys(),
-        Err(VerifyError::SignerSetMismatch {
-            signer_set: SignerSet::Owner,
-            authorization_signer_set: SignerSet::Both,
-        })
-    );
-
-    // A declaration that asks for two of two keys, one of them the signer's: the key is
-    // listed, which is all this checks. That one signature does not meet the threshold is
-    // the state's rule, when the action executes.
-    let mut key_hashes = vec![
-        signer.public_key().key_hash(),
-        forger.public_key().key_hash(),
-    ];
-    key_hashes.sort();
-    let two_of_two = AccountDeclaration {
-        definition: AccountDefinition::new(
-            key_hashes,
-            2,
-            AccountDelays::without_recovery(0).unwrap(),
-            vec![],
-            None,
-        )
-        .expect("valid"),
-        salt: Salt([0; SALT_BYTES]),
-    };
-    let two_of_two_body = ActionBody {
-        nonce: Nonce(0),
-        declaration: Some(two_of_two.clone()),
-        ..sample_action_body(two_of_two.address())
-    };
-    let one_of_two_signs = Transaction::Action {
-        authorization: owner_only(&signer, &two_of_two_body),
-        body: Box::new(two_of_two_body),
-    };
-    assert_eq!(one_of_two_signs.check_signer_keys(), Ok(()));
-    assert_eq!(
-        one_of_two_signs.verify_signatures(),
-        Ok(SignerKeyHashes {
-            owner: Some(signer.public_key().key_hash()),
-            custodian: None
-        })
-    );
-}
-
-#[test]
 fn a_later_action_by_any_key_has_good_signatures() {
     // Whose keys sign a later action is the state's to say when it executes:
     // the transaction alone names no definition. A good signature by a foreign key verifies,
@@ -1500,7 +1175,7 @@ fn a_later_action_by_any_key_has_good_signatures() {
         authorization: owner_only(&forger, &later_body),
         body: Box::new(later_body),
     };
-    assert_eq!(forged.check_signer_keys(), Ok(()));
+    assert_eq!(forged.check_signer_set_matches(), Ok(()));
     assert_eq!(
         forged.verify_signatures(),
         Ok(SignerKeyHashes {
@@ -1601,18 +1276,6 @@ fn verify_errors_display_their_cause() {
         VerifyError::from(AuthorizationError::InvalidSignature).to_string(),
         AuthorizationError::InvalidSignature.to_string()
     );
-    let account = Address(digest(0x11));
-    assert_eq!(
-        VerifyError::NotAnAccountKey {
-            key_address: account
-        }
-        .to_string(),
-        format!("the key of {account} is not a key of the account's definition")
-    );
-    assert_eq!(
-        VerifyError::Body(ActionBodyError::RecoveryWithDeclaration).to_string(),
-        ActionBodyError::RecoveryWithDeclaration.to_string()
-    );
     assert_eq!(
         VerifyError::SignerSetMismatch {
             signer_set: SignerSet::Both,
@@ -1670,39 +1333,17 @@ fn arb_authorization() -> impl Strategy<Value = Authorization> {
         })
 }
 
-/// A declaration of one key, with a random key hash and salt and maybe a custodian: enough to
-/// vary the encoding. A key hash is any 32 bytes; no key is derived for it.
-fn arb_declaration() -> impl Strategy<Value = AccountDeclaration> {
-    (
-        any::<[u8; 32]>(),
-        any::<[u8; SALT_BYTES]>(),
-        prop::option::of(arb_address()),
-    )
-        .prop_map(|(key_hash, salt, guardian)| AccountDeclaration {
-            definition: AccountDefinition::new(
-                vec![KeyHash(Digest(key_hash))],
-                1,
-                AccountDelays::without_recovery(0).unwrap(),
-                vec![],
-                guardian,
-            )
-            .expect("valid"),
-            salt: Salt(salt),
-        })
-}
-
 /// An action body under any signer set, on any kind of action, whether or not it keeps
 /// the rules of [`ActionBody::check`].
 fn arb_action_body() -> impl Strategy<Value = ActionBody> {
     (
         (
             arb_address(),
-            any::<u64>(),
+            prop_oneof![Just(0u64), any::<u64>()],
             any::<u128>(),
             any::<u128>(),
             prop::sample::select(SignerSet::ALL.to_vec()),
         ),
-        prop::option::of(arb_declaration()),
         prop_oneof![
             arb_transfers().prop_map(Action::Transfers),
             (
@@ -1720,19 +1361,14 @@ fn arb_action_body() -> impl Strategy<Value = ActionBody> {
         ],
     )
         .prop_map(
-            |((sender, nonce, price, priority, signer_set), declaration, action)| ActionBody {
+            |((sender, nonce, price, priority, signer_set), action)| ActionBody {
                 version: TransactionVersion::V1,
                 network: TEST_NETWORK,
                 sender,
-                nonce: Nonce(if declaration.is_some() {
-                    0
-                } else {
-                    nonce.max(1)
-                }),
+                nonce: Nonce(nonce),
                 price: Amount(price),
                 priority: Amount(priority),
                 signer_set,
-                declaration,
                 action,
             },
         )
@@ -1795,18 +1431,13 @@ proptest! {
         prop_assert_eq!(decode_exact::<TransactionBody>(&encoded), Ok(body));
     }
 
-    /// `check` against the rules written out a second time, on bodies of every shape: with
-    /// and without a declaration, for its own account and for another, under every signer
+    /// `check` against the rules written out a second time, on bodies of every shape, under every signer
     /// set on every kind of action, and with and without a transfer of nothing.
     #[test]
     fn a_body_passes_its_check_exactly_when_it_keeps_every_rule(
         mut body in arb_action_body(),
-        sender_is_the_declared in any::<bool>(),
         transfer_of_nothing in prop::option::of(any::<prop::sample::Index>()),
     ) {
-        if sender_is_the_declared && let Some(declaration) = &body.declaration {
-            body.sender = declaration.address();
-        }
         if let (Some(index), Action::Transfers(transfers)) = (transfer_of_nothing, &body.action)
             && !transfers.is_empty()
         {
@@ -1816,20 +1447,10 @@ proptest! {
             body.action =
                 Action::Transfers(Transfers::new(transfers).expect("as many as before"));
         }
-        let declared_for_another = body
-            .declaration
-            .as_ref()
-            .map(AccountDeclaration::address)
-            .filter(|declared| *declared != body.sender);
-        let expected = if let Some(declared) = declared_for_another {
-            Err(ActionBodyError::DeclarationNotSenders { declared })
-        } else if body.signer_set == SignerSet::Guardian {
+        let expected = if body.signer_set == SignerSet::Guardian {
             match &body.action {
                 Action::Transfers(_) | Action::Alert(_) => {
                     Err(ActionBodyError::GuardianSignsOnlyChanges)
-                }
-                Action::ChangeDefinition(_) if body.declaration.is_some() => {
-                    Err(ActionBodyError::RecoveryWithDeclaration)
                 }
                 Action::ChangeDefinition(change) => {
                     let names_another_field = change.transfer_delay_seconds.is_some()
@@ -1858,8 +1479,6 @@ proptest! {
             }
         };
         prop_assert_eq!(body.check(), expected);
-        // A body that decodes has its declaration exactly at nonce 0, so the two errors on
-        // that are never a decoded body's.
         prop_assert_eq!(decode_exact::<ActionBody>(&body.encode()), Ok(body));
     }
 

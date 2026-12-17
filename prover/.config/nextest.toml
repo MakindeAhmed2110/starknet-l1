@@ -1,11 +1,13 @@
-# Tests that prove, or build the standard config's circuits, each take 2 to 5 GB. They run one at
-# a time, beside the light tests, so a CI runner with 7 GB holds them. The tests that prove are
-# also #[ignore]d: they run only with `--run-ignored all`, which CI passes in the merge queue.
+# Tests that prove, or build the standard leaf's shape, each take 2 to 5 GB. They run one at a
+# time, beside the light tests, so a CI runner with 7 GB holds them. The tests that prove are also
+# #[ignore]d, and so are those that build the standard circuits whole (10 to 19 GB), which no CI
+# runner holds: they run only with `--run-ignored all`, which their author passes. CI skips them
+# until it has a larger runner (`.github/workflows/ci.yml`).
 [test-groups]
 heavy = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'binary(authorization_proof) | binary(prove_chain) | binary(reorg_resume) | test(/tree_circuits_test|shape_depends_only_on_the_count/)'
+filter = 'binary(authorization_proof) | binary(prove_chain) | binary(reorg_resume) | test(/tree_circuits_test|each_signature_adds_the_same_rows/)'
 test-group = 'heavy'
 
 # While a heavy test takes every core, a light test's process can take over a second to close its

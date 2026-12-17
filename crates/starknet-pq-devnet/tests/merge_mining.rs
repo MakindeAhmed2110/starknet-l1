@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use starknet_pq_devnet::chain_params::{BLOCK_REWARD, CHAIN_ID, ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
 
@@ -30,15 +31,16 @@ const PARAMS: ChainParams = ChainParams {
     network: NetworkId(48),
     difficulty: TEST_DIFFICULTY,
     // The scheme the devnet runs by default.
-    scheme: SignatureScheme::SlhBlake2s128s,
-    // Every process derives the funded accounts' keys when it starts, and the wallet needs few.
+    schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
+    // Every process derives the funded accounts' keys when it starts, and the transaction simulator
+    // needs few.
     num_funded_accounts: 8,
     block_interval_secs: 10,
     difficulty_period_blocks: None,
 };
 
-/// A producer when `producer_id` is given; otherwise the network's wallet, which sends ten
-/// payments a second.
+/// A producer when `producer_id` is given; otherwise the network's transaction simulator, which
+/// sends ten payments a second.
 fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -56,7 +58,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        wallet_accounts: None,
+        tx_simulator_accounts: None,
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
@@ -93,12 +95,15 @@ async fn producers_make_blocks_only_with_miners_which_are_paid_for_them() {
     let producer_2 = launch(&config(vec![addr_0, addr_1], Some(3)))
         .await
         .unwrap();
-    let wallet = launch(&config(vec![addr_0, addr_1], None)).await.unwrap();
-    wait_for("the producers and the wallet connected", || async {
-        producer_0.handle().num_peers().await.unwrap() == 3
-            && producer_1.handle().num_peers().await.unwrap() == 3
-            && producer_2.handle().num_peers().await.unwrap() == 2
-    })
+    let tx_simulator = launch(&config(vec![addr_0, addr_1], None)).await.unwrap();
+    wait_for(
+        "the producers and the transaction simulator connected",
+        || async {
+            producer_0.handle().num_peers().await.unwrap() == 3
+                && producer_1.handle().num_peers().await.unwrap() == 3
+                && producer_2.handle().num_peers().await.unwrap() == 2
+        },
+    )
     .await;
 
     // Without a miner the producers have candidates and nobody to mine them: the chain stays
@@ -123,7 +128,7 @@ async fn producers_make_blocks_only_with_miners_which_are_paid_for_them() {
             .unwrap();
         miners.push(miner);
     }
-    let nodes = [&producer_0, &producer_1, &producer_2, &wallet];
+    let nodes = [&producer_0, &producer_1, &producer_2, &tx_simulator];
     wait_for("every node on one tip at the target height", || {
         all_tips_agree_at(&nodes, TARGET_HEIGHT)
     })
@@ -189,8 +194,8 @@ async fn producers_make_blocks_only_with_miners_which_are_paid_for_them() {
         "the blocks are one miner's: {num_blocks_of:?}"
     );
 
-    // Each miner was paid the reward of its blocks, and the tips of the wallet's payments in
-    // them on top; the producers, whose candidates these were, nothing.
+    // Each miner was paid the reward of its blocks, and the tips of the transaction simulator's
+    // payments in them on top; the producers, whose candidates these were, nothing.
     for (address, num_blocks) in miner_addresses.into_iter().zip(num_blocks_of) {
         let record = producer_0.handle().account(address).await.unwrap();
         assert!(*record.balance >= BLOCK_REWARD * u128::from(num_blocks));
@@ -205,7 +210,7 @@ async fn producers_make_blocks_only_with_miners_which_are_paid_for_them() {
         assert_eq!(*record.balance, 0);
     }
 
-    wallet.shutdown().await;
+    tx_simulator.shutdown().await;
     producer_2.shutdown().await;
     producer_1.shutdown().await;
     producer_0.shutdown().await;

@@ -85,6 +85,11 @@ digest_newtype!(
     KeyHash
 );
 
+/// The decimals of the unit: one STRK is 10^`UNIT_DECIMALS` base units, as STRK has on
+/// Starknet. No rule of the ledger reads it: only what says an amount in another unit than
+/// the base one does.
+pub const UNIT_DECIMALS: u32 = 18;
+
 /// An amount of STRK in base units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct Amount(pub u128);

@@ -2,10 +2,11 @@ use std::collections::HashMap;
 use std::num::NonZeroU64;
 
 use starknet_pq_p2p::block::BlockHeader;
-use starknet_pq_p2p::compact_target::{CompactTarget, FullTarget};
 use starknet_pq_p2p::hash::{Address, Digest};
 use starknet_pq_p2p::storage::BlockStatus;
-use starknet_pq_p2p::units::{Height, Work};
+use starknet_pq_p2p::units::Height;
+use starknet_pq_pow::compact_target::{CompactTarget, FullTarget};
+use starknet_pq_pow::work::Work;
 
 use super::*;
 

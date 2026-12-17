@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { NodeApi } from "@/lib/nodeApi";
 import { WalletApp } from "./WalletApp";
 
 /** The fake chain's tip hash. */
@@ -10,7 +11,7 @@ const watchedAddress = "0x" + "ab".repeat(32);
 /** How many accounts the fake node says it funds. */
 let fundedAccounts = 512;
 /** The transaction format the fake node says it takes. */
-let txFormat = "action";
+let txFormat = "action_v1";
 /** Whether the fake node answers spq_getBlock with its blocks, a minute apart. */
 let servesBlocks = false;
 /** Whether the fake node's block reads fail, while every other read answers. */
@@ -41,6 +42,27 @@ let releaseHeight: number | undefined;
 let crowdReleases = 0;
 /** Heights the fake node answers `null` for, as if it had no block there. */
 let missingHeights = new Set<number>();
+/** The change every account's config reports waiting, as `spq_getAccount` gives it; `null` for none. */
+let pendingChange: Record<string, unknown> | null = null;
+/** The watchtowers every account's config in force follows. */
+let followedTowers: string[] = [];
+/** Each account's alert, as `spq_getAccount` gives it, by address; `null` for none. */
+let alerts: Record<string, unknown> = {};
+/** The addresses whose account reads the fake node answers with an error. */
+let failingAccounts = new Set<string>();
+/** The network's `delay_params`, if the fake node reports any. */
+let delayParams: Record<string, unknown> | undefined;
+const FULL_DELAY_PARAMS = {
+  min_transfer_delay_seconds: 180,
+  max_transfer_delay_seconds: 172_800,
+  max_owner_delay_seconds: 172_800,
+  max_recovery_delay_seconds: 604_800,
+  time_grid_seconds: 60,
+  alert_delays_seconds: [600],
+  watchtowers: [],
+  max_config_change_tip: "10",
+  max_alert_tip: "10",
+};
 const delayedHash = "0x" + "88".repeat(32);
 
 function blockHash(height: number): string {
@@ -60,7 +82,6 @@ function fakeBlock(height: number): unknown {
               priority: "1",
               action: "transfers",
               transfers: [{ recipient: releaseRecipient, amount: "700" }],
-              definition: null,
               effect: "delayed",
               release_time: Math.floor(Date.now() / 1_000),
             },
@@ -87,7 +108,7 @@ function fakeBlock(height: number): unknown {
     // Genesis has no parent; its field holds a hash all the same.
     parent_hash: height === 0 ? "0x" + "ff".repeat(32) : blockHash(height - 1),
     timestamp: Math.floor(Date.now() / 1_000) - (chainTip - height) * 60,
-    gas: 53_176 * transactions.length,
+    gas: 53_160 * transactions.length,
     base_price: "1",
     reward_address: "0x" + "00".repeat(31) + "01",
     tx_list_commitment: "0x" + "00".repeat(32),
@@ -169,13 +190,20 @@ class FundedKeysWorker extends SilentWorker {
     const reply = (data: unknown): void => {
       setTimeout(() => (this.onmessage as (event: { data: unknown }) => void)({ data }), 0);
     };
+    if (message.op === "previewAction") {
+      return reply({ id: message.id, ok: true, value: { gas: 60_000, maxFee: "120000", balanceAfter: "130000" } });
+    }
+    if (message.op === "signAction") {
+      return reply({ id: message.id, ok: true, value: { hash: delayedHash, raw: "0x01", signingMs: 25 } });
+    }
     if (message.op === "loadKey" && message.key?.kind === "funded" && message.key.index !== undefined) {
       const address = "0x" + message.key.index.toString(16).padStart(64, "0");
       const guardian = message.key.index % 2 === 1 ? "0x" + "0".repeat(64) : null;
+      const setup = guardian && { guardian: { set: guardian }, transferDelaySeconds: 180, ownerDelaySeconds: 180 };
       return reply({
         id: message.id,
         ok: true,
-        value: { address, publicKey: "0x00", scheme: "SLH-BLAKE2s-128s", guardian, loadMs: 0 },
+        value: { address, publicKey: "0x00", scheme: "SLH-BLAKE2s-128s", guardian, setup, loadMs: 0 },
       });
     }
     reply({ id: message.id, ok: false, error: `no ${message.op} here` });
@@ -216,7 +244,8 @@ function fakeNode(networkGate: Promise<void> = Promise.resolve()) {
     }
     const answers = calls.map((call) =>
       (blockItemsFail && call.method === "spq_getBlock") ||
-      (delayedStatus === "fails" && call.method === "spq_getTransactionStatus")
+      (delayedStatus === "fails" && call.method === "spq_getTransactionStatus") ||
+      (call.method === "spq_getAccount" && failingAccounts.has(String(call.params?.address)))
         ? { jsonrpc: "2.0", id: call.id, error: { code: -32603, message: "NODE_STOPPED" } }
         : { jsonrpc: "2.0", id: call.id, result: answer(call.method, call.params) },
     );
@@ -238,6 +267,7 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         max_future_timestamp_secs: 60,
         funded_accounts: fundedAccounts,
         node_commit: null,
+        ...(delayParams === undefined ? {} : { delay_params: delayParams }),
       };
     case "spq_getTip":
       return { hash: tipHash, height: chainTip, timestamp: Math.floor(Date.now() / 1_000), next_base_price: "1" };
@@ -249,6 +279,17 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         balance: accountBalance,
         nonce: 0,
         pool_tx: null,
+        alert: alerts[String(params?.address)] ?? null,
+        config: {
+          timestamp: Math.floor(Date.now() / 1_000),
+          cancel_count: 0,
+          pending_change: pendingChange,
+          in_force: {
+            key_hashes: [params?.address], threshold: 1, guardian: null, watchtowers: followedTowers,
+            transfer_delay_seconds: 0, owner_delay_seconds: 0, recovery_delay_seconds: null,
+          },
+          transfers_blocked: false,
+        },
       };
     case "spq_getTransactionStatus":
       return delayedAt !== undefined && delayedStatus === "included" && params?.hash === delayedHash
@@ -270,7 +311,7 @@ describe("WalletApp", () => {
     vi.stubGlobal("Worker", SilentWorker);
     window.localStorage.clear();
     fundedAccounts = 512;
-    txFormat = "action";
+    txFormat = "action_v1";
     servesBlocks = false;
     blocksDown = false;
     blockReadMs = 0;
@@ -285,10 +326,16 @@ describe("WalletApp", () => {
     crowdReleases = 0;
     releaseHeight = undefined;
     missingHeights = new Set();
+    delayParams = undefined;
+    pendingChange = null;
+    followedTowers = [];
+    alerts = {};
+    failingAccounts = new Set();
   });
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -369,6 +416,185 @@ describe("WalletApp", () => {
     await vi.waitFor(() => expect(window.localStorage.getItem(choiceKey)).toBeNull());
     await screen.findByText("Start with an account");
     expect(screen.queryByLabelText("Switch account")).toBeNull();
+  });
+
+  it.each(["accepted", "unconfirmed"] as const)("keeps an %s setup locked across stale account reads and reloads", async (kind) => {
+    const prefix = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
+    window.localStorage.setItem(`${prefix}:choice`, JSON.stringify({ kind: "funded", index: 503 }));
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    const submit = vi.spyOn(NodeApi.prototype, "submitSigned").mockResolvedValue(
+      kind === "accepted" ? { kind, hash: delayedHash, where: "pool" } : { kind, hash: delayedHash, reason: "timeout" },
+    );
+    // The node has the transaction outside the pool, so the account still looks idle.
+    vi.spyOn(NodeApi.prototype, "statuses").mockResolvedValue(new Map([[delayedHash, { kind: "waiting" }]]));
+    const app = render(<WalletApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "Set up guardian" }));
+    await screen.findByText("Guardian setup");
+    await waitFor(() => expect(window.localStorage.getItem(`${prefix}:sent`)).toContain(delayedHash));
+    app.unmount();
+    render(<WalletApp />);
+    const pending = await screen.findByRole("button", { name: "Setting up…" });
+    expect(pending).toHaveProperty("disabled", true);
+    fireEvent.click(pending);
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Guardian setup")).toBeDefined();
+  });
+
+  it("keeps Config closed while an account's guardian setup waits", async () => {
+    window.localStorage.setItem(
+      `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
+      JSON.stringify({ kind: "funded", index: 503 }),
+    );
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    delayParams = FULL_DELAY_PARAMS;
+    render(<WalletApp />);
+    const setupButton = (await screen.findByRole("button", { name: "Set up guardian" })) as HTMLButtonElement;
+    await waitFor(() => expect(setupButton.disabled).toBe(false));
+    expect((screen.getByRole("button", { name: "Config" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("names a funded watchtower in the change that waits before Config opens", async () => {
+    window.localStorage.setItem(
+      `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
+      JSON.stringify({ kind: "funded", index: 502 }),
+    );
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    const now = Math.floor(Date.now() / 1_000);
+    pendingChange = {
+      change: { watchtowers: ["0x" + (504).toString(16).padStart(64, "0")] },
+      signer_set: "owner",
+      requested_at: now,
+      own_due_time: now + 3_600,
+      held_until: null,
+      due: false,
+    };
+    render(<WalletApp />);
+    const note = await screen.findByText((_, element) => element?.tagName === "P" && /^A change waits/.test(element.textContent ?? ""));
+    await waitFor(() => expect(note.textContent).toContain("Watchtowers: Account 504"));
+  });
+
+  it("drops a review of one account's change when another account becomes the active one", async () => {
+    window.localStorage.setItem(
+      `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
+      JSON.stringify({ kind: "funded", index: 502 }),
+    );
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    delayParams = FULL_DELAY_PARAMS;
+    render(<WalletApp />);
+    const configButton = async () => {
+      const config = (await screen.findByRole("button", { name: "Config" })) as HTMLButtonElement;
+      await waitFor(() => expect(config.disabled).toBe(false));
+      return config;
+    };
+    // Both accounts read once, so neither is missing its state when the other becomes active.
+    await configButton();
+    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:504" } });
+    await configButton();
+    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:502" } });
+    fireEvent.click(await configButton());
+    fireEvent.change(await screen.findByLabelText("Owner delay, in seconds"), { target: { value: "600" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    await screen.findByRole("button", { name: "Confirm" });
+    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:504" } });
+    await waitFor(() => expect(screen.getByLabelText("Switch account")).toHaveProperty("value", "funded:504"));
+    // The review was of account 502's change: account 504 gets a form of its own, never 502's Confirm.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull());
+  });
+
+  it("shows a followed watchtower's alert from the read that first shows the account follows it", async () => {
+    window.localStorage.setItem(
+      `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
+      JSON.stringify({ kind: "funded", index: 502 }),
+    );
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    const tower = "0x" + "77".repeat(32);
+    delayParams = { ...FULL_DELAY_PARAMS, watchtowers: [tower] };
+    followedTowers = [tower];
+    const now = Math.floor(Date.now() / 1_000);
+    alerts = { [tower]: { level: 1, raised_at: now, expires_at: now + 3_600 } };
+    render(<WalletApp />);
+    await screen.findByText("250,000");
+    // The tip has not moved: one read of the account, and the watchtower's with it.
+    expect(await screen.findByText(/raised an alert/)).toBeTruthy();
+  });
+
+  it("keeps showing a followed watchtower's alert when a read of it fails", async () => {
+    window.localStorage.setItem(
+      `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
+      JSON.stringify({ kind: "funded", index: 502 }),
+    );
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    const tower = "0x" + "77".repeat(32);
+    delayParams = { ...FULL_DELAY_PARAMS, watchtowers: [tower] };
+    followedTowers = [tower];
+    const now = Math.floor(Date.now() / 1_000);
+    alerts = { [tower]: { level: 1, raised_at: now, expires_at: now + 3_600 } };
+    render(<WalletApp />);
+    // A poll reads the account, which names the watchtower; the poll of the next tip reads it.
+    await screen.findByText("250,000");
+    const nextTip = async (height: number) => {
+      chainTip = height;
+      tipHash = "0x" + height.toString(16).padStart(64, "0");
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      await screen.findByRole("button", { name: new RegExp(`Block ${height}`) });
+    };
+    await nextTip(11);
+    await screen.findByText(/raised an alert/);
+    failingAccounts = new Set([tower]);
+    const reads = node.accountReads;
+    await nextTip(12);
+    await waitFor(() => expect(node.accountReads).toBeGreaterThan(reads));
+    // A failed read is no news that the alert ended.
+    expect(screen.getByText(/raised an alert/)).toBeTruthy();
+  });
+
+  it("drops a review of one watchtower's alert when another account becomes the active one", async () => {
+    window.localStorage.setItem(
+      `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
+      JSON.stringify({ kind: "funded", index: 502 }),
+    );
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    const towerAt = (index: number) => "0x" + index.toString(16).padStart(64, "0");
+    delayParams = { ...FULL_DELAY_PARAMS, watchtowers: [towerAt(502), towerAt(504)] };
+    render(<WalletApp />);
+    const alertButton = async () => {
+      const alert = (await screen.findByRole("button", { name: "Alert" })) as HTMLButtonElement;
+      await waitFor(() => expect(alert.disabled).toBe(false));
+      return alert;
+    };
+    // Both watchtowers read once, so neither is missing its state when the other becomes active.
+    await alertButton();
+    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:504" } });
+    await alertButton();
+    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:502" } });
+    fireEvent.click(await alertButton());
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    await screen.findByRole("button", { name: "Confirm" });
+    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:504" } });
+    await waitFor(() => expect(screen.getByLabelText("Switch account")).toHaveProperty("value", "funded:504"));
+    // The review was of account 502's alert: account 504 gets a form of its own, never 502's Confirm.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull());
   });
 
   it("acts as a stored account of odd index, with account 0 as the guardian it co-signs with", async () => {
@@ -491,6 +717,19 @@ describe("WalletApp", () => {
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(node.statusReads).toBe(50);
   });
+
+  for (const [reported, enabled] of [
+    [FULL_DELAY_PARAMS, true],
+    // Every config-change rule but the transfer delays: no stand-in bounds pass for the network's.
+    [{ ...FULL_DELAY_PARAMS, min_transfer_delay_seconds: undefined, max_transfer_delay_seconds: undefined }, false],
+  ] as const) {
+    it(`${enabled ? "opens" : "keeps closed"} Config on a network that reports ${enabled ? "every" : "no transfer delay among its"} delay bounds`, async () => {
+      delayParams = reported;
+      await renderBeforeRelease();
+      const config = (await screen.findByRole("button", { name: "Config" })) as HTMLButtonElement;
+      await waitFor(() => expect(config.disabled).toBe(!enabled));
+    });
+  }
 
   it("keeps a sender it read when newer releases fill RELEASED_LOOKUPS", async () => {
     releaseHeight = 11;
@@ -632,46 +871,46 @@ describe("WalletApp", () => {
     expect(within(watching).queryByTitle(mine)).toBeNull();
   });
 
-  it("gives an account stored under its key's own address the address its seed gives now", async () => {
+  it("gives an account stored under a legacy address the address its seed gives now", async () => {
     // As a wallet of the earlier transaction format stored it, and chose it. The signer derives
-    // the address of the account's declaration, "0xaa…", from the same seed.
+    // the original key hash, "0xaa…", from the same seed.
     vi.stubGlobal("Worker", FundedKeysFailWorker);
     const genesis = "0x" + "11".repeat(32);
-    const keysOwnAddress = "0x" + "0d".repeat(32);
-    const declared = "0x" + "aa".repeat(32);
+    const legacyAddress = "0x" + "0d".repeat(32);
+    const keyAddress = "0x" + "aa".repeat(32);
     const stored = { label: "My account 1", scheme: "SLH-BLAKE2s-128s", seed: "0x" + "09".repeat(48), createdAt: 1 };
     window.localStorage.setItem(
       `spq-demo-wallet:1:${genesis}:own-accounts`,
-      JSON.stringify([{ ...stored, address: keysOwnAddress }]),
+      JSON.stringify([{ ...stored, address: legacyAddress }]),
     );
     window.localStorage.setItem(
       `spq-demo-wallet:1:${genesis}:choice`,
-      JSON.stringify({ kind: "own", address: keysOwnAddress }),
+      JSON.stringify({ kind: "own", address: legacyAddress }),
     );
     const { node, fetchImpl } = fakeNode();
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
     render(<WalletApp />);
 
-    // The account is the active one, at its declared address, and is read there.
-    await waitFor(() => expect(screen.getByLabelText("Switch account")).toHaveProperty("value", `own:${declared}`));
+    // The account is the active one, at its key hash, and is read there.
+    await waitFor(() => expect(screen.getByLabelText("Switch account")).toHaveProperty("value", `own:${keyAddress}`));
     await screen.findByText("250,000");
     expect(screen.queryByText(/The signer failed/)).toBeNull();
-    // Storage holds the account once, at the declared address, and the choice of it.
+    // Storage holds the account once, at the key hash, and the choice of it.
     expect(JSON.parse(window.localStorage.getItem(`spq-demo-wallet:1:${genesis}:own-accounts`) ?? "null")).toEqual([
-      { ...stored, address: declared },
+      { ...stored, address: keyAddress },
     ]);
     expect(JSON.parse(window.localStorage.getItem(`spq-demo-wallet:1:${genesis}:choice`) ?? "null")).toEqual({
       kind: "own",
-      address: declared,
+      address: keyAddress,
     });
   });
 
   it("says the wallet needs an update when the node takes another transaction format", async () => {
-    txFormat = "transfer";
+    txFormat = "action";
     vi.stubGlobal("fetch", fakeNode().fetchImpl);
     render(<WalletApp />);
-    await screen.findByText(/The node takes the “transfer” transaction format, and this wallet signs “action”/);
+    await screen.findByText(/The node takes the “action” transaction format, and this wallet signs “action_v1”/);
   });
 
   it("shows no update notice for a node of the wallet's transaction format", async () => {

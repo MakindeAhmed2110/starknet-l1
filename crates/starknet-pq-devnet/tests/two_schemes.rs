@@ -1,0 +1,107 @@
+//! A devnet that accepts two signature schemes funds accounts of both, in turn, and its
+//! transaction simulator's payments from accounts of each scheme are included in its chain.
+
+use std::net::SocketAddr;
+use std::time::{Duration, Instant};
+
+use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
+use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
+use starknet_pq_devnet::local_miner::LocalMiner;
+use starknet_pq_p2p::scheme_set::SchemeSet;
+use starknet_pq_p2p::transaction::SignatureScheme;
+use starknet_pq_p2p::units::NetworkId;
+
+const WAIT: Duration = Duration::from_secs(120);
+const NUM_FUNDED_ACCOUNTS: usize = 4;
+/// Transactions of each account that must be included before the check passes.
+const TARGET_TXS_PER_ACCOUNT: u64 = 2;
+
+/// The schemes the network accepts, in tag order. Of the two, only SLH-BLAKE2s-128s is the
+/// scheme the signature circuit verifies.
+const SCHEMES: [SignatureScheme; 2] = [
+    SignatureScheme::SlhDsaSha2_128s,
+    SignatureScheme::SlhBlake2s128s,
+];
+
+fn params() -> ChainParams {
+    ChainParams {
+        network: NetworkId(47),
+        // Tests run unoptimized but for the hash itself: a block every few hundred milliseconds.
+        difficulty: 100_000,
+        schemes: SchemeSet::new(&SCHEMES).expect("two distinct schemes"),
+        num_funded_accounts: NUM_FUNDED_ACCOUNTS as u64,
+        block_interval_secs: 10,
+        difficulty_period_blocks: None,
+    }
+}
+
+/// A producer when `producer_id` is given; otherwise the network's transaction simulator.
+fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
+    DevnetConfig {
+        listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+        peers,
+        peer_names: vec![],
+        params: params(),
+        relay_txs: producer_id.is_some(),
+        producer_id,
+        payment_interval: producer_id.is_none().then_some(Duration::from_millis(50)),
+        split_accounts: false,
+        seed: 5,
+        status_interval: Duration::from_secs(1),
+        run_for: None,
+        data_dir: None,
+        metrics_listen: None,
+        api_listen: None,
+        mining_rpc: None,
+        tx_simulator_accounts: None,
+        verbose: false,
+        proof_format: None,
+        replace_proven_signatures: false,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn accounts_of_both_schemes_are_funded_in_turn_and_their_payments_included() {
+    let producer = launch(&config(vec![], Some(1))).await.unwrap();
+    let producer_addr = producer.handle().local_addr().unwrap();
+
+    // The schemes take the funded accounts in turn, in tag order.
+    let schemes: Vec<SignatureScheme> = (0..NUM_FUNDED_ACCOUNTS)
+        .map(|position| producer.accounts.key(position).scheme())
+        .collect();
+    assert_eq!(
+        schemes,
+        vec![SCHEMES[0], SCHEMES[1], SCHEMES[0], SCHEMES[1]]
+    );
+
+    let miner = LocalMiner::launch(&producer, reward_address(1))
+        .await
+        .unwrap();
+    let tx_simulator = launch(&config(vec![producer_addr], None)).await.unwrap();
+
+    // Every account, of either scheme, has had payments included.
+    let started = Instant::now();
+    loop {
+        let mut nonces = Vec::new();
+        for position in 0..NUM_FUNDED_ACCOUNTS {
+            let address = producer.accounts.address(position);
+            nonces.push(producer.handle().account(address).await.unwrap().nonce.0);
+        }
+        if nonces.iter().all(|&nonce| nonce >= TARGET_TXS_PER_ACCOUNT) {
+            break;
+        }
+        assert!(
+            started.elapsed() < WAIT,
+            "timed out waiting for payments of both schemes: nonces by account {nonces:?}, \
+             schemes {schemes:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let metrics = producer.handle().metrics().await.unwrap();
+    assert_eq!(metrics.invalid_signatures, 0);
+    assert_eq!(metrics.invalid_blocks, 0);
+
+    tx_simulator.shutdown().await;
+    miner.shutdown().await;
+    producer.shutdown().await;
+}

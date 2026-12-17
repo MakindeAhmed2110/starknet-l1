@@ -2,12 +2,12 @@
 //! chain proof it kept at the range end before the fork: it proves the new branch's range
 //! onto it, and never goes back below that end (design §8.6).
 //!
-//! Three producers share a first stretch of chain, with payments in it, which the prover
-//! proves. The first producer then stops, so the other two stand apart. One, with a miner and
-//! a wallet, makes branch A, which the prover's node follows and the prover proves. The other
-//! then mines branch B, with no payment, until it is longer, and only then is the prover's
-//! node told of it: the node switches to B and drops the range of A. A wallet then pays on B,
-//! and the prover proves that range.
+//! Three producers share a first stretch of chain, with payments in it, which the prover proves.
+//! The first producer then stops, so the other two stand apart. One, with a miner and the
+//! transaction simulator, makes branch A, which the prover's node follows and the prover proves.
+//! The other then mines branch B, with no payment, until it is longer, and only then is the
+//! prover's node told of it: the node switches to B and drops the range of A. The transaction
+//! simulator then pays on B, and the prover proves that range.
 //!
 //! The node holds no chain proof at the end its proven chain goes back to: the latest one
 //! ended on A and went with it. Only the proof the prover kept there lets it go on without
@@ -35,6 +35,7 @@ use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_net::service::NodeHandle;
 use starknet_pq_p2p::hash::BlockHash;
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::units::{Height, NetworkId};
 use starknet_pq_proof_verifier::{AuthorizationVerifier, ProofFormat};
 
@@ -50,14 +51,14 @@ const LEAD: u64 = 3;
 const PARAMS: ChainParams = ChainParams {
     network: NetworkId(45),
     difficulty: TEST_DIFFICULTY,
-    scheme: PROVEN_SCHEME,
+    schemes: SchemeSet::single(PROVEN_SCHEME),
     num_funded_accounts: 4,
     block_interval_secs: 10,
     difficulty_period_blocks: None,
 };
 
-/// A producer with `producer_id`, a wallet with `payment_interval`, or else a node that does
-/// neither.
+/// A producer with `producer_id`, the transaction simulator with `payment_interval`, or else a node
+/// that does neither.
 fn config(
     peers: Vec<SocketAddr>,
     producer_id: Option<u64>,
@@ -79,7 +80,7 @@ fn config(
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        wallet_accounts: None,
+        tx_simulator_accounts: None,
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
@@ -99,7 +100,7 @@ async fn miner_of(producer: &DevnetProducer, producer_id: u64) -> LocalMiner {
         .unwrap()
 }
 
-async fn wallet_of(producer: SocketAddr) -> DevnetProducer {
+async fn tx_simulator_of(producer: SocketAddr) -> DevnetProducer {
     launch(&config(vec![producer], None, Some(PAYMENT_INTERVAL)))
         .await
         .unwrap()
@@ -231,12 +232,12 @@ async fn a_prover_resumes_from_the_chain_proof_it_kept_at_the_range_end_before_a
         }
     };
 
-    let wallet = wallet_of(first_addr).await;
+    let tx_simulator = tx_simulator_of(first_addr).await;
     wait_for("a payment in a block of the first stretch", || async {
         !blocks_with_txs(&handle).await.is_empty()
     })
     .await;
-    wallet.shutdown().await;
+    tx_simulator.shutdown().await;
     let (fork_end, fork_end_height) =
         settled("the first stretch to settle", &handle, first.handle()).await;
     wait_for("the first stretch to be proven", || proven_to(fork_end)).await;
@@ -257,7 +258,7 @@ async fn a_prover_resumes_from_the_chain_proof_it_kept_at_the_range_end_before_a
 
     // Branch A, with a payment, which the prover's node follows and the prover proves.
     let a_miner = miner_of(&on_a, 2).await;
-    let a_wallet = wallet_of(a_addr).await;
+    let a_tx_simulator = tx_simulator_of(a_addr).await;
     wait_for("a payment in a block of branch A", || async {
         blocks_with_txs(&handle)
             .await
@@ -265,7 +266,7 @@ async fn a_prover_resumes_from_the_chain_proof_it_kept_at_the_range_end_before_a
             .is_some_and(|(_, height, _)| *height > fork_height)
     })
     .await;
-    a_wallet.shutdown().await;
+    a_tx_simulator.shutdown().await;
     let (a_end, a_end_height) = settled("branch A to settle", &handle, on_a.handle()).await;
     wait_for("branch A to be proven", || proven_to(a_end)).await;
     a_miner.shutdown().await;
@@ -305,7 +306,7 @@ async fn a_prover_resumes_from_the_chain_proof_it_kept_at_the_range_end_before_a
     assert_eq!(handle.proven_end_proof().await.unwrap(), None);
 
     // A payment on B, which the prover proves onto the chain proof it kept.
-    let b_wallet = wallet_of(b_addr).await;
+    let b_tx_simulator = tx_simulator_of(b_addr).await;
     wait_for("a payment in a block of branch B", || async {
         blocks_with_txs(&handle)
             .await
@@ -313,7 +314,7 @@ async fn a_prover_resumes_from_the_chain_proof_it_kept_at_the_range_end_before_a
             .is_some_and(|(_, height, _)| *height > fork_height)
     })
     .await;
-    b_wallet.shutdown().await;
+    b_tx_simulator.shutdown().await;
     let (b_end, _) = settled("branch B to settle", &handle, on_b.handle()).await;
     wait_for("branch B to be proven", || proven_to(b_end)).await;
 

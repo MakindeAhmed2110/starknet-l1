@@ -1,9 +1,4 @@
-//! A devnet's funded account, derived as `starknet-pq-devnet` derives it (`FundedAccounts`,
-//! with `ChainParams::funded_seed`, `funded_salt` and `funded_definition`, private there): the
-//! key seed is ledger-hash blocks of `(network id, index, counter)` under [`FUNDED_KEY_TAG`],
-//! concatenated and cut to the scheme's seed length; the salt of the account's declaration is
-//! the ledger hash of `(network id, index)` under [`FUNDED_SALT_TAG`]; and its definition is
-//! [`funded_definition`]'s. The genesis state funds the address of that declaration.
+//! Genesis funds the key hash. The policy is installed separately after genesis.
 //!
 //! A copy, because the devnet crate pulls in tokio, which does not build for WebAssembly. The
 //! tests check it against addresses the devnet's own tests pin too, so a change to either
@@ -12,22 +7,18 @@
 
 use ledger_core::{
     AccountDefinition, AccountDelays, Address, DomainTag, KeyHash, LedgerHash, LedgerHasher,
-    RecoveryDelay, Salt, SignatureScheme,
+    RecoveryDelay, SignatureScheme,
 };
 
 /// Domain tag of a funded account's key seed: the devnet's `FUNDED_KEY_TAG`.
 pub const FUNDED_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-ACCOUNT/v0");
-/// Domain tag of the salt of a funded account's declaration: the devnet's `FUNDED_SALT_TAG`.
-pub const FUNDED_SALT_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-ACCOUNT-SALT/v0");
-
 /// The long delay of a funded account of index 3 modulo 4, in block intervals: the devnet's
 /// `LONG_DELAY_BLOCK_INTERVALS`.
 pub const LONG_DELAY_BLOCK_INTERVALS: u64 = 10;
 /// The one funded account with recovery on: the devnet's `RECOVERED_ACCOUNT_INDEX`.
 pub const RECOVERED_ACCOUNT_INDEX: u64 = 5;
 
-/// What a devnet's funded accounts of odd index wait, which their declarations, and so their
-/// addresses, hold: the network's block interval and the bounds on its transfer delays, as
+/// Inputs to the requested delay policy, as
 /// the node reports them (`block_interval_secs`, and `min_transfer_delay_seconds` and
 /// `max_transfer_delay_seconds` of `spq_getNetwork`'s `delay_params`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,13 +98,6 @@ pub fn funded_seed(network: u64, index: u64, scheme: SignatureScheme) -> Vec<u8>
     }
     seed.truncate(num_seed_bytes);
     seed
-}
-
-/// The salt of the declaration of funded account `index` of the devnet with network id
-/// `network`. It does not depend on the scheme.
-pub fn funded_salt(network: u64, index: u64) -> Salt {
-    let preimage = [network.to_be_bytes(), index.to_be_bytes()].concat();
-    Salt(*LedgerHasher::hash(FUNDED_SALT_TAG, &preimage).as_bytes())
 }
 
 #[cfg(test)]

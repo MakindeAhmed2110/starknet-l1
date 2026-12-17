@@ -16,13 +16,13 @@ pub const INSECURE_TEST_PROOF_FORMAT: u8 = 255;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProofFormat {
     /// [`AuthorizationProofConfig::STANDARD`]: 103.5 bits in the query phase of FRI, a
-    /// 1,185,676-byte proof, about 29 GB to prove.
+    /// 1,185,676-byte proof, about 93 GiB to prove.
     Standard,
-    /// One signature per leaf, a 2^19-row trace and 4 FRI queries with 10 bits of grinding: **no
-    /// security at all**. The same circuits and tree, a prover in up to 3.8 GB at its peak (on
-    /// lists of 1, 4 and 8 signatures, the prover holding both circuits' commitments), for tests
-    /// and local runs on a laptop; never for a network that settles anything. Its proof is
-    /// 33,056 bytes.
+    /// One signature per leaf padded to 2^19 G-gate rows, folds padded to 2^18, and 4 FRI queries
+    /// with 10 bits of grinding: **no security at all**. The same circuits and tree, with a leaf
+    /// of a larger layout than its folds', for tests and local runs on a laptop; never for a
+    /// network that settles anything. A prover peaks at up to 4.2 GB (on lists of 1, 4 and 8
+    /// signatures, holding the three circuits' commitments). Its proof is 33,056 bytes.
     InsecureTest,
 }
 
@@ -51,45 +51,61 @@ impl ProofFormat {
                     n_queries: 4,
                     fold_step: 4,
                 },
-                target_sizes: ComponentSizes {
+                leaf_target_sizes: ComponentSizes {
                     eq: 1 << 14,
                     qm31_ops: 1 << 18,
                     m31_to_u32: 1 << 15,
                     triple_xor: 1 << 17,
                     blake_g_gate: 1 << 19,
                 },
+                // At 4 queries, verifying two proofs takes 140,320 G-gate rows, 118,925 of
+                // `qm31_ops`, 25,752 of `m31_to_u32`, 14,032 of `triple_xor` and 4,810 of `eq`.
+                fold_target_sizes: ComponentSizes {
+                    eq: 1 << 13,
+                    qm31_ops: 1 << 17,
+                    m31_to_u32: 1 << 15,
+                    triple_xor: 1 << 14,
+                    blake_g_gate: 1 << 18,
+                },
             },
         }
     }
 
-    /// The keys of the two circuits of this format's tree, pinned: what the circuits built
-    /// from [`Self::config`] give at the proving revision of the workspace's `Cargo.toml`. A
-    /// test of the prover workspace builds the circuits and compares
-    /// (`test_the_pinned_circuit_keys_are_those_of_the_circuits`); a change to a circuit, to a
-    /// config or to the proving revision changes them, and is a new format unless no network
-    /// runs the old one.
+    /// The keys of the three circuits of this format's tree, pinned: what the circuits built
+    /// from [`Self::config`] give at the proving revision of the workspace's `Cargo.toml`. Tests
+    /// of the prover workspace build the circuits and compare
+    /// (`test_the_pinned_insecure_test_keys_are_those_of_its_circuits`, and
+    /// `test_the_pinned_standard_keys_are_those_of_its_circuits`, ignored for the 19 GB it takes:
+    /// run it with `--run-ignored all`); a change to a circuit, to a config or to the proving
+    /// revision changes them, and is a new format unless no network runs the old one.
     pub const fn circuit_keys(self) -> CircuitKeys {
         match self {
             Self::Standard => CircuitKeys {
                 leaf_circuit_hash: digest_of_hex(
-                    b"97260c283b8c2c061c5e80d4588684afe7e3feaa1f5ca66c64c0b6833f048219",
+                    b"642d4aa2dea84ee881e1cfb29709aa216bb65d2f3f2de3120b789fa9143f8f69",
+                ),
+                leaf_fold_circuit_hash: digest_of_hex(
+                    b"7cf9b20b1b473c1bbb5a89d57b4defb24d3ac447f451b3d970b38c11f4769478",
                 ),
                 fold_circuit_hash: digest_of_hex(
-                    b"47dc059e580744a000d4177cdc313bb85f7832ae91938de2f385abda83b0e373",
+                    b"b7f0ced025556b29319acf1ab7c17c34d139371cbc90dbf0498b08a2242d5444",
                 ),
                 fold_root: digest_of_hex(
-                    b"45ed9fbd98d286a67d1a08a5738b2ff97c9c115acc08879930264a1a4ea41b31",
+                    b"9078333e3bc05c104dd59459d800f5b5a79c9fc72df19cb1661f75935090a95c",
                 ),
             },
             Self::InsecureTest => CircuitKeys {
                 leaf_circuit_hash: digest_of_hex(
                     b"c21865a758068824cc0d13a2f2a8c7f20c99d01bf5f079eb4ff252bf83c19acc",
                 ),
+                leaf_fold_circuit_hash: digest_of_hex(
+                    b"777da9c3eaff7272871f710b3853260ae40130ce56ef1438571393802d73da8c",
+                ),
                 fold_circuit_hash: digest_of_hex(
-                    b"cc9ea6760ef925ba707f7072602fcd57f915dbc1c8f452c12e4fd8f834f6c288",
+                    b"d05c42946ae2a7271304a153a6c9e4d994d1d6bfad27d0b4876163fd1b6123f2",
                 ),
                 fold_root: digest_of_hex(
-                    b"758f0f06b8b42698bcabb76b625f91079fcab8300ce7c1c955707d63bc0971b7",
+                    b"9edca0ae6d3b54f091a0c5231a513b362b3416191a04a21522966b69b5d5fe18",
                 ),
             },
         }

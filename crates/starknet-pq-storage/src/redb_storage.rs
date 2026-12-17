@@ -29,7 +29,6 @@ use redb::{
     Database, Durability, MultimapTableDefinition, ReadableDatabase, ReadableTable, TableDefinition,
 };
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, RecordSigners, SignerKeys};
-use starknet_pq_p2p::aux_pow::AuxPow;
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::proven_range::ProvenRange;
@@ -40,6 +39,7 @@ use starknet_pq_p2p::storage::{
 use starknet_pq_p2p::transfer_status::TransferStatusEntry;
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::Height;
+use starknet_pq_pow::aux_pow::AuxPow;
 use tracing::error;
 
 use crate::table_rows::{
@@ -118,25 +118,16 @@ const TIP_KEY: &str = "tip";
 /// none.
 const LATEST_CHAIN_PROOF_KEY: &str = "latest_chain_proof";
 const NETWORK_PARAMS_KEY: &str = "network_params";
-/// The `chain_meta` row of the file's format version, [`FORMAT_VERSION`] in a file of this
-/// build.
+/// File signature and version of the tables and row encodings.
 const FORMAT_VERSION_KEY: &str = "storage_format";
-/// The `chain_meta` row under which every build before the format version restarted at 1
-/// stored its version: a file that holds one of their versions there is refused, whatever the
-/// version. A file of this build holds [`VERSION_EARLIER_BUILDS_REFUSE`] there.
-const EARLIER_FORMAT_VERSION_KEY: &str = "format_version";
-/// What a file of this build holds under [`EARLIER_FORMAT_VERSION_KEY`]: a version no build
-/// had. A build before the restart reads only that row and refuses a version other than its
-/// own, so it refuses a file of this build, where without the row it would take the file for
-/// a new one and write its own version beside this build's rows.
-const VERSION_EARLIER_BUILDS_REFUSE: [u8; 8] = u64::MAX.to_be_bytes();
-/// The version of the tables and row encodings. A file of another version is refused, and so
-/// is a file of a build before the count restarted at 1, which holds its version under
-/// another key. Version 1 stored a transaction's authorization and a block's entries with no
-/// form for the guardian's signatures alone. Version 2 stored a block's AuxPoW in an encoding
-/// of this repository's own, in the table `seals`, where this one has the layout of
-/// Namecoin's `CAuxPow`, in the table `aux_pows`.
-pub const FORMAT_VERSION: u64 = 3;
+pub const FORMAT_VERSION: u64 = 1;
+
+fn format_marker(version: u64) -> [u8; 12] {
+    let mut marker = [0; 12];
+    marker[..4].copy_from_slice(b"SNPQ");
+    marker[4..].copy_from_slice(&version.to_be_bytes());
+    marker
+}
 
 /// Why a database file could not be opened.
 #[derive(Debug)]
@@ -146,11 +137,8 @@ pub enum OpenError {
     Database(redb::DatabaseError),
     /// The tables could not be created or read.
     Tables(redb::Error),
-    /// The file was written with another version of the tables.
+    /// The file marker is invalid or absent (empty `found`).
     FormatVersion { found: Vec<u8> },
-    /// The file was written by a build before the format version restarted at 1, under the
-    /// version `found`.
-    EarlierBuild { found: Vec<u8> },
 }
 
 impl fmt::Display for OpenError {
@@ -160,13 +148,8 @@ impl fmt::Display for OpenError {
             Self::Tables(error) => write!(formatter, "{error}"),
             Self::FormatVersion { found } => write!(
                 formatter,
-                "the storage has format version {found:?}, this build reads version \
+                "the storage has an incompatible format marker {found:?}, this build reads version \
                  {FORMAT_VERSION}"
-            ),
-            Self::EarlierBuild { found } => write!(
-                formatter,
-                "the storage was written by a build before the format version restarted at 1, \
-                 under version {found:?}: start it afresh"
             ),
         }
     }
@@ -187,8 +170,6 @@ enum StoredFormat {
     ThisBuild,
     /// Another version, `found`.
     Other { found: Vec<u8> },
-    /// A build's before the format version restarted at 1, under the version `found`.
-    EarlierBuild { found: Vec<u8> },
 }
 
 /// The tables in a redb database file.
@@ -211,7 +192,6 @@ impl RedbStorage {
         match Self::create_tables(&database).map_err(OpenError::Tables)? {
             StoredFormat::ThisBuild => Ok(Self { database }),
             StoredFormat::Other { found } => Err(OpenError::FormatVersion { found }),
-            StoredFormat::EarlierBuild { found } => Err(OpenError::EarlierBuild { found }),
         }
     }
 
@@ -252,29 +232,24 @@ impl RedbStorage {
     /// refuses.
     fn create_tables(database: &Database) -> Result<StoredFormat, redb::Error> {
         let transaction = database.begin_write()?;
-        let (stored_version, earlier_version) = {
-            let chain_meta = transaction.open_table(CHAIN_META)?;
-            let row = |key| {
-                chain_meta
-                    .get(key)
-                    .map(|row| row.map(|row| row.value().to_vec()))
-            };
-            (row(FORMAT_VERSION_KEY)?, row(EARLIER_FORMAT_VERSION_KEY)?)
-        };
-        // Each return before the commit drops the transaction: the file stays as it was found.
-        if let Some(found) = &earlier_version
-            && found != &VERSION_EARLIER_BUILDS_REFUSE
+        let is_new = transaction.list_tables()?.next().is_none()
+            && transaction.list_multimap_tables()?.next().is_none();
+        let marker = format_marker(FORMAT_VERSION);
         {
-            return Ok(StoredFormat::EarlierBuild {
-                found: found.clone(),
-            });
-        }
-        if let Some(found) = &stored_version
-            && found != &FORMAT_VERSION.to_be_bytes()
-        {
-            return Ok(StoredFormat::Other {
-                found: found.clone(),
-            });
+            let mut meta = transaction.open_table(CHAIN_META)?;
+            if is_new {
+                meta.insert(FORMAT_VERSION_KEY, marker.as_slice())?;
+            } else {
+                // Only an empty database may acquire a marker. On refusal the transaction
+                // rolls back, including any table created by open_table.
+                let stored = meta.get(FORMAT_VERSION_KEY)?;
+                let found = stored.as_ref().map_or(&[][..], |row| row.value());
+                if found != marker {
+                    return Ok(StoredFormat::Other {
+                        found: found.to_vec(),
+                    });
+                }
+            }
         }
         {
             transaction.open_table(TXS)?;
@@ -299,18 +274,6 @@ impl RedbStorage {
             transaction.open_table(PROVEN_TXS)?;
             transaction.open_table(PROVEN_SIGNERS)?;
             transaction.open_table(TX_BODIES)?;
-            // Each row read above holds this build's value or is absent, as both are in a new
-            // file; an absent one is written with this build's value.
-            let mut chain_meta = transaction.open_table(CHAIN_META)?;
-            if stored_version.is_none() {
-                chain_meta.insert(FORMAT_VERSION_KEY, FORMAT_VERSION.to_be_bytes().as_slice())?;
-            }
-            if earlier_version.is_none() {
-                chain_meta.insert(
-                    EARLIER_FORMAT_VERSION_KEY,
-                    VERSION_EARLIER_BUILDS_REFUSE.as_slice(),
-                )?;
-            }
         }
         transaction.commit()?;
         Ok(StoredFormat::ThisBuild)

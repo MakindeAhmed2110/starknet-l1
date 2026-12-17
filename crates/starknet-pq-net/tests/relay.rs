@@ -7,16 +7,16 @@
     reason = "a helper of a flow test fails the test by panicking"
 )]
 
-use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::peer::PeerCounts;
+use starknet_pq_pow::compact_target::CompactTarget;
 use std::net::SocketAddr;
 use std::num::NonZeroU64;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use ledger_core::{
-    AccountAuthorization, AccountDeclaration, AccountDefinition, AlertDelays, BLOCK_GAS_LIMIT,
-    DelayBounds, DelayParams, GasEffect, Salt, SignerSet, SigningKey, TipCaps, TransactionVersion,
+    AccountAuthorization, AccountDefinition, AlertDelays, BLOCK_GAS_LIMIT, DelayBounds,
+    DelayParams, GasEffect, SignerSet, SigningKey, TipCaps, TransactionVersion,
     WatchtowerWhitelist, action_gas, num_required_signatures,
 };
 use starknet_pq_authorization_proof::ProofVerifier;
@@ -27,8 +27,6 @@ use starknet_pq_net::service::{
     NodeHandle, ServiceConfig, SubmitReport, SyncState, TipWithHeader, TxStatus, start,
 };
 use starknet_pq_net::transport::{NoSessionAuth, dial};
-use starknet_pq_p2p::aux_pow::{AuxPow, AuxPowError, ChainId};
-use starknet_pq_p2p::bitcoin_job::BitcoinJob;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
 use starknet_pq_p2p::config::{NodeConfig, ProducerConfig};
@@ -37,21 +35,25 @@ use starknet_pq_p2p::interval_size::IntervalSize;
 use starknet_pq_p2p::merkle::tx_list_root;
 use starknet_pq_p2p::message::{Channel, Handshake, MAX_TX_IDS_PER_REQUEST, Message, TxsReply};
 use starknet_pq_p2p::node::{
-    AuxProofRefusal, CandidateRefusal, ExtendProvenChainError, Node, Placement, ProvenTip, Refusal,
-    SubmitOutcome,
+    AuxProofRefusal, CandidateRefusal, ConfigAtTip, ExtendProvenChainError, Node, Placement,
+    ProvenTip, Refusal, SubmitOutcome,
 };
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::proven_ranges_reply::{ListedRange, RangeListing};
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{AccountRecord, MemoryStorage, Storage, WriteOp};
 use starknet_pq_p2p::transaction::{
     Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
 };
 use starknet_pq_p2p::tx_list_entry::listed_tx_ids;
 use starknet_pq_p2p::tx_placement::TxPlacement;
-use starknet_pq_p2p::units::{Height, NetworkId, ProtocolVersion, Work};
+use starknet_pq_p2p::units::{Height, NetworkId, ProtocolVersion};
 use starknet_pq_p2p::waiting::WaitingLimits;
+use starknet_pq_pow::aux_pow::{AuxPow, AuxPowError, ChainId};
+use starknet_pq_pow::bitcoin_job::BitcoinJob;
+use starknet_pq_pow::work::Work;
 
 const NETWORK: NetworkId = NetworkId(7);
 const WAIT: Duration = Duration::from_secs(20);
@@ -59,18 +61,8 @@ const WAIT: Duration = Duration::from_secs(20);
 static PAYER: LazyLock<SigningKey> = LazyLock::new(|| SigningKey::slh_blake2s_128s(&[1; 48]));
 const PAYER_FUNDS: u128 = 1_000_000_000;
 
-/// What the funded account declares in its first transaction: its one key signs alone, with
-/// no delay.
-fn payer_declaration() -> AccountDeclaration {
-    AccountDeclaration {
-        definition: AccountDefinition::single_key(PAYER.public_key().key_hash()),
-        salt: Salt([1; 32]),
-    }
-}
-
-/// The funded account's address: the address of its declaration.
 fn payer_address() -> Address {
-    payer_declaration().address()
+    PAYER.address()
 }
 const REWARD: u128 = 1_000_000;
 
@@ -109,11 +101,11 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
     NodeConfig {
         network: NETWORK,
         relay_txs,
-        min_version: ProtocolVersion::V5,
-        max_version: ProtocolVersion::V5,
+        min_version: ProtocolVersion::V1,
+        max_version: ProtocolVersion::V1,
         genesis: genesis(),
         genesis_accounts: vec![(payer_address(), PAYER_FUNDS)],
-        signature_scheme: SignatureScheme::SlhBlake2s128s,
+        signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         block_gas_limit: 10_000_000,
         delay_params: delay_params(),
         max_txs_per_block: 64,
@@ -190,8 +182,7 @@ async fn serve(node: Node<MemoryStorage, FixedTargetRules>) -> NodeHandle {
 }
 
 /// A body of the funded account paying `amount` to `to` with a `priority` per unit of gas,
-/// under a price that leaves room for all of it at a base price up to 2. At nonce 0 it
-/// carries the account's declaration.
+/// under a price that leaves room for all of it at a base price up to 2.
 fn payment_body(nonce: u64, priority: u128, to: Address, amount: u128) -> ActionBody {
     ActionBody {
         version: TransactionVersion::V1,
@@ -201,7 +192,6 @@ fn payment_body(nonce: u64, priority: u128, to: Address, amount: u128) -> Action
         price: Amount(2 + priority),
         priority: Amount(priority),
         signer_set: SignerSet::Owner,
-        declaration: (nonce == 0).then(payer_declaration),
         action: Action::Transfers(
             Transfers::new(vec![Transfer {
                 recipient: to,
@@ -230,7 +220,7 @@ fn gas_creating_a_record(transaction: &Transaction) -> u64 {
     };
     action_gas(
         body,
-        num_required_signatures(Some(&payer_declaration().definition), None),
+        num_required_signatures(Some(&AccountDefinition::initial(payer_address())), None),
         GasEffect::pays(transfers, |_| false),
     )
 }
@@ -545,7 +535,7 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
     let (mut replies, mut control) = link.stream.into_split();
     let genesis_hash = genesis().hash();
     let handshake = Message::Handshake(Handshake {
-        version: ProtocolVersion::V5,
+        version: ProtocolVersion::V1,
         network: NETWORK,
         relay_txs: false,
         tip: genesis_hash,
@@ -624,7 +614,7 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
             balance: Amount(PAYER_FUNDS),
             ..AccountRecord::default()
         },
-        config: Ok(None),
+        config: Ok(ConfigAtTip::initial(payer, genesis().timestamp)),
         pool_tx: None,
     };
     assert_eq!(node.account_at_tip(payer).await.unwrap(), funded);

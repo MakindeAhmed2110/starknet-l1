@@ -1,9 +1,11 @@
 use ledger_core::{AlertLevel, SignerSet};
 use starknet_pq_p2p::broken_invariant::BrokenInvariant;
 use starknet_pq_p2p::hash::{Address, BlockHash, Digest, TxHash};
+use starknet_pq_p2p::node::ConfigAtTip;
 use starknet_pq_p2p::storage::AccountRecord;
 use starknet_pq_p2p::transaction::{Amount, Nonce};
-use starknet_pq_p2p::units::{Height, Work};
+use starknet_pq_p2p::units::Height;
+use starknet_pq_pow::work::Work;
 
 use super::*;
 
@@ -21,7 +23,7 @@ fn sender_account() -> AccountAtTip {
             nonce: Nonce(7),
             ..AccountRecord::default()
         },
-        config: Ok(None),
+        config: Ok(ConfigAtTip::initial(Address::default(), 0)),
         pool_tx: Some(TxHash(Digest([2; 32]))),
     }
 }
@@ -120,9 +122,9 @@ fn test_each_refusal_of_the_account_design_has_its_own_error_and_any_other_rule_
         (TxFailure::RecoveryOff, ApiError::RecoveryOff),
         // A rule without a code of its own is named.
         (
-            TxFailure::NoDefinition,
+            TxFailure::NoRecipient,
             ApiError::RuleNotMet {
-                rule: "NoDefinition".to_owned(),
+                rule: "NoRecipient".to_owned(),
             },
         ),
         // A rule of the state that is broken is the node's fault, not a rule the transaction

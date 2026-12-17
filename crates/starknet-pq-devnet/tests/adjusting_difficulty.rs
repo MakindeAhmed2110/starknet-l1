@@ -23,6 +23,7 @@ use starknet_pq_devnet::difficulty_adjustment::DifficultyAdjustment;
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_net::service::NodeEvent;
 use starknet_pq_p2p::hash::BlockHash;
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::StoredHeader;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
@@ -39,7 +40,7 @@ const PARAMS: ChainParams = ChainParams {
     // a thread hashes a few hundred thousand headers per second.
     difficulty: 500,
     // The scheme the devnet runs by default.
-    scheme: SignatureScheme::SlhBlake2s128s,
+    schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
     num_funded_accounts: 2,
     // Above a second: timestamps a second apart are the fastest a chain can show, and the
     // difficulty rises only if that is faster than asked for.
@@ -64,7 +65,7 @@ fn config(params: ChainParams, peers: Vec<SocketAddr>, producer_id: Option<u64>)
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        wallet_accounts: None,
+        tx_simulator_accounts: None,
         status_interval: Duration::from_secs(1),
         run_for: None,
         verbose: false,

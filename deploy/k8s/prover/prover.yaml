@@ -123,8 +123,10 @@ kind: Deployment
 metadata:
   name: prover-worker
 spec:
-  # The shipped load, 141 payments a minute, keeps 2 to 3 workers busy at about 1 second a
-  # signature; the fourth catches up after a slow stretch (README, "The prover").
+  # The shipped load, 141 payments a minute (about 210 signatures: an odd-indexed account's
+  # payment has two), keeps about 3.3 workers busy: a range of 7 leaves every three minutes and
+  # its fold onto the chain proof, about 600 seconds of a worker; the fourth catches up after a
+  # slow stretch (README, "The prover").
   replicas: 4
   selector:
     matchLabels:
@@ -158,12 +160,15 @@ spec:
             - configMapRef:
                 name: spq-network
           resources:
-            # A machine of 32 vCPUs to itself, with more than 32 GB: under the standard format
-            # a worker's process peaks near 27.5 GiB (27.4 GiB proving 22 signatures, 27.8 GiB
-            # for 44) and the pod near 29 GiB, so an n2-highcpu-32 (27.8 GiB allocatable) is too
-            # small; an n2-standard-32 fits it.
+            # A machine of 32 vCPUs and 128 GB to itself: under the standard format a worker's
+            # process peaks near 93 GiB (91.1 to 93.0 GiB proving 22, 99 or 198 signatures on
+            # an e2-standard-32), so an e2-standard-32 or an n2-standard-32 (116.5 GiB
+            # allocatable) fits it, and a 32-vCPU machine of 64 GB or less does not. On dev-01,
+            # ScaleOps rewrites a pod's requests from what it used (it set the workers' to 17.6
+            # CPUs and 33 GB), and leaves the limit; a lower memory request can put a worker
+            # beside other pods on a machine without room for its peak.
             requests:
               cpu: "28"
-              memory: 30Gi
+              memory: 96Gi
             limits:
-              memory: 34Gi
+              memory: 108Gi

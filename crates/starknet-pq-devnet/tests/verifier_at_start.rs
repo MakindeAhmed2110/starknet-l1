@@ -10,8 +10,10 @@ use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::transport::accept_peer;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::message::{Handshake, Message};
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
-use starknet_pq_p2p::units::{NetworkId, ProtocolVersion, Work};
+use starknet_pq_p2p::units::{NetworkId, ProtocolVersion};
+use starknet_pq_pow::work::Work;
 use starknet_pq_proof_verifier::ProofFormat;
 use tokio::net::TcpListener;
 
@@ -26,7 +28,7 @@ fn config(peers: Vec<SocketAddr>) -> DevnetConfig {
         params: ChainParams {
             network: NETWORK,
             difficulty: 100_000,
-            scheme: SignatureScheme::SlhBlake2s128s,
+            schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             // The fewest a network may fund: nothing here pays.
             num_funded_accounts: 2,
             block_interval_secs: 10,
@@ -41,7 +43,7 @@ fn config(peers: Vec<SocketAddr>) -> DevnetConfig {
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        wallet_accounts: None,
+        tx_simulator_accounts: None,
         status_interval: Duration::from_secs(1),
         run_for: None,
         verbose: false,
@@ -70,7 +72,7 @@ async fn a_node_started_with_a_verifier_asks_a_peer_with_more_work_for_its_prove
         .expect("the node opens its connection with the network's preamble")
         .stream;
     let peer_handshake = Handshake {
-        version: ProtocolVersion::V5,
+        version: ProtocolVersion::V1,
         network: NETWORK,
         relay_txs: false,
         tip: BlockHash::from([7; 32]),

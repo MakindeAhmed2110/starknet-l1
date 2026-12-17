@@ -95,7 +95,7 @@ spec:
               memory: 2Gi
           # The ports open once the node is up: it derives the funded accounts' keys and reads
           # its chain back from its volume first, which takes minutes on a long chain (see
-          # wallet.yaml). After 15 minutes the kubelet restarts it.
+          # tx-simulator.yaml). After 15 minutes the kubelet restarts it.
           startupProbe:
             tcpSocket:
               port: p2p

@@ -35,23 +35,22 @@ const polled: AccountState = {
 /** One transfer to an account that has a record, from an account past its first transaction. */
 const preview: TransferPreview = {
   waits: false,
-  bodyBytes: 136,
-  declarationGas: null,
-  gas: 53_176,
-  leastGas: 53_176,
-  maxGas: 73_176,
+  bodyBytes: 135,
+  gas: 53_160,
+  leastGas: 53_160,
+  maxGas: 93_160,
   totalAmount: "1",
-  maxFee: "106352",
-  feeAtBasePrice: "106352",
-  burnedAtBasePrice: "53176",
-  tipAtBasePrice: "53176",
-  balanceAfter: "999787550",
+  maxFee: "106320",
+  feeAtBasePrice: "106320",
+  burnedAtBasePrice: "53160",
+  tipAtBasePrice: "53160",
+  balanceAfter: "999893679",
 };
 const signed: SignedTransfer = {
   hash: "0x" + "cd".repeat(32),
   raw: "0x0a0b0c",
-  bodyBytes: 136,
-  transactionBytes: 8_027,
+  bodyBytes: 135,
+  transactionBytes: 8_026,
   signingMs: 260,
 };
 
@@ -160,32 +159,10 @@ describe("SendSheet", () => {
     expect((onSent.mock.calls[0]?.[0] as SentTransaction).nonce).toBe(2);
   });
 
-  it("says what declaring the account adds to the gas of its first transaction", async () => {
-    // The signer's figures for a first payment of 1 at price 2, from the balance the node has now.
-    const first: TransferPreview = {
-      waits: false,
-      bodyBytes: 227,
-      declarationGas: 5_232,
-      gas: 58_408,
-      leastGas: 58_408,
-      maxGas: 98_408,
-      totalAmount: "1",
-      maxFee: "116816",
-      feeAtBasePrice: "116816",
-      burnedAtBasePrice: "58408",
-      tipAtBasePrice: "58408",
-      balanceAfter: "999777086",
-    };
-    renderSheet({ previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(first) }, node());
-    fillAndReview();
-    await screen.findByText("58,408, 5,232 of it to declare this account, once");
-  });
-
-  it("says nothing of a declaration for a later transaction", async () => {
+  it("shows the gas of the payment", async () => {
     renderSheet({ previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview) }, node());
     fillAndReview();
-    await screen.findByText("53,176");
-    expect(screen.queryByText(/to declare this account/)).toBeNull();
+    await screen.findByText("53,160");
   });
 
   it("does not sign while the account has a transaction in the pool", async () => {
@@ -210,6 +187,7 @@ describe("SendSheet", () => {
       publicKey: "0x00",
       scheme,
       guardian: null,
+      setup: null,
       loadMs: 0,
     });
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
@@ -496,8 +474,8 @@ describe("SendSheet on an account with a guardian", () => {
   });
   const tip = { hash: "0x" + "22".repeat(32), height: 119 };
 
-  /** A node where the guarded account waits 180 s, and its guardian has a config unless `undeclared`. */
-  function guardedNode(undeclared = false, submit: { error?: { code: number; message: string; data?: unknown } } = {}) {
+  /** A node where the guarded account waits 180 s, and its guardian has a config unless `missingConfig`. */
+  function guardedNode(missingConfig = false, submit: { error?: { code: number; message: string; data?: unknown } } = {}) {
     return (async (_url: string | URL | Request, init?: RequestInit) => {
       const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params?: { address?: string } }[];
       const answers = calls.map((call) => {
@@ -514,7 +492,7 @@ describe("SendSheet on an account with a guardian", () => {
           address === guarded.address
             ? { tip, exists: true, balance: "1000000", nonce: 4, pool_tx: null, config: configOf(definition("0x" + "aa".repeat(32), 180, guardianAddress)) }
             : address === guardianAddress
-              ? { tip, exists: true, balance: "5", nonce: 9, pool_tx: null, config: undeclared ? null : configOf(definition("0x" + "cc".repeat(32), 0, null)) }
+              ? { tip, exists: true, balance: "5", nonce: 9, pool_tx: null, config: missingConfig ? null : configOf(definition("0x" + "cc".repeat(32), 0, null)) }
               : { tip, exists: true, balance: "5", nonce: 0, pool_tx: null, config: null };
         return { jsonrpc: "2.0", id: call.id, result };
       });
@@ -544,13 +522,13 @@ describe("SendSheet on an account with a guardian", () => {
     expect(entry).toMatchObject({ waits: true, coSignedBy: "Account 0", nonce: 4 });
   });
 
-  it("does not sign while the guardian has declared no config, which names its key", async () => {
+  it("does not sign when the node omits the guardian config", async () => {
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
     renderSheet({ previewAction }, guardedNode(true), vi.fn(), false, polled, guarded);
 
     fillAndReview();
     await screen.findByText(
-      "Account 0, this account's guardian, has declared no config on this network yet, so no key of it can co-sign. It declares one with its first transaction.",
+      "The node did not return a config for Account 0.",
     );
     expect(previewAction).not.toHaveBeenCalled();
   });
@@ -570,5 +548,109 @@ describe("SendSheet on an account with a guardian", () => {
     expect(signAction.mock.calls[0]?.[1].signerSet).toBe("owner");
     expect(signAction.mock.calls[0]?.[2]).toBeUndefined();
     expect((onSent.mock.calls[0]?.[0] as SentTransaction).coSignedBy).toBeUndefined();
+  });
+});
+
+describe("SendSheet on an account that follows a watchtower", () => {
+  const TOWER = "0x" + "0b".repeat(32);
+  const tip = { hash: "0x" + "22".repeat(32), height: 119 };
+  const params = {
+    maxOwnerDelaySecs: 172_800,
+    maxRecoveryDelaySecs: 604_800,
+    timeGridSecs: 60,
+    alertDelaysSecs: [300, 600, 1_200],
+    watchtowers: [TOWER],
+    maxConfigChangeTip: "10",
+    maxAlertTip: "10",
+  };
+  const inForce = {
+    key_hashes: ["0x" + "aa".repeat(32)],
+    threshold: 1,
+    transfer_delay_seconds: 0,
+    owner_delay_seconds: 0,
+    recovery_delay_seconds: null,
+    watchtowers: [TOWER],
+    guardian: null,
+  };
+
+  /** A node at timestamp 1,050 where `me` follows the watchtower, whose last alert is `alert`. */
+  function followerNode(alert: unknown, transferDelaySeconds = 0) {
+    const followerInForce = { ...inForce, transfer_delay_seconds: transferDelaySeconds };
+    return (async (_url: string | URL | Request, init?: RequestInit) => {
+      const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params?: { address?: string } }[];
+      const answers = calls.map((call) => {
+        const address = call.params?.address;
+        const result =
+          address === me.address
+            ? {
+                tip,
+                exists: true,
+                balance: "1000000",
+                nonce: 2,
+                pool_tx: null,
+                config: {
+                  timestamp: 1_050,
+                  stored: followerInForce,
+                  in_force: followerInForce,
+                  cancel_count: 0,
+                  pending_change: null,
+                  transfers_blocked: false,
+                },
+              }
+            : address === TOWER
+              ? { tip, exists: true, balance: "5", nonce: 3, pool_tx: null, config: null, alert }
+              : { tip, exists: true, balance: "5", nonce: 0, pool_tx: null, config: null };
+        return { jsonrpc: "2.0", id: call.id, result };
+      });
+      return new Response(JSON.stringify(answers), { status: 200 });
+    }) as typeof fetch;
+  }
+
+  function renderFollower(previewAction: SignerClient["previewAction"], alert: unknown, transferDelaySeconds = 0) {
+    render(
+      <SendSheet
+        api={new NodeApi("https://node.test/v0", followerNode(alert, transferDelaySeconds))}
+        signer={{ previewAction } as SignerClient}
+        networkId={1}
+        scheme={scheme}
+        blockIntervalSecs={10}
+        transferDelays={{ minSecs: 180, maxSecs: 172_800 }}
+        delayParams={params}
+        numFundedAccounts={512}
+        me={me}
+        myAccount={polled}
+        nextBasePrice="1"
+        blockedReason={undefined}
+        checksOff={false}
+        onClose={() => {}}
+        onSent={() => {}}
+      />,
+    );
+  }
+
+  it("prices the transfer as waiting while the watchtower's alert is active, and says for how long at least", async () => {
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, waits: true });
+    // Level 2, until 1,620: active at 1,050.
+    renderFollower(previewAction, { level: 2, raised_at: 1_000, expires_at: 1_620 });
+    fillAndReview();
+    await screen.findByText(/This transfer waits out at least 10 min: a watchtower this account follows raised an alert/);
+    expect(previewAction.mock.calls[0]?.[2]?.waits).toBe(true);
+  });
+
+  it("names the transfer delay, not the alert, when the delay is the longer wait", async () => {
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, waits: true });
+    // Level 2's step is 10 min; the account's transfer delay is 60 min.
+    renderFollower(previewAction, { level: 2, raised_at: 1_000, expires_at: 1_620 }, 3_600);
+    fillAndReview();
+    await screen.findByText(/This transfer waits out its transfer delay, 60 min,/);
+    expect(screen.queryByText(/raised an alert/)).toBeNull();
+  });
+
+  it("leaves the signer to read the definition once the alert expired", async () => {
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
+    renderFollower(previewAction, { level: 2, raised_at: 0, expires_at: 660 });
+    fillAndReview();
+    await screen.findByText(/This transfer is paid in the next block/);
+    expect(previewAction.mock.calls[0]?.[2]).not.toHaveProperty("waits");
   });
 });

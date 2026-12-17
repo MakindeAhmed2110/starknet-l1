@@ -9,7 +9,7 @@ mod fake_account;
 mod rng;
 mod tx_generator;
 
-pub use fake_account::{FAKE_SALT_TAG, FakeAccount};
+pub use fake_account::FakeAccount;
 pub use rng::FakeRng;
 pub use tx_generator::{
     FAKE_NETWORK, FakeAction, FakeTxGenerator, MAX_FAKE_PRICE, MAX_FAKE_PRIORITY, MIN_FAKE_PRICE,

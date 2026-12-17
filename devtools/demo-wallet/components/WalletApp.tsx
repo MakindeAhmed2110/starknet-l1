@@ -1,5 +1,6 @@
 "use client";
 
+import { errorText } from "@/lib/errorText";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -16,7 +17,7 @@ import {
   withWatched,
 } from "@/lib/accounts";
 import { activityOf, ownRowHashes } from "@/lib/activity";
-import { formatAmount, formatDelta } from "@/lib/amounts";
+import { formatAmount, formatDelta, offeredPrice } from "@/lib/amounts";
 import { type BalanceChange, type BalanceSnapshot, withSnapshot } from "@/lib/balanceHistory";
 import {
   RECEIVED_LOOKUPS,
@@ -35,7 +36,9 @@ import {
 } from "@/lib/chain";
 import { type PeopleAccounts, fundedAccountsSetting, peopleAccounts } from "@/lib/faucet";
 import {
+  type AccountAlert,
   type AccountState,
+  type DelayParams,
   type BlockInfo,
   NODE_API_URL,
   NodeApi,
@@ -44,6 +47,8 @@ import {
   type TxStatus,
   WALLET_TX_FORMAT,
 } from "@/lib/nodeApi";
+import { activeAlert, isWatchtower, levelText, longestActiveStep } from "@/lib/alerts";
+import { formatDuration } from "@/lib/duration";
 import { parseRecipient, shortAddress } from "@/lib/recipient";
 import {
   type SentTransaction,
@@ -51,6 +56,7 @@ import {
   isOpen,
   mergeSentLogs,
   normalizeSentLog,
+  utcTime,
   withSent,
   withStatuses,
 } from "@/lib/sentLog";
@@ -61,6 +67,8 @@ import { ActivityList } from "./ActivityList";
 import { ChainPanel, StatusStrip } from "./ChainPanel";
 import { CopyChip, CopyFull } from "./Copy";
 import { Icon } from "./Icons";
+import { AlertNote, AlertSheet } from "./AlertSheet";
+import { ConfigSheet, PendingNote } from "./ConfigSheet";
 import { MintSheet } from "./MintSheet";
 import { SendSheet } from "./SendSheet";
 
@@ -110,7 +118,13 @@ export function WalletApp() {
   const [watched, setWatched] = useState<Watched[]>([]);
   const [tracked, setTracked] = useState<Record<string, Tracked>>({});
   const [sent, setSent] = useState<SentTransaction[]>([]);
-  const [sheet, setSheet] = useState<"send" | "receive" | "mint">();
+  const [sheet, setSheet] = useState<"send" | "receive" | "mint" | "config" | "alert">();
+  // The alerts of the watchtowers the active account follows, by address, as last read.
+  const [followedAlerts, setFollowedAlerts] = useState<ReadonlyMap<string, AccountAlert | undefined>>(new Map());
+  // The funded accounts of the people's range that the config sheet and the dashboard's pending
+  // change name, the watchtowers among them, by address; derived once the signer, the network
+  // and the people's range are known, whether or not the sheet is open.
+  const [fundedLabels, setFundedLabels] = useState<ReadonlyMap<string, string>>(new Map());
   const [theme, setTheme] = useState<Theme>("auto");
   // Off only until the page reloads: nobody keeps sending broken transactions by forgetting it.
   const [checksOff, setChecksOff] = useState(false);
@@ -137,6 +151,37 @@ export function WalletApp() {
   const people = useMemo(
     () => (network === undefined ? undefined : peopleAccounts(network.fundedAccounts ?? NUM_FUNDED_ACCOUNTS)),
     [network],
+  );
+  // The config sheet and the pending change on the dashboard name the network's watchtowers,
+  // which are funded accounts of the people's range of even index: their addresses come from
+  // their keys, derived once per network.
+  useEffect(() => {
+    if (signer === undefined || network === undefined || people === undefined) return;
+    let live = true;
+    void (async () => {
+      const labels = new Map<string, string>();
+      for (const index of people.pickable.filter((each) => each % 2 === 0)) {
+        try {
+          const info = await signer.loadKey(
+            fundedKeyRef(network.networkId, scheme, index, network.blockIntervalSecs, network.transferDelays),
+          );
+          labels.set(info.address, `Account ${index}`);
+        } catch {
+          // A key that does not load leaves its address unnamed.
+        }
+      }
+      if (live) setFundedLabels(labels);
+    })();
+    return () => {
+      live = false;
+    };
+  }, [signer, network, people, scheme]);
+  const labelOf = useCallback(
+    (address: string) =>
+      fundedLabels.get(address) ??
+      (active?.guardian?.address === address ? active.guardian.label : undefined) ??
+      shortAddress(address),
+    [fundedLabels, active],
   );
   const storeKey = useCallback(
     (name: string) =>
@@ -243,6 +288,7 @@ export function WalletApp() {
           const key = keyOf(choice.index);
           const info = await signer.loadKey(key);
           next = { label: `Account ${choice.index}`, badge: String(choice.index), address: info.address, key };
+          if (info.setup) next.setup = info.setup;
           if (typeof info.guardian === "string") {
             // A devnet's funded account names funded account 0, whose key anyone can derive.
             const guardianKey = keyOf(0);
@@ -437,8 +483,8 @@ export function WalletApp() {
   }, [api, released, releasedInLookups, releaseOrigins, tipHeight, originReadsDone]);
 
   // The poll reads the latest state through a ref, so the interval never sees stale values.
-  const latest = useRef({ network, tip, active, watched, sent, held, wantedHeights });
-  latest.current = { network, tip, active, watched, sent, held, wantedHeights };
+  const latest = useRef({ network, tip, active, watched, sent, held, wantedHeights, tracked });
+  latest.current = { network, tip, active, watched, sent, held, wantedHeights, tracked };
 
   // Block reads run one at a time, so no answer applies over a newer one: a read asked for while
   // one runs runs again after it, from the state as it is then. `heldNow` is the held blocks as
@@ -534,20 +580,45 @@ export function WalletApp() {
 
   const refreshAccounts = useCallback(
     async (height: number) => {
-      const { active: current, watched: watchList, sent: log } = latest.current;
+      const { active: current, watched: watchList, sent: log, tracked: trackedNow } = latest.current;
+      // The watchtowers the account follows, for their alerts: as of the last read of it.
+      const followed =
+        current === undefined ? [] : (trackedNow[current.address]?.account?.config?.inForce.watchtowers ?? []);
       const addresses = [...new Set([current?.address, ...watchList.map((entry) => entry.address)])].filter(
         (address): address is string => address !== undefined,
       );
+      const followedOnly = followed.filter((address) => !addresses.includes(address));
       const openHashes = log.filter(isOpen).map((entry) => entry.hash);
       const [accounts, statuses] = await Promise.all([
-        addresses.length > 0 ? api.accounts(addresses) : Promise.resolve(new Map<string, AccountState | Error>()),
+        addresses.length > 0
+          ? api.accounts([...addresses, ...followedOnly])
+          : Promise.resolve(new Map<string, AccountState | Error>()),
         openHashes.length > 0 ? api.statuses(openHashes) : Promise.resolve(new Map<string, TxStatus>()),
       ]);
       const seenAt = Date.now();
+      // The watchtowers the account follows as just read, which a config change may have changed
+      // since the last read: those not read with it are read now, not a poll later.
+      const readNow = current === undefined ? undefined : accounts.get(current.address);
+      const followedNow =
+        readNow === undefined || readNow instanceof Error ? followed : (readNow.config?.inForce.watchtowers ?? []);
+      const unread = followedNow.filter((address) => !accounts.has(address));
+      const towers = unread.length > 0 ? await api.accounts(unread) : new Map<string, AccountState | Error>();
+      // Each with the alert just read, or the one read before when this read failed: a failed
+      // read is no news that an alert ended.
+      setFollowedAlerts(
+        (previous) =>
+          new Map(
+            followedNow.flatMap((address) => {
+              const state = accounts.get(address) ?? towers.get(address);
+              if (state !== undefined && !(state instanceof Error)) return [[address, state.alert] as const];
+              return previous.has(address) ? [[address, previous.get(address)] as const] : [];
+            }),
+          ),
+      );
       setTracked((previous) => {
         const next = { ...previous };
         for (const [address, state] of accounts) {
-          if (state instanceof Error) continue;
+          if (state instanceof Error || followedOnly.includes(address)) continue;
           const snapshot = {
             balance: state.balance,
             nonce: state.nonce,
@@ -625,9 +696,69 @@ export function WalletApp() {
 
   const myTracked = active === undefined ? undefined : tracked[active.address];
   const myAccount = myTracked?.account;
+  const [settingUp, setSettingUp] = useState(false);
+  const setup = myAccount?.nonce === 0 && myAccount.config?.inForce.guardian === null ? active?.setup : undefined;
+  const current = active && myAccount?.config?.inForce.guardian === null ? { ...active, guardian: undefined } : active;
+
+  // Whether the active account is one of the network's watchtowers, which raise alerts.
+  const myWatchtower =
+    active !== undefined && network?.delayParams !== undefined && isWatchtower(active.address, network.delayParams);
   const openFromMe = sent.find(
-    (entry) => active !== undefined && entry.kind === "transfer" && entry.from === active.address && holdsNonce(entry),
+    (entry) => entry.kind !== "mint" && entry.from === active?.address && holdsNonce(entry),
   );
+  const setupBusy = settingUp || myAccount?.poolTx !== undefined || openFromMe !== undefined;
+
+  async function installGuardian() {
+    if (!active || !signer || !network || !setup || setupBusy) return;
+    setSettingUp(true);
+    setAppError(undefined);
+    try {
+      const [account, tip] = await Promise.all([api.account(active.address), api.tip()]);
+      if (account.nonce !== 0 || account.poolTx || account.config?.inForce.guardian !== null) {
+        throw new Error("The account changed or already has a transaction in the pool. Wait for the next block.");
+      }
+      const request = {
+        network: network.networkId,
+        nonce: 0,
+        price: offeredPrice(tip.nextBasePrice),
+        priority: "1",
+        signerSet: "owner",
+        action: { kind: "changeDefinition", change: setup },
+      } as const;
+      const preview = await signer.previewAction(active.key, request, {
+        definition: account.config.inForce,
+        balance: account.balance,
+        basePrice: tip.nextBasePrice,
+      });
+      if (preview.balanceAfter === null) throw new Error("Mint enough tokens to cover the setup fee first.");
+      const signed = await signer.signAction(active.key, request);
+      const sentAt = Date.now();
+      const answer = await api.submitSigned(signed.raw, signed.hash);
+      const entry: SentTransaction = {
+        kind: "setup",
+        hash: signed.hash,
+        from: active.address,
+        fromLabel: active.label,
+        nonce: request.nonce,
+        transfers: [],
+        amount: "0",
+        gas: preview.gas,
+        maxFee: preview.maxFee,
+        sentAt,
+        signingMs: Math.round(signed.signingMs),
+        answer,
+        status: undefined,
+      };
+      setSent((previous) => withSent(previous, entry));
+      if (answer.kind === "refused") throw new Error(answer.reason);
+      readRequests.current += 1;
+      await poll();
+    } catch (error) {
+      setAppError(`Guardian setup: ${errorText(error)}`);
+    } finally {
+      setSettingUp(false);
+    }
+  }
 
   async function createAccount() {
     if (signer === undefined) return;
@@ -788,7 +919,7 @@ export function WalletApp() {
               ownAccounts={ownAccounts}
               people={people}
               choice={choice}
-              active={active}
+              active={current}
               canCreate={signer !== undefined && network !== undefined}
               onCreate={() => void createAccount()}
               onChoose={setChoice}
@@ -824,20 +955,51 @@ export function WalletApp() {
                     )}
                   </span>
                 </div>
+                {myAccount?.config?.pendingChange !== undefined && !myAccount.config.pendingChange.due && (
+                  <PendingNote pending={myAccount.config.pendingChange} labelOf={labelOf} />
+                )}
+                {myWatchtower && myAccount?.config !== undefined && network?.delayParams !== undefined && (
+                  <AlertNote alert={myAccount.alert} now={myAccount.config.timestamp} params={network.delayParams} />
+                )}
+                {myAccount?.config !== undefined && network?.delayParams !== undefined && (
+                  <FollowedAlertsNote
+                    alerts={followedAlerts}
+                    followed={myAccount.config.inForce.watchtowers}
+                    now={myAccount.config.timestamp}
+                    params={network.delayParams}
+                    labelOf={labelOf}
+                  />
+                )}
                 {myAccount !== undefined && myAccount.balance === "0" && (
                   <p className="note" style={{ marginTop: 16, marginBottom: 0 }}>
                     No tokens yet: mint some from the devnet&apos;s faucet.
                   </p>
                 )}
+                {setup && (
+                  <p className="note">
+                    Before sending, sign a one-time transaction to make Account 0 your guardian.
+                    Transfers and owner changes will wait {setup.transferDelaySeconds} seconds.
+                  </p>
+                )}
                 <div className="actions">
-                  <button
-                    className="btn primary"
-                    onClick={() => setSheet("send")}
-                    disabled={!ready || myAccount === undefined || myAccount.balance === "0"}
-                  >
-                    <Icon name="out" />
-                    Send
-                  </button>
+                  {setup ? (
+                    <button
+                      className="btn primary"
+                      disabled={!ready || setupBusy || myAccount?.balance === "0"}
+                      onClick={() => void installGuardian()}
+                    >
+                      {setupBusy ? "Setting up…" : "Set up guardian"}
+                    </button>
+                  ) : (
+                    <button
+                      className="btn primary"
+                      onClick={() => setSheet("send")}
+                      disabled={!ready || myAccount === undefined || myAccount.balance === "0"}
+                    >
+                      <Icon name="out" />
+                      Send
+                    </button>
+                  )}
                   <button className="btn" onClick={() => setSheet("receive")}>
                     <Icon name="in" />
                     Receive
@@ -850,6 +1012,27 @@ export function WalletApp() {
                     <Icon name="plus" />
                     Mint
                   </button>
+                  <button
+                    className="btn"
+                    onClick={() => setSheet("config")}
+                    // The rules of a change need the network's delay bounds, its transfer delays among them.
+                    // While the guardian setup waits, its change takes nonce 0: another change there would
+                    // spend it and leave the account without the guardian the wallet co-signs with.
+                    disabled={
+                      !ready ||
+                      setup !== undefined ||
+                      myAccount === undefined ||
+                      network?.delayParams === undefined ||
+                      network.transferDelays === undefined
+                    }
+                  >
+                    Config
+                  </button>
+                  {myWatchtower && (
+                    <button className="btn" onClick={() => setSheet("alert")} disabled={!ready || myAccount === undefined}>
+                      Alert
+                    </button>
+                  )}
                 </div>
               </>
             )}
@@ -925,7 +1108,7 @@ export function WalletApp() {
         </aside>
       </main>
 
-      {sheet === "send" && active !== undefined && myAccount !== undefined && tip !== undefined && signer !== undefined && network !== undefined && (
+      {sheet === "send" && !setup && current !== undefined && myAccount !== undefined && tip !== undefined && signer !== undefined && network !== undefined && (
         <SendSheet
           api={api}
           signer={signer}
@@ -933,14 +1116,15 @@ export function WalletApp() {
           scheme={scheme}
           blockIntervalSecs={network.blockIntervalSecs}
           transferDelays={network.transferDelays}
+          delayParams={network.delayParams}
           numFundedAccounts={numFunded}
-          me={active}
+          me={current}
           myAccount={myAccount}
           nextBasePrice={tip.nextBasePrice}
           blockedReason={
             openFromMe === undefined
               ? undefined
-              : "Your last transfer is still waiting for a block. The pool holds one transaction per account, so send the next one once it is in."
+              : "Your last transaction is still waiting for a block. The pool holds one transaction per account, so send the next one once it is in."
           }
           checksOff={checksOff}
           onClose={() => setSheet(undefined)}
@@ -963,6 +1147,58 @@ export function WalletApp() {
           onMinted={(entry) => setSent((previous) => withSent(previous, entry))}
         />
       )}
+
+      {sheet === "config" &&
+        !setup &&
+        active !== undefined &&
+        myAccount !== undefined &&
+        tip !== undefined &&
+        signer !== undefined &&
+        network?.delayParams !== undefined &&
+        network.transferDelays !== undefined && (
+          <ConfigSheet
+            // The form starts from the config in force: one that arrives after the sheet opened
+            // starts it again, so Review never builds a change from an empty form. Another
+            // account starts a sheet of its own, so a review never signs as an account it did not show.
+            key={`${active.address}:${myAccount.config === undefined ? "unreported" : "reported"}`}
+            api={api}
+            signer={signer}
+            networkId={network.networkId}
+            scheme={scheme}
+            transferDelays={network.transferDelays}
+            delayParams={network.delayParams}
+            me={active}
+            myAccount={myAccount}
+            nextBasePrice={tip.nextBasePrice}
+            checksOff={checksOff}
+            labelOf={labelOf}
+            onClose={() => setSheet(undefined)}
+            onSent={(entry) => setSent((previous) => withSent(previous, entry))}
+          />
+        )}
+
+      {sheet === "alert" &&
+        active !== undefined &&
+        myAccount !== undefined &&
+        tip !== undefined &&
+        signer !== undefined &&
+        network?.delayParams !== undefined && (
+          <AlertSheet
+            // Another account starts a sheet of its own, so a review never signs as an account it did not show.
+            key={active.address}
+            api={api}
+            signer={signer}
+            networkId={network.networkId}
+            scheme={scheme}
+            delayParams={network.delayParams}
+            me={active}
+            myAccount={myAccount}
+            nextBasePrice={tip.nextBasePrice}
+            checksOff={checksOff}
+            onClose={() => setSheet(undefined)}
+            onSent={(entry) => setSent((previous) => withSent(previous, entry))}
+          />
+        )}
 
       {sheet === "receive" && active !== undefined && <ReceiveSheet me={active} onClose={() => setSheet(undefined)} />}
     </>
@@ -1053,7 +1289,7 @@ function AccountChooser(props: {
           </select>
           <span className="hint">
             Pick one nobody else uses: two people on one account race each other&apos;s nonces. One of odd
-            index has account 0 as its guardian: the wallet co-signs its transfers with account 0&apos;s key,
+            index uses account 0 as its guardian after setup: the wallet co-signs its transfers with account 0&apos;s key,
             and they wait out the account&apos;s transfer delay before they are paid.
           </span>
         </div>
@@ -1186,8 +1422,36 @@ function ReceiveSheet(props: { me: ActiveAccount; onClose: () => void }) {
   );
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+/**
+ * The active alerts of the watchtowers the account follows, and what they do to it: its
+ * transfers wait at least the longest step from their request. Nothing when none is active.
+ */
+function FollowedAlertsNote(props: {
+  alerts: ReadonlyMap<string, AccountAlert | undefined>;
+  followed: readonly string[];
+  now: number;
+  params: DelayParams;
+  labelOf: (address: string) => string;
+}) {
+  const active = props.followed.flatMap((address) => {
+    const alert = activeAlert(props.alerts.get(address), props.now);
+    return alert === undefined ? [] : [{ address, alert }];
+  });
+  const longest = longestActiveStep(
+    active.map((each) => each.alert),
+    props.now,
+    props.params,
+  );
+  if (active.length === 0 || longest === undefined) return null;
+  return (
+    <p className="note warn">
+      {active
+        .map(({ address, alert }) => `${props.labelOf(address)} raised an alert, ${levelText(alert.level, props.params)}, until ${utcTime(alert.expiresAt)}`)
+        .join(". ")}
+      . Until then, this account&apos;s transfers wait at least {formatDuration(longest)} from their request, and a
+      config change not yet due when the alert was raised, and due before then, waits until the alert expires.
+    </p>
+  );
 }
 
 /** `previous` when `next` holds the same items in the same order, else `next`. */

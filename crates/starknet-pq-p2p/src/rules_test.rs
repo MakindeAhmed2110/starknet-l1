@@ -1,10 +1,11 @@
 use super::test_support::rules;
 use super::*;
-use crate::aux_pow::ChainId;
 use crate::block::test_support::header;
-use crate::compact_target::CompactTarget;
 use crate::storage::BlockStatus;
-use crate::units::{Height, Work};
+use crate::units::Height;
+use starknet_pq_pow::aux_pow::ChainId;
+use starknet_pq_pow::compact_target::CompactTarget;
+use starknet_pq_pow::work::Work;
 
 fn price(value: u64) -> NonZeroU64 {
     NonZeroU64::new(value).expect("a positive price")

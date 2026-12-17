@@ -1,6 +1,7 @@
 //! The calls of the mining port (design §6.8): `createauxblock(address)` hands pool
 //! software a block candidate that pays its address, and `submitauxblock(hash, auxpow)` takes
-//! the proof of work for it. Their fields, byte orders and error codes are Namecoin's. Beside
+//! the proof of work for it. Their fields, byte orders and error codes are Namecoin's, with one field
+//! of this port's own in the answer to `createauxblock`, the exact credit. Beside
 //! them `help` ([`crate::help_call`]) tells a caller which methods the port serves, and
 //! `getnetworkinfo` ([`crate::node_build`]) the node's build and connections.
 //!
@@ -12,14 +13,16 @@
 
 use std::sync::Arc;
 
+use ledger_core::UNIT_DECIMALS;
 use serde_json::{Value, json};
 use starknet_pq_net::service::NodeHandle;
-use starknet_pq_p2p::aux_pow::ChainId;
 use starknet_pq_p2p::hash::{Address, BlockHash, DIGEST_LEN, Digest};
 use starknet_pq_p2p::node::{AddressCandidate, AuxProofRefusal, CandidateRefusal};
-use starknet_pq_p2p::submitted_aux_pow::MAX_SUBMITTED_AUX_POW_BYTES;
+use starknet_pq_pow::aux_pow::ChainId;
+use starknet_pq_pow::submitted_aux_pow::MAX_SUBMITTED_AUX_POW_BYTES;
 use tracing::warn;
 
+use crate::coinbase_value::{CreditPastCoinbaseValueError, EXACT_CREDIT_FIELD, coinbase_value};
 use crate::help_call::{SERVED_METHODS, help};
 use crate::hex_param::digest_from_hex;
 use crate::mining_call::CallError;
@@ -43,8 +46,8 @@ const NO_WORK: i32 = -10;
 /// The proof is not hex, or not one proof as pool software serializes it
 /// (`RPC_DESERIALIZATION_ERROR`).
 const UNDECODABLE_PROOF: i32 = -22;
-/// The node could not answer: its service stopped, or a candidate pays more than the answer
-/// can say (`RPC_INTERNAL_ERROR`).
+/// The node could not answer: its service stopped, or an invariant is broken, as by a
+/// candidate that credits more than the answer can say (`RPC_INTERNAL_ERROR`).
 const INTERNAL_ERROR: i32 = -32_603;
 
 /// The name the answer to `createauxblock` gives the field of the full target. Pool
@@ -276,29 +279,30 @@ fn get_hex(digest: &Digest) -> String {
 }
 
 /// The answer to `createauxblock` for `candidate` on the chain of `chain_id`: Namecoin's
-/// seven fields, the full target under `target_name`.
+/// seven fields, the full target under `target_name`, and one of this port's own. Its
+/// `coinbasevalue` is the candidate's credit in units of 10^-8 STRK, rounded down, a whole
+/// number as pool software reads the field; [`EXACT_CREDIT_FIELD`] is the credit itself, in
+/// base units, as a string of decimal digits.
 ///
 /// # Errors
 ///
-/// [`INTERNAL_ERROR`] when the candidate credits its address more than a `u64` holds: the
-/// answer's `coinbasevalue` is a whole number that pool software reads into 64 bits.
+/// [`INTERNAL_ERROR`] for a broken invariant, a credit that `coinbasevalue` cannot say in
+/// 64 bits ([`CreditPastCoinbaseValueError`]).
 fn aux_block(
     candidate: &AddressCandidate,
     chain_id: ChainId,
     target_name: TargetName,
 ) -> Result<Value, CallError> {
-    let coinbase_value = u64::try_from(candidate.credit).map_err(|_| {
-        CallError::new(
-            INTERNAL_ERROR,
-            "the candidate pays more than `coinbasevalue` can say",
-        )
-    })?;
+    let coinbase_value = coinbase_value(candidate.credit, UNIT_DECIMALS).map_err(
+        |past: CreditPastCoinbaseValueError| CallError::new(INTERNAL_ERROR, past.to_string()),
+    )?;
     let difficulty_target = candidate.header.difficulty_target;
     let mut answer = json!({
         "hash": get_hex(&candidate.block_hash.0),
         "chainid": chain_id.0,
         "previousblockhash": get_hex(&candidate.header.parent_hash.0),
         "coinbasevalue": coinbase_value,
+        EXACT_CREDIT_FIELD: candidate.credit.to_string(),
         "bits": difficulty_target.to_string(),
         "height": candidate.height.0,
     });

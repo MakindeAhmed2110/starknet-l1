@@ -22,7 +22,6 @@ use std::iter::repeat_n;
 use crate::authorization_record::{
     AuthorizationRecord, NotTheSigners, RecordSigners, check_record,
 };
-use crate::aux_pow::AuxPow;
 use crate::block::HeaderWithAuxPow;
 use crate::executor::{Executor, SignedBody};
 use crate::hash::{Address, BlockHash, TxHash};
@@ -33,8 +32,8 @@ use crate::message::{
     MAX_TX_IDS_PER_REQUEST, Message,
 };
 use crate::node::fast_sync::{
-    DerivedRange, ExtendProvenChainError, PROOF_REQUEST_TIMEOUT_SECS, RangeBlock,
-    chain_proof_at_end, count_of, listed_size_and_output,
+    DerivedRange, ExtendProvenChainError, RangeBlock, chain_proof_at_end, count_of,
+    listed_size_and_output,
 };
 use crate::node::{DisconnectReason, HeaderRefusal, Node, check_tx_rules, touched_address};
 use crate::peer::Peer;
@@ -50,12 +49,25 @@ use crate::transaction::{Transaction, TransactionBody};
 use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
 use crate::units::PeerId;
 use starknet_pq_authorization_proof::ProofOutput;
+use starknet_pq_pow::aux_pow::AuxPow;
 
 /// Most blocks of one interval a node syncs from proofs. The entries bound an interval's
 /// transactions, and nothing bounds its blocks: empty ones add no entry. A node holds an
 /// interval's headers in memory until it verifies, so it takes no more than this; a longer
 /// interval is synced by its signatures. Provisional (design §8.11).
 pub const MAX_INTERVAL_BLOCKS: usize = 16_384;
+
+/// How long the node waits for each reply of an interval's sync, the listing's included, in
+/// seconds (design §8.10). Longer than a sync by signatures waits: a reply can be a bulk one,
+/// such as a listing of up to about 4 MB, and one that comes late loses the whole interval,
+/// which the next peer serves again from its start.
+pub const INTERVAL_REPLY_TIMEOUT_SECS: u64 = 30;
+
+/// Most syncs of an interval the node starts at one tip, whatever ended them (design §8.5,
+/// "Another peer before signatures"). Past it the node syncs by signatures, so a peer that
+/// connects again and again, claiming more work, holds that sync back for at most this many
+/// syncs: about four minutes of replies that never come.
+pub const MAX_INTERVAL_SYNCS_PER_TIP: usize = 8;
 
 /// Most transaction IDs the node waits for at once, bodies and whole transactions each: 16
 /// requests' worth.
@@ -117,6 +129,42 @@ struct IntervalCheck {
     num_proven_tip_changes: u64,
 }
 
+/// The syncs of an interval started at one tip, and the peers that declined one there (design
+/// §8.5, "Another peer before signatures"). A tip that moves forgets them.
+pub(crate) struct IntervalAttempts {
+    /// The tip the syncs started at.
+    tip: BlockHash,
+    /// Syncs started at `tip`, whatever ended them: at most [`MAX_INTERVAL_SYNCS_PER_TIP`].
+    num_started: usize,
+    /// The peers that gave no interval starting at `tip`: each listed nothing, not in time, or
+    /// an interval the node does not take. At most `num_started` of them.
+    declined: HashSet<PeerId>,
+}
+
+impl IntervalAttempts {
+    /// No sync started, at `tip`.
+    pub(crate) fn at(tip: BlockHash) -> Self {
+        Self {
+            tip,
+            num_started: 0,
+            declined: HashSet::new(),
+        }
+    }
+
+    /// Forgets `peer`, which left.
+    pub(crate) fn forget(&mut self, peer: PeerId) {
+        self.declined.remove(&peer);
+    }
+
+    /// The attempts at `tip`: these, or none if they were made at another tip.
+    fn moved_to(&mut self, tip: BlockHash) -> &mut Self {
+        if self.tip != tip {
+            *self = Self::at(tip);
+        }
+        self
+    }
+}
+
 /// The interval a node is syncing from proofs.
 pub(crate) struct IntervalSync {
     pub(super) peer: PeerId,
@@ -171,11 +219,15 @@ impl IntervalSync {
 enum IntervalEnd {
     /// The node could not take the interval, by no fault it can lay on the peer: the peer
     /// lists nothing, the interval is one this node does not sync from proofs, or a block
-    /// of it is not valid, which the sync by signatures is left to judge. The node syncs
-    /// from the peer by signatures.
+    /// of it is not valid, which the sync by signatures is left to judge. The peer declined
+    /// the interval: another is asked, and once none is left every peer is synced from by
+    /// signatures (design §8.5, "Another peer before signatures").
     NotTaken,
     /// The peer sent what no honest peer sends: it is disconnected.
     Fault(DisconnectReason),
+    /// The peer sent a transaction of the interval whose authorization does not verify: it is
+    /// banned (design §4.8).
+    InvalidAuthorization,
 }
 
 /// The state the interval's blocks are executed on: the rows they wrote so far, in memory,
@@ -249,36 +301,86 @@ impl<S: StateStorage> StateStorage for IntervalState<'_, S> {
 }
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
-    /// Starts the sync from `peer`, whose chain holds more work than the node's (design
+    /// Starts the sync from `peer`, whose chain holds more work than the node's, or which
+    /// announced a block on headers the node does not hold while an interval synced (design
     /// §3, §8.5): of its next interval from proofs, if the node has a verifier and its proven
-    /// chain ends at its tip, and by signatures otherwise. While an interval is being
-    /// synced no other sync starts from here: the peers that hold more work are asked when it
-    /// ends. (A block a peer announces can still start a sync by signatures with it.)
-    /// And no interval starts while a sync by signatures is under way with any peer.
+    /// chain ends at its tip, and by signatures otherwise. A peer that declined an interval at
+    /// the tip waits while another peer may give one; once none may, or once
+    /// [`MAX_INTERVAL_SYNCS_PER_TIP`] syncs started at the tip, it is synced from by
+    /// signatures. While an interval is being synced no other sync starts: those peers are
+    /// asked when it ends. And no interval starts while a sync by signatures is under way with
+    /// any peer.
     pub(crate) fn start_sync_with(&mut self, peer: PeerId, now: u64) {
         if self.interval_sync.is_some() {
             return;
         }
         // An interval starts at the tip, which a sync by signatures under way would move.
         let syncs_by_signatures = self.peers.values().any(Peer::is_syncing);
-        if self.proof_verifier.is_some()
+        let may_sync_an_interval = self.proof_verifier.is_some()
             && self.chain.tip().hash == self.proven_tip().end
             && !syncs_by_signatures
-        {
+            && self.interval_syncs_left();
+        if may_sync_an_interval && !self.declined_an_interval(peer) {
+            // A peer that announced a block stays marked: if it declines, the node still syncs
+            // from it.
             self.start_interval_sync(peer, now);
+        } else if may_sync_an_interval && self.another_peer_may_list(peer) {
+            // It gave no interval at this tip: it waits while another peer may give one.
         } else {
             self.request_headers(peer, now);
+            if let Some(state) = self.peers.get_mut(&peer) {
+                state.announced_during_interval = false;
+            }
         }
+    }
+
+    /// Whether `peer` gave no interval starting at the tip ([`IntervalEnd::NotTaken`]).
+    fn declined_an_interval(&self, peer: PeerId) -> bool {
+        let attempts = &self.interval_attempts;
+        attempts.tip == self.chain.tip().hash && attempts.declined.contains(&peer)
+    }
+
+    /// Whether the node may start another sync of an interval at the tip: fewer than
+    /// [`MAX_INTERVAL_SYNCS_PER_TIP`] started there.
+    fn interval_syncs_left(&self) -> bool {
+        let attempts = &self.interval_attempts;
+        attempts.tip != self.chain.tip().hash || attempts.num_started < MAX_INTERVAL_SYNCS_PER_TIP
+    }
+
+    /// Records that `peer` gave no interval starting at the tip, if the sync that just ended
+    /// started there. One that started at a tip a block has since moved off declined nothing
+    /// at the new tip, and is not recorded.
+    fn decline_interval(&mut self, peer: PeerId) {
+        // `start_interval_sync` moved the attempts to the tip the sync started at, and nothing
+        // moves them while it is under way.
+        if self.interval_attempts.tip == self.chain.tip().hash {
+            self.interval_attempts.declined.insert(peer);
+        }
+    }
+
+    /// Whether a peer other than `peer` holds more work, or announced a block while an
+    /// interval synced, and has not declined an interval at the tip: one the node may still
+    /// sync an interval from before it syncs by signatures.
+    fn another_peer_may_list(&self, peer: PeerId) -> bool {
+        let tip_work = self.chain.tip().total_work;
+        self.peers.iter().any(|(other, state)| {
+            *other != peer
+                && state.is_handshaken()
+                && (state.claimed_work > tip_work || state.announced_during_interval)
+                && !self.declined_an_interval(*other)
+        })
     }
 
     /// Asks `peer` for the ranges after the node's tip.
     fn start_interval_sync(&mut self, peer: PeerId, now: u64) {
         let after = self.chain.tip().hash;
+        // At most `MAX_INTERVAL_SYNCS_PER_TIP`, which `interval_syncs_left` checked.
+        self.interval_attempts.moved_to(after).num_started += 1;
         self.interval_sync = Some(IntervalSync {
             peer,
             after,
             stage: Stage::Listing,
-            deadline: now.saturating_add(PROOF_REQUEST_TIMEOUT_SECS),
+            deadline: interval_reply_deadline(now),
             listing: None,
             blocks: Vec::new(),
             views: HashMap::new(),
@@ -322,28 +424,40 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Ends a sync that did not commit its interval: the peer is disconnected for a fault,
-    /// and otherwise synced from by signatures. The syncs that waited for this one start.
+    /// and otherwise marked as having declined an interval at the tip. The syncs that waited
+    /// for this one start: an interval from a peer that has not declined one, and by
+    /// signatures once every peer has, the peers that declined with them (design §8.5 step 6).
     /// A peer that left while the node waited for the verdict is neither.
     fn end_interval_sync(&mut self, peer: PeerId, end: IntervalEnd, now: u64) {
         self.interval_sync = None;
+        match &end {
+            IntervalEnd::NotTaken => self.metrics.intervals_declined += 1,
+            IntervalEnd::Fault(_) | IntervalEnd::InvalidAuthorization => {
+                self.metrics.intervals_faulted += 1;
+            }
+        }
         if self.peers.contains_key(&peer) {
             match end {
-                IntervalEnd::NotTaken => self.request_headers(peer, now),
+                IntervalEnd::NotTaken => self.decline_interval(peer),
                 IntervalEnd::Fault(reason) => self.disconnect(peer, reason, now),
+                IntervalEnd::InvalidAuthorization => self.ban(peer, now),
             }
         }
         self.start_deferred_syncs(now);
     }
 
-    /// Starts the sync from each peer that holds more work than the node and is not being
-    /// synced from, in the order of the peer IDs: those whose sync waited for an interval.
+    /// Starts the sync from each peer that holds more work than the node, or announced a
+    /// block while an interval synced, and is not being synced from, in the order of the peer
+    /// IDs: those whose sync waited for an interval.
     pub(crate) fn start_deferred_syncs(&mut self, now: u64) {
         let tip_work = self.chain.tip().total_work;
         let mut waiting: Vec<PeerId> = self
             .peers
             .iter()
             .filter(|(_, state)| {
-                state.is_handshaken() && state.claimed_work > tip_work && !state.is_syncing()
+                state.is_handshaken()
+                    && (state.claimed_work > tip_work || state.announced_during_interval)
+                    && !state.is_syncing()
             })
             .map(|(peer, _)| *peer)
             .collect();
@@ -367,15 +481,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .is_some_and(|sync| sync.peer == peer && sync.stage != Stage::Verdict)
         {
             self.interval_sync = None;
+            self.metrics.intervals_abandoned += 1;
             self.start_deferred_syncs(now);
         }
     }
 
     /// On a tick: a peer that let the sync wait past its deadline. One that did not list its
-    /// ranges in time is synced from by signatures, with no penalty (design §8.5); one that
-    /// sent a listing and then stopped serving it is disconnected, like a peer that owes a
-    /// reply of the sync by signatures. While the node waits for the verdict the peer owes
-    /// nothing.
+    /// ranges in time declined the interval, with no penalty, and another peer is asked
+    /// (design §8.5); one that sent a listing and then stopped serving it is disconnected,
+    /// like a peer that owes a reply of the sync by signatures. While the node waits for the
+    /// verdict the peer owes nothing.
     pub(crate) fn interval_sync_tick(&mut self, now: u64) {
         let Some(sync) = &self.interval_sync else {
             return;
@@ -430,7 +545,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Asks for the headers after the last one held, up to the listing's end.
     fn ask_interval_headers(&mut self, sync: &mut IntervalSync, now: u64) {
-        sync.deadline = self.sync_reply_deadline(now);
+        sync.deadline = interval_reply_deadline(now);
         self.send(
             sync.peer,
             Message::GetHeaders(GetHeaders {
@@ -530,7 +645,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .take(MAX_BLOCKS_PER_TX_IDS_REQUEST)
             .map(|block| block.block_hash)
             .collect();
-        sync.deadline = self.sync_reply_deadline(now);
+        sync.deadline = interval_reply_deadline(now);
         self.send(sync.peer, Message::GetBlockTxIds(sync.tx_ids_asked.clone()));
     }
 
@@ -665,7 +780,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         ) {
             self.send(sync.peer, Message::GetListedTxs(entries));
         }
-        sync.deadline = self.sync_reply_deadline(now);
+        sync.deadline = interval_reply_deadline(now);
     }
 
     /// Whether every transaction of the interval is held.
@@ -740,8 +855,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         if !self.authorization_verifies(transaction) {
             self.metrics.invalid_signatures += 1;
-            // Banning forgets the peer, and the sync with it.
-            self.ban(peer, now);
+            self.end_interval_sync(peer, IntervalEnd::InvalidAuthorization, now);
             return true;
         }
         let mut sync = self
@@ -818,15 +932,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         };
         match committed {
             Ok(()) => {
-                // The next interval, from the same peer, while it holds more work. Then the
-                // peers whose sync waited: if an interval started they wait on, and if the
+                self.metrics.intervals_committed += 1;
+                // The next interval, from the same peer, while it holds more work or announced
+                // a block meanwhile. Then the peers whose sync waited: if an interval started they wait on, and if the
                 // peer is synced from by signatures, or not at all, they are asked now.
                 let tip_work = self.chain.tip().total_work;
-                if self
-                    .peers
-                    .get(&peer)
-                    .is_some_and(|state| state.claimed_work > tip_work)
-                {
+                if self.peers.get(&peer).is_some_and(|state| {
+                    state.claimed_work > tip_work || state.announced_during_interval
+                }) {
                     self.start_sync_with(peer, now);
                 }
                 self.start_deferred_syncs(now);
@@ -1193,6 +1306,12 @@ fn next_request<T: Copy + Eq + Hash>(
     let asked: Vec<T> = to_ask.drain(..num_asked).collect();
     awaited.extend(&asked);
     Some(asked)
+}
+
+/// When a reply of an interval's sync asked for at `now` is due. A local deadline, which
+/// decides no block and no state: saturating at `u64::MAX` only makes it never come.
+const fn interval_reply_deadline(now: u64) -> u64 {
+    now.saturating_add(INTERVAL_REPLY_TIMEOUT_SECS)
 }
 
 #[cfg(test)]

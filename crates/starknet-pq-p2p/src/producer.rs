@@ -4,11 +4,11 @@
 use core::cmp::Reverse;
 
 use crate::block::BlockHeader;
-use crate::compact_target::CompactTarget;
 use crate::hash::{Address, BlockHash, Digest, TxHash};
 use crate::storage::ChainTip;
 use crate::tx_list_entry::TxListEntry;
 use crate::units::Height;
+use starknet_pq_pow::compact_target::CompactTarget;
 
 /// The next block a producer wants mined: the header, and the transaction list the header's
 /// commitment covers.

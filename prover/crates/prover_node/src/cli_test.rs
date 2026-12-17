@@ -205,6 +205,20 @@ fn test_a_prover_does_not_mine_and_needs_the_scheme_the_proofs_cover() {
             SignatureScheme::SlhDsaSha2_128s
         ))
     );
+    // A network that accepts the proven scheme and another: the other is not proven.
+    assert_eq!(
+        parse(
+            &[
+                &["prove"][..],
+                &listen,
+                &["--scheme", "SLH-BLAKE2s-128s,SLH-DSA-SHA2-128s"]
+            ]
+            .concat()
+        ),
+        Err(ProverCliError::SchemeNotProven(
+            SignatureScheme::SlhDsaSha2_128s
+        ))
+    );
     // The node's flag for no verifier is not a prover's: its node verifies its listings.
     assert_eq!(
         parse(&[&["prove"][..], &listen, &["--no-proofs"]].concat()),

@@ -26,10 +26,11 @@ use starknet_pq_miner::aux_block::AuxBlock;
 use starknet_pq_miner::aux_rpc_client::AuxRpcClient;
 use starknet_pq_miner::aux_rpc_endpoint::AuxRpcEndpoint;
 use starknet_pq_miner::hashing_thread::{AuxWork, ExtraNonceRun, HashingThread, StepOutcome};
-use starknet_pq_p2p::aux_pow::AuxPow;
 use starknet_pq_p2p::hash::BlockHash;
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
+use starknet_pq_pow::aux_pow::AuxPow;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 
@@ -46,7 +47,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>, data_dir: &Path) -> 
             network: NetworkId(53),
             // 16 hashes a block, so the test finds a proof in one batch.
             difficulty: 16,
-            scheme: SignatureScheme::SlhBlake2s128s,
+            schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             num_funded_accounts: 2,
             block_interval_secs: 10,
             difficulty_period_blocks: None,
@@ -62,7 +63,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>, data_dir: &Path) -> 
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        wallet_accounts: None,
+        tx_simulator_accounts: None,
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,

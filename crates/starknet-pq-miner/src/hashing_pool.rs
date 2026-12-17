@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::{io, thread};
 
-use starknet_pq_p2p::aux_pow::AuxPow;
+use starknet_pq_pow::aux_pow::AuxPow;
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 
 use crate::hashing_thread::{AuxWork, ExtraNonceRun, HashingThread, StepOutcome};

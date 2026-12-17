@@ -1,6 +1,6 @@
 //! A development-network process: the real producer composed with the devnet's parameters and
-//! funded accounts; or, in place of producing blocks, a wallet that pays from those accounts;
-//! and the run loop of the binary.
+//! funded accounts; or, in place of producing blocks, the transaction simulator, which pays
+//! from those accounts with a wallet; and the run loop of the binary.
 
 use core::fmt;
 use std::io::{self, Write};
@@ -20,6 +20,7 @@ use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage};
+use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::Height;
 use starknet_pq_producer::chain_watch::ChainWatch;
 use starknet_pq_producer::runner::{
@@ -42,18 +43,17 @@ use crate::chain_params::{
 use crate::difficulty_adjustment::DifficultyAdjustment;
 use crate::fake_payments::{FakePayments, MIN_PAYMENT_INTERVAL, RECOVERY_NONCE, fake_payment_gas};
 use crate::metrics_endpoint::{
-    MAX_CONCURRENT_SCRAPES, MetricsSnapshot, ProcessInfo, Role, WalletLoad, answer_scrape, render,
-    render_mining_port,
+    ACCEPT_RETRY_DELAY, MAX_CONCURRENT_SCRAPES, MetricsSnapshot, ProcessInfo, Role,
+    TxSimulatorLoad, answer_scrape, next_scrape, render, render_mining_port,
 };
 use crate::mining_rpc_config::MiningRpcConfig;
 
-/// A wallet announces a transaction again if it is not included after this many block
-/// intervals.
+/// The transaction simulator announces a transaction again if it is not included after this many
+/// block intervals.
 pub const REBROADCAST_AFTER_INTERVALS: u64 = 6;
-/// A wallet remembers the transactions it sent this many nonces back, for reorgs.
-pub const WALLET_KEEP_NONCES: u64 = 16;
-/// How long the metrics endpoint waits after a connection it could not accept.
-const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
+/// The transaction simulator remembers the transactions it sent this many nonces back, for
+/// reorgs.
+pub const TX_SIMULATOR_KEEP_NONCES: u64 = 16;
 /// The database file inside a process's data directory.
 pub const STORAGE_FILE_NAME: &str = "chain.redb";
 
@@ -66,18 +66,20 @@ pub struct DevnetConfig {
     pub peer_names: Vec<String>,
     pub params: ChainParams,
     /// Whether the node keeps a transaction pool and peers announce transactions to it. A
-    /// producer does; a wallet's node does not.
+    /// producer does; the transaction simulator's node does not.
     pub relay_txs: bool,
     /// The producer's number, which its reward address is made from; `None` to not produce
     /// blocks.
     pub producer_id: Option<u64>,
-    /// The time between two payments the process's wallet sends, from the accounts the genesis
-    /// funds, [`MIN_PAYMENT_INTERVAL`] at least; `None` for no wallet.
+    /// The time between two payments the process's transaction simulator sends, from the
+    /// accounts the genesis funds, [`MIN_PAYMENT_INTERVAL`] at least; `None` for no transaction
+    /// simulator.
     pub payment_interval: Option<Duration>,
-    /// Whether the wallet announces each account's payments to one producer only, the accounts
-    /// dealt out over the producers it is connected to; otherwise to all of them.
+    /// Whether the transaction simulator announces each account's payments to one producer
+    /// only, the accounts dealt out over the producers it is connected to; otherwise to all of
+    /// them.
     pub split_accounts: bool,
-    /// The seed of the wallet's fabricated payments.
+    /// The seed of the transaction simulator's fabricated payments.
     pub seed: u64,
     /// Where the node keeps its chain, state and pool across runs; `None` keeps them in
     /// memory, so every run starts from genesis.
@@ -91,10 +93,10 @@ pub struct DevnetConfig {
     /// The port [`run`] serves the mining calls on (design §6.8), and what its callers
     /// present; `None` for no such port.
     pub mining_rpc: Option<MiningRpcConfig>,
-    /// How many of the funded accounts the process's wallet pays between, the first ones, 2
-    /// at least; `None` for all of them. The others are left to people: the wallet neither
-    /// spends from them nor pays them.
-    pub wallet_accounts: Option<u64>,
+    /// How many of the funded accounts the process's transaction simulator pays between, the
+    /// first ones, 2 at least; `None` for all of them. The others are left to people: the
+    /// simulator neither spends from them nor pays them.
+    pub tx_simulator_accounts: Option<u64>,
     pub status_interval: Duration,
     /// How long [`run`] runs; `None` until interrupted.
     pub run_for: Option<Duration>,
@@ -109,78 +111,83 @@ pub struct DevnetConfig {
     pub replace_proven_signatures: bool,
 }
 
-/// A launched devnet process: the real producer's node, and the wallet if it has one.
+/// A launched devnet process: the real producer's node, and the transaction simulator's wallet
+/// if it has one.
 pub struct DevnetProducer {
     pub producer: RunningProducer,
     /// The accounts the network's genesis funds, with their keys.
     pub accounts: Arc<FundedAccounts>,
-    wallet: Option<(SharedWallet, JoinHandle<()>)>,
+    tx_simulator: Option<(SharedWallet, JoinHandle<()>)>,
     /// The database file, for a process that keeps its chain on disk.
     storage_path: Option<PathBuf>,
 }
 
-/// The node's status, and the wallet's if the process has one.
+/// The node's status, and the transaction simulator's if the process has one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DevnetStatus {
     pub producer: Status,
-    pub wallet: Option<WalletStats>,
+    pub tx_simulator: Option<WalletStats>,
 }
 
 impl fmt::Display for DevnetStatus {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}", self.producer)?;
-        if let Some(wallet) = &self.wallet {
-            write!(formatter, " | wallet: {wallet}")?;
+        if let Some(tx_simulator) = &self.tx_simulator {
+            write!(formatter, " | tx-simulator: {tx_simulator}")?;
         }
         Ok(())
     }
 }
 
 /// Launches the real producer's node with the devnet's configuration, rules and funded
-/// accounts, and the wallet when payments are asked for.
+/// accounts, and the transaction simulator when payments are asked for.
 ///
 /// # Errors
 ///
-/// See [`launch_on_storage`]. A wallet limited to fewer than two accounts
-/// (`config.wallet_accounts`) has nobody to pay. With a data directory also: the directory or its database file
-/// could not be created or opened, another process holds the file, or the file holds the chain
-/// of a network with another genesis block, signature scheme, funded accounts, delay parameters
-/// or difficulty adjustment.
+/// See [`launch_on_storage`]. A transaction simulator limited to fewer than two accounts
+/// (`config.tx_simulator_accounts`) has nobody to pay. With a data directory also: the
+/// directory or its database file could not be created or opened, another process holds the
+/// file, or the file holds the chain of a network with another genesis block, signature
+/// scheme, funded accounts, delay parameters or difficulty adjustment.
 pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
     let params = config.params;
-    let with_wallet = config.payment_interval.is_some();
+    let with_tx_simulator = config.payment_interval.is_some();
     // Deriving the keys takes a moment under the hash-based schemes.
     let accounts = tokio::task::spawn_blocking(move || FundedAccounts::new(&params))
         .await
         .map_err(|error| RunError::Io(std::io::Error::other(error)))?;
     let accounts = Arc::new(accounts);
-    // The accounts the wallet pays between: the first ones, all of them unless told otherwise.
-    let num_wallet_accounts = config
-        .wallet_accounts
-        .and_then(|wallet_accounts| usize::try_from(wallet_accounts).ok())
-        .map_or(accounts.len(), |wallet_accounts| {
-            wallet_accounts.min(accounts.len())
+    // The accounts the transaction simulator pays between: the first ones, all of them unless
+    // told otherwise.
+    let num_tx_simulator_accounts = config
+        .tx_simulator_accounts
+        .and_then(|tx_simulator_accounts| usize::try_from(tx_simulator_accounts).ok())
+        .map_or(accounts.len(), |tx_simulator_accounts| {
+            tx_simulator_accounts.min(accounts.len())
         });
-    if with_wallet && num_wallet_accounts < 2 {
+    if with_tx_simulator && num_tx_simulator_accounts < 2 {
         return Err(RunError::Io(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("a wallet needs two accounts to pay between, and has {num_wallet_accounts}"),
+            format!(
+                "a transaction simulator needs two accounts to pay between, and has \
+                 {num_tx_simulator_accounts}"
+            ),
         )));
     }
-    let payers = with_wallet.then(|| {
+    let payers = with_tx_simulator.then(|| {
         let mut payers = accounts.wallet_accounts();
-        payers.truncate(num_wallet_accounts);
+        payers.truncate(num_tx_simulator_accounts);
         // Where a reader of the chain finds the recovery: the account's address, and the key
         // its config in force lists once the recovery is.
         for (account, payer) in payers.iter().enumerate() {
             if let Some(recovery_key) = payer.recovery_key() {
                 info!(
-                    target: "devnet::wallet",
+                    target: "devnet::tx_simulator",
                     account,
-                    address = %payer.declaration().address(),
+                    address = %payer.address(),
                     recovery_key_hash = %recovery_key.public_key().key_hash(),
                     nonce = RECOVERY_NONCE,
-                    "the wallet recovers this account by its guardian"
+                    "the transaction simulator recovers this account by its guardian"
                 );
             }
         }
@@ -214,7 +221,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
             launch_on_storage(node_config, storage, rules, verifier, &run).await?
         }
     };
-    let wallet = payers
+    let tx_simulator = payers
         .zip(config.payment_interval)
         .map(|(payers, payment_interval)| {
             let wallet: SharedWallet = Arc::new(Mutex::new(Wallet::new(
@@ -223,11 +230,14 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
                     network: params.network,
                     rebroadcast_after_secs: REBROADCAST_AFTER_INTERVALS
                         .saturating_mul(params.block_interval_secs),
-                    keep_nonces: WALLET_KEEP_NONCES,
+                    keep_nonces: TX_SIMULATOR_KEEP_NONCES,
                 },
             )));
-            let payments =
-                FakePayments::new(Arc::clone(&accounts), num_wallet_accounts, config.seed);
+            let payments = FakePayments::new(
+                Arc::clone(&accounts),
+                num_tx_simulator_accounts,
+                config.seed,
+            );
             let task = wallet_loop::spawn(
                 producer.handle.clone(),
                 Arc::clone(&wallet),
@@ -244,7 +254,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
     Ok(DevnetProducer {
         producer,
         accounts,
-        wallet,
+        tx_simulator,
         storage_path: config
             .data_dir
             .as_ref()
@@ -336,8 +346,8 @@ impl DevnetProducer {
     pub async fn status(&self) -> Result<DevnetStatus, ServiceStopped> {
         Ok(DevnetStatus {
             producer: self.producer.status().await?,
-            wallet: self
-                .wallet
+            tx_simulator: self
+                .tx_simulator
                 .as_ref()
                 .map(|(wallet, _)| wallet_loop::stats(wallet)),
         })
@@ -363,8 +373,8 @@ impl DevnetProducer {
             .as_ref()
             .and_then(|storage_path| std::fs::metadata(storage_path).ok())
             .map(|metadata| metadata.len());
-        let wallet_timings = self
-            .wallet
+        let tx_simulator_timings = self
+            .tx_simulator
             .as_ref()
             .map(|(wallet, _)| wallet_loop::timings(wallet));
         let chain_watch = self.chain_watch().await;
@@ -379,7 +389,7 @@ impl DevnetProducer {
             messages: handle.message_stats(),
             proof_checks: handle.proof_check_counts(),
             storage_file_bytes,
-            wallet_timings,
+            tx_simulator_timings,
         })
     }
 
@@ -433,10 +443,10 @@ impl DevnetProducer {
         self.producer.chain_watch().await
     }
 
-    /// Stops the wallet and the node.
+    /// Stops the transaction simulator and the node.
     pub async fn shutdown(self) {
-        if let Some((_, wallet_task)) = self.wallet {
-            wallet_task.abort();
+        if let Some((_, tx_simulator_task)) = self.tx_simulator {
+            tx_simulator_task.abort();
         }
         self.producer.shutdown().await;
     }
@@ -452,8 +462,9 @@ pub fn api_network_info(params: &ChainParams) -> NetworkInfo {
         api_version: API_VERSION,
         network_id: params.network.0,
         genesis_hash: params.genesis().hash(),
-        scheme: params.scheme.name(),
-        tx_format: TxFormat::Action,
+        schemes: params.schemes.iter().map(SignatureScheme::name).collect(),
+        scheme: params.schemes.first().name(),
+        tx_format: TxFormat::ActionV1,
         block_interval_secs: params.block_interval_secs,
         max_future_timestamp_secs: MAX_FUTURE_TIMESTAMP_SECS,
         funded_accounts: Some(params.num_funded_accounts),
@@ -640,7 +651,6 @@ pub async fn run_with(
                     }
                     Err(error) => {
                         warn!(target: "devnet::metrics", %error, "metrics connection not accepted");
-                        // An accept that fails for lack of file descriptors fails again at once.
                         tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
                     }
                 },
@@ -678,7 +688,7 @@ pub async fn run_with(
 /// What `config` makes of the process, for its metrics.
 fn process_info(config: &DevnetConfig) -> ProcessInfo {
     let role = if config.payment_interval.is_some() {
-        Role::Wallet
+        Role::TxSimulator
     } else if config.producer_id.is_some() {
         Role::Producer
     } else {
@@ -686,16 +696,18 @@ fn process_info(config: &DevnetConfig) -> ProcessInfo {
     };
     ProcessInfo {
         network: config.params.network,
-        scheme: config.params.scheme,
+        schemes: config.params.schemes,
         role,
         difficulty: config.params.difficulty,
         block_interval_secs: config.params.block_interval_secs,
         start_time_secs: now_secs(),
-        wallet_load: config.payment_interval.map(|payment_interval| WalletLoad {
-            // As the wallet loop in `launch` paces them.
-            payment_interval: payment_interval.max(MIN_PAYMENT_INTERVAL),
-            payment_gas: fake_payment_gas(),
-        }),
+        tx_simulator_load: config
+            .payment_interval
+            .map(|payment_interval| TxSimulatorLoad {
+                // As the wallet loop in `launch` paces them.
+                payment_interval: payment_interval.max(MIN_PAYMENT_INTERVAL),
+                payment_gas: fake_payment_gas(),
+            }),
     }
 }
 
@@ -706,14 +718,6 @@ async fn task_end(task: Option<&mut JoinHandle<TaskStopped>>) -> String {
             Ok(stopped) => stopped.to_string(),
             Err(join_error) => join_error.to_string(),
         },
-        None => std::future::pending().await,
-    }
-}
-
-/// The next connection to the metrics endpoint; never, without an endpoint.
-async fn next_scrape(metrics_listener: Option<&TcpListener>) -> io::Result<tokio::net::TcpStream> {
-    match metrics_listener {
-        Some(metrics_listener) => metrics_listener.accept().await.map(|(stream, _)| stream),
         None => std::future::pending().await,
     }
 }

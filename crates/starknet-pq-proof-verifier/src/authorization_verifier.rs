@@ -1,7 +1,7 @@
 //! Verifying an authorization proof against the entries it claims to cover (design §8.8).
 //!
 //! A verifier needs no circuit: the layout of a proof and its commitment config follow from the
-//! format's config, and of the two circuits it needs three hashes ([`CircuitKeys`]), which a
+//! format's config, and of the three circuits it needs four hashes ([`CircuitKeys`]), which a
 //! node holds as constants pinned per format ([`ProofFormat::circuit_keys`]).
 
 use core::fmt;
@@ -23,7 +23,7 @@ use crate::authorization_tree::{TreeHashes, combined_output, root_output};
 use crate::proof_config::AuthorizationProofConfig;
 use crate::proof_format::ProofFormat;
 
-/// What a verifier needs of the two circuits of a format's tree: the hash of each, which the
+/// What a verifier needs of the three circuits of a format's tree: the hash of each, which a
 /// fold computes of the child it verifies and the root's output depends on, and the root of
 /// the fold circuit's preprocessed trace, which every root proof and combined proof is checked
 /// against. Building the circuits gives them; a node holds them pinned
@@ -31,6 +31,7 @@ use crate::proof_format::ProofFormat;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CircuitKeys {
     pub leaf_circuit_hash: [u8; DIGEST_LEN],
+    pub leaf_fold_circuit_hash: [u8; DIGEST_LEN],
     pub fold_circuit_hash: [u8; DIGEST_LEN],
     pub fold_root: [u8; DIGEST_LEN],
 }
@@ -41,7 +42,7 @@ pub enum VerifyError {
     /// The list is empty: no authorization proof covers it.
     Empty,
     /// The bytes are longer than [`MAX_AUTHORIZATION_PROOF_BYTES`], or not exactly one proof in
-    /// the layout of the config's tree.
+    /// the layout of the config's folds.
     Malformed,
     /// The bytes are a proof in that layout, but not of this list under this config: the
     /// circuit verifier rejects it.
@@ -73,7 +74,7 @@ impl fmt::Display for NoLeafSignaturesError {
 impl std::error::Error for NoLeafSignaturesError {}
 
 /// Verifies authorization proofs made under one config. Keeps a few kilobytes: the layout of
-/// a proof, the fold circuit's preprocessed root, and both circuits' hashes.
+/// a proof (the folds'), the fold circuit's preprocessed root, and the three circuits' hashes.
 #[derive(Clone, Debug)]
 pub struct AuthorizationVerifier {
     hashes: TreeHashes,
@@ -106,11 +107,12 @@ impl AuthorizationVerifier {
             return Err(NoLeafSignaturesError);
         }
         let (preprocessed_column_log_sizes, pcs_config) =
-            layout_and_pcs_config(&config.target_sizes, config.fri_config);
+            layout_and_pcs_config(&config.fold_target_sizes, config.fri_config);
         Ok(Self {
             hashes: TreeHashes {
                 leaf_signatures: config.leaf_signatures,
                 leaf_circuit_hash: keys.leaf_circuit_hash,
+                leaf_fold_circuit_hash: keys.leaf_fold_circuit_hash,
                 fold_circuit_hash: keys.fold_circuit_hash,
             },
             preprocessed_column_log_sizes,
@@ -128,7 +130,7 @@ impl AuthorizationVerifier {
     ///
     /// [`VerifyError::Empty`] if `entries` is empty; [`VerifyError::Malformed`] if
     /// `proof_bytes` is over [`MAX_AUTHORIZATION_PROOF_BYTES`], checked before any parsing, or
-    /// not exactly one proof in the tree's layout; [`VerifyError::Rejected`] if
+    /// not exactly one proof in the folds' layout; [`VerifyError::Rejected`] if
     /// the circuit verifier rejects it, which includes a proof of another list.
     pub fn verify(
         &self,
@@ -171,7 +173,7 @@ impl AuthorizationVerifier {
     /// # Errors
     ///
     /// [`VerifyError::Malformed`] if `proof_bytes` is over [`MAX_AUTHORIZATION_PROOF_BYTES`],
-    /// checked before any parsing, or not exactly one proof in the tree's layout;
+    /// checked before any parsing, or not exactly one proof in the folds' layout;
     /// [`VerifyError::Rejected`] if the circuit verifier rejects it, which includes a proof
     /// with another output.
     pub fn verify_output(&self, proof_bytes: &[u8], output: &Digest) -> Result<(), VerifyError> {
