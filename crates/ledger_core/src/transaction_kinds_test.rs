@@ -1,10 +1,14 @@
+use std::fmt::Debug;
+use std::str::FromStr;
+
 use proptest::prelude::{any, prop_assert, prop_assert_eq, proptest};
 use proptest::{collection, option, sample};
+use serde_json::Value;
 
 use super::*;
 use crate::{
-    Amount, BoundedVec, LogicalKey, PublicKey, RoleListError, Signature, SignaturePosition,
-    SignatureScheme, SigningKey, Transfer, Triplet, decode_exact,
+    Amount, BoundedVec, Digest, LogicalKey, PublicKey, RoleListError, Signature, SignaturePosition,
+    SignatureScheme, SigningKey, Transfer, Triplet, decode_exact, lower_hex_digit_value,
 };
 
 proptest! {
@@ -448,6 +452,205 @@ fn test_signature_errors_identify_the_action_and_entry() {
     );
 }
 
+/// `docs/transaction_vectors.json`: bodies, their encodings and their hashes, as an
+/// implementation apart from this crate gives them (`docs/transaction_vectors.py`), for a third
+/// one to check itself against.
+const TRANSACTION_VECTORS: &str = include_str!("../../../docs/transaction_vectors.json");
+
+/// Every vector's body encodes to the vector's bytes, hashes to its hash on the vector's network,
+/// and is what those bytes decode to.
+#[test]
+fn test_bodies_encode_and_hash_as_the_vectors_say() {
+    let vectors = transaction_vectors();
+    let vectors = vectors["vectors"].as_array().expect("a list of vectors");
+    let names: Vec<&str> = vectors.iter().map(|vector| text(&vector["name"])).collect();
+    assert_eq!(
+        names,
+        [
+            "one_transfer",
+            "one_transfer_on_network_2",
+            "one_transfer_with_metadata",
+            "one_transfer_with_metadata_of_zeros",
+            "sixteen_transfers_by_the_last_row",
+            "change_to_the_initial_policy",
+            "change_to_a_guarded_policy",
+            "change_to_the_largest_policy",
+            "alert_cleared",
+            "alert_of_two_hours",
+            "alert_of_two_weeks",
+        ]
+    );
+    let every_scheme = SchemeSet::new(&SignatureScheme::ALL).expect("the schemes, once each");
+    for vector in vectors {
+        let name = text(&vector["name"]);
+        let network = NetworkId(integer(&vector["network"]));
+        let body = body_of_vector(&vector["body"]);
+        let body_encoding = bytes_of_hex(&vector["body_encoding"]);
+        let tx_hash = TxHash(digest_of_hex(&vector["tx_hash"]));
+        assert_eq!(body.check(every_scheme), Ok(()), "{name}");
+        assert_eq!(body.encode(), body_encoding, "{name}");
+        assert_eq!(body.encoded_len(), body_encoding.len(), "{name}");
+        assert_eq!(body.action_hash(network), tx_hash, "{name}");
+        assert_eq!(
+            decode_exact::<ActionBody>(&body_encoding),
+            Ok(body.clone()),
+            "{name}"
+        );
+        if name == "change_to_the_largest_policy" {
+            assert_eq!(body_encoding.len(), ActionBody::MAX_ENCODED_BYTES);
+        }
+        // A transaction is its body, then the counts of its two lists of signatures, and its
+        // hash is the body's.
+        let transaction = Transaction {
+            body,
+            authorization: RoleLists::new(list(vec![]), list(vec![])).expect("two empty lists"),
+        };
+        assert_eq!(
+            transaction.encode(),
+            [body_encoding, vec![0, 0]].concat(),
+            "{name}"
+        );
+        assert_eq!(transaction.tx_hash(network), tx_hash, "{name}");
+    }
+}
+
+/// None of the vectors' undecodable encodings decodes, each for the reason its name gives.
+#[test]
+fn test_the_undecodable_encodings_of_the_vectors_do_not_decode() {
+    let unknown_tag = |type_name, tag| DecodeError::UnknownTag { type_name, tag };
+    let over_cap = |type_name, len, cap| DecodeError::LengthOverCap {
+        type_name,
+        len,
+        cap,
+    };
+    let invalid = |type_name, reason| DecodeError::Invalid { type_name, reason };
+    let unexpected_end = |needed, remaining| DecodeError::UnexpectedEnd { needed, remaining };
+    let index_over_limit = invalid("TripletIndex", "index exceeds the triplet list limit");
+    let role_threshold = invalid(
+        "AccountPolicy",
+        "role threshold is zero or exceeds the number of logical keys",
+    );
+    let watcher_order = invalid(
+        "AccountPolicy",
+        "watcher addresses must be strictly increasing",
+    );
+    let expected_errors = [
+        ("unknown_version_0", unknown_tag("TransactionVersion", 0)),
+        ("unknown_version_2", unknown_tag("TransactionVersion", 2)),
+        ("unknown_action", unknown_tag("Action", 3)),
+        ("transfer_triplet_index_6", index_over_limit.clone()),
+        ("change_config_triplet_index_6", index_over_limit),
+        ("seventeen_transfers", over_cap("Action.transfers", 17, 16)),
+        (
+            "no_keys",
+            invalid("AccountPolicy", "a policy requires a logical key"),
+        ),
+        ("thirteen_keys", over_cap("AccountPolicy.keys", 13, 12)),
+        (
+            "key_with_no_slots",
+            DecodeError::Empty {
+                type_name: "LogicalKey",
+            },
+        ),
+        ("key_with_three_slots", over_cap("LogicalKey", 3, 2)),
+        ("unknown_scheme_0", unknown_tag("SignatureScheme", 0)),
+        ("unknown_scheme_5", unknown_tag("SignatureScheme", 5)),
+        (
+            "key_slots_of_one_hash_function",
+            invalid(
+                "LogicalKey",
+                "both slots of a logical key use the same hash function",
+            ),
+        ),
+        (
+            "keys_out_of_order",
+            invalid("AccountPolicy", "first slots must be strictly increasing"),
+        ),
+        (
+            "slot_in_two_keys",
+            invalid("AccountPolicy", "a public key occurs in two logical keys"),
+        ),
+        (
+            "no_transfer_triplets",
+            invalid("AccountPolicy", "each action needs a triplet"),
+        ),
+        (
+            "seven_transfer_triplets",
+            over_cap("AccountPolicy.transfer_triplets", 7, 6),
+        ),
+        (
+            "seven_change_config_triplets",
+            over_cap("AccountPolicy.change_config_triplets", 7, 6),
+        ),
+        (
+            "triplet_guardian_byte_2",
+            unknown_tag("Triplet.guardian_required", 2),
+        ),
+        (
+            "triplet_without_signer",
+            invalid("Triplet", "a triplet must require at least one signer"),
+        ),
+        (
+            "triplet_of_thirteen_owners",
+            invalid("Triplet", "owner threshold exceeds the logical key limit"),
+        ),
+        ("unknown_delay_12", unknown_tag("Delay", 12)),
+        (
+            "transfer_delay_of_two_weeks",
+            invalid("AccountPolicy", "transfer delay exceeds one week"),
+        ),
+        (
+            "repeated_triplet",
+            invalid(
+                "AccountPolicy",
+                "a triplet occurs twice for the same action",
+            ),
+        ),
+        (
+            "more_owners_than_keys",
+            invalid(
+                "AccountPolicy",
+                "owner count exceeds the number of logical keys",
+            ),
+        ),
+        (
+            "guardian_required_but_absent",
+            invalid(
+                "AccountPolicy",
+                "a triplet requires a guardian but none is configured",
+            ),
+        ),
+        ("guardian_byte_2", unknown_tag("AccountPolicy.guardian", 2)),
+        ("seven_watchers", over_cap("AccountPolicy.watchers", 7, 6)),
+        ("watchers_out_of_order", watcher_order.clone()),
+        ("repeated_watcher", watcher_order),
+        ("threshold_as_guardian_0", role_threshold.clone()),
+        ("threshold_as_watcher_above_keys", role_threshold),
+        ("unknown_alert_delay_12", unknown_tag("Delay", 12)),
+        ("metadata_byte_2", unknown_tag("ActionBody.metadata", 2)),
+        ("metadata_cut_short", unexpected_end(32, 31)),
+        ("trailing_byte", DecodeError::TrailingBytes { num_bytes: 1 }),
+        ("no_metadata_byte", unexpected_end(1, 0)),
+        ("empty", unexpected_end(1, 0)),
+    ];
+    let vectors = transaction_vectors();
+    let undecodable = vectors["undecodable"].as_array().expect("a list");
+    assert_eq!(
+        undecodable
+            .iter()
+            .map(|entry| text(&entry["name"]))
+            .collect::<Vec<_>>(),
+        expected_errors.each_ref().map(|(name, _)| *name)
+    );
+    for (entry, (name, expected_error)) in undecodable.iter().zip(expected_errors) {
+        assert_eq!(
+            decode_exact::<ActionBody>(&bytes_of_hex(&entry["encoding"])),
+            Err(expected_error),
+            "{name}"
+        );
+    }
+}
+
 fn body(payload: Action) -> ActionBody {
     ActionBody {
         version: TransactionVersion::V1,
@@ -462,4 +665,171 @@ fn body(payload: Action) -> ActionBody {
 
 fn list<T, const MAX: u16>(items: Vec<T>) -> BoundedVec<T, MAX> {
     BoundedVec::new(items).unwrap()
+}
+
+fn transaction_vectors() -> Value {
+    serde_json::from_str(TRANSACTION_VECTORS).expect("docs/transaction_vectors.json is JSON")
+}
+
+fn text(value: &Value) -> &str {
+    value.as_str().expect("a string")
+}
+
+/// The integer `value` holds: a JSON number, or a decimal string where it may not fit one.
+fn integer<Integer: FromStr>(value: &Value) -> Integer
+where
+    Integer::Err: Debug,
+{
+    match value {
+        Value::String(digits) => digits.parse(),
+        number => number.to_string().parse(),
+    }
+    .expect("an integer of the field's width")
+}
+
+/// The bytes `value` writes as `0x` and lowercase hex digits.
+fn bytes_of_hex(value: &Value) -> Vec<u8> {
+    let digits = text(value).strip_prefix("0x").expect("hex starts with 0x");
+    assert_eq!(digits.len() % 2, 0, "whole bytes");
+    digits
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            let high = lower_hex_digit_value(pair[0]).expect("a lowercase hex digit");
+            let low = lower_hex_digit_value(pair[1]).expect("a lowercase hex digit");
+            high << 4 | low
+        })
+        .collect()
+}
+
+fn digest_of_hex(value: &Value) -> Digest {
+    Digest(bytes_of_hex(value).try_into().expect("32 bytes"))
+}
+
+fn address_of_hex(value: &Value) -> Address {
+    Address(digest_of_hex(value))
+}
+
+/// `read` of `value`, or `None` where the vector writes `null`.
+fn optional<Field>(value: &Value, read: impl FnOnce(&Value) -> Field) -> Option<Field> {
+    (!value.is_null()).then(|| read(value))
+}
+
+/// `read` of each item of the list `value` writes, in its order.
+fn list_of_vector<Item, const MAX: u16>(
+    value: &Value,
+    read: impl Fn(&Value) -> Item,
+) -> BoundedVec<Item, MAX> {
+    list(value.as_array().expect("a list").iter().map(read).collect())
+}
+
+/// The delay a vector writes as its duration in seconds.
+fn delay_of_seconds(value: &Value) -> Delay {
+    let seconds: u64 = integer(value);
+    [
+        Delay::Zero,
+        Delay::TenMinutes,
+        Delay::ThirtyMinutes,
+        Delay::TwoHours,
+        Delay::SixHours,
+        Delay::OneDay,
+        Delay::TwoDays,
+        Delay::FourDays,
+        Delay::OneWeek,
+        Delay::TwoWeeks,
+        Delay::FourWeeks,
+        Delay::EightWeeks,
+    ]
+    .into_iter()
+    .find(|delay| delay.seconds() == seconds)
+    .expect("the duration of a delay")
+}
+
+fn triplet_index_of_vector(value: &Value) -> TripletIndex {
+    TripletIndex::new(integer(value)).expect("an index below MAX_TRIPLETS")
+}
+
+fn triplet_of_vector(triplet: &Value) -> Triplet {
+    Triplet::new(
+        triplet["guardian_required"].as_bool().expect("a boolean"),
+        integer(&triplet["owner_threshold"]),
+        delay_of_seconds(&triplet["delay_seconds"]),
+    )
+    .expect("a triplet")
+}
+
+/// The public key a vector writes as its scheme's name and its bytes.
+fn public_key_of_vector(slot: &Value) -> PublicKey {
+    let scheme = match text(&slot["scheme"]) {
+        "slh_dsa_sha2_128s" => SignatureScheme::SlhDsaSha2_128s,
+        "slh_blake2s_128s" => SignatureScheme::SlhBlake2s128s,
+        "slh_blake2s_128f" => SignatureScheme::SlhBlake2s128f,
+        "slh_dsa_sha2_128f" => SignatureScheme::SlhDsaSha2_128f,
+        other => panic!("a scheme named {other}"),
+    };
+    PublicKey::new(scheme, &bytes_of_hex(&slot["public_key"])).expect("a key of the scheme")
+}
+
+/// The logical key a vector writes as the list of its slots.
+fn logical_key_of_vector(slots: &Value) -> LogicalKey {
+    let mut slots = slots
+        .as_array()
+        .expect("a list of slots")
+        .iter()
+        .map(public_key_of_vector);
+    let first_slot = slots.next().expect("a first slot");
+    let second_slot = slots.next();
+    assert_eq!(slots.count(), 0, "at most two slots");
+    LogicalKey::new(first_slot, second_slot).expect("slots of two hash functions")
+}
+
+/// The policy a vector writes field by field, `null` for a field the policy does not have.
+fn policy_of_vector(policy: &Value) -> AccountPolicy {
+    AccountPolicy::new(
+        list_of_vector(&policy["keys"], logical_key_of_vector),
+        list_of_vector(&policy["transfer_triplets"], triplet_of_vector),
+        list_of_vector(&policy["change_config_triplets"], triplet_of_vector),
+        optional(&policy["guardian"], address_of_hex),
+        list_of_vector(&policy["watchers"], address_of_hex),
+        optional(&policy["threshold_as_guardian"], integer),
+        optional(&policy["threshold_as_watcher"], integer),
+    )
+    .expect("a policy")
+}
+
+/// The action a vector writes, under the one key that names its kind.
+fn action_of_vector(action: &Value) -> Action {
+    let fields = action.as_object().expect("an object");
+    assert_eq!(fields.len(), 1, "one kind of action");
+    let (kind, payload) = fields.iter().next().expect("one field");
+    match kind.as_str() {
+        "transfer" => Action::Transfer(
+            triplet_index_of_vector(&payload["triplet_index"]),
+            list_of_vector(&payload["transfers"], |transfer| Transfer {
+                recipient: address_of_hex(&transfer["recipient"]),
+                amount: Amount(integer(&transfer["amount"])),
+            }),
+        ),
+        "change_config" => Action::ChangeConfig(
+            triplet_index_of_vector(&payload["triplet_index"]),
+            policy_of_vector(&payload["policy"]),
+        ),
+        "alert_seconds" => Action::Alert(delay_of_seconds(payload)),
+        other => panic!("an action of kind {other}"),
+    }
+}
+
+/// The body a vector writes field by field.
+fn body_of_vector(body: &Value) -> ActionBody {
+    ActionBody {
+        version: TransactionVersion::from_number(integer(&body["version"])).expect("a version"),
+        sender: address_of_hex(&body["sender"]),
+        nonce: Nonce(integer(&body["nonce"])),
+        price: GasPrice(integer(&body["price"])),
+        priority: GasPrice(integer(&body["priority"])),
+        payload: action_of_vector(&body["action"]),
+        metadata: optional(&body["metadata"], |metadata| {
+            Metadata(bytes_of_hex(metadata).try_into().expect("32 bytes"))
+        }),
+    }
 }

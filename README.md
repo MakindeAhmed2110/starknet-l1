@@ -104,7 +104,7 @@ See [`docs/DEVNET.md`](docs/DEVNET.md) for more on running a devnet.
 | `crates/starknet-pq-devnet` | The `spq-devnet` binary, a node, and the `spq-miner` binary, a miner. |
 | `crates/fakes`, `crates/starknet-pq-metrics` | Test fixtures and shared metric types. |
 | `prover/` | Separate workspace (nightly toolchain): authorization proofs and the `spq-prover` binary. |
-| `docs/` | Devnet guide, wallet key derivation and design notes. |
+| `docs/` | Devnet guide, wallet key derivation, transaction vectors and design notes. |
 | `deploy/` | Kubernetes manifests, dashboard and runbook. |
 | `devtools/demo-wallet` | A web wallet for testing transactions on a devnet by hand. Devnet keys only. |
 | `scripts/` | Devnet and verification scripts. |
