@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Exercise the built Wasm signer on a fresh local devnet. Keep the simulator off the faucet
-// (last even index) and the odd account beside it. Use fresh keys for the follower and watcher.
+// (last even index) and the odd account beside it. Use fresh keys for the follower, the watcher
+// and the recovered account.
 //   node scripts/verify-devnet.mjs [node API URL, default http://127.0.0.1:9545/v0]
 import { webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -189,8 +190,10 @@ async function settleAction(what, address, sender, request, gas, signed, amount 
   check(body.version === WALLET_TX_VERSION, `${what}: expected transaction version ${WALLET_TX_VERSION}, got ${body.version}`);
   const entry = block.tx_entries[status.inclusion.position];
   check(entry.tx_hash === signed.hash, "block entry names a different transaction");
-  check(entry.sender_signers.length === 1, "expected a single sender signature");
-  check(entry.guardian_signers.length === (request.signingMode === "both" ? 1 : 0), "unexpected guardian count");
+  // A recovery carries the guardian's signature alone.
+  check(entry.sender_signers.length === (request.signingMode === "guardian" ? 0 : 1), "unexpected sender signature count");
+  const guardianSigns = request.signingMode === "both" || request.signingMode === "guardian";
+  check(entry.guardian_signers.length === (guardianSigns ? 1 : 0), "unexpected guardian count");
   const aboveBase = BigInt(request.price) - BigInt(block.base_price);
   const priorityFee = aboveBase < BigInt(request.priority) ? aboveBase : BigInt(request.priority);
   const fee = BigInt(gas) * (BigInt(block.base_price) + priorityFee);
@@ -326,3 +329,71 @@ const followed = await sendAction("pay under an active alert", own, {
 const queued = followed.status.delayed;
 check(queued?.outcome === null && queued.release_at === followed.block.timestamp + 7200, "wrong follower release time");
 console.log("ok  fees match the signer preview and the follower waits exactly two hours");
+
+// Recovery: a fresh account names account 0 its guardian, with a change rule the guardian signs
+// alone; account 0 then replaces the account's key with a new one, which pays for it. Every rule
+// is immediate, so nothing here waits for a delay.
+const recoveredSeed = webcrypto.getRandomValues(new Uint8Array(seedLength(schemes[0])));
+const lost = WalletKey.fromSeed(schemes[0], "0x" + Buffer.from(recoveredSeed).toString("hex"));
+await pay("fund the account to recover", network, faucet, lost.address, 10_000_000n);
+const initial = JSON.parse(lost.setupChange());
+const owner = { guardianRequired: false, ownerThreshold: 1, delay: 0 };
+const guarded = {
+  ...initial,
+  transferTriplets: [owner],
+  changeConfigTriplets: [owner, { guardianRequired: true, ownerThreshold: 0, delay: 0 }],
+  guardian: account0.address,
+};
+const recoveryOn = await changeConfig("the account to recover takes account 0 as guardian, with recovery on", network, lost, guarded);
+check(recoveryOn.after.config.in_force.guardian === account0.address, "the guardian is not in force");
+
+const newSeed = webcrypto.getRandomValues(new Uint8Array(seedLength(schemes[0])));
+const replacement = WalletKey.fromSeed(schemes[0], "0x" + Buffer.from(newSeed).toString("hex"));
+const recoveredConfig = {
+  ...guarded,
+  keys: [{ slots: [{ schemeType: initial.keys[0].slots[0].schemeType, publicKey: replacement.publicKey }] }],
+};
+const beforeRecovery = await call("spq_getTip");
+const recovery = {
+  network: network.network_id, nonce: recoveryOn.after.nonce, price: offeredPrice(beforeRecovery.next_base_price),
+  priority: "1", signingMode: "guardian", sender: lost.address,
+  action: { kind: "changeConfig", tripletIndex: 1, proposedConfig: recoveredConfig },
+};
+const recoveryPreview = JSON.parse(account0.previewAction(JSON.stringify(recovery), JSON.stringify({
+  policy: guarded, basePrice: beforeRecovery.next_base_price, balance: recoveryOn.after.balance,
+})));
+const recovered = await settleAction(
+  "the guardian alone recovers the account", lost.address, recoveryOn.after, recovery, recoveryPreview.gas,
+  JSON.parse(account0.signAction(JSON.stringify(recovery))),
+);
+// A change with no delay takes effect in the block that includes it.
+check(
+  recovered.after.config.in_force.keys?.[0]?.slots?.[0]?.public_key === replacement.publicKey,
+  `the recovered account's keys in force are ${JSON.stringify(recovered.after.config.in_force.keys)}`,
+);
+console.log(`ok  the guardian alone recovers the account: gas ${recoveryPreview.gas}, block ${recovered.status.inclusion.height}`);
+
+const afterRecovery = await call("spq_getTip");
+const withReplacement = {
+  network: network.network_id, nonce: recovered.after.nonce, price: offeredPrice(afterRecovery.next_base_price),
+  priority: "1", signingMode: "owner", sender: lost.address,
+  action: { kind: "transfers", tripletIndex: 0, transfers: [{ recipient: faucet.address, amount: "1000" }] },
+};
+const lostKeyPays = JSON.parse(lost.signAction(JSON.stringify(withReplacement)));
+const lostRefusal = await call("spq_submitTransaction", { transaction: lostKeyPays.raw }).then(
+  () => undefined,
+  (error) => String(error.message),
+);
+check(
+  lostRefusal?.startsWith("spq_submitTransaction: UNAUTHORIZED_KEY ") === true,
+  `the node answered a payment signed by the key the recovery replaced with ${lostRefusal ?? "acceptance"}, not UNAUTHORIZED_KEY`,
+);
+console.log(`ok  the replaced key no longer pays: ${lostRefusal}`);
+const replacementPreview = JSON.parse(replacement.previewAction(JSON.stringify(withReplacement), JSON.stringify({
+  policy: recoveredConfig, basePrice: afterRecovery.next_base_price, balance: recovered.after.balance,
+})));
+const paid = await settleAction(
+  "the recovered account pays with its new key", lost.address, recovered.after, withReplacement, replacementPreview.gas,
+  JSON.parse(replacement.signAction(JSON.stringify(withReplacement))), 1000n,
+);
+console.log(`ok  the recovered account pays with its new key: nonce ${withReplacement.nonce}, block ${paid.status.inclusion.height}`);

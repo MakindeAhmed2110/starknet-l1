@@ -161,6 +161,65 @@ describe("ConfigSheet", () => {
     expect(screen.getAllByText("1 owner · immediate")).toHaveLength(2);
   });
 
+  it("adds a recovery rule for an account with a guardian, and offers none without one", async () => {
+    const signer = signerMock();
+    renderSheet(signer, guarded, accountJson(GUARDIAN, 1));
+    fireEvent.click(screen.getByLabelText(/Let the guardian alone replace/));
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    await screen.findByText("Config 2 · Guardian · 10 min");
+    expect(signer.previewAction.mock.calls[0]?.[1].action).toMatchObject({
+      proposedConfig: { changeConfigTriplets: [
+        { guardianRequired: true, ownerThreshold: 1, delay: 1 },
+        { guardianRequired: true, ownerThreshold: 0, delay: 1 },
+      ] },
+    });
+    cleanup();
+    renderSheet({}, alone, accountJson(null, 0));
+    expect(screen.getByLabelText(/Let the guardian alone replace/)).toHaveProperty("disabled", true);
+  });
+
+  it("says a recovery rule added waits as the first config rule, and one already there keeps its own delay", () => {
+    renderSheet({}, guarded, accountJson(GUARDIAN, 1));
+    expect(screen.getByText("A recovery rule added now waits as long as the first config rule.")).toBeTruthy();
+    cleanup();
+    const withRecovery = accountJson(GUARDIAN, 1);
+    withRecovery.config.in_force.change_config_triplets.push({ guardian_required: true, owner_threshold: 0, delay: 2 });
+    renderSheet({}, guarded, withRecovery);
+    expect(screen.getByText("The recovery rule keeps its delay, 30 min, whatever the first config rule's.")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText(/Let the guardian alone replace/));
+    expect(screen.getByText("This change removes the recovery rule.")).toBeTruthy();
+    cleanup();
+    const recoveryFirst = accountJson(GUARDIAN, 1);
+    recoveryFirst.config.in_force.change_config_triplets.unshift({ guardian_required: true, owner_threshold: 0, delay: 2 });
+    renderSheet({}, guarded, recoveryFirst);
+    expect(screen.getByText("The recovery rule is the first config rule: it waits the change delay set above.")).toBeTruthy();
+  });
+
+  it("names the account a recovery key signs for as the change's sender", async () => {
+    const signer = signerMock();
+    const onSent = renderSheet(signer, { ...alone, sender: ME }, accountJson(null, 0));
+    cancelAndReview();
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+    expect(signer.previewAction.mock.calls[0]?.[1]).toMatchObject({ sender: ME });
+    expect(signer.signAction.mock.calls[0]?.[1]).toMatchObject({ sender: ME });
+  });
+
+  it("signs with the key the review was built for, though the account's key changes before Confirm", async () => {
+    const signer = signerMock();
+    const props = sheetProps(signer, alone, accountJson(null, 0));
+    const { rerender } = render(<ConfigSheet {...props} />);
+    cancelAndReview();
+    const confirm = await screen.findByRole("button", { name: "Confirm" });
+    // A recovery comes into force: the account now signs with its recovery key, naming itself the sender.
+    const recoveryKey = { kind: "seed" as const, scheme, seed: "0x" + "0e".repeat(48) };
+    rerender(<ConfigSheet {...props} me={{ ...alone, key: recoveryKey, sender: ME }} />);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
+    expect(signer.signAction.mock.calls[0]?.[0]).toEqual(alone.key);
+    expect(signer.signAction.mock.calls[0]?.[1]).not.toHaveProperty("sender");
+  });
+
   it("submits a complete proposal with the selected delay, watcher and threshold", async () => {
     const signer = signerMock();
     const onSent = renderSheet(signer, alone, accountJson(null, 0));

@@ -167,6 +167,23 @@ describe("SendSheet", () => {
     expect((onSent.mock.calls[0]?.[0] as SentTransaction).nonce).toBe(2);
   });
 
+  it("names the account a recovery key signs for as the sender of what it prices and signs", async () => {
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
+    const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
+    const recovered: ActiveAccount = { ...me, sender: me.address };
+    const onSent = renderSheet({ previewAction, signAction }, node(), vi.fn(), false, polled, recovered);
+
+    fillAndReview();
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+    const request = {
+      ...paymentAction({ network: 1, nonce: 2, price: "2", priority: "1", transfers: [{ recipient, amount: "1" }] }),
+      sender: me.address,
+    };
+    expect(previewAction.mock.calls[0]?.[1]).toEqual(request);
+    expect(signAction.mock.calls[0]?.[1]).toEqual(request);
+  });
+
   it("shows the gas of the payment", async () => {
     renderSheet({ previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview) }, node());
     fillAndReview();

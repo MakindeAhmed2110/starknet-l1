@@ -152,6 +152,22 @@ describe("AlertSheet", () => {
     expect(signAction.mock.calls[0]?.[1]).toMatchObject({ price: "2" });
   });
 
+  it("signs with the key the review was built for, though the account's key changes before Confirm", async () => {
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
+    const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
+    const props = sheetProps({ previewAction, signAction }, accountJson());
+    const { rerender } = render(<AlertSheet {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    await screen.findByText("Set alert to Level 3 · 2 h");
+    // A recovery comes into force: the account now signs with its recovery key, naming itself the sender.
+    const recoveryKey = { kind: "seed" as const, scheme, seed: "0x" + "0e".repeat(48) };
+    rerender(<AlertSheet {...props} me={{ ...tower, key: recoveryKey, sender: TOWER }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
+    expect(signAction.mock.calls[0]?.[0]).toEqual(tower.key);
+    expect(signAction.mock.calls[0]?.[1]).not.toHaveProperty("sender");
+  });
+
   it("rejects a request after the account disables the role", async () => {
     const account = accountJson();
     account.config.in_force.threshold_as_watcher = null;

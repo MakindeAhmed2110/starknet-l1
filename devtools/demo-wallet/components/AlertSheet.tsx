@@ -3,7 +3,7 @@
 import { errorText } from "@/lib/errorText";
 import { useState } from "react";
 
-import type { ActiveAccount } from "@/lib/accounts";
+import { type ActiveAccount, type KeyRef, withSender } from "@/lib/accounts";
 import { formatAmount, offeredPrice } from "@/lib/amounts";
 import {
   ALERT_FAULTS,
@@ -19,7 +19,7 @@ import {
   levelText,
 } from "@/lib/alerts";
 import { type Expectation, pendingStop, tamperRaw } from "@/lib/faults";
-import type { AccountState, DelayParams, NodeApi } from "@/lib/nodeApi";
+import { type AccountState, type DelayParams, type NodeApi, withOwnerKey } from "@/lib/nodeApi";
 import { type SentTransaction, describeSent, utcTime } from "@/lib/sentLog";
 import type { ActionPreview, ActionRequest } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
@@ -51,6 +51,11 @@ interface Review {
   draft: AlertDraft;
   /** The request the review previewed, at the price it showed: Confirm signs this one. */
   request: ActionRequest;
+  /**
+   * The key the request was built for, which Confirm signs with: the account's key may change
+   * before Confirm, as when a recovery comes into force, and the request names its sender for it.
+   */
+  key: KeyRef;
   preview: ActionPreview;
   fault: AlertFaultId;
   expectation: Expectation | undefined;
@@ -99,8 +104,10 @@ export function AlertSheet(props: AlertSheetProps) {
       const unavailable = alertFaultUnavailable(fault, read.nonce, nowActive);
       if (unavailable !== undefined) return fail(unavailable);
       const draft = applyAlertFault(fault, built, read.nonce, nowActive, params);
-      const request = actionOf(draft, props.networkId, props.nextBasePrice);
+      const request = withSender(props.me, actionOf(draft, props.networkId, props.nextBasePrice));
       const preview = await props.signer.previewAction(props.me.key, request, {
+        // A key that signs for an account not its own prices by that account's config.
+        ...(props.me.sender === undefined ? {} : { policy: withOwnerKey(read.config.inForce, props.me.keySlot) }),
         basePrice: props.nextBasePrice,
         balance: read.balance,
       });
@@ -109,6 +116,7 @@ export function AlertSheet(props: AlertSheetProps) {
         review: {
           draft,
           request,
+          key: props.me.key,
           preview,
           fault,
           expectation: props.checksOff
@@ -125,7 +133,7 @@ export function AlertSheet(props: AlertSheetProps) {
   async function confirm(review: Review) {
     setStep({ kind: "signing", review });
     try {
-      const signed = await props.signer.signAction(props.me.key, review.request);
+      const signed = await props.signer.signAction(review.key, review.request);
       const sentAt = Date.now();
       const answer = await props.api.submitSigned(tamperRaw(review.fault, signed.raw), signed.hash);
       const sent: SentTransaction = {

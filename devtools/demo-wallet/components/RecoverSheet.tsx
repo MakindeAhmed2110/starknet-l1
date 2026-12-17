@@ -1,0 +1,342 @@
+"use client";
+
+import { useState } from "react";
+
+import { type ActiveAccount, type RecoveryKey, randomSeedHex } from "@/lib/accounts";
+import { formatAmount, offeredPrice } from "@/lib/amounts";
+import { describeRule } from "@/lib/configChange";
+import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
+import { errorText } from "@/lib/errorText";
+import { type Expectation, pendingStop } from "@/lib/faults";
+import { type AccountState, type DelayParams, type NodeApi, withOwnerKey } from "@/lib/nodeApi";
+import {
+  type RecoveryContext,
+  brokenRecoveryRule,
+  expectRecoveryAnswer,
+  recoveredPolicy,
+  recoveryRowIndex,
+} from "@/lib/recovery";
+import { type SentTransaction, describeSent, utcTime } from "@/lib/sentLog";
+import type { ActionPreview, ActionRequest } from "@/lib/signer/protocol";
+import type { SignerClient } from "@/lib/signer/signerClient";
+
+import { NodeAnswer } from "./NodeAnswer";
+
+interface RecoverSheetProps {
+  api: NodeApi;
+  signer: SignerClient;
+  networkId: number;
+  /** The recovered account's scheme, which the new key is of. */
+  scheme: string;
+  delayParams: DelayParams;
+  /** The account recovered: its guardian signs. */
+  me: ActiveAccount;
+  /** The account as last read. */
+  myAccount: AccountState;
+  /** A submission from this wallet still awaiting inclusion for this account. */
+  submission?: Pick<SentTransaction, "nonce" | "status"> | undefined;
+  nextBasePrice: string;
+  /** Whether the wallet's checks are off: it then sends a recovery the node must refuse. */
+  checksOff: boolean;
+  onClose: () => void;
+  onSent: (sent: SentTransaction) => void;
+  /**
+   * Keeps the new key in storage at once: called before the recovery is submitted, so that a tab
+   * closed while the node answers loses no key the recovery may still install.
+   */
+  onKeepRecoveryKey: (key: RecoveryKey) => void;
+  /**
+   * Marks a key `onKeepRecoveryKey` kept as refused, so the wallet never signs with it: called
+   * when the node refused its recovery, or the network refused the submission before any node saw it.
+   */
+  onDropRecoveryKey: (key: RecoveryKey) => void;
+}
+
+interface Review {
+  /** The request reviewed, which Confirm signs. */
+  request: ActionRequest;
+  /** The new key's seed, which the wallet keeps once the recovery is sent. */
+  seed: string;
+  rule: string;
+  /** How long it waits, in seconds, under the config in force. */
+  delaySeconds: number;
+  /** The tip's timestamp when it was reviewed: the earliest its block can be stamped. */
+  now: number;
+  preview: ActionPreview;
+  expectation: Expectation | undefined;
+  warnings: string[];
+  /** Whether it replaces a change that waits. */
+  replaces: boolean;
+}
+
+type Step =
+  | { kind: "form"; error: string | undefined; busy: boolean }
+  | { kind: "review"; review: Review }
+  | { kind: "signing"; review: Review }
+  | { kind: "done"; sent: SentTransaction; expectation: Expectation | undefined };
+
+/** The guardian alone replaces the account's keys with a key made in this browser. */
+export function RecoverSheet(props: RecoverSheetProps) {
+  const [step, setStep] = useState<Step>({ kind: "form", error: undefined, busy: false });
+  const guardian = props.me.guardian;
+  const policy = withOwnerKey(props.myAccount.config.inForce, props.me.keySlot);
+  const index = recoveryRowIndex(policy);
+
+  async function review() {
+    const fail = (error: string) => setStep({ kind: "form", error, busy: false });
+    setStep({ kind: "form", error: undefined, busy: true });
+    const warnings: string[] = [];
+    try {
+      if (guardian?.key === undefined) return fail("This wallet cannot sign as this account's guardian.");
+      // Read now, not at the last poll: the nonce and the config may have moved.
+      const [mine, { timestamp: now }] = await Promise.all([props.api.account(props.me.address), props.api.tip()]);
+      const current = withOwnerKey(mine.config.inForce, props.me.keySlot);
+      if (current.guardian !== guardian.address) {
+        return fail("The guardian in force differs from this wallet's signing keys. Refresh the account.");
+      }
+      const hasPending = props.submission?.nonce === mine.nonce;
+      const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
+      if (pendingError !== undefined) return fail(pendingError);
+      // With no recovery rule, a recovery with the checks off signs for the first change rule,
+      // which needs the owner: the node refuses the guardian alone there.
+      const tripletIndex = recoveryRowIndex(current) ?? 0;
+      const context: RecoveryContext = {
+        policy: current, nonce: mine.nonce, pending: mine.config.pendingChange, now, params: props.delayParams,
+      };
+      const broken = brokenRecoveryRule(tripletIndex, "1", context);
+      if (broken !== undefined) {
+        if (!props.checksOff) return fail(broken.text);
+        warnings.push(broken.text);
+      }
+      const seed = randomSeedHex(await props.signer.seedLength(props.scheme));
+      const newKey = await props.signer.loadKey({ kind: "seed", scheme: props.scheme, seed });
+      const request: ActionRequest = {
+        network: props.networkId,
+        nonce: mine.nonce,
+        price: offeredPrice(props.nextBasePrice),
+        priority: "1",
+        signingMode: "guardian",
+        sender: props.me.address,
+        action: { kind: "changeConfig", tripletIndex, proposedConfig: recoveredPolicy(current, newKey.keySlot) },
+      };
+      const preview = await props.signer.previewAction(guardian.key, request, {
+        policy: current,
+        basePrice: props.nextBasePrice,
+        balance: mine.balance,
+      });
+      const row = current.changeConfigTriplets[tripletIndex];
+      setStep({
+        kind: "review",
+        review: {
+          request,
+          seed,
+          rule: row === undefined ? "none" : describeRule(row),
+          delaySeconds: DELAY_SECONDS[row?.delay ?? 0]!,
+          now,
+          preview,
+          expectation: props.checksOff
+            ? expectRecoveryAnswer(tripletIndex, "1", context, preview.balanceAfter !== null, hasPending)
+            : undefined,
+          warnings,
+          replaces: mine.config.pendingChange !== undefined,
+        },
+      });
+    } catch (error) {
+      fail(errorText(error));
+    }
+  }
+
+  async function confirm(review: Review) {
+    if (guardian?.key === undefined) return;
+    setStep({ kind: "signing", review });
+    try {
+      const signed = await props.signer.signAction(guardian.key, review.request);
+      const sentAt = Date.now();
+      const key = { address: props.me.address, scheme: props.scheme, seed: review.seed, createdAt: sentAt };
+      // Kept before the node answers, and through an unconfirmed answer: the recovery may be in
+      // the pool, and once in force this key is the account's only one. Only a refusal drops it.
+      props.onKeepRecoveryKey(key);
+      let answer;
+      try {
+        answer = await props.api.submitSigned(signed.raw, signed.hash);
+      } catch (error) {
+        // It throws only when the network refused the request before any node saw it.
+        props.onDropRecoveryKey(key);
+        throw error;
+      }
+      if (answer.kind === "refused") props.onDropRecoveryKey(key);
+      const sent: SentTransaction = {
+        kind: "change",
+        hash: signed.hash,
+        fromLabel: props.me.label,
+        from: props.me.address,
+        nonce: review.request.nonce,
+        transfers: [],
+        amount: "0",
+        gas: review.preview.gas,
+        maxFee: review.preview.maxFee,
+        sentAt,
+        signingMs: Math.round(signed.signingMs),
+        answer,
+        status: undefined,
+        change: [`Recovery · signed by the guardian alone, ${guardian.label}`, "Keys · one new key, made in this browser"],
+      };
+      props.onSent(sent);
+      setStep({ kind: "done", sent, expectation: review.expectation });
+    } catch (error) {
+      setStep({ kind: "form", error: errorText(error), busy: false });
+    }
+  }
+
+  return (
+    <div className="overlay" role="dialog" aria-modal="true" aria-labelledby="recover-title">
+      <div className="sheet">
+        {step.kind === "form" && (
+          <>
+            <h2 id="recover-title">Recover</h2>
+            <div className="step">Step 1 of 2</div>
+            <p>
+              The guardian, {guardian?.label ?? "none"}, signs alone a change that makes a new key, made in this browser,
+              the account&apos;s one key. Use it when the owner&apos;s key is lost.
+            </p>
+            {index === undefined ? (
+              <p className="note warn">
+                No change rule of this account lets the guardian sign alone. Config adds one: the owner turns recovery on.
+              </p>
+            ) : (
+              <p className="note">
+                Recovery rule · {describeRule(policy.changeConfigTriplets[index]!)}. Once it is in force, the wallet signs
+                for this account with the new key.
+              </p>
+            )}
+            {step.error !== undefined && <p className="error">{step.error}</p>}
+            <div className="sheet-actions">
+              <button className="btn" onClick={props.onClose}>
+                Cancel
+              </button>
+              <button className="btn primary big" onClick={review} disabled={step.busy}>
+                {step.busy ? "Checking…" : "Review"}
+              </button>
+            </div>
+          </>
+        )}
+
+        {(step.kind === "review" || step.kind === "signing") && (
+          <RecoverReview
+            review={step.review}
+            signing={step.kind === "signing"}
+            scheme={props.scheme}
+            guardianLabel={guardian?.label}
+            canSign={guardian?.key !== undefined}
+            onBack={() => setStep({ kind: "form", error: undefined, busy: false })}
+            onConfirm={() => confirm(step.review)}
+          />
+        )}
+
+        {step.kind === "done" && (
+          <>
+            <h2 id="recover-title">{step.sent.answer.kind === "refused" ? "Not sent" : "Sent"}</h2>
+            <div className="step">
+              Signed in {(step.sent.signingMs / 1000).toFixed(2)} s with {props.scheme}
+            </div>
+            {step.sent.answer.kind === "accepted" && <p>{describeSent(step.sent)}. Activity shows it.</p>}
+            {step.sent.answer.kind === "unconfirmed" && (
+              <p className="note">
+                Submission is unconfirmed ({step.sent.answer.reason}). The wallet keeps the new key and asks for the
+                recovery&apos;s status; Activity shows whether it lands.
+              </p>
+            )}
+            {step.sent.answer.kind === "refused" && (
+              <p className="error">The node refused it: {step.sent.answer.reason}. The wallet will not sign with the new key.</p>
+            )}
+            {step.expectation !== undefined && <NodeAnswer expectation={step.expectation} answer={step.sent.answer} fault={undefined} />}
+            <p className="small mono">{step.sent.hash}</p>
+            <div className="sheet-actions">
+              <button className="btn primary big" onClick={props.onClose}>
+                Done
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function RecoverReview(props: {
+  review: Review;
+  signing: boolean;
+  scheme: string;
+  guardianLabel: string | undefined;
+  /** Whether the wallet still holds the guardian's key: the guardian in force may change after Review. */
+  canSign: boolean;
+  onBack: () => void;
+  onConfirm: () => void;
+}) {
+  const { review } = props;
+  const preview = review.preview;
+  const covered = preview.balanceAfter !== null;
+  const unchecked = review.expectation !== undefined;
+  return (
+    <>
+      <h2 id="recover-title">Review</h2>
+      <div className="step">Step 2 of 2</div>
+      <ul className="review-transfers">
+        <li>Keys · one new key, made in this browser</li>
+        <li>Rule · {review.rule}</li>
+      </ul>
+      <p className="note">
+        {review.delaySeconds === 0
+          ? "It can take effect in the block that includes it."
+          : `It waits ${formatDuration(review.delaySeconds)} from the block that includes it: due at ${utcTime(review.now + review.delaySeconds)} at the earliest. Until then the node refuses this account's transfers. A change the owner signs replaces it, unless its delay is longer, or equal and sent within five minutes of this one.`}{" "}
+        It cancels the transfers of this account that wait for their release.
+        {review.replaces && " It replaces the change that waits."}
+      </p>
+      <p className="note">
+        Signed by the guardian alone, {props.guardianLabel}, whose key this wallet derives: anyone can, on a devnet. The
+        account pays the fee.
+      </p>
+      <dl className="facts">
+        <dt>Fee, at most</dt>
+        <dd>{formatAmount(preview.maxFee)}</dd>
+        <dt className="small">Gas</dt>
+        <dd className="small">{formatAmount(String(preview.gas))}</dd>
+        <dt>Balance after</dt>
+        <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
+      </dl>
+      {!covered && (
+        <p className={unchecked ? "note warn" : "error"}>The balance does not cover a fee of up to {formatAmount(preview.maxFee)}.</p>
+      )}
+      {review.warnings.map((warning) => (
+        <p key={warning} className="note warn">
+          {warning}
+        </p>
+      ))}
+      {review.expectation !== undefined && (
+        <dl className="facts unchecked">
+          <dt>Nonce, priority, signers</dt>
+          <dd className="num">
+            {review.request.nonce} · {review.request.priority} · guardian
+          </dd>
+          <dt>Expected</dt>
+          <dd>{review.expectation.text}</dd>
+        </dl>
+      )}
+      {!props.canSign && (
+        <p className="error">The guardian in force changed: this wallet cannot sign as it. Go back and review again.</p>
+      )}
+      <div className="sheet-actions">
+        <button className="btn" onClick={props.onBack} disabled={props.signing}>
+          Back
+        </button>
+        <button
+          className={unchecked ? "btn warn big" : "btn primary big"}
+          onClick={props.onConfirm}
+          disabled={props.signing || !props.canSign || (!covered && !unchecked)}
+        >
+          {props.signing ? `Signing with ${props.scheme}…` : unchecked ? "Send unchecked" : "Sign as the guardian"}
+        </button>
+      </div>
+    </>
+  );
+}

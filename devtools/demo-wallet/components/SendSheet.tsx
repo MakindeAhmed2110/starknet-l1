@@ -3,7 +3,7 @@
 import { errorText } from "@/lib/errorText";
 import { useState } from "react";
 
-import { type ActiveAccount, fundedKeyRef } from "@/lib/accounts";
+import { type ActiveAccount, fundedKeyRef, withSender } from "@/lib/accounts";
 import { MAX_AMOUNT, describeAmountInputError, formatAmount, offeredPrice, parseAmountInput } from "@/lib/amounts";
 import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
 import {
@@ -245,7 +245,7 @@ export function SendSheet(props: SendSheetProps) {
       // its transfer delay: the signer prices them so. Otherwise the signer reads whether they
       // wait from the config in force.
       const alertStepSeconds = await followedAlertStep(props.api, mine);
-      const preview = await props.signer.previewAction(props.me.key, paymentAction(request, signingMode), {
+      const preview = await props.signer.previewAction(props.me.key, withSender(props.me, paymentAction(request, signingMode)), {
         policy: withOwnerKey(mine.config.inForce, props.me.keySlot),
         newRecipients,
         ...(alertStepSeconds === undefined ? {} : { waits: true }),
@@ -287,7 +287,7 @@ export function SendSheet(props: SendSheetProps) {
     try {
       const signed = await props.signer.signAction(
         props.me.key,
-        paymentAction(review.request, review.signingMode),
+        withSender(props.me, paymentAction(review.request, review.signingMode)),
         review.signingMode === "both" ? props.me.guardian?.key : undefined,
       );
       const expectation = await heldExpectation(props.api, review, signed.hash);

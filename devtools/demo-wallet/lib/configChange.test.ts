@@ -49,6 +49,19 @@ describe("complete policy changes", () => {
     expect(changeFrom(enabled, formOf(policy))).toEqual(policy);
   });
 
+  it("adds a recovery rule that waits as the first change rule does, and removes it", () => {
+    expect(formOf(policy).recovery).toBe(false);
+    const on = changeFrom(policy, { ...formOf(policy), changeDelay: 3, recovery: true });
+    expect(on.changeConfigTriplets).toEqual([
+      { ...row, delay: 3 }, { ...row, delay: 2 }, { ...row, guardianRequired: true, delay: 0 },
+      { guardianRequired: true, ownerThreshold: 0, delay: 3 },
+    ]);
+    expect(formOf(on).recovery).toBe(true);
+    expect(changeFrom(on, { ...formOf(on), recovery: false }).changeConfigTriplets).toEqual(on.changeConfigTriplets.slice(0, 3));
+    // Unchanged, a recovery rule already there stays as it is.
+    expect(changeFrom(on, formOf(on))).toEqual(on);
+  });
+
   it("describes the selected rules and the guardian", () => {
     expect(describeRule({ ...row, guardianRequired: true, ownerThreshold: 0 })).toContain("Guardian");
     expect(describeChange(policy, () => "Account 0")).toContain("Guardian · Account 0");

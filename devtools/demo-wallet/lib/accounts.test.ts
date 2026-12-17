@@ -2,11 +2,15 @@ import { describe, expect, it } from "vitest";
 
 import {
   type OwnAccount,
+  type RecoveryKey,
   fundedKeyRef,
   keyName,
   mergeOwnAccounts,
+  mergeRecoveryKeys,
   nextOwnLabel,
+  usableRecoveryKeys,
   randomSeedHex,
+  withSender,
   withWatched,
 } from "./accounts";
 
@@ -111,5 +115,39 @@ describe("withWatched", () => {
     expect(withWatched(indexed, byAddress)).toBe(indexed);
     const addressed = [byAddress];
     expect(withWatched(addressed, byAddress)).toBe(addressed);
+  });
+});
+
+describe("mergeRecoveryKeys", () => {
+  const key = (seed: string, createdAt: number): RecoveryKey => ({
+    address: "0x" + "05".repeat(32),
+    scheme: "SLH-BLAKE2s-128s",
+    seed,
+    createdAt,
+  });
+
+  it("keeps every seed once, oldest first, whichever tab holds it", () => {
+    const first = key("0x0a", 1);
+    const second = key("0x0b", 2);
+    expect(mergeRecoveryKeys([second], [first])).toEqual([first, second]);
+    expect(mergeRecoveryKeys([first, second], [second])).toEqual([first, second]);
+    expect(mergeRecoveryKeys([], [])).toEqual([]);
+  });
+
+  it("keeps a refused key refused, though another tab still holds it unmarked, and never offers it", () => {
+    const first = key("0x0a", 1);
+    const refused = { ...first, refused: true as const };
+    expect(mergeRecoveryKeys([refused], [first])).toEqual([refused]);
+    expect(mergeRecoveryKeys([first], [refused])).toEqual([refused]);
+    const second = key("0x0b", 2);
+    expect(usableRecoveryKeys(mergeRecoveryKeys([refused], [first, second]))).toEqual([second]);
+  });
+});
+
+describe("withSender", () => {
+  it("names the account a recovery key signs for, and leaves a key's own account's request as it is", () => {
+    const request = { nonce: 1 };
+    expect(withSender({ sender: "0x05" }, request)).toEqual({ nonce: 1, sender: "0x05" });
+    expect(withSender({}, request)).toBe(request);
   });
 });

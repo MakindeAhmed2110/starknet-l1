@@ -3,7 +3,8 @@
 import { errorText } from "@/lib/errorText";
 import { useEffect, useRef, useState } from "react";
 
-import type { ActiveAccount } from "@/lib/accounts";
+import { type ActiveAccount, type KeyRef, withSender } from "@/lib/accounts";
+import { isRecoveryRow } from "@/lib/recovery";
 import { formatAmount, offeredPrice } from "@/lib/amounts";
 import {
   CHANGE_FAULTS, type ChangeContext, type ChangeDraft, type ChangeFaultId, applyChangeFault,
@@ -59,6 +60,11 @@ interface Review {
   warnings: string[];
   /** The request reviewed, which Confirm signs: its price is the one the preview shows. */
   request: ActionRequest;
+  /**
+   * The key the request was built for, which Confirm signs with: the account's key may change
+   * before Confirm, as when a recovery comes into force, and the request names its sender for it.
+   */
+  key: KeyRef;
 }
 
 type Step =
@@ -92,6 +98,9 @@ export function ConfigSheet(props: ConfigSheetProps) {
     pending: config.pendingChange, now: props.timestamp, params: props.delayParams,
   };
   const watchers = [...new Set([...props.watcherChoices, ...policy.watchers])];
+  // The first change rule takes the change delay the form sets: a recovery rule there takes it too.
+  const recoveryRow = policy.changeConfigTriplets.slice(1).find(isRecoveryRow);
+  const recoveryFirst = policy.changeConfigTriplets[0] !== undefined && isRecoveryRow(policy.changeConfigTriplets[0]);
 
   async function review() {
     const fail = (error: string) => setStep({ kind: "form", error, busy: false });
@@ -129,7 +138,7 @@ export function ConfigSheet(props: ConfigSheetProps) {
       if (draft.signingMode === "both" && (!props.me.guardian?.key || props.me.guardian.address !== policy.guardian)) {
         return fail("This wallet cannot co-sign with the configured guardian.");
       }
-      const request = actionOf(draft, props.networkId, props.nextBasePrice);
+      const request = withSender(props.me, actionOf(draft, props.networkId, props.nextBasePrice));
       const preview = await props.signer.previewAction(props.me.key, request, {
         policy,
         basePrice: props.nextBasePrice,
@@ -150,6 +159,7 @@ export function ConfigSheet(props: ConfigSheetProps) {
             : undefined,
           warnings,
           request,
+          key: props.me.key,
         },
       });
     } catch (error) {
@@ -161,7 +171,7 @@ export function ConfigSheet(props: ConfigSheetProps) {
     setStep({ kind: "signing", review });
     try {
       const signed = await props.signer.signAction(
-        props.me.key,
+        review.key,
         review.request,
         review.draft.signingMode === "both" ? props.me.guardian?.key : undefined,
       );
@@ -244,6 +254,25 @@ export function ConfigSheet(props: ConfigSheetProps) {
                   <input type="checkbox" checked={form.alerts} onChange={(e) => setForm({ ...form, alerts: e.target.checked })} />
                   Allow this account to send alerts
                 </label>
+              </fieldset>
+              <fieldset className="choice">
+                <legend>Recovery</legend>
+                <label>
+                  <input type="checkbox" checked={form.recovery} disabled={policy.guardian === null && !form.recovery}
+                    onChange={(e) => setForm({ ...form, recovery: e.target.checked })} />
+                  Let the guardian alone replace this account&apos;s keys
+                </label>
+                <span className="hint small">
+                  {policy.guardian === null
+                    ? "Needs a guardian, which this account does not have."
+                    : !form.recovery && (recoveryFirst || recoveryRow !== undefined)
+                      ? "This change removes the recovery rule."
+                      : recoveryFirst
+                      ? "The recovery rule is the first config rule: it waits the change delay set above."
+                      : recoveryRow === undefined
+                      ? "A recovery rule added now waits as long as the first config rule."
+                      : `The recovery rule keeps its delay, ${delayText(recoveryRow.delay)}, whatever the first config rule's.`}
+                </span>
               </fieldset>
               <fieldset className="choice">
                 <legend>Watchtowers</legend>

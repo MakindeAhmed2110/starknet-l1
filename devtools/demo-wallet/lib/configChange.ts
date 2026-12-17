@@ -2,6 +2,7 @@
 import { DELAY_SECONDS, formatDuration } from "./duration";
 import { type Expectation, expectActionAnswer, refused } from "./faults";
 import type { DelayParams, PendingChange } from "./nodeApi";
+import { recoveryRowIndex, withRecoveryRow } from "./recovery";
 import type { PolicyView, SigningMode, Triplet } from "./signer/protocol";
 
 export interface ConfigForm {
@@ -9,6 +10,8 @@ export interface ConfigForm {
   changeDelay: number;
   watchers: string[];
   alerts: boolean;
+  /** Whether a change rule lets the guardian alone replace the keys. */
+  recovery: boolean;
 }
 
 export function formOf(policy: PolicyView): ConfigForm {
@@ -17,6 +20,7 @@ export function formOf(policy: PolicyView): ConfigForm {
     changeDelay: policy.changeConfigTriplets[0]!.delay,
     watchers: policy.watchers,
     alerts: policy.thresholdAsWatcher !== null,
+    recovery: recoveryRowIndex(policy) !== undefined,
   };
 }
 
@@ -24,14 +28,16 @@ function firstDelay(rows: Triplet[], delay: number): Triplet[] {
   return rows.map((row, i) => i === 0 ? { ...row, delay } : row);
 }
 
+/** `policy` with `form`'s fields. A recovery rule it adds waits as long as the first change rule. */
 export function changeFrom(policy: PolicyView, form: ConfigForm): PolicyView {
-  return {
+  const edited = {
     ...policy,
     transferTriplets: firstDelay(policy.transferTriplets, form.transferDelay),
     changeConfigTriplets: firstDelay(policy.changeConfigTriplets, form.changeDelay),
     watchers: form.watchers.map((id) => id.toLowerCase()).sort(),
     thresholdAsWatcher: form.alerts ? (policy.thresholdAsWatcher ?? 1) : null,
   };
+  return withRecoveryRow(edited, form.recovery, form.changeDelay);
 }
 
 export function delayText(tag: number): string {
@@ -80,19 +86,32 @@ export function brokenChangeRule(draft: ChangeDraft, context: ChangeContext) {
   if (draft.proposedConfig.guardian === context.address) {
     return { refusal: "INVALID_ACCOUNT_CONFIG", text: "An account cannot guard itself." };
   }
-  const pending = context.pending;
-  if (pending) {
-    const delay = DELAY_SECONDS[row.delay]!;
-    const previous = pending.ownDueAt - pending.requestedAt;
-    if (delay > previous) {
-      return { refusal: "CHANGE_DELAY_LONGER_THAN_PENDING", text: "A longer delay cannot replace the pending change." };
-    }
-    if (delay === previous && context.now < pending.requestedAt + 300) {
-      return { refusal: "CHANGE_REPLACEMENT_TOO_EARLY", text: "Wait five minutes to replace a change with the same delay." };
-    }
-  }
+  const replacement = brokenReplacementRule(row, context.pending, context.now);
+  if (replacement) return replacement;
   if (BigInt(draft.priority) > BigInt(context.params.maxConfigChangeTip)) {
     return { refusal: "PRIORITY_ABOVE_CAP", text: "The priority exceeds the cap on changes." };
+  }
+  return undefined;
+}
+
+/**
+ * The rule of the node's that a change under `row` breaks by replacing `pending`, the change that
+ * waits, at the tip's timestamp `now`; `undefined` for none, or with no change waiting. A
+ * recovery is a change too, and replaces one the same way.
+ */
+export function brokenReplacementRule(
+  row: Triplet,
+  pending: PendingChange | undefined,
+  now: number,
+): { refusal: string; text: string } | undefined {
+  if (!pending) return undefined;
+  const delay = DELAY_SECONDS[row.delay]!;
+  const previous = pending.ownDueAt - pending.requestedAt;
+  if (delay > previous) {
+    return { refusal: "CHANGE_DELAY_LONGER_THAN_PENDING", text: "A longer delay cannot replace the pending change." };
+  }
+  if (delay === previous && now < pending.requestedAt + 300) {
+    return { refusal: "CHANGE_REPLACEMENT_TOO_EARLY", text: "Wait five minutes to replace a change with the same delay." };
   }
   return undefined;
 }

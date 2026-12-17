@@ -7,8 +7,11 @@ import {
   type AccountChoice,
   type ActiveAccount,
   type OwnAccount,
+  type RecoveryKey,
   fundedKeyRef,
   mergeOwnAccounts,
+  mergeRecoveryKeys,
+  usableRecoveryKeys,
   nextOwnLabel,
   randomSeedHex,
   withWatched,
@@ -35,6 +38,7 @@ import { type PeopleAccounts, fundedAccountsSetting, peopleAccounts } from "@/li
 import {
   type AccountAlert,
   type AccountState,
+  type ActivePolicy,
   type PaymentOrigin,
   type BlockInfo,
   NODE_API_URL,
@@ -43,7 +47,9 @@ import {
   type Head,
   type TxStatus,
   WALLET_TX_VERSION,
+  withOwnerKey,
 } from "@/lib/nodeApi";
+import { keyInForce, namesKey } from "@/lib/recovery";
 import { levelText, longestActiveStep } from "@/lib/alerts";
 import { PENDING_WARNING } from "@/lib/faults";
 import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
@@ -65,6 +71,7 @@ import { CopyChip, CopyFull } from "./Copy";
 import { Icon } from "./Icons";
 import { AlertNote, AlertSheet } from "./AlertSheet";
 import { ConfigSheet, PendingNote } from "./ConfigSheet";
+import { RecoverSheet } from "./RecoverSheet";
 import { MintSheet } from "./MintSheet";
 import { SendSheet } from "./SendSheet";
 
@@ -134,12 +141,25 @@ export function WalletApp() {
   // Heights a block read found no block at, as after a devnet restart to a shorter chain.
   const [unavailable, setUnavailable] = useState<ReadonlySet<number>>(() => new Set());
   const [ownAccounts, setOwnAccounts] = useState<OwnAccount[]>([]);
+  const [recoveryKeys, setRecoveryKeys] = useState<RecoveryKey[]>([]);
   const [choice, setChoice] = useState<AccountChoice>();
   const [active, setActive] = useState<LoadedAccount>();
   const [watched, setWatched] = useState<Watched[]>([]);
   const [tracked, setTracked] = useState<Record<string, Tracked>>({});
+  // The config in force, as last read, of each account this browser holds a recovery key for. It
+  // goes through its text, so a read that changes nothing chooses no key anew.
+  const recoveredConfigsText = JSON.stringify(
+    [...new Set(usableRecoveryKeys(recoveryKeys).map((each) => each.address))].flatMap((address) => {
+      const inForce = tracked[address]?.account?.config.inForce;
+      return inForce === undefined ? [] : [[address, inForce]];
+    }),
+  );
+  const recoveredConfigs = useMemo(
+    () => new Map<string, ActivePolicy>(JSON.parse(recoveredConfigsText)),
+    [recoveredConfigsText],
+  );
   const [sent, setSent] = useState<SentTransaction[]>([]);
-  const [sheet, setSheet] = useState<"send" | "receive" | "mint" | "config" | "alert">();
+  const [sheet, setSheet] = useState<"send" | "receive" | "mint" | "config" | "alert" | "recover">();
   // The alerts of the watchtowers the active account follows, by address, as last read.
   const [followedAlerts, setFollowedAlerts] = useState<ReadonlyMap<string, AccountAlert | undefined>>(new Map());
   // The funded accounts of the people's range that the config sheet and the dashboard's pending
@@ -245,6 +265,7 @@ export function WalletApp() {
       return;
     }
     setOwnAccounts(loadJson<OwnAccount[]>(storeKey("own-accounts") ?? "", []));
+    setRecoveryKeys(loadJson<RecoveryKey[]>(storeKey("recovery-keys") ?? "", []));
     // A choice made while the network was still being read wins over the stored one.
     setChoice((previous) => previous ?? loadJson<AccountChoice | undefined>(choiceKey, undefined));
     setWatched(loadJson<Watched[]>(storeKey("watched") ?? "", []));
@@ -270,6 +291,30 @@ export function WalletApp() {
     const key = storeKey("own-accounts") ?? "";
     persist("own-accounts", mergeOwnAccounts(loadJson<OwnAccount[]>(key, []), ownAccounts));
   }, [persist, storeKey, ownAccounts]);
+  useEffect(() => {
+    const key = storeKey("recovery-keys") ?? "";
+    persist("recovery-keys", mergeRecoveryKeys(loadJson<RecoveryKey[]>(key, []), recoveryKeys));
+  }, [persist, storeKey, recoveryKeys]);
+  // A recovery key is written to storage at once, not on the next render, since the recovery that
+  // installs it is submitted right after. Dropping one marks it refused, in storage too, since the
+  // write above, here or in another tab, merges what storage holds back in.
+  const keepRecoveryKey = useCallback(
+    (key: RecoveryKey) => {
+      const name = storeKey("recovery-keys");
+      if (name !== undefined) saveJson(name, mergeRecoveryKeys(loadJson<RecoveryKey[]>(name, []), [key]));
+      setRecoveryKeys((previous) => mergeRecoveryKeys(previous, [key]));
+    },
+    [storeKey],
+  );
+  const dropRecoveryKey = useCallback(
+    (key: RecoveryKey) => {
+      const refused = [{ ...key, refused: true as const }];
+      const name = storeKey("recovery-keys");
+      if (name !== undefined) saveJson(name, mergeRecoveryKeys(loadJson<RecoveryKey[]>(name, []), refused));
+      setRecoveryKeys((previous) => mergeRecoveryKeys(previous, refused));
+    },
+    [storeKey],
+  );
   useEffect(() => {
     const key = storeKey("sent") ?? "";
     persist("sent", mergeSentLogs(loadJson<SentTransaction[]>(key, []), sent));
@@ -313,6 +358,21 @@ export function WalletApp() {
           const info = await signer.loadKey(key);
           next = { label: `Account ${choice.index}`, badge: String(choice.index), address: info.address, scheme: info.scheme, key, keySlot: info.keySlot };
           if (info.setup) next.setup = info.setup;
+          // After a recovery in force, the key the account's config names signs for it in place of
+          // the funded key; until then, and when none of these keys is named, the funded key does.
+          const policy = recoveredConfigs.get(info.address);
+          const candidates = usableRecoveryKeys(recoveryKeys).filter((each) => each.address === info.address);
+          if (policy !== undefined && candidates.length > 0 && !namesKey(withOwnerKey(policy, info.keySlot), info.keySlot)) {
+            const loaded = [];
+            for (const each of candidates) {
+              const seedKey = { kind: "seed", scheme: each.scheme, seed: each.seed } as const;
+              loaded.push({ key: seedKey, ...(await signer.loadKey(seedKey)) });
+            }
+            const signing = keyInForce(withOwnerKey(policy, info.keySlot), loaded);
+            if (signing !== undefined) {
+              next = { ...next, key: signing.key, keySlot: signing.keySlot, sender: info.address };
+            }
+          }
           if (typeof info.guardian === "string") {
             // A devnet's funded account names funded account 0, whose key anyone can derive.
             const guardianKey = keyOf(0);
@@ -335,7 +395,7 @@ export function WalletApp() {
     return () => {
       cancelled = true;
     };
-  }, [signer, network, choice, ownAccounts, people, storeKey]);
+  }, [signer, network, choice, ownAccounts, people, storeKey, recoveryKeys, recoveredConfigs]);
 
   // The block the chain panel shows: none above the head, which a devnet restart can bring below
   // a height picked before it; the panel then follows the head.
@@ -1123,6 +1183,16 @@ export function WalletApp() {
                   >
                     Config
                   </button>
+                  {active?.guardian?.key !== undefined && (
+                    <button
+                      className="btn"
+                      onClick={() => setSheet("recover")}
+                      // As Config: a change while the guardian setup waits would spend its nonce.
+                      disabled={!ready || setup !== undefined || myAccount === undefined || network === undefined}
+                    >
+                      Recover
+                    </button>
+                  )}
                   {myWatchtower && (
                     <button className="btn" onClick={() => setSheet("alert")} disabled={!ready || myAccount === undefined}>
                       Alert
@@ -1169,6 +1239,7 @@ export function WalletApp() {
               <Fact label="Endpoint" value={NODE_API_URL.replace(/^https?:\/\//, "")} />
               <Fact label="Network" value={network === undefined ? "…" : `${network.networkId} · ${NETWORK_LABEL}`} />
               <Fact label="Signature scheme" value={activeScheme} />
+              {active?.sender !== undefined && <Fact label="Signing key" value="Its recovery's, made in this browser" />}
               <Fact
                 label="Target block time"
                 value={network?.blockIntervalSeconds === undefined ? "–" : `${network.blockIntervalSeconds} s`}
@@ -1262,6 +1333,33 @@ export function WalletApp() {
             labelOf={labelOf}
             onClose={() => setSheet(undefined)}
             onSent={(entry) => setSent((previous) => withSent(previous, entry))}
+          />
+        )}
+
+      {sheet === "recover" &&
+        !setup &&
+        active !== undefined &&
+        myAccount !== undefined &&
+        tip !== undefined &&
+        signer !== undefined &&
+        network !== undefined && (
+          <RecoverSheet
+            // Another account starts a sheet of its own, so a review never signs for an account it did not show.
+            key={active.address}
+            api={api}
+            signer={signer}
+            networkId={network.networkId}
+            scheme={activeScheme}
+            delayParams={network.delayParams}
+            me={active}
+            myAccount={myAccount}
+            submission={submitted}
+            nextBasePrice={tip.nextBasePrice}
+            checksOff={checksOff}
+            onClose={() => setSheet(undefined)}
+            onSent={(entry) => setSent((previous) => withSent(previous, entry))}
+            onKeepRecoveryKey={keepRecoveryKey}
+            onDropRecoveryKey={dropRecoveryKey}
           />
         )}
 

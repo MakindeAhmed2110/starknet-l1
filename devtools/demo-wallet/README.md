@@ -57,10 +57,24 @@ It cannot send when the owner or guardian threshold exceeds one.
   and starts tracking changes from the next successful balance read.
 - **Config.** Review the active triplets, guardian and watchers. Config changes
   submit a full proposal. The demo lets you edit the first transfer and change
-  delays, enable watcher authority and choose funded accounts to follow.
+  delays, enable watcher authority, choose funded accounts to follow, and turn
+  recovery on or off for an account with a guardian.
   Resubmitting the active policy cancels earlier queued payments. A pending
   change blocks outgoing transfers until activation. A shorter base delay
   can replace it immediately and an equal one after five minutes.
+- **Recovery.** Turning recovery on adds a change rule that the guardian signs
+  alone. A rule added waits as long as the first change rule; one already there
+  after the first keeps its own delay. **Recover** makes a new key in
+  this browser and has account 0, the guardian, sign a change alone that makes it
+  the account's one key. The account pays the fee. The wallet keeps the new key's
+  seed before it sends the recovery, and stops using it if the node refuses the
+  recovery or the network refuses it before any node sees it. Once the account's config in force
+  names that key, the wallet signs for the account with it. Each action then
+  names the account as its sender, since the key's own address is another. Until
+  then, or if an owner's change replaces the recovery, the funded key keeps
+  signing. Only odd funded accounts have a guardian in the wallet, so only they
+  can be recovered. With the checks off, Recover on an account without a recovery
+  rule signs for its owner rule, and the node refuses it.
 - **Alerts.** Enable the account's watcher threshold to issue alerts. A strict
   increase applies immediately. A decrease or clear requires the current
   duration to have elapsed from the last change. Alerts persist until changed.
@@ -115,7 +129,7 @@ when it gets a 403.
 | `signer/` | Rust compiled to WebAssembly with wasm-bindgen. The signer uses [the shared devnet key derivation](../../crates/fakes/src/funded_account.rs) and `ledger_core` to build, price, sign and decode transactions. It also derives accounts from browser-generated seeds. The mnemonic reference implementation in `mnemonic_account.rs` follows [the derivation guide](../../docs/WALLET_KEY_DERIVATION.md). The wallet pages do not use it yet. |
 | `lib/` | The TypeScript side: the node API client (`nodeApi.ts`), the chain panel's figures (`chain.ts`), the faults and the answers they should get (`faults.ts`), accounts and the faucet, the signer worker (`signer/`), amounts, balance tracking and the log of sent transactions. |
 | `components/`, `app/` | The Next.js app: the wallet screen (`WalletApp`), its activity rows (`ActivityList`), the status line and chain panel (`ChainPanel`), the copy chips (`Copy`), and the Send and Mint flows. |
-| `scripts/` | `build-signer.sh` builds `signer/` into `signer-pkg/` and `public/signer/`; `vercel-build.sh` is Vercel's build; `verify-devnet.mjs` sends payments signed by the built signer to a running devnet. |
+| `scripts/` | `build-signer.sh` builds `signer/` into `signer-pkg/` and `public/signer/`; `vercel-build.sh` is Vercel's build; `verify-devnet.mjs` sends payments, config changes, an alert and a recovery signed by the built signer to a running devnet. |
 
 ## Run it locally
 

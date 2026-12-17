@@ -27,6 +27,42 @@ export interface OwnAccount {
 }
 
 /**
+ * A key this browser made for a recovery of the account at `address`: once the recovery is in
+ * force, the account's config names this key, and it signs for the account. For devnet use only.
+ */
+export interface RecoveryKey {
+  /** The recovered account's address, which the key does not give. */
+  address: string;
+  scheme: string;
+  /** The key's seed, 0x hex of the scheme's seed length. */
+  seed: string;
+  /** When the recovery was sent, in milliseconds since the Unix epoch. */
+  createdAt: number;
+  /**
+   * Set once the recovery was refused, so the wallet never signs with the key. The entry stays
+   * as a mark, not deleted: another open tab still holds the key and writes it back.
+   */
+  refused?: true;
+}
+
+/**
+ * The keys in `stored` and in `held`, each seed once, oldest first: as `mergeOwnAccounts`, since
+ * a recovery key may be the only key of its account. A key refused in either stays refused.
+ */
+export function mergeRecoveryKeys(stored: RecoveryKey[], held: RecoveryKey[]): RecoveryKey[] {
+  const bySeed = new Map<string, RecoveryKey>();
+  for (const key of [...stored, ...held]) {
+    const identity = `${key.scheme}/${key.seed}`;
+    const refused = key.refused ?? bySeed.get(identity)?.refused;
+    bySeed.set(identity, refused ? { ...key, refused } : key);
+  }
+  return [...bySeed.values()].sort((first, second) => first.createdAt - second.createdAt);
+}
+
+/** The keys of `keys` whose recovery was not refused, which the wallet may sign with. */
+export const usableRecoveryKeys = (keys: RecoveryKey[]): RecoveryKey[] => keys.filter((key) => !key.refused);
+
+/**
  * The accounts in `stored` and in `held`, each once, oldest first. A tab writes its accounts
  * through this, so one that loaded before another tab made an account never erases it: an
  * account's seed may have no other copy. An account is its key, so two entries of one seed are
@@ -72,6 +108,16 @@ export interface ActiveAccount {
   guardian?: Guardian;
   setup?: PolicyView;
   keySlot: KeySlot;
+  /**
+   * The account the key signs for when it is not the key's own: `address`, for an account a
+   * recovery gave this key. Every action of the account names it as its sender.
+   */
+  sender?: string;
+}
+
+/** `request` with `me`'s sender, when its key signs for an account not its own. */
+export function withSender<Request extends object>(me: Pick<ActiveAccount, "sender">, request: Request): Request & { sender?: string } {
+  return me.sender === undefined ? request : { ...request, sender: me.sender };
 }
 
 /** An account's guardian: its address, and the key the wallet co-signs with, when it has it. */

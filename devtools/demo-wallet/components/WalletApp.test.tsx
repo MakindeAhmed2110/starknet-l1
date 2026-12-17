@@ -63,7 +63,10 @@ const policy = {
   threshold_as_watcher: null, guardian: null, watchers: [],
 };
 let towers = new Set<string>();
+/** The public key an account's config in force names, by address, in place of `policy`'s. */
+let keysInForce: Record<string, string> = {};
 const delayedHash = "0x" + "88".repeat(32);
+const RECOVERY_PUBLIC_KEY = "0x" + "0e".repeat(32);
 
 function blockHash(height: number): string {
   return height === chainHead ? headHash : "0x" + height.toString(16).padStart(64, "0");
@@ -186,6 +189,14 @@ class FundedKeysWorker extends SilentWorker {
     if (message.op === "signAction") {
       return reply({ id: message.id, ok: true, value: { hash: delayedHash, raw: "0x01", signingMs: 25 } });
     }
+    if (message.op === "loadKey" && message.key?.kind === "seed") {
+      // A recovery key: its own address is one no account here uses.
+      return reply({
+        id: message.id,
+        ok: true,
+        value: { address: "0x" + "ee".repeat(32), keySlot: { schemeType: 2, publicKey: RECOVERY_PUBLIC_KEY }, publicKey: RECOVERY_PUBLIC_KEY, scheme: "SLH-BLAKE2s-128s", guardian: null, setup: null, loadMs: 0 },
+      });
+    }
     if (message.op === "loadKey" && message.key?.kind === "funded" && message.key.index !== undefined) {
       const address = "0x" + message.key.index.toString(16).padStart(64, "0");
       const guardian = message.key.index % 2 === 1 ? "0x" + "0".repeat(64) : null;
@@ -274,7 +285,12 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         alert: alerts[String(params?.address)] ?? null,
         config: {
           pending_change: pendingChange,
-          in_force: { ...policy, watchers: followedTowers, threshold_as_watcher: towers.has(String(params?.address)) ? 1 : null },
+          in_force: {
+            ...policy,
+            ...(keysInForce[String(params?.address)] === undefined
+              ? {}
+              : { keys: [{ slots: [{ scheme_type: 2, public_key: keysInForce[String(params?.address)] }] }] }),
+            watchers: followedTowers, threshold_as_watcher: towers.has(String(params?.address)) ? 1 : null },
         },
       };
     case "spq_getTransactionStatus":
@@ -319,6 +335,7 @@ describe("WalletApp", () => {
     releaseHeight = undefined;
     missingHeights = new Set();
     towers = new Set();
+    keysInForce = {};
     pendingChange = null;
     followedTowers = [];
     alerts = {};
@@ -817,6 +834,35 @@ describe("WalletApp", () => {
     render(<WalletApp />);
 
     await screen.findByText("Guardian: Account 0, which co-signs its transfers");
+    expect(screen.getByLabelText("Switch account")).toHaveProperty("value", "funded:503");
+  });
+
+  it("signs for a recovered account with its recovery key once the config in force names it, and not before", async () => {
+    const network = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
+    const recovered = "0x" + (503).toString(16).padStart(64, "0");
+    window.localStorage.setItem(`${network}:choice`, JSON.stringify({ kind: "funded", index: 503 }));
+    window.localStorage.setItem(
+      `${network}:recovery-keys`,
+      JSON.stringify([{ address: recovered, scheme: "SLH-BLAKE2s-128s", seed: "0x" + "0e".repeat(48), createdAt: 1 }]),
+    );
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    render(<WalletApp />);
+    await screen.findByText("Guardian: Account 0, which co-signs its transfers");
+    // The recovery has not come into force: the account's config names neither key the wallet holds.
+    await waitFor(() => expect(node.accountReads).toBeGreaterThan(0));
+    expect(screen.queryByText("Its recovery's, made in this browser")).toBeNull();
+
+    keysInForce = { [recovered]: RECOVERY_PUBLIC_KEY };
+    // The wallet reads accounts again on a new tip.
+    chainTip = 11;
+    tipHash = "0x" + chainTip.toString(16).padStart(64, "0");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(await screen.findByText("Its recovery's, made in this browser")).toBeTruthy();
     expect(screen.getByLabelText("Switch account")).toHaveProperty("value", "funded:503");
   });
 
