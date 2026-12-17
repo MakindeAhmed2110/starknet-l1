@@ -16,6 +16,7 @@ mod decimal_string_json;
 pub mod delay;
 pub mod delay_params;
 pub mod delayed_transfer;
+pub mod domain_tags;
 pub mod encoding;
 pub mod fee;
 pub mod gas;
@@ -64,7 +65,10 @@ pub use gas::{
     NumRequiredSignatures, action_gas, action_least_gas, action_max_cost, action_max_gas,
     delayed_transfer_weight, num_new_recipients, num_required_signatures,
 };
-pub use hash::{DIGEST_LEN, Digest, DomainTag, LedgerHash, LedgerHasher, MAX_DOMAIN_TAG_LEN};
+pub use hash::{
+    DIGEST_LEN, Digest, DomainTag, LedgerHash, LedgerHasher, MAX_DOMAIN_TAG_LEN, hash_encoded,
+    hash_pair,
+};
 pub use height::Height;
 pub use logical_key::{LogicalKey, RepeatedHash};
 pub use lower_hex::lower_hex_digit_value;

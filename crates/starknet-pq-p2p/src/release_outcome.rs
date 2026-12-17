@@ -2,17 +2,11 @@
 //! Only final payments and rejections enter the header and the public release list.
 //! Nodes derive both lists from the parent state and block timestamp.
 
+use ledger_core::domain_tags::{RELEASE_EMPTY_TAG, RELEASE_LEAF_TAG, RELEASE_NODE_TAG};
 use ledger_core::{Decode, DecodeError, Encode, Reader};
 
-use crate::hash::{Digest, DomainTag, TxHash};
+use crate::hash::{Digest, TxHash};
 use crate::merkle::{ListTags, PathSibling, list_path, list_root, root_of_path};
-
-/// Domain tag of a leaf of the release commitment: `H(tag, outcome)`.
-pub const RELEASE_LEAF_TAG: DomainTag = DomainTag::new("SNPQ/RELEASE-LIST/LEAF/v0");
-/// Domain tag of an inner node of the release commitment: `H(tag, left || right)`.
-pub const RELEASE_NODE_TAG: DomainTag = DomainTag::new("SNPQ/RELEASE-LIST/NODE/v0");
-/// Domain tag of the release commitment of a block with no final releases: `H(tag)`.
-pub const RELEASE_EMPTY_TAG: DomainTag = DomainTag::new("SNPQ/RELEASE-LIST/EMPTY/v0");
 
 const RELEASE_TAGS: ListTags = ListTags {
     leaf: RELEASE_LEAF_TAG,

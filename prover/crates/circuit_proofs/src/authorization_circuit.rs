@@ -26,10 +26,10 @@
 use circuit_common::N_RESERVED;
 use circuits::context::{Context, FinalizedContext, Var};
 use circuits::ivalue::{IValue, NoValue};
-use ledger_core::authorization::{ADDRESS_TAG, TX_AUTHORIZATION_CONTEXT};
+use ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
+use ledger_core::domain_tags::{ADDRESS_TAG, AUTHORIZATION_LIST_TAG};
 use ledger_core::slh_dsa::SMALL_128;
 use ledger_core::{DIGEST_LEN, Encode, SignatureScheme};
-use starknet_pq_authorization_proof::AUTHORIZATION_LIST_TAG;
 use stwo::core::fields::qm31::QM31;
 
 use crate::byte_wires::{

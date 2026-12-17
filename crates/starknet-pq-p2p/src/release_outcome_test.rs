@@ -1,10 +1,11 @@
 use ledger_core::{DecodeError, Encode, decode_exact};
+use ledger_core::{LedgerHash, LedgerHasher, hash_pair};
 use proptest::prelude::*;
 
 use super::*;
 use crate::block::BlockHeader;
 use crate::block::test_support::header;
-use crate::hash::{BlockHash, ledger_hash};
+use crate::hash::BlockHash;
 use crate::merkle::{SiblingSide, tx_list_root};
 use crate::tx_list_entry::test_support::entry_of_hash;
 
@@ -30,11 +31,11 @@ fn five_outcomes() -> Vec<FinalRelease> {
 }
 
 fn leaf(outcome: &FinalRelease) -> Digest {
-    ledger_hash(RELEASE_LEAF_TAG, &[&outcome.encode()])
+    LedgerHasher::hash(RELEASE_LEAF_TAG, &outcome.encode())
 }
 
 fn node(left: Digest, right: Digest) -> Digest {
-    ledger_hash(RELEASE_NODE_TAG, &[left.as_bytes(), right.as_bytes()])
+    hash_pair(RELEASE_NODE_TAG, &left, &right)
 }
 
 #[test]
@@ -153,7 +154,7 @@ proptest! {
 #[test]
 fn test_the_commitment_of_no_outcome_is_the_constant_root_of_the_empty_list() {
     let empty = release_commitment(&[]);
-    assert_eq!(empty, ledger_hash(RELEASE_EMPTY_TAG, &[]));
+    assert_eq!(empty, LedgerHasher::hash(RELEASE_EMPTY_TAG, &[]));
     assert_eq!(
         empty.to_string(),
         "53e0f026b68817cf0d19153f014b4a6edfdce94e53f863691a2e095bd0b31c9d"

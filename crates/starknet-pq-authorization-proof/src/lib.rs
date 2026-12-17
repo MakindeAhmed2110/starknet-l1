@@ -11,8 +11,8 @@ mod authorization_proof;
 mod proof_verifier;
 
 pub use authorization_proof::{
-    AUTHORIZATION_ENTRY_BYTES, AUTHORIZATION_LIST_TAG, AuthorizationEntry, CHECKPOINT_CAPACITY,
-    CHECKPOINT_ENTRIES, MAX_AUTHORIZATION_PROOF_BYTES, ProofBytes, ProofBytesError, ProofOutput,
-    STANDARD_PROOF_FORMAT, authorization_list_hash,
+    AUTHORIZATION_ENTRY_BYTES, AuthorizationEntry, CHECKPOINT_CAPACITY, CHECKPOINT_ENTRIES,
+    MAX_AUTHORIZATION_PROOF_BYTES, ProofBytes, ProofBytesError, ProofOutput, STANDARD_PROOF_FORMAT,
+    authorization_list_hash,
 };
 pub use proof_verifier::ProofVerifier;

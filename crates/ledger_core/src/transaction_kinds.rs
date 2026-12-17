@@ -6,18 +6,16 @@ use core::fmt;
 use serde::{Serialize, Serializer};
 
 use crate::decimal_string_json::decimal_string_json;
+use crate::domain_tags::ACTION_HASH_TAG;
 use crate::quantities::GAS_PRICE_BYTES;
 use crate::transaction::{NONCE_BYTES, TRANSFER_BYTES, have_positive_amounts};
 use crate::{
-    AccountPolicy, Address, Authorization, DIGEST_LEN, Decode, DecodeError, Delay, DomainTag,
-    Encode, GasPrice, LedgerHash, LedgerHasher, MAX_AUTHORIZATION_BYTES, MAX_LOGICAL_KEYS,
-    METADATA_BYTES, Metadata, Nonce, PolicyAction, PolicyError, PolicyRef, PublicKey, Reader,
-    RoleListError, RoleLists, SchemeSet, SignatureScheme, SignerError, Transfers, TripletIndex,
-    TxHash, decode_option, encode_option,
+    AccountPolicy, Address, Authorization, DIGEST_LEN, Decode, DecodeError, Delay, Encode,
+    GasPrice, LedgerHash, LedgerHasher, MAX_AUTHORIZATION_BYTES, MAX_LOGICAL_KEYS, METADATA_BYTES,
+    Metadata, Nonce, PolicyAction, PolicyError, PolicyRef, PublicKey, Reader, RoleListError,
+    RoleLists, SchemeSet, SignatureScheme, SignerError, Transfers, TripletIndex, TxHash,
+    decode_option, encode_option,
 };
-
-/// Domain tag of an action's hash.
-pub const ACTION_HASH_TAG: DomainTag = DomainTag::new("SNPQ/TX/ACTION/v0");
 
 /// The version of a transaction's format: what its body's fields are and how they encode. Every
 /// body carries it as its first field, so it is the first byte of the encoding and part of the

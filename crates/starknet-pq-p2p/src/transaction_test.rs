@@ -1,5 +1,8 @@
 use crate::transaction::test_support::TEST_NETWORK;
-use ledger_core::{Decode, DecodeError, Reader, SchemeSet, action_max_cost, decode_exact};
+use ledger_core::{
+    Decode, DecodeError, Encode, LedgerHash, LedgerHasher, Reader, SchemeSet, action_max_cost,
+    decode_exact,
+};
 
 use super::test_support::*;
 use super::*;
@@ -42,9 +45,9 @@ fn the_hash_covers_the_body_and_the_digest_covers_the_authorization() {
     assert_eq!(tx.tx_hash(TEST_NETWORK), other.tx_hash(TEST_NETWORK));
     let digest_of = |transaction: &Transaction| {
         let Transaction { authorization, .. } = transaction;
-        AuthorizationDigest(ledger_hash(
+        AuthorizationDigest(LedgerHasher::hash(
             AUTHORIZATION_DIGEST_TAG,
-            &[&authorization.encode()],
+            &authorization.encode(),
         ))
     };
     assert_eq!(authorization_digest(&tx), digest_of(&tx));

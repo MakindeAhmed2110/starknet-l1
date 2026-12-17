@@ -14,10 +14,12 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ledger_core::domain_tags::{SIGNERS_TAG, TX_LIST_LEAF_TAG};
 use ledger_core::{
     AccountPolicy, BLOCK_GAS_LIMIT, BoundedVec, Delay, Encode, GasPrice, LogicalKey, Metadata,
-    RoleLists, TransactionVersion, Triplet, TripletIndex, decode_exact,
+    RoleLists, TransactionVersion, Triplet, TripletIndex, decode_exact, hash_encoded,
 };
+use ledger_core::{LedgerHash, LedgerHasher};
 use serde_json::{Value, json};
 use starknet_pq_api::hex_param::from_hex;
 use starknet_pq_devnet::chain_params::{
@@ -26,14 +28,12 @@ use starknet_pq_devnet::chain_params::{
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, NODE_COMMIT, launch, run};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::block::BlockHeader;
-use starknet_pq_p2p::hash::{Address, ledger_hash};
-use starknet_pq_p2p::merkle::LEAF_TAG;
+use starknet_pq_p2p::hash::Address;
 use starknet_pq_p2p::release_outcome::release_commitment;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::{
     Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
 };
-use starknet_pq_p2p::tx_list_entry::SIGNERS_TAG;
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_pow::aux_pow::AuxPow;
 use starknet_pq_producer::runner::RunError;
@@ -555,17 +555,18 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(block["height"], json!(included_height.to_string()));
     // One entry: a client can reconstruct the header commitment from the compact response.
     let compact = &block["tx_entries"][0];
-    let signer_hash = ledger_hash(SIGNERS_TAG, &[&paid.authorization.signers().encode()]);
+    let signer_hash = hash_encoded(SIGNERS_TAG, &paid.authorization.signers());
     assert_eq!(
         block["tx_entries"],
         json!([{"tx_hash": paid_hash, "signer_keys_hash": hex(signer_hash.as_bytes())}])
     );
-    let leaf = ledger_hash(
-        LEAF_TAG,
+    let leaf = LedgerHasher::hash(
+        TX_LIST_LEAF_TAG,
         &[
-            &bytes_of_hex(&compact["tx_hash"]),
-            &bytes_of_hex(&compact["signer_keys_hash"]),
-        ],
+            bytes_of_hex(&compact["tx_hash"]),
+            bytes_of_hex(&compact["signer_keys_hash"]),
+        ]
+        .concat(),
     );
     assert_eq!(block["tx_list_commitment"], hex(leaf.as_bytes()));
     assert_eq!(block["base_price"], json!(BASE_PRICE.to_string()));

@@ -14,7 +14,8 @@
 //! 2. The address is 20 bytes, five little-endian words, rather than FIPS 205's 32: the layer and
 //!    the type share a word (low and high 16 bits), the tree takes two words (low, then high),
 //!    the key pair and the chain address or tree height share a word, and the hash address or
-//!    tree index takes the last. Every value either parameter set produces fits its field.
+//!    tree index takes the last. Every value either parameter set produces fits its field, which
+//!    a compile-time check after [`adrs_words`] asserts.
 //!
 //! So `F(PK.seed, ADRS, M1)` hashes 12 + 16 + 20 + 16 = 64 bytes, one BLAKE2s block, as does
 //! `PRF`; every output is cut to its first n = 16 bytes. `H_msg` returns the set's m bytes: for
@@ -34,7 +35,9 @@
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::hash::{Blake2s256, DIGEST_LEN, DomainTag, LedgerHash};
-use crate::slh_dsa::{Adrs, MAX_DIGEST_BYTES, N, Node, SlhHash};
+use crate::slh_dsa::{
+    Adrs, AdrsType, FAST_128, LEN, MAX_DIGEST_BYTES, N, Node, SMALL_128, SlhHash,
+};
 
 /// Domain tag of `F`, a chain step or FORS leaf.
 pub const F_TAG: DomainTag = DomainTag::new("SLH-F/v0");
@@ -75,15 +78,10 @@ const _: () = {
 };
 
 /// The address as five 32-bit words: layer | type << 16, the tree's low and high 32 bits,
-/// key pair | (chain address or tree height) << 16, and the hash address or tree index.
+/// key pair | (chain address or tree height) << 16, and the hash address or tree index. The four
+/// fields that share a word fit 16 bits in every address the algorithms of `slh_dsa` build
+/// under either parameter set, as the check after this function shows at compile time.
 pub fn adrs_words(adrs: &Adrs) -> [u32; ADRS_WORDS] {
-    debug_assert!(
-        adrs.layer < 1 << 16
-            && adrs.kind < 1 << 16
-            && adrs.keypair < 1 << 16
-            && adrs.chain_or_height < 1 << 16,
-        "both parameter sets keep these fields under 16 bits"
-    );
     let tree = adrs.tree.to_le_bytes();
     let (words, _) = tree.as_chunks::<4>();
     [
@@ -94,6 +92,34 @@ pub fn adrs_words(adrs: &Adrs) -> [u32; ADRS_WORDS] {
         adrs.hash_or_index,
     ]
 }
+
+/// Values a 16-bit half of an address word holds: 0 to `HALF_WORD_VALUES - 1`.
+const HALF_WORD_VALUES: usize = 1 << 16;
+
+// The fields [`adrs_words`] packs in pairs stay under 16 bits for both parameter sets, so no two
+// addresses share an encoding (FIPS 205 Section 4.2 gives each its own word). The layer is
+// under d; the key pair indexes a leaf of one XMSS tree, under 2^h'; the chain address is
+// under len, and a tree height is at most h' or a; the type is at most `ForsPrf`.
+const _: () = {
+    let parameter_sets = [&SMALL_128, &FAST_128];
+    let mut index = 0;
+    while index < parameter_sets.len() {
+        let params = parameter_sets[index];
+        assert!(params.layers <= HALF_WORD_VALUES, "a layer fits 16 bits");
+        // An XMSS tree's height is then under 2^16 too.
+        assert!(params.tree_height() <= 16, "a key pair fits 16 bits");
+        assert!(
+            params.fors_height < HALF_WORD_VALUES,
+            "a FORS tree's height fits 16 bits"
+        );
+        index += 1;
+    }
+    assert!(LEN <= HALF_WORD_VALUES, "a chain address fits 16 bits");
+    assert!(
+        (AdrsType::ForsPrf as usize) < HALF_WORD_VALUES,
+        "an address type fits 16 bits"
+    );
+};
 
 /// The BLAKE2s instantiation of SLH-DSA's hash functions.
 #[derive(Clone, Copy, Debug, Default)]

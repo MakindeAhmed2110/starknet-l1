@@ -82,6 +82,60 @@ impl Serialize for Digest {
     }
 }
 
+/// Implements for `$name`, a `struct $name(pub Digest)`, what every hash identifier has and no
+/// derive gives: `From<[u8; DIGEST_LEN]>`, `Deref` and `DerefMut` to the digest, `Debug` as
+/// `$name(<hex>)`, `Display` as the digest's hex, and the digest's encoding.
+#[macro_export]
+macro_rules! impl_digest_newtype {
+    ($name:ident) => {
+        impl ::core::convert::From<[u8; $crate::DIGEST_LEN]> for $name {
+            fn from(bytes: [u8; $crate::DIGEST_LEN]) -> Self {
+                Self($crate::Digest(bytes))
+            }
+        }
+
+        impl ::core::ops::Deref for $name {
+            type Target = $crate::Digest;
+
+            fn deref(&self) -> &Self::Target {
+                &self.0
+            }
+        }
+
+        impl ::core::ops::DerefMut for $name {
+            fn deref_mut(&mut self) -> &mut Self::Target {
+                &mut self.0
+            }
+        }
+
+        impl ::core::fmt::Debug for $name {
+            fn fmt(&self, formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                write!(formatter, concat!(stringify!($name), "({})"), self.0)
+            }
+        }
+
+        impl ::core::fmt::Display for $name {
+            fn fmt(&self, formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                ::core::fmt::Display::fmt(&self.0, formatter)
+            }
+        }
+
+        impl $crate::Encode for $name {
+            fn encode_to(&self, out: &mut ::std::vec::Vec<u8>) {
+                $crate::Encode::encode_to(&self.0, out);
+            }
+        }
+
+        impl $crate::Decode for $name {
+            fn decode_from(
+                reader: &mut $crate::Reader<'_>,
+            ) -> ::core::result::Result<Self, $crate::DecodeError> {
+                <$crate::Digest as $crate::Decode>::decode_from(reader).map(Self)
+            }
+        }
+    };
+}
+
 /// A domain-separation tag: one per use of the ledger hash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DomainTag(&'static str);
@@ -142,6 +196,22 @@ impl LedgerHash for Blake2s256 {
         hasher.update(data);
         Digest(hasher.finalize().into())
     }
+}
+
+/// `H(domain, value)` over `value`'s canonical encoding. The encoding is unambiguous (see
+/// `encoding`), so two values give one preimage only if they are equal.
+pub fn hash_encoded(domain: DomainTag, value: &impl Encode) -> Digest {
+    LedgerHasher::hash(domain, &value.encode())
+}
+
+/// `H(domain, left || right)`: an inner node of a Merkle tree, or any other pair of digests.
+/// Both halves are [`DIGEST_LEN`] bytes, so the preimage splits back into the pair one way only.
+pub fn hash_pair(domain: DomainTag, left: &Digest, right: &Digest) -> Digest {
+    let mut preimage = [0; 2 * DIGEST_LEN];
+    let (left_half, right_half) = preimage.split_at_mut(DIGEST_LEN);
+    left_half.copy_from_slice(left.as_bytes());
+    right_half.copy_from_slice(right.as_bytes());
+    LedgerHasher::hash(domain, &preimage)
 }
 
 /// The ledger hash `H` used throughout the protocol.

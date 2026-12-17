@@ -1,16 +1,15 @@
 //! Block headers and blocks as relayed (design §6.1, §2.0).
 
-use crate::hash::{Address, BlockHash, Digest, DomainTag, ledger_hash};
+use crate::hash::{Address, BlockHash, Digest};
 use crate::tx_list_entry::TxListEntry;
+use ledger_core::domain_tags::BLOCK_HASH_TAG;
+use ledger_core::hash_encoded;
 use ledger_core::quantities::GAS_PRICE_BYTES;
 use ledger_core::{
     Decode, DecodeError, Encode, GasAmount, GasPrice, Height, Reader, decode_list, encode_list,
 };
 use starknet_pq_pow::aux_pow::AuxPow;
 use starknet_pq_pow::compact_target::CompactTarget;
-
-/// Domain tag of the block hash.
-pub const BLOCK_HASH_TAG: DomainTag = DomainTag::new("SNPQ/BLOCK/v0");
 
 /// Largest transaction list on the wire. A network may set a lower block limit.
 pub const MAX_TXS_PER_BLOCK_WIRE: usize = 8_192;
@@ -49,7 +48,7 @@ impl BlockHeader {
     /// The block hash: `H(BLOCK_HASH_TAG, encoding)`. It does not cover the AuxPoW, so a block is
     /// the same block under any AuxPoW.
     pub fn hash(&self) -> BlockHash {
-        BlockHash(ledger_hash(BLOCK_HASH_TAG, &[&self.encode()]))
+        BlockHash(hash_encoded(BLOCK_HASH_TAG, self))
     }
 }
 

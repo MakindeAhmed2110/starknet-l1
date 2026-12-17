@@ -7,6 +7,7 @@ use core::ops::{Deref, DerefMut};
 use crate::decimal_string_json::decimal_string_json;
 use crate::encoding::{BoundedVec, Decode, DecodeError, Encode, Reader};
 use crate::hash::{DIGEST_LEN, Digest};
+use crate::impl_digest_newtype;
 
 /// Most transfers in one transaction: a body holds 0 to 16, and longer lists are rejected when
 /// built or decoded. The value is a placeholder (`docs/agents/WORKING_DESIGN.md`, item 33,
@@ -19,73 +20,28 @@ pub const NONCE_BYTES: usize = 8;
 /// Bytes of an encoded [`Transfer`]: the recipient, then the amount.
 pub const TRANSFER_BYTES: usize = DIGEST_LEN + AMOUNT_BYTES;
 
-macro_rules! digest_newtype {
-    ($(#[$doc:meta])* $name:ident) => {
-        $(#[$doc])*
-        #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
-        #[cfg_attr(feature = "serde", derive(serde::Serialize), serde(transparent))]
-        pub struct $name(pub Digest);
+/// An account address. Under the default policy it is the hash of the account's public
+/// key (see the `authorization` module).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize), serde(transparent))]
+pub struct Address(pub Digest);
 
-        impl From<[u8; DIGEST_LEN]> for $name {
-            fn from(bytes: [u8; DIGEST_LEN]) -> Self {
-                Self(Digest(bytes))
-            }
-        }
+impl_digest_newtype!(Address);
 
-        impl Deref for $name {
-            type Target = Digest;
+/// A transaction hash. In type names here, `Tx` abbreviates "transaction".
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize), serde(transparent))]
+pub struct TxHash(pub Digest);
 
-            fn deref(&self) -> &Self::Target {
-                &self.0
-            }
-        }
+impl_digest_newtype!(TxHash);
 
-        impl DerefMut for $name {
-            fn deref_mut(&mut self) -> &mut Self::Target {
-                &mut self.0
-            }
-        }
+/// The hash of a public key with its scheme: what the state keeps of a key that signs for
+/// an account, in place of the key (see `PublicKey::key_hash`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize), serde(transparent))]
+pub struct KeyHash(pub Digest);
 
-        impl fmt::Debug for $name {
-            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(formatter, concat!(stringify!($name), "({})"), self.0)
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                fmt::Display::fmt(&self.0, formatter)
-            }
-        }
-
-        impl Encode for $name {
-            fn encode_to(&self, out: &mut Vec<u8>) {
-                self.0.encode_to(out);
-            }
-        }
-
-        impl Decode for $name {
-            fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-                Digest::decode_from(reader).map(Self)
-            }
-        }
-    };
-}
-
-digest_newtype!(
-    /// An account address. Under the default policy it is the hash of the account's public
-    /// key (see the `authorization` module).
-    Address
-);
-digest_newtype!(
-    /// A transaction hash. In type names here, `Tx` abbreviates "transaction".
-    TxHash
-);
-digest_newtype!(
-    /// The hash of a public key with its scheme: what the state keeps of a key that signs for
-    /// an account, in place of the key (see `PublicKey::key_hash`).
-    KeyHash
-);
+impl_digest_newtype!(KeyHash);
 
 /// The decimals of the unit: one STRK is 10^`UNIT_DECIMALS` base units, as STRK has on
 /// Starknet. No rule of the ledger reads it: only what says an amount in another unit than

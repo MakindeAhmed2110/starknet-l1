@@ -37,15 +37,13 @@ use core::fmt;
 
 use slh_dsa::{ParameterSet, Sha2_128f, Sha2_128s};
 
-use crate::LedgerHasher;
+use crate::domain_tags::ADDRESS_TAG;
 use crate::encoding::{Decode, DecodeError, Encode, Reader};
-use crate::hash::{DomainTag, LedgerHash};
+use crate::hash::hash_encoded;
 use crate::slh_blake2s::Blake2sSlh;
 use crate::slh_dsa as slh;
 use crate::transaction::{Address, KeyHash, TxHash};
 
-/// Domain tag of an address: addr = H(`ADDRESS_TAG`, scheme tag || public key bytes).
-pub const ADDRESS_TAG: DomainTag = DomainTag::new("SNPQ/ADDRESS/v0");
 /// Context string of a transaction authorization, whose message is the transaction hash.
 pub const TX_AUTHORIZATION_CONTEXT: &[u8] = b"SNPQ/TX-AUTHORIZATION/v0";
 
@@ -235,7 +233,7 @@ impl PublicKey {
 
     /// The key's hash: H(`ADDRESS_TAG`, scheme tag || the encoded key).
     pub fn key_hash(&self) -> KeyHash {
-        KeyHash(LedgerHasher::hash(ADDRESS_TAG, &self.encode()))
+        KeyHash(hash_encoded(ADDRESS_TAG, self))
     }
 
     /// The address of the account this key controls under the default policy: the key's

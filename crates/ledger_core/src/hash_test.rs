@@ -7,6 +7,7 @@ use blake2::Digest as _;
 
 use crate::hash::{
     Blake2s256, DIGEST_LEN, Digest, DomainTag, LedgerHash, MAX_DOMAIN_TAG_LEN, domain_prefix,
+    hash_encoded, hash_pair,
 };
 
 #[test]
@@ -144,4 +145,25 @@ fn tagged_preimage(tag: &[u8], data: &[u8]) -> Vec<u8> {
     preimage.extend_from_slice(tag);
     preimage.extend_from_slice(data);
     preimage
+}
+
+#[test]
+fn test_hash_encoded_hashes_the_canonical_encoding() {
+    let tag = DomainTag::new("SNPQ/TEST-A/v0");
+    assert_eq!(
+        hash_encoded(tag, &0x0102_u64),
+        Blake2s256::hash(tag, &[2, 1, 0, 0, 0, 0, 0, 0])
+    );
+}
+
+#[test]
+fn test_hash_pair_hashes_left_then_right_and_order_matters() {
+    let tag = DomainTag::new("SNPQ/TEST-A/v0");
+    let left = Digest([1; DIGEST_LEN]);
+    let right = Digest([2; DIGEST_LEN]);
+    assert_eq!(
+        hash_pair(tag, &left, &right),
+        Blake2s256::hash(tag, &[[1; DIGEST_LEN], [2; DIGEST_LEN]].concat())
+    );
+    assert_ne!(hash_pair(tag, &left, &right), hash_pair(tag, &right, &left));
 }

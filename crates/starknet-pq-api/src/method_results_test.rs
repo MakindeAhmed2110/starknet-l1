@@ -1,16 +1,17 @@
 use std::collections::BTreeSet;
 
-use ledger_core::transaction_kinds::ACTION_HASH_TAG;
+use ledger_core::domain_tags::{ACTION_HASH_TAG, BLOCK_HASH_TAG};
 use ledger_core::{
     AccountPolicy, BoundedVec, Delay, GasAmount, GasPrice, LogicalKey, METADATA_BYTES, Metadata,
     NetworkId, PublicKey, RoleLists, SignatureScheme, TransactionVersion, Triplet, TripletIndex,
 };
 use ledger_core::{Decode, decode_exact};
+use ledger_core::{LedgerHash, LedgerHasher};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use starknet_pq_net::service::MissingReleaseList;
-use starknet_pq_p2p::block::{BLOCK_HASH_TAG, BlockHeader};
-use starknet_pq_p2p::hash::{BlockHash, Digest, ledger_hash};
+use starknet_pq_p2p::block::BlockHeader;
+use starknet_pq_p2p::hash::{BlockHash, Digest};
 use starknet_pq_p2p::node::{ConfigAtTip, TxInclusion};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
@@ -942,7 +943,7 @@ fn bodies_of_raw(result: &Value) -> Vec<ActionBody> {
 /// position. And `raw_aux_pow` commits to that block hash; its work is not checked here, since
 /// a header of these tests may name a target its AuxPoW was not ground for.
 fn assert_raw_form_hashes_to_the_decoded_one(result: &Value) {
-    let block_hash = ledger_hash(BLOCK_HASH_TAG, &[&bytes_of_hex(&result["raw_header"])]);
+    let block_hash = LedgerHasher::hash(BLOCK_HASH_TAG, &bytes_of_hex(&result["raw_header"]));
     assert_eq!(json!(to_hex(block_hash.as_bytes())), result["hash"]);
     let aux_pow: AuxPow = decoded_hex(&result["raw_aux_pow"]);
     assert_eq!(
@@ -955,9 +956,9 @@ fn assert_raw_form_hashes_to_the_decoded_one(result: &Value) {
         .iter()
         .map(|raw_body| {
             json!(to_hex(
-                ledger_hash(
+                LedgerHasher::hash(
                     ACTION_HASH_TAG,
-                    &[&1u64.to_le_bytes(), &bytes_of_hex(raw_body)]
+                    &[1u64.to_le_bytes().as_slice(), &bytes_of_hex(raw_body)].concat(),
                 )
                 .as_bytes()
             ))

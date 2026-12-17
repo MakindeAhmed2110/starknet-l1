@@ -9,8 +9,9 @@
 
 use core::fmt;
 
+use ledger_core::domain_tags::AUTHORIZATION_LIST_TAG;
 use ledger_core::{
-    BoundedBytes, DIGEST_LEN, Decode, DecodeError, Digest, DomainTag, Encode, KeyHash, LedgerHash,
+    BoundedBytes, DIGEST_LEN, Decode, DecodeError, Digest, Encode, KeyHash, LedgerHash,
     LedgerHasher, Reader, TxHash,
 };
 
@@ -125,9 +126,6 @@ impl Decode for ProofOutput {
 /// The format tag of the standard proof (design §8.1): `AuthorizationProofConfig::STANDARD` of
 /// the prover workspace.
 pub const STANDARD_PROOF_FORMAT: u8 = 0;
-
-/// Domain tag of the digest of a list of entries (design §8.1).
-pub const AUTHORIZATION_LIST_TAG: DomainTag = DomainTag::new("SNPQ/AUTHORIZATION-LIST/v0");
 
 /// Bytes one entry adds to the digest's preimage: the transaction hash, then the key hash.
 pub const AUTHORIZATION_ENTRY_BYTES: usize = 2 * DIGEST_LEN;

@@ -3,6 +3,7 @@
 
 use core::fmt;
 
+use ledger_core::domain_tags::GENESIS_CONFIG_TAG;
 use ledger_core::{
     DelayParams, Encode, GasAmount, GasPrice, Height, KIND_GAS_MAX, LedgerHash, LedgerHasher,
     MAX_BLOCK_TIMESTAMP, SignatureScheme, encode_len, encode_list,
@@ -11,7 +12,7 @@ use starknet_pq_pow::compact_target::CompactTarget;
 
 use crate::block::{BlockHeader, MAX_TXS_PER_BLOCK_WIRE};
 use crate::candidate_book::{CandidateCap, CandidateRefreshSecs};
-use crate::hash::{Address, BlockHash, Digest, DomainTag};
+use crate::hash::{Address, BlockHash, Digest};
 use crate::merkle::tx_list_root;
 use crate::message::MAX_HEADERS_PER_MESSAGE;
 use crate::pool::PoolLimits;
@@ -39,10 +40,6 @@ pub struct ProducerConfig {
     /// The most candidates remembered for reward addresses on one tip (design §6.8).
     pub candidate_cap: CandidateCap,
 }
-
-/// Domain tag of the digest of a network's config, which its genesis header carries
-/// ([`NodeConfig::genesis_config_digest`]).
-pub const GENESIS_CONFIG_TAG: DomainTag = DomainTag::new("SNPQ/GENESIS-CONFIG/v0");
 
 /// What a network picks for its genesis header (design §6.6). The header's other fields follow
 /// from the rest of the config ([`NodeConfig::genesis_header`]).

@@ -8,14 +8,16 @@
 //! extending run on blocks with transactions, with a verifier of their own.
 
 use crate::transaction::test_support::TEST_NETWORK;
-use ledger_core::{AccountPolicy, BoundedVec, Delay, GasPrice, LogicalKey, RoleLists, Triplet};
+use ledger_core::{
+    AccountPolicy, BoundedVec, Delay, GasPrice, LogicalKey, RoleLists, Triplet, hash_pair,
+};
 
 use crate::authorization_record::{AuthorizationRecord, KeyBits, RecordSigners, SignerKeys};
 use crate::block::RelayedBlock;
 use crate::chain_proof::ChainProof;
 use crate::config::NodeConfig;
 use crate::executor::{Executor, SignedBody};
-use crate::hash::{BlockHash, DomainTag, ledger_hash};
+use crate::hash::{BlockHash, Digest, DomainTag};
 use crate::interval_size::IntervalSize;
 use crate::message::Message;
 use crate::node::fast_sync::{DerivedRange, listed_size_and_output};
@@ -329,7 +331,7 @@ impl ProofVerifier for HashingVerifier {
     }
 
     fn fold_output(&self, chain_output: &ProofOutput, range_digest: &ProofOutput) -> ProofOutput {
-        ProofOutput(ledger_hash(FOLD_TAG, &[&chain_output.0, &range_digest.0]).0)
+        ProofOutput(hash_pair(FOLD_TAG, &Digest(chain_output.0), &Digest(range_digest.0)).0)
     }
 
     fn verifies(&self, proof: &ProofBytes, output: &ProofOutput) -> bool {

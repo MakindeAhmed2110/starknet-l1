@@ -5,17 +5,11 @@
 //! unpaired node is carried up unchanged instead of being duplicated, so no two lists share a
 //! root. An empty list has its own constant root.
 
-use ledger_core::{LedgerHash, LedgerHasher};
+use ledger_core::domain_tags::{TX_LIST_EMPTY_TAG, TX_LIST_LEAF_TAG, TX_LIST_NODE_TAG};
+use ledger_core::{LedgerHash, LedgerHasher, hash_pair};
 
-use crate::hash::{DIGEST_LEN, Digest, DomainTag, ledger_hash};
+use crate::hash::{DIGEST_LEN, Digest, DomainTag};
 use crate::tx_list_entry::TxListEntry;
-
-/// Domain tag of a leaf: `H(tag, tx_hash || signer_keys_hash)`.
-pub const LEAF_TAG: DomainTag = DomainTag::new("SNPQ/TX-LIST/LEAF/v0");
-/// Domain tag of an inner node: `H(tag, left || right)`.
-pub const NODE_TAG: DomainTag = DomainTag::new("SNPQ/TX-LIST/NODE/v0");
-/// Domain tag of the root of an empty list: `H(tag)`.
-pub const EMPTY_TAG: DomainTag = DomainTag::new("SNPQ/TX-LIST/EMPTY/v0");
 
 /// The three domain tags of one list's tree. Two lists under different tags never share a
 /// root.
@@ -31,9 +25,9 @@ pub(crate) struct ListTags {
 
 /// The tags of the transaction list's tree.
 const TX_LIST_TAGS: ListTags = ListTags {
-    leaf: LEAF_TAG,
-    node: NODE_TAG,
-    empty: EMPTY_TAG,
+    leaf: TX_LIST_LEAF_TAG,
+    node: TX_LIST_NODE_TAG,
+    empty: TX_LIST_EMPTY_TAG,
 };
 
 /// On which side of a node a path's sibling stands.
@@ -55,7 +49,7 @@ pub struct PathSibling {
 pub(crate) fn list_root(leaves: impl Iterator<Item = Vec<u8>>, tags: ListTags) -> Digest {
     let mut level = leaf_hashes(leaves, tags.leaf);
     if level.is_empty() {
-        return ledger_hash(tags.empty, &[]);
+        return LedgerHasher::hash(tags.empty, &[]);
     }
     while level.len() > 1 {
         level = next_level(&level, tags.node);
@@ -106,7 +100,7 @@ pub(crate) fn root_of_path(leaf: &[u8], path: &[PathSibling], tags: ListTags) ->
                 SiblingSide::Left => (sibling.digest, node),
                 SiblingSide::Right => (node, sibling.digest),
             };
-            ledger_hash(tags.node, &[left.as_bytes(), right.as_bytes()])
+            hash_pair(tags.node, &left, &right)
         })
 }
 
@@ -132,7 +126,7 @@ fn next_level(level: &[Digest], node_tag: DomainTag) -> Vec<Digest> {
     level
         .chunks(2)
         .map(|pair| match pair {
-            [left, right] => ledger_hash(node_tag, &[left.as_bytes(), right.as_bytes()]),
+            [left, right] => hash_pair(node_tag, left, right),
             [alone] => *alone,
             _ => unreachable!("chunks(2) yields one or two items"),
         })
@@ -151,7 +145,10 @@ mod tests {
 
     #[test]
     fn empty_list_has_a_constant_root_distinct_from_any_leaf() {
-        assert_eq!(tx_list_root(&[]), ledger_hash(EMPTY_TAG, &[]));
+        assert_eq!(
+            tx_list_root(&[]),
+            LedgerHasher::hash(TX_LIST_EMPTY_TAG, &[])
+        );
         assert_ne!(tx_list_root(&[]), tx_list_root(&[entry(0)]));
     }
 
@@ -178,14 +175,13 @@ mod tests {
     #[test]
     fn three_leaves_carry_the_odd_leaf_up() {
         let leaf = |byte| {
-            ledger_hash(
-                LEAF_TAG,
-                &[&[byte; 32], entry(byte).signer_keys_hash().as_bytes()],
+            hash_pair(
+                TX_LIST_LEAF_TAG,
+                &Digest([byte; 32]),
+                &entry(byte).signer_keys_hash(),
             )
         };
-        let node = |left: Digest, right: Digest| {
-            ledger_hash(NODE_TAG, &[left.as_bytes(), right.as_bytes()])
-        };
+        let node = |left: Digest, right: Digest| hash_pair(TX_LIST_NODE_TAG, &left, &right);
         let expected = node(node(leaf(1), leaf(2)), leaf(3));
         assert_eq!(tx_list_root(&[entry(1), entry(2), entry(3)]), expected);
     }
@@ -206,10 +202,10 @@ mod tests {
     fn leaf_and_node_tags_separate_domains() {
         // A node over two leaves must not equal a leaf whose hash is the leaves' concatenation
         // prefix; checked by construction of distinct tags.
-        assert_ne!(LEAF_TAG, NODE_TAG);
+        assert_ne!(TX_LIST_LEAF_TAG, TX_LIST_NODE_TAG);
         assert_ne!(
-            ledger_hash(LEAF_TAG, &[&[0; 32]]),
-            ledger_hash(NODE_TAG, &[&[0; 32]])
+            LedgerHasher::hash(TX_LIST_LEAF_TAG, &[0; 32]),
+            LedgerHasher::hash(TX_LIST_NODE_TAG, &[0; 32])
         );
     }
 }

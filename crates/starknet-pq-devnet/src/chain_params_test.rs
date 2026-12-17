@@ -1,5 +1,4 @@
-use ledger_core::{Delay, GasAmount, NonZeroGasPrice, Triplet};
-use starknet_pq_p2p::hash::ledger_hash;
+use ledger_core::{Delay, GasAmount, LedgerHash, LedgerHasher, NonZeroGasPrice, Triplet};
 use starknet_pq_p2p::merkle::tx_list_root;
 
 use super::*;
@@ -227,13 +226,9 @@ fn test_account_5_alone_has_recovery_on_with_a_recovery_key_anyone_can_derive() 
     // Its recovery key's seed: the first 48 bytes of the blocks
     // H("SNPQ/DEVNET-RECOVERY-KEY/v0", network id, index, counter) for counters 0 and 1.
     let block = |counter: u64| {
-        ledger_hash(
+        LedgerHasher::hash(
             DomainTag::new("SNPQ/DEVNET-RECOVERY-KEY/v0"),
-            &[
-                &7u64.to_be_bytes(),
-                &5u64.to_be_bytes(),
-                &counter.to_be_bytes(),
-            ],
+            &[7u64, 5, counter].map(u64::to_be_bytes).concat(),
         )
     };
     let seed = [block(0).as_bytes().as_slice(), &block(1).as_bytes()[..16]].concat();

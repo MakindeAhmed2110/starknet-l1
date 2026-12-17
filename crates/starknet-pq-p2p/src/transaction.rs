@@ -7,23 +7,21 @@ pub use ledger_core::{
     Action, ActionBody, Amount, Nonce, SignatureScheme, Transfer, Transfers, action_least_gas,
 };
 
-use crate::hash::{AuthorizationDigest, DomainTag, ledger_hash};
-use ledger_core::Encode;
+use crate::hash::AuthorizationDigest;
+use ledger_core::domain_tags::AUTHORIZATION_DIGEST_TAG;
+use ledger_core::hash_encoded;
 
 /// Longest encoded transaction, in bytes.
 pub const MAX_TRANSACTION_BYTES: usize = Transaction::MAX_ENCODED_BYTES;
 /// Longest encoded transaction body, in bytes.
 pub const MAX_TX_BODY_BYTES: usize = ActionBody::MAX_ENCODED_BYTES;
 
-/// Domain tag of the digest that keys signature verdicts.
-pub const AUTHORIZATION_DIGEST_TAG: DomainTag = DomainTag::new("SNPQ/AUTHORIZATION-BYTES/v0");
-
 /// `H` over the transaction's authorization bytes: with the transaction hash, the key of a
 /// signature verdict (design §5.2). A different signed copy needs its own verification.
 pub fn authorization_digest(transaction: &Transaction) -> AuthorizationDigest {
-    AuthorizationDigest(ledger_hash(
+    AuthorizationDigest(hash_encoded(
         AUTHORIZATION_DIGEST_TAG,
-        &[&transaction.authorization.encode()],
+        &transaction.authorization,
     ))
 }
 

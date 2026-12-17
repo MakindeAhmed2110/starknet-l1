@@ -11,8 +11,8 @@ use circuit_common::N_RESERVED;
 use circuits::context::{Context, Var};
 use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::guess;
+use ledger_core::domain_tags::ACTION_HASH_TAG;
 use ledger_core::hash::domain_prefix;
-use ledger_core::transaction_kinds::ACTION_HASH_TAG;
 use stwo::core::fields::m31::M31;
 use stwo::core::fields::qm31::QM31;
 

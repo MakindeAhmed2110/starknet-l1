@@ -3,9 +3,8 @@
 use circuit_common::N_RESERVED;
 use circuits::context::{Context, Var};
 use circuits::ivalue::IValue;
-use ledger_core::authorization::ADDRESS_TAG;
+use ledger_core::domain_tags::{ADDRESS_TAG, AUTHORIZATION_LIST_TAG};
 use ledger_core::{LedgerHash, LedgerHasher};
-use starknet_pq_authorization_proof::AUTHORIZATION_LIST_TAG;
 use stwo::core::fields::qm31::QM31;
 
 use crate::byte_wires::guess_bytes;
