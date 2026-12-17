@@ -36,7 +36,10 @@ It cannot send when the owner or guardian threshold exceeds one.
   The wallet reads `effect` beside the block entry's body to identify immediate
   payments without a separate status lookup for each incoming transfer.
   When bodies are missing, the chain panel marks the block as incomplete and keeps
-  the hashes in their original slots. Activity lists the known transfers in the
+  the hashes in their original slots. If the node rejects an oversized block batch
+  (`-32011`), the wallet halves that batch until each read fits or one block
+  still fails. It keeps the other blocks and never retries submissions this way.
+  Activity lists the known transfers in the
   details without assigning the entire balance change to one sender.
   Activity shows a queued payment as Delayed, then Released, or Dropped when a config change canceled it or the balance no longer covered
   it. A recipient's Activity shows the amount as received in the block that released it, and
@@ -46,7 +49,10 @@ It cannot send when the owner or guardian threshold exceeds one.
   the amounts moved, even if the preview predicted a different delay. After detecting
   a chain reorganization the wallet rechecks affected inclusions and releases.
   It resumes tracking absent submissions because absence from the chain says
-  nothing about eviction.
+  nothing about eviction. It also recalculates Activity from the latest balance
+  observed on both branches. This keeps a reversed payment from appearing as a
+  deposit. If there is no shared balance, Activity marks the interval incomplete
+  and starts tracking changes from the next successful balance read.
 - **Config.** Review the active triplets, guardian and watchers. Config changes
   submit a full proposal. The demo lets you edit the first transfer and change
   delays, enable watcher authority and choose funded accounts to follow.

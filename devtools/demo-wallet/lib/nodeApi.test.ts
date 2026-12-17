@@ -710,6 +710,69 @@ describe("parseBlockTx", () => {
 });
 
 describe("NodeApi.blocks", () => {
+  const tooLarge = { id: null, error: { code: -32011, message: "The batch response was too large" } };
+
+  it("recovers a window of twenty blocks with two smaller reads in request order", async () => {
+    const sizes: number[] = [];
+    const api = new NodeApi(endpoint, async (_url, init) => {
+      const calls = JSON.parse(String(init?.body)) as SentCall[];
+      sizes.push(calls.length);
+      return Response.json(calls.length > 10 ? tooLarge : calls.reverse().map((call) => ({
+        id: call.id, result: { ...BLOCK_1, height: call.params?.block_id },
+      })));
+    });
+    const heights = Array.from({ length: 20 }, (_, index) => index + 1);
+    const reads = await api.blocks(heights, true);
+    expect(sizes).toEqual([20, 10, 10]);
+    expect([...reads.blocks.keys()]).toEqual(heights);
+    expect(reads.failed).toEqual([]);
+  });
+
+  it("splits only the oversized half and reports a single block that still fails", async () => {
+    const batches: number[][] = [];
+    const api = new NodeApi(endpoint, async (_url, init) => {
+      const calls = JSON.parse(String(init?.body)) as SentCall[];
+      const heights = calls.map((call) => Number(call.params?.block_id));
+      batches.push(heights);
+      return Response.json(heights.includes(4) ? tooLarge : calls.map((call) => ({
+        id: call.id, result: call.params?.block_id === "1" ? BLOCK_1 : null,
+      })));
+    });
+    const reads = await api.blocks([1, 2, 3, 4], true);
+    expect(batches).toEqual([[1, 2, 3, 4], [1, 2], [3, 4], [3], [4]]);
+    expect([...reads.blocks.keys()]).toEqual([1]);
+    expect(reads.missing).toEqual([2, 3]);
+    expect(reads.failed).toEqual([4]);
+    expect(reads.problem).toBe("block 4: The batch response was too large");
+  });
+
+  it("keeps the other half when a split read fails in transit", async () => {
+    const api = new NodeApi(endpoint, async (_url, init) => {
+      const calls = JSON.parse(String(init?.body)) as SentCall[];
+      if (calls.length > 1) return Response.json(tooLarge);
+      if (calls[0]?.params?.block_id === "2") throw new Error("connection lost");
+      return Response.json([{ id: calls[0]?.id, result: BLOCK_1 }]);
+    });
+    const reads = await api.blocks([2, 1], true);
+    expect([...reads.blocks.keys()]).toEqual([1]);
+    expect(reads.failed).toEqual([2]);
+    expect(reads.problem).toBe("block 2: connection lost");
+  });
+
+  it("does not replay a submission or calls that got individual errors", async () => {
+    const methods: string[] = [];
+    const api = new NodeApi(endpoint, async (_url, init) => {
+      const calls = JSON.parse(String(init?.body)) as SentCall[];
+      methods.push(...calls.map((call) => call.method));
+      return Response.json(calls[0]?.method === "spq_submitTransaction"
+        ? tooLarge
+        : calls.map((call) => ({ ...tooLarge, id: call.id })));
+    });
+    expect((await api.blocks([1, 2], true)).failed).toEqual([1, 2]);
+    await expect(api.submit("0xab")).rejects.toMatchObject({ code: -32011 });
+    expect(methods).toEqual(["spq_getBlock", "spq_getBlock", "spq_submitTransaction"]);
+  });
+
   it("reads a block with its bodies, as the node answers it", () => {
     expect(parseBlock(BLOCK_1)).toEqual({
       hash: BLOCK_1.hash,

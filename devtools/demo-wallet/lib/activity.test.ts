@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { activityOf, ownRowHashes } from "./activity";
-import type { BalanceChange } from "./balanceHistory";
+import { type BalanceChange, rewindBalance, withSnapshot } from "./balanceHistory";
 import type { SentTransaction } from "./sentLog";
 
 const me = "0xaa";
@@ -41,6 +41,28 @@ function change(overrides: Partial<BalanceChange>): BalanceChange {
 }
 
 describe("activityOf", () => {
+  it.each([0, 20])("counts only the new chain's credit of %i after undoing a release", (credit) => {
+    const shared = { height: 9, hash: "0x09", balance: "1000", nonce: 4 };
+    const paid = { ...shared, height: 10, hash: "0x10", balance: "900" };
+    const winner = { ...shared, height: 11, hash: "0x11", balance: String(1000 + credit) };
+    const afterPayment = withSnapshot(withSnapshot(undefined, shared, 100), paid, 200);
+    // The winning balance landed before the block read exposed the fork.
+    const early = withSnapshot(afterPayment, winner, 300);
+    const common = rewindBalance(early, new Map([[9, shared.hash]]), winner.height);
+    const updated = withSnapshot(common, winner, 400);
+    const waiting = sent({
+      amount: "100",
+      status: {
+        kind: "included", blockHash: shared.hash, height: 9, position: 0, depth: 3,
+        delayed: { state: "waiting", releaseAt: 1000, reason: undefined },
+      },
+    });
+    const items = activityOf(me, [waiting], updated.changes);
+    expect(items.map((item) => item.kind === "received" ? item.amount : item.kind)).toEqual(
+      credit === 0 ? ["sent"] : ["20", "sent"],
+    );
+  });
+
   it("counts a guardian setup as our nonce change with only a fee", () => {
     const setup = sent({ kind: "setup", nonce: 0, transfers: [], amount: "0" });
     const block = change({ nonceBefore: 0, nonceAfter: 1, delta: "-500" });

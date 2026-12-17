@@ -37,6 +37,8 @@ const PILL_CLASS: Record<SentPill, string> = {
 
 interface ActivityListProps {
   items: ActivityItem[];
+  /** Last height where no shared balance was available after a chain change. */
+  incompleteThrough?: number;
   /** The nonce and the tip at which the account was read. */
   sender: Pick<AccountState, "nonce" | "tipHash"> | undefined;
   /** The tip's height, for how deep a block is. */
@@ -68,13 +70,19 @@ export function ActivityList(props: ActivityListProps) {
           ))}
         </div>
       </div>
-      {shown.length === 0 ? (
+      {props.incompleteThrough !== undefined && (
+        <p className="empty">
+          Activity is incomplete through block {props.incompleteThrough}. No shared balance was available after the chain changed.
+        </p>
+      )}
+      {shown.length === 0 && props.incompleteThrough === undefined && (
         <p className="empty">
           {props.items.length === 0
             ? "Nothing yet. Mints, transfers you send and transfers you receive show here."
             : "Nothing of this kind yet."}
         </p>
-      ) : (
+      )}
+      {shown.length > 0 && (
         <ul className="rows">
           {shown.map((item) => {
             const key = activityKey(item);

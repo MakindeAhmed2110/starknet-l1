@@ -68,9 +68,102 @@ export function balanceChange(
 }
 
 /** What the wallet tracks of one account: its last read and the changes it saw. */
-export interface TrackedBalance {
+interface BalanceHistory {
   last: BalanceSnapshot | undefined;
   changes: BalanceChange[];
+  /** Prior distinct tips, newest first, including reads where nothing changed. */
+  history?: BalanceSnapshot[];
+  /** End of a gap where the wallet could not compare balances across a fork. */
+  incompleteThrough?: number;
+}
+
+/** One account's visible history and, during a partial fork read, its last known history. */
+export interface TrackedBalance extends BalanceHistory {
+  /** Retain one bounded copy until a later batch can identify the shared parent. */
+  beforeFork?: BalanceHistory;
+}
+
+/**
+ * Discard changes on the replaced branch. Only compare the next read against a balance
+ * observed at a block known to both branches. The account read can beat fork detection,
+ * so even the new branch's first change may still be measured from the old branch.
+ */
+export function rewindBalance(
+  tracked: TrackedBalance,
+  shared: ReadonlyMap<number, string>,
+  tipHeight: number,
+): TrackedBalance {
+  // A matching new tip does not resolve the gap preceding it. Prefer an earlier
+  // verified observation, or retain the evidence for another block read.
+  const restored = beforeGap(tracked, shared);
+  if (restored) return restored;
+  const current = sharedBalance(tracked, shared);
+  if (current) return { ...current, beforeFork: tracked.beforeFork };
+  const { last, changes, history, incompleteThrough } = tracked;
+  return {
+    last: undefined,
+    changes: [],
+    incompleteThrough: tipHeight,
+    beforeFork: tracked.beforeFork ?? { last, changes, history, incompleteThrough },
+  };
+}
+
+/** The most recent verifiable balance and its earlier changes, if any. */
+function sharedBalance(tracked: BalanceHistory, shared: ReadonlyMap<number, string>): BalanceHistory | undefined {
+  const history = tracked.history ?? [];
+  const reads = tracked.last === undefined ? history : [tracked.last, ...history];
+  const common = reads.filter((read) => shared.get(read.height) === read.hash);
+  // A retained change also records an exact post-block balance, even if its snapshot
+  // is no longer among the recent reads.
+  const change = tracked.changes.find((row) => shared.get(row.height) === row.blockHash);
+  const last = common[0] ?? (change && {
+    height: change.height, hash: change.blockHash, balance: change.balance, nonce: change.nonceAfter,
+  });
+  if (last === undefined) return undefined;
+  return {
+    last,
+    incompleteThrough: tracked.incompleteThrough,
+    history: common.slice(1),
+    changes: tracked.changes.filter((row) =>
+      row.height < last.height || (row.height === last.height && row.blockHash === last.hash),
+    ),
+  };
+}
+
+/** The latest shared observation strictly before the first read following a gap. */
+function beforeGap(tracked: TrackedBalance, chain: ReadonlyMap<number, string>): BalanceHistory | undefined {
+  const { beforeFork, incompleteThrough } = tracked;
+  if (!beforeFork || incompleteThrough === undefined) return undefined;
+  return sharedBalance(beforeFork, new Map([...chain].filter(([height]) => height < incompleteThrough)));
+}
+
+/**
+ * A later poll may fill the gap that hid the shared parent. Replay account reads
+ * since then, preserving later credits and their times. Never use the first read
+ * after the gap itself as proof of a pre-fork balance.
+ */
+export function recoverBalance(
+  tracked: TrackedBalance,
+  chain: ReadonlyMap<number, string>,
+  seenAt: number,
+): TrackedBalance {
+  const { last, history } = tracked;
+  const baseline = beforeGap(tracked, chain);
+  if (!baseline) return tracked;
+  if (!last) return baseline;
+  const reads = [last, ...(history ?? [])].reverse();
+  // A recovered credit belongs before any later activity already observed.
+  const firstSeen = tracked.changes.at(-1)?.seenAt ?? seenAt;
+  const tipHeight = Math.max(...chain.keys());
+  let restored = baseline;
+  for (const read of reads) {
+    // As in an ordinary poll, an account can be newer than the tip we just read.
+    // At or below the tip, require its hash to match the recovered chain.
+    if (read.height <= tipHeight && chain.get(read.height) !== read.hash) return tracked;
+    const change = tracked.changes.find((row) => row.blockHash === read.hash);
+    restored = withSnapshot(restored, read, change?.seenAt ?? firstSeen);
+  }
+  return restored;
 }
 
 /**
@@ -86,11 +179,20 @@ export function withSnapshot(
 ): TrackedBalance {
   const last = tracked?.last;
   const changes = tracked?.changes ?? [];
-  if (last !== undefined && current.height < last.height) {
-    return { last: current, changes };
+  const next: TrackedBalance = { ...tracked, last: current, changes };
+  if (last === undefined) {
+    if (next.incompleteThrough !== undefined) next.incompleteThrough = current.height;
+    return next;
   }
-  const change = balanceChange(last, current, seenAt);
-  return { last: current, changes: change === undefined ? changes : withChange(changes, change) };
+  if (last.hash !== current.hash) {
+    next.history = [last, ...(tracked?.history ?? [])].slice(0, MAX_CHANGES_KEPT);
+    if (next.history.length === MAX_CHANGES_KEPT) delete next.beforeFork;
+  }
+  if (current.height >= last.height) {
+    const change = balanceChange(last, current, seenAt);
+    if (change !== undefined) next.changes = withChange(changes, change);
+  }
+  return next;
 }
 
 /** `changes` with `change` first, keeping at most [`MAX_CHANGES_KEPT`]. */

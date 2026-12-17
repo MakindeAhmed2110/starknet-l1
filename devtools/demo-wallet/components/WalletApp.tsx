@@ -15,7 +15,7 @@ import {
 } from "@/lib/accounts";
 import { activityOf, ownRowHashes } from "@/lib/activity";
 import { formatAmount, formatDelta, offeredPrice } from "@/lib/amounts";
-import { type BalanceChange, type BalanceSnapshot, withSnapshot } from "@/lib/balanceHistory";
+import { type BalanceChange, type BalanceSnapshot, type TrackedBalance, recoverBalance, rewindBalance, withSnapshot } from "@/lib/balanceHistory";
 import {
   RECEIVED_LOOKUPS,
   RELEASED_LOOKUPS,
@@ -87,10 +87,32 @@ interface Watched {
 }
 
 /** What the wallet knows of one account: its last read and the changes it saw. */
-interface Tracked {
-  last: BalanceSnapshot | undefined;
+interface Tracked extends TrackedBalance {
   account: AccountState | undefined;
-  changes: BalanceChange[];
+}
+
+/** The balance and nonce observed together at the tip of an account read. */
+function snapshotOf(state: AccountState): BalanceSnapshot {
+  return { balance: state.balance, nonce: state.nonce, height: state.tipHeight, hash: state.tipHash };
+}
+
+/** Each held child also confirms its parent hash, even when the parent body is missing. */
+function linkedHashes(held: ReadonlyMap<number, BlockInfo>, anchor?: Pick<Tip, "height" | "hash">) {
+  const hashes = new Map<number, string>();
+  if (!anchor) return hashes;
+  hashes.set(anchor.height, anchor.hash);
+  for (const block of chainWindow(held, anchor)) {
+    if (block.height > 0) hashes.set(block.height - 1, block.parentHash);
+  }
+  return hashes;
+}
+
+/** Accounts whose old release could be counted as income until its receipt is checked. */
+function unresolvedReleases(log: SentTransaction[], pending: Set<string>, statuses?: Map<string, TxStatus>) {
+  return new Set(log.filter((entry) =>
+    pending.has(entry.hash) && !statuses?.has(entry.hash) &&
+    entry.status?.kind === "included" && entry.status.delayed?.state === "released",
+  ).map((entry) => entry.from));
 }
 
 /** The signer reports the scheme of the loaded key, including for funded accounts. */
@@ -441,7 +463,44 @@ export function WalletApp() {
   // too, since an earlier poll can still return a final receipt while the blocks are read.
   const rechecks = useRef(new Set<string>());
   const requestRead = useRef<() => void>(() => {});
-  const recheckFrom = useCallback((height: number) => {
+  const rewindBalances = useCallback((
+    anchor?: Pick<Tip, "height" | "hash">,
+    beforeRollback?: Record<string, Tracked>,
+  ) => {
+    // A receipt may need a full recheck even when an earlier balance can still be
+    // matched by hash to the rollback tip or one of its linked ancestors.
+    const shared = linkedHashes(heldNow.current, anchor);
+    const tip = polledTip.current;
+    // An extension can confirm a newer account read, but only the rollback tip
+    // and its ancestors can supply the balance from before the fork.
+    const linkedTip = anchor && tip && linkedHashes(heldNow.current, tip).get(anchor.height) === anchor.hash
+      ? tip.hash
+      : undefined;
+    const seenAt = Date.now();
+    const unresolved = unresolvedReleases(latest.current.sent, rechecks.current);
+    setTracked((previous) => {
+      const next = { ...previous };
+      for (const [address, tracked] of Object.entries(previous)) {
+        const prior = beforeRollback?.[address] ?? tracked;
+        const baseline = rewindBalance(prior, shared, tip?.height ?? 0);
+        // An account read can finish while its block is in flight. Recompute the
+        // change from its verified balance, never from a delta across the two branches.
+        const read = tracked.account;
+        const balance = prior !== tracked && read && !unresolved.has(address) &&
+          (shared.get(read.tipHeight) === read.tipHash || linkedTip === read.tipHash)
+          ? withSnapshot(baseline, snapshotOf(read), seenAt)
+          : baseline;
+        next[address] = { ...balance, account: tracked.account };
+      }
+      return next;
+    });
+  }, []);
+
+  const recheckFrom = useCallback((
+    height: number,
+    anchor?: Pick<Tip, "height" | "hash">,
+    beforeRollback?: Record<string, Tracked>,
+  ) => {
     const pending = new Set(rechecks.current);
     for (const entry of latest.current.sent) {
       const { status } = entry;
@@ -450,14 +509,15 @@ export function WalletApp() {
       }
     }
     rechecks.current = pending;
+    rewindBalances(anchor, beforeRollback);
     // Block reads can finish during or after the poll. Wake the serial reader in either case.
-    if (pending.size > 0) requestRead.current();
-  }, []);
+    requestRead.current();
+  }, [rewindBalances]);
 
   // Block reads run one at a time, so no answer applies over a newer one: a read asked for while
   // one runs runs again after it, from the state as it is then. `heldNow` is the held blocks as
   // the last read or rollback left them, ahead of the next render.
-  const readingBlocks = useRef(false);
+  const readingBlocks = useRef<Promise<void> | undefined>(undefined);
   const blocksAgain = useRef(false);
   const heldNow = useRef(held);
   // Polls can run again before React commits the previous tip.
@@ -493,7 +553,6 @@ export function WalletApp() {
         // read at a time, a block this read replaces is one an earlier, older read stored.
         const fork = replacedFrom(previous, read);
         const reorganized = fork !== undefined;
-        if (reorganized) recheckFrom(fork);
         const next = withBlocks(
           previous,
           read,
@@ -501,6 +560,25 @@ export function WalletApp() {
             inWindow(height, tipNow.height) || (wantedNow.has(height) && (!reorganized || read.has(height))),
         );
         heldNow.current = next;
+        // The same read may also have supplied previously missing ancestors.
+        if (reorganized) {
+          const block = read.get(fork);
+          recheckFrom(fork, fork > 0 && block ? { height: fork - 1, hash: block.parentHash } : undefined);
+        } else if (read.size > 0) {
+          // Filling an absent block replaces no held block, but can link a prior rollback.
+          const linked = linkedHashes(next, tipNow);
+          const seenAt = Date.now();
+          setTracked((previous) => {
+            let updated = previous;
+            for (const [address, item] of Object.entries(previous)) {
+              const restored = recoverBalance(item, linked, seenAt);
+              if (restored === item) continue;
+              if (updated === previous) updated = { ...previous };
+              updated[address] = { ...restored, account: item.account };
+            }
+            return updated;
+          });
+        }
         setHeld(next);
         setUnavailable((before) => {
           const after = new Set([...before].filter((height) => !next.has(height)));
@@ -511,7 +589,10 @@ export function WalletApp() {
         });
         setBlockError(reads.problem === undefined ? undefined : `Cannot read ${reads.problem}`);
         // Blocks dropped as stale and still wanted are read at once, not at the next tick.
-        if (reorganized) blocksAgain.current = true;
+        // An advancing tip can reveal a different parent. Read it now to locate the fork.
+        if (reorganized || heightsToRead(next, tipNow).some((height) => next.has(height) && !heights.has(height))) {
+          blocksAgain.current = true;
+        }
       } catch (error) {
         setBlockError(`Cannot read blocks: ${errorText(error)}`);
       }
@@ -520,13 +601,13 @@ export function WalletApp() {
   );
 
   const refreshBlocks = useCallback(
-    async (currentTip: Tip) => {
+    (currentTip: Tip) => {
       if (readingBlocks.current) {
         blocksAgain.current = true;
-        return;
+        // A rollback must check the held chain after the in-flight read, too.
+        return readingBlocks.current;
       }
-      readingBlocks.current = true;
-      try {
+      const readRounds = async () => {
         let tipToRead = currentTip;
         // At most a few rounds here; a chain that keeps changing under the reads waits for the
         // next poll rather than holding this one up.
@@ -536,9 +617,11 @@ export function WalletApp() {
           tipToRead = polledTip.current ?? tipToRead;
           if (!blocksAgain.current) break;
         }
-      } finally {
-        readingBlocks.current = false;
-      }
+      };
+      readingBlocks.current = readRounds().finally(() => {
+        readingBlocks.current = undefined;
+      });
+      return readingBlocks.current;
     },
     [readBlocksOnce],
   );
@@ -576,6 +659,8 @@ export function WalletApp() {
         readNow === undefined || readNow instanceof Error ? followed : readNow.config.inForce.watchers;
       const unread = followedNow.filter((address) => !accounts.has(address));
       const towers = unread.length > 0 ? await api.accounts(unread) : new Map<string, AccountState | Error>();
+      // A fork detected during this read already queued a fresh read against the new branch.
+      if (pending !== rechecks.current) return;
       // Each with the alert just read, or the one read before when this read failed: a failed
       // read is no news that an alert ended.
       setFollowedAlerts(
@@ -588,24 +673,25 @@ export function WalletApp() {
             }),
           ),
       );
+      // A stale release would be added back as income. Refresh the displayed balance,
+      // but defer its change until the receipt has also been checked on the new chain.
+      const unresolved = unresolvedReleases(log, pending, statuses);
       setTracked((previous) => {
         const next = { ...previous };
         for (const [address, state] of accounts) {
           if (state instanceof Error || followedOnly.includes(address)) continue;
-          const snapshot = {
-            balance: state.balance,
-            nonce: state.nonce,
-            height: state.tipHeight,
-            hash: state.tipHash,
-          };
-          next[address] = { ...withSnapshot(next[address], snapshot, seenAt), account: state };
+          const prior = next[address];
+          if (prior && unresolved.has(address)) {
+            next[address] = { ...prior, account: state };
+            continue;
+          }
+          next[address] = { ...withSnapshot(prior, snapshotOf(state), seenAt), account: state };
         }
         return next;
       });
-      // Keep failed reads for the next tick. A newer fork installs a fresh set, so this
-      // poll cannot clear rechecks requested while its answers were in flight.
-      if (pending === rechecks.current && pending.size > 0) {
-        rechecks.current = new Set(hashes.filter((hash) => pending.has(hash) && !statuses.has(hash)));
+      // Keep failed reads for the next tick. Only a new fork replaces the set.
+      for (const hash of pending) {
+        if (statuses.has(hash) || !hashes.includes(hash)) pending.delete(hash);
       }
       if (statuses.size > 0) {
         setSent((previous) => withStatuses(previous, statuses));
@@ -643,7 +729,7 @@ export function WalletApp() {
           // links to the previous tip. An unread branch may have replaced it in between.
           if (heldTip?.hash === nextTip.hash) {
             const shared = chainWindow(heldNow.current, before).includes(heldTip);
-            recheckFrom(shared ? nextTip.height + 1 : 0);
+            recheckFrom(shared ? nextTip.height + 1 : 0, nextTip);
           }
           if (nextTip.height < before.height) {
             // A return to these heights must read new blocks, even when the shorter
@@ -657,10 +743,21 @@ export function WalletApp() {
           polledTip.current = nextTip;
           setTip(nextTip);
         }
-        // Balances and Send do not wait on block reads. If either side of a known
-        // rollback is missing, we cannot narrow the recheck to a common ancestor.
+        // Balances and Send do not wait on block reads. If the rollback tip was missing,
+        // match its newly read chain against observations from before this poll.
+        const checks = rechecks.current;
+        const prior = latest.current.tracked;
         void refreshBlocks(nextTip).then(() => {
-          if (rollback && (!heldTip || heldNow.current.get(nextTip.height)?.hash !== nextTip.hash)) recheckFrom(0);
+          if (!rollback) return;
+          // The new branch may have grown while we read its rollback tip.
+          const anchor = heldNow.current.get(nextTip.height)?.hash === nextTip.hash ? nextTip : undefined;
+          if (checks === rechecks.current && heldTip?.hash !== nextTip.hash) {
+            recheckFrom(0, anchor, prior);
+          } else if (anchor) {
+            // A fork detected during the read already queued receipt checks. Revisit
+            // only balances, since a later round may have filled a gap in the chain.
+            rewindBalances(anchor, prior);
+          }
         });
         const requests = readRequests.current;
         if (nextTip.hash !== refreshedTip.current || requests !== readRequestsServed.current || rechecks.current.size > 0) {
@@ -677,7 +774,7 @@ export function WalletApp() {
     } finally {
       polling.current = false;
     }
-  }, [api, refreshAccounts, refreshBlocks, recheckFrom]);
+  }, [api, refreshAccounts, refreshBlocks, recheckFrom, rewindBalances]);
 
   useEffect(() => {
     requestRead.current = () => {
@@ -1039,6 +1136,7 @@ export function WalletApp() {
           {active !== undefined && (
             <ActivityList
               items={activity}
+              incompleteThrough={myTracked?.incompleteThrough}
               sender={myAccount}
               tipHeight={tip?.height}
               now={now}
@@ -1357,7 +1455,7 @@ function WatchList(props: {
                     {info?.account === undefined
                       ? "Reading…"
                       : last === undefined
-                        ? `Nonce ${info.account.nonce} · no change seen yet`
+                        ? `Nonce ${info.account.nonce} · ${info.incompleteThrough === undefined ? "no change seen yet" : "incomplete history"}`
                         : `${formatDelta(BigInt(last.delta))} in block ${last.height.toLocaleString("en-US")} · nonce ${info.account.nonce}`}
                   </span>
                 </div>

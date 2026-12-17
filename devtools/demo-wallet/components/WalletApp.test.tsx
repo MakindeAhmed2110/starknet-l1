@@ -22,6 +22,8 @@ let blockItemsFail = false;
 let blockReadMs = 0;
 /** The fake chain's tip height; its tip block holds the one transaction, paying `watchedAddress`. */
 let chainTip = 10;
+/** Alternate parent hash for the tip block. */
+let otherParent: string | undefined;
 const sender = "0x" + "cc".repeat(32);
 /** The balance the fake node gives every account. */
 let accountBalance = "250000";
@@ -98,7 +100,7 @@ function fakeBlock(height: number): unknown {
     hash: blockHash(height),
     height: String(height),
     // Genesis has no parent; its field holds a hash all the same.
-    parent_hash: height === 0 ? "0x" + "ff".repeat(32) : blockHash(height - 1),
+    parent_hash: height === 0 ? "0x" + "ff".repeat(32) : (height === chainTip && otherParent) || blockHash(height - 1),
     timestamp: String(Math.floor(Date.now() / 1_000) - (chainTip - height) * 60),
     gas_used: String(53_128 * transactions.length),
     base_price: "1",
@@ -304,10 +306,12 @@ describe("WalletApp", () => {
     blocksDown = false;
     blockReadMs = 0;
     chainTip = 10;
+    otherParent = undefined;
     blockItemsFail = false;
     accountBalance = "250000";
     delayedAt = undefined;
-    tipHash = "0x" + "22".repeat(32);
+    // Ordinary extensions keep the tip's hash when it becomes a parent.
+    tipHash = "0x" + chainTip.toString(16).padStart(64, "0");
     delayedStatus = "included";
     extraReleases = 0;
     crowdAt = undefined;
@@ -443,8 +447,128 @@ describe("WalletApp", () => {
     expect(submit).toHaveBeenCalledTimes(1);
   });
 
+  it.each([0, 20, undefined])("rebuilds Activity across a reversed payment with a credit of %s", async (credit) => {
+    const prefix = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
+    window.localStorage.setItem(`${prefix}:choice`, JSON.stringify({ kind: "funded", index: 502 }));
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    servesBlocks = true;
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    tipHash = "0x" + "22".repeat(32);
+    const oldHash = tipHash;
+    if (credit !== undefined) {
+      // Block 9 is the last shared balance.
+      tipHash = blockHash(9);
+      chainTip = 9;
+      accountBalance = "1000";
+    } else {
+      // Start on the replaced block 10 without a shared baseline.
+      accountBalance = "900";
+    }
+    render(<WalletApp />);
+    if (credit !== undefined) {
+      await screen.findByText("1,000");
+      chainTip = 10;
+      tipHash = oldHash;
+      accountBalance = "900";
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+    }
+    await screen.findByText("900");
+    // Block 11 points to a different block 10. The old payment of 100 never settled.
+    tipHash = blockHash(11);
+    chainTip = 11;
+    accountBalance = String(1000 + (credit ?? 0));
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    const activity = within(screen.getByRole("region", { name: "Activity" }));
+    expect(activity.queryByText(/^\+(100|120)$/)).toBeNull();
+    if (credit === undefined) {
+      expect(activity.getByText(/Activity is incomplete/)).toBeDefined();
+    } else if (credit === 0) {
+      expect(activity.queryByRole("listitem")).toBeNull();
+      expect(activity.queryByText(/Activity is incomplete/)).toBeNull();
+    } else {
+      expect(activity.getByText("+20")).toBeDefined();
+    }
+  });
+
+  it.each([
+    "old tip", "new tip", "ongoing read", "other parent", "shared parent", "late parent",
+    "tip advances", "account read fails", "missing until next poll", "parent hash only",
+  ])("retains Activity on rollback with a missing block (%s)", async (missing) => {
+    const prefix = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
+    window.localStorage.setItem(`${prefix}:choice`, JSON.stringify({ kind: "funded", index: 502 }));
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    servesBlocks = true;
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    chainTip = 8;
+    tipHash = "0x" + chainTip.toString(16).padStart(64, "0");
+    accountBalance = "990";
+    render(<WalletApp />);
+    await screen.findByText("990");
+    const advance = async (height: number, balance: string) => {
+      chainTip = height;
+      tipHash = height === 11 ? "0x" + "22".repeat(32) : "0x" + height.toString(16).padStart(64, "0");
+      accountBalance = balance;
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+    };
+    if (missing === "parent hash only") missingHeights.add(9);
+    await advance(9, "1000");
+    // The previous tip at 11 or the rollback tip at 10 is absent from the held window.
+    if (missing === "ongoing read") blockReadMs = 6_500;
+    else missingHeights.add(missing === "old tip" ? 11 : 10);
+    if (missing === "other parent") otherParent = "0x" + "55".repeat(32);
+    await advance(11, "900");
+    missingHeights.clear();
+    blockReadMs = 0;
+    otherParent = undefined;
+    if (missing === "other parent" || missing === "shared parent" || missing === "late parent") {
+      // Block 11 is replaced. The new block 10 links it to our last shared read at 9.
+      tipHash = "0x" + "33".repeat(32);
+      accountBalance = "1020";
+      if (missing === "late parent") {
+        // The shared parent is missing in the first response and arrives in the next round.
+        missingHeights.add(10);
+        blockReadMs = 1_000;
+        await act(() => vi.advanceTimersByTimeAsync(6_500));
+        missingHeights.clear();
+      } else {
+        await act(() => vi.advanceTimersByTimeAsync(5_000));
+      }
+    } else if (missing === "missing until next poll" || missing === "parent hash only") {
+      if (missing === "parent hash only") missingHeights.add(9);
+      missingHeights.add(10);
+      await advance(10, "1020");
+      expect(screen.getByText(/Activity is incomplete/)).toBeDefined();
+      missingHeights.delete(10);
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+    } else if (missing === "tip advances") {
+      // The rollback read is still in flight when a poll extends the new branch.
+      blockReadMs = 6_500;
+      await advance(10, "1020");
+      blockReadMs = 0;
+      await advance(12, "1020");
+    } else if (missing === "account read fails") {
+      // Keep the balance from the rollback poll. Its follow-up cannot read it again.
+      blockReadMs = 1_000;
+      await advance(10, "1020");
+      node.accountsDown = true;
+    } else {
+      await advance(10, "1020");
+    }
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    const activity = within(screen.getByRole("region", { name: "Activity" }));
+    expect(activity.queryByText(/Activity is incomplete/)).toBeNull();
+    expect(activity.getByText("+10")).toBeDefined();
+    expect(activity.getByText("+20")).toBeDefined();
+    expect(activity.queryByText("+120")).toBeNull();
+  });
+
   it.each(["included", "released", "dropped"])("rechecks an affected %s receipt and resumes tracking it if absent", async (state) => {
     const key = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:sent`;
+    tipHash = "0x" + "22".repeat(32);
     const originalTip = tipHash;
     const inclusion = (height: number) => ({ kind: "included", height, blockHash: blockHash(height), position: 0, depth: 1 });
     const receipt = state === "included" ? inclusion(10) : {
@@ -711,7 +835,7 @@ describe("WalletApp", () => {
 
     // Block 11 releases the transfer block 4 included: the account gains its 700.
     chainTip = 11;
-    tipHash = "0x" + "23".repeat(32);
+    tipHash = "0x" + chainTip.toString(16).padStart(64, "0");
     accountBalance = "250700";
     await act(() => vi.advanceTimersByTimeAsync(5_000));
     const row = await screen.findByText("Received from");
@@ -745,7 +869,7 @@ describe("WalletApp", () => {
       await screen.findByText("250,000");
 
       chainTip = 11;
-      tipHash = "0x" + "23".repeat(32);
+      tipHash = "0x" + chainTip.toString(16).padStart(64, "0");
       accountBalance = "250700";
       await act(() => vi.advanceTimersByTimeAsync(5_000));
       await waitFor(() => expect(node.statusReads).toBe(1));
@@ -784,7 +908,7 @@ describe("WalletApp", () => {
 
   function releaseAtBlock11() {
     chainTip = 11;
-    tipHash = "0x" + "23".repeat(32);
+    tipHash = "0x" + chainTip.toString(16).padStart(64, "0");
     accountBalance = "250700";
   }
 
@@ -814,8 +938,6 @@ describe("WalletApp", () => {
     releaseHeight = 11;
     await renderBeforeRelease();
     releaseAtBlock11();
-    // Each tip keeps its hash once a block follows it, so the wallet sees no reorganization.
-    tipHash = "0x" + (11).toString(16).padStart(64, "0");
     await act(() => vi.advanceTimersByTimeAsync(5_000));
     const item = () => (screen.getAllByText("+700").map((element) => element.closest("li")).find(Boolean) as HTMLElement);
     await waitFor(() => expect(within(item()).getByText("Received from")).toBeDefined());
@@ -833,8 +955,6 @@ describe("WalletApp", () => {
   });
 
   it("reads a wanted block the node does not have once per poll, not back to back", async () => {
-    // Keep block 10 as block 11's parent. A fork would itself request another read.
-    tipHash = "0x" + (10).toString(16).padStart(64, "0");
     // The block that includes the released transaction is not there to read.
     missingHeights = new Set([4]);
     const node = await renderBeforeRelease();

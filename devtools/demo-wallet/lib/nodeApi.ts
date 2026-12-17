@@ -481,7 +481,16 @@ export class NodeApi {
     return outcomes;
   }
 
-  /** Sends `calls` as one JSON-RPC batch and returns their outcomes in the same order. */
+  /** Keep the other half's answers if one smaller block read fails in transit. */
+  private async blockHalf(calls: Call[]): Promise<Outcome[]> {
+    try {
+      return await this.oneBatch(calls);
+    } catch (error) {
+      return calls.map(() => ({ error: asNodeApiError(error), answered: false }));
+    }
+  }
+
+  /** Sends one batch, splitting only oversized block reads, and returns outcomes in request order. */
   private async oneBatch(calls: Call[]): Promise<Outcome[]> {
     if (calls.length === 0) {
       return [];
@@ -529,6 +538,14 @@ export class NodeApi {
       } else {
         byId.set(record.id, record);
       }
+    }
+    // JSON-RPC -32011 rejects the whole batch before any individual answer. A single
+    // oversized block is a failed read. Never replay a submission or a partial answer.
+    if (answers.length === 1 && unmatched?.code === -32011 && calls.length > 1 &&
+        calls.every((call) => call.method === "spq_getBlock")) {
+      const middle = Math.ceil(calls.length / 2);
+      const first = await this.blockHalf(calls.slice(0, middle));
+      return first.concat(await this.blockHalf(calls.slice(middle)));
     }
     return requests.map((request): Outcome => {
       const record = byId.get(request.id);
