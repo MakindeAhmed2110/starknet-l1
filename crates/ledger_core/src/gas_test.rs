@@ -15,7 +15,8 @@ use crate::metadata::{METADATA_BYTES, Metadata};
 use crate::transaction::{MAX_RECIPIENTS, TxHash};
 use crate::transaction_kinds::{Action, ActionBody, MAX_ACTION_BODY_BYTES, TransactionVersion};
 use crate::{
-    AccountPolicy, Delay, LogicalKey, PublicKey, RoleLists, SignatureScheme, Triplet, TripletIndex,
+    AccountPolicy, Delay, LogicalKey, MAX_SIGNATURES, PublicKey, RoleLists, SignatureScheme,
+    Triplet, TripletIndex,
 };
 use crate::{Address, Amount, Digest, GasAmount, GasPrice, Nonce, Transfer, Transfers};
 
@@ -365,7 +366,7 @@ fn test_signature_charge_counts_both_roles() {
 fn test_maximum_bounds_two_full_roles_and_the_heaviest_effect() {
     assert_eq!(
         KIND_GAS_MAX,
-        GasAmount(24 * 50_000 + u64::try_from(MAX_ACTION_BODY_BYTES).unwrap() * 16 + 500 + 348_000)
+        GasAmount(18 * 50_000 + u64::try_from(MAX_ACTION_BODY_BYTES).unwrap() * 16 + 500 + 348_000)
     );
 }
 
@@ -511,7 +512,7 @@ proptest! {
     #[test]
     fn test_no_transaction_of_the_kinds_is_above_their_gas_max(
         (body, effect) in arb_action_and_effect(),
-        num_signatures in 1u16..=24,
+        num_signatures in 1u16..=MAX_SIGNATURES,
     ) {
         let gas = action_gas(&body, NumRequiredSignatures(num_signatures), effect);
         prop_assert!(gas <= KIND_GAS_MAX, "{gas} for {effect:?}");
@@ -544,9 +545,9 @@ proptest! {
     #[test]
     fn test_the_gas_of_an_action_is_within_its_bounds_in_every_state(
         (body, effect) in arb_action_and_effect(),
-        num_more_signatures in 0u16..=23,
+        num_signatures in 1u16..=MAX_SIGNATURES,
     ) {
-        let num_signatures = NumRequiredSignatures(1+num_more_signatures);
+        let num_signatures = NumRequiredSignatures(num_signatures);
         let gas = action_gas(&body, num_signatures, effect);
         let least = action_least_gas(&body);
         let most = action_max_gas(&body, num_signatures);

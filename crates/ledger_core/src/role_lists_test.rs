@@ -102,24 +102,24 @@ fn test_both_signer_lists_round_trip_at_their_limit() {
     let keys: Vec<_> = (1..=12)
         .map(|byte| PublicKey::new(SignatureScheme::SlhBlake2s128s, &[byte; 32]).unwrap())
         .collect();
-    let full = lists(keys.clone(), keys).unwrap();
+    let full = lists(keys.clone(), keys[..6].to_vec()).unwrap();
     let bytes = full.encode();
-    assert_eq!(bytes.len(), 2 + 24 * 33);
+    assert_eq!(bytes.len(), 2 + 18 * 33);
     assert_eq!(decode_exact::<RoleLists<PublicKey>>(&bytes), Ok(full));
 }
 
 #[test]
 fn test_decoding_bounds_each_list_before_reading_its_items() {
-    for (bytes, type_name) in [
-        (vec![13], "RoleLists.sender"),
-        (vec![0, 13], "RoleLists.guardian"),
+    for (bytes, type_name, cap) in [
+        (vec![13], "RoleLists.sender", 12_u8),
+        (vec![0, 7], "RoleLists.guardian", 6),
     ] {
         assert_eq!(
             decode_exact::<RoleLists<Authorization>>(&bytes),
             Err(DecodeError::LengthOverCap {
                 type_name,
-                len: 13,
-                cap: 12
+                len: u64::from(cap) + 1,
+                cap: usize::from(cap)
             })
         );
     }

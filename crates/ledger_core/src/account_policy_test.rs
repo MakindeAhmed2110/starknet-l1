@@ -45,8 +45,8 @@ fn test_full_policy_round_trips_and_preserves_both_triplet_orders() {
         ),
         Some([8; 32].into()),
         list((1..=6).map(|index| [index; 32].into()).collect()),
+        Some(6),
         Some(12),
-        Some(1),
     )
     .unwrap();
     let bytes = policy.encode();

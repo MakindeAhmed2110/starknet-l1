@@ -160,7 +160,7 @@ fn test_genesis_config_digest_hashes_the_documented_preimage() {
     assert_eq!(GENESIS_CONFIG_TAG.as_str(), "SNPQ/GENESIS-CONFIG/v0");
     assert_eq!(
         config.genesis_config_digest().to_string(),
-        "cebdf6afe4da0df963786d39a650906fd769ac85e8779e6167dd1a02bddffc4b"
+        "ea091fd0cc6f6a0fd17fd807aaaa88c1392f1b13c57963a77b58d4c928e4dded"
     );
 }
 

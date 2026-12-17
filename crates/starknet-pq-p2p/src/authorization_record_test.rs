@@ -323,10 +323,10 @@ fn test_record_signers_encode_as_two_counted_lists_of_key_hashes() {
 
 #[test]
 fn test_record_signers_of_more_keys_than_a_policy_has_or_cut_short_do_not_decode() {
-    // As many keys as a policy can have, for each role.
+    // As many signatures as each role permits.
     let full = RecordSigners {
         owner: vec![key_hash(1); MAX_KEYS],
-        custodian: vec![key_hash(2); MAX_KEYS],
+        custodian: vec![key_hash(2); 6],
     };
     let bytes = full.encode();
     assert_eq!(decode_exact::<RecordSigners>(&bytes), Ok(full));
@@ -344,11 +344,11 @@ fn test_record_signers_of_more_keys_than_a_policy_has_or_cut_short_do_not_decode
         })
     );
     assert_eq!(
-        decode_exact::<RecordSigners>(&[0, num_over]),
+        decode_exact::<RecordSigners>(&[0, 7]),
         Err(DecodeError::LengthOverCap {
             type_name: "RecordSigners.custodian",
-            len: u64::from(num_over),
-            cap: MAX_KEYS,
+            len: 7,
+            cap: 6,
         })
     );
     // Cut short, and with a byte after the value.

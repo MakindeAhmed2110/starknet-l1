@@ -17,8 +17,8 @@
 use core::fmt;
 
 use ledger_core::{
-    Decode, DecodeError, Encode, KeyHash, MAX_LOGICAL_KEYS, PolicyRef, PublicKey, Reader,
-    RoleLists, TxHash,
+    Decode, DecodeError, Encode, KeyHash, MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, PolicyRef,
+    PublicKey, Reader, RoleLists, TxHash,
 };
 
 use crate::transaction::{SignatureScheme, Transaction};
@@ -238,13 +238,13 @@ impl Encode for RecordSigners {
 
 impl Decode for RecordSigners {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let mut read_key_hashes = |type_name| {
+        let mut read_key_hashes = |type_name, cap: u16| {
             let num_keys = reader.read_u8()?;
-            if usize::from(num_keys) > usize::from(MAX_LOGICAL_KEYS) {
+            if usize::from(num_keys) > usize::from(cap) {
                 return Err(DecodeError::LengthOverCap {
                     type_name,
                     len: u64::from(num_keys),
-                    cap: usize::from(MAX_LOGICAL_KEYS),
+                    cap: usize::from(cap),
                 });
             }
             (0..num_keys)
@@ -252,8 +252,8 @@ impl Decode for RecordSigners {
                 .collect::<Result<Vec<KeyHash>, DecodeError>>()
         };
         Ok(Self {
-            owner: read_key_hashes("RecordSigners.owner")?,
-            custodian: read_key_hashes("RecordSigners.custodian")?,
+            owner: read_key_hashes("RecordSigners.owner", MAX_LOGICAL_KEYS)?,
+            custodian: read_key_hashes("RecordSigners.custodian", MAX_GUARDIAN_SIGNATURES)?,
         })
     }
 }

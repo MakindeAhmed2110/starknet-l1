@@ -5,23 +5,27 @@ use core::cmp::Ordering;
 use core::fmt;
 
 use crate::{
-    Address, Authorization, BoundedVec, Decode, DecodeError, Delay, Encode, MAX_LOGICAL_KEYS,
-    PolicyAction, PolicyRef, PublicKey, Reader, SchemeSet, SignatureScheme, SignerError, TxHash,
+    Address, Authorization, BoundedVec, Decode, DecodeError, Delay, Encode,
+    MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, PolicyAction, PolicyRef, PublicKey, Reader,
+    SchemeSet, SignatureScheme, SignerError, TxHash,
 };
 
-/// Up to twelve entries in each list. An alert has sender entries only.
+/// Maximum combined number of signatures on one transaction.
+pub const MAX_SIGNATURES: u16 = MAX_LOGICAL_KEYS + MAX_GUARDIAN_SIGNATURES;
+
+/// Up to twelve sender and six guardian entries. An alert has sender entries only.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RoleLists<T> {
     sender: BoundedVec<T, MAX_LOGICAL_KEYS>,
-    guardian: BoundedVec<T, MAX_LOGICAL_KEYS>,
+    guardian: BoundedVec<T, MAX_GUARDIAN_SIGNATURES>,
 }
 
 impl<T> RoleLists<T> {
     /// Construct one entry per participating role. Use `new` for larger thresholds.
     pub fn from_single_signers(sender: Option<T>, guardian: Option<T>) -> Self {
-        let list = |entry: Option<T>| {
+        fn list<T, const MAX: u16>(entry: Option<T>) -> BoundedVec<T, MAX> {
             BoundedVec::new(entry.into_iter().collect()).expect("a role list can hold one entry")
-        };
+        }
         Self {
             sender: list(sender),
             guardian: list(guardian),
@@ -62,7 +66,7 @@ impl<T: AsRef<PublicKey>> RoleLists<T> {
     /// The active policy determines the exact counts, even for two empty lists.
     pub fn new(
         sender: BoundedVec<T, MAX_LOGICAL_KEYS>,
-        guardian: BoundedVec<T, MAX_LOGICAL_KEYS>,
+        guardian: BoundedVec<T, MAX_GUARDIAN_SIGNATURES>,
     ) -> Result<Self, RoleListError> {
         Self::check_order(sender.as_slice(), SignaturePosition::Sender)?;
         Self::check_order(guardian.as_slice(), SignaturePosition::Guardian)?;
@@ -110,7 +114,7 @@ impl RoleLists<Authorization> {
 
     /// The public keys a block commits, in the same order and roles.
     pub fn signers(&self) -> RoleLists<PublicKey> {
-        let keys = |entries: &[Authorization]| {
+        fn keys<const MAX: u16>(entries: &[Authorization]) -> BoundedVec<PublicKey, MAX> {
             BoundedVec::new(
                 entries
                     .iter()
@@ -118,7 +122,7 @@ impl RoleLists<Authorization> {
                     .collect(),
             )
             .expect("one public key per bounded signature")
-        };
+        }
         RoleLists {
             sender: keys(self.sender()),
             guardian: keys(self.guardian()),

@@ -223,7 +223,7 @@ LARGEST_POLICY = policy(
     ],
     guardian=address(0x20),
     watchers=[address(index) for index in range(0x11, 0x17)],
-    threshold_as_guardian=12,
+    threshold_as_guardian=6,
     threshold_as_watcher=1,
 )
 
@@ -449,6 +449,11 @@ def undecodable():
             "threshold_as_guardian_0",
             change_to(policy(threshold_as_guardian=0)),
             "a role's threshold is at least 1",
+        ),
+        (
+            "threshold_as_guardian_7",
+            change_to(dict(LARGEST_POLICY, threshold_as_guardian=7)),
+            "a guardian may require at most six signatures",
         ),
         (
             "threshold_as_watcher_above_keys",

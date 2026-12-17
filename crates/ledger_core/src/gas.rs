@@ -18,7 +18,7 @@ use crate::fee::max_fee;
 use crate::quantities::GasAmount;
 use crate::transaction::{Address, Amount, MAX_RECIPIENTS, Transfer, Transfers, total_amount};
 use crate::transaction_kinds::{Action, ActionBody, MAX_ACTION_BODY_BYTES};
-use crate::{AccountPolicy, MAX_LOGICAL_KEYS, RoleLists};
+use crate::{AccountPolicy, MAX_SIGNATURES, RoleLists};
 
 /// Authorization gas per entry across the sender and guardian lists. Signature length
 /// does not change the charge.
@@ -70,12 +70,12 @@ const MAX_EFFECT_GAS: u64 = {
 };
 
 /// The largest gas a transaction of the account design can have ([`action_gas`]):
-/// the longest body, signed by every key of the account and of its guardian,
+/// the longest body, with the most signatures allowed across both roles,
 /// with the dearest effect. Every such transaction is within it in every state, since every
 /// field is capped. A network's block gas limit is at least it, so every transaction
 /// fits a block of its own.
 pub const KIND_GAS_MAX: GasAmount = GasAmount(
-    2 * MAX_LOGICAL_KEYS as u64 * SIGNATURE_VERIFICATION_GAS
+    MAX_SIGNATURES as u64 * SIGNATURE_VERIFICATION_GAS
         + MAX_ACTION_BODY_BYTES as u64 * BODY_BYTE_GAS
         + BALANCE_CHANGE_GAS
         + MAX_EFFECT_GAS,

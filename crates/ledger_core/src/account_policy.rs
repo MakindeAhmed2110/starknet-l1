@@ -13,6 +13,9 @@ use crate::{
 /// Maximum number of distinct watchtower addresses in an account policy.
 pub const MAX_WATCHERS: u16 = 6;
 
+/// A guardian can use any of its logical keys but signs with at most six of them.
+pub const MAX_GUARDIAN_SIGNATURES: u16 = 6;
+
 /// The order of keys is canonical. The order of the two triplet lists and of each key's
 /// slots belongs to the policy, so construction never sorts them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,6 +160,9 @@ impl AccountPolicy {
         }
         if !watchers.as_slice().is_sorted_by(|left, right| left < right) {
             return Err(PolicyError::WatcherOrder);
+        }
+        if threshold_as_guardian.is_some_and(|count| u16::from(count) > MAX_GUARDIAN_SIGNATURES) {
+            return Err(PolicyError::GuardianThresholdTooHigh);
         }
         for threshold in [threshold_as_guardian, threshold_as_watcher]
             .into_iter()
@@ -332,6 +338,8 @@ pub enum PolicyError {
     WatcherOrder,
     /// A role requires zero signatures or more keys than the policy contains.
     RoleThreshold { threshold: u8, num_keys: usize },
+    /// The guardian threshold exceeds the limit even if the policy has more keys.
+    GuardianThresholdTooHigh,
     /// The sender would be its own guardian.
     SelfGuardian,
     /// A logical key has no slot enabled by the network.
@@ -354,6 +362,7 @@ impl PolicyError {
             Self::RoleThreshold { .. } => {
                 "role threshold is zero or exceeds the number of logical keys"
             }
+            Self::GuardianThresholdTooHigh => "a guardian may require at most six signatures",
             Self::SelfGuardian => "an account cannot guard itself",
             Self::NoEnabledScheme => "a logical key has no enabled scheme",
         }

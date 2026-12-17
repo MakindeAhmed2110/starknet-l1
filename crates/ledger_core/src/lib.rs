@@ -41,7 +41,9 @@ pub mod watcher_history;
 pub mod watcher_state;
 
 pub use account::AccountRecord;
-pub use account_policy::{AccountPolicy, MAX_WATCHERS, PolicyError, PolicyRef};
+pub use account_policy::{
+    AccountPolicy, MAX_GUARDIAN_SIGNATURES, MAX_WATCHERS, PolicyError, PolicyRef,
+};
 pub use account_policy_state::{AccountPolicyState, CancelCount, PolicyInForce};
 pub use authorization::{
     Authorization, AuthorizationError, MAX_AUTHORIZATION_BYTES, PublicKey, SchemeLengthError,
@@ -79,7 +81,7 @@ pub use policy_execution::{
     PreparationError, PreparedAction, ReleaseDecision, prepare_action, release_decision,
 };
 pub use quantities::{GasAmount, GasPrice, NonZeroGasPrice};
-pub use role_lists::{RoleListError, RoleLists, SignaturePosition};
+pub use role_lists::{MAX_SIGNATURES, RoleListError, RoleLists, SignaturePosition};
 pub use scheme_set::{SchemeSet, SchemeSetError};
 pub use transaction::{
     Address, Amount, KeyHash, Nonce, Transfer, Transfers, TxHash, UNIT_DECIMALS,

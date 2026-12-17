@@ -156,7 +156,8 @@ The [account design](ACCOUNT_TX_DESIGN.md) details the rules implemented in
     rotation preserves the address.
 
     A [policy](ACCOUNT_TX_DESIGN.md#complete-account-policy) stores 1–12 logical
-    keys. Within each [logical key](ACCOUNT_TX_DESIGN.md#logical-keys), select
+    keys. A guardian threshold is at most six, even for a policy with twelve
+    keys. Owner and watcher thresholds can use all twelve. Within each [logical key](ACCOUNT_TX_DESIGN.md#logical-keys), select
     the first safe enabled slot, falling back to the first enabled slot.
     Transfer and ChangeConfig each have their own ordered list of 1–6
     [triplets](ACCOUNT_TX_DESIGN.md#triplet-encoding). Each row specifies a
@@ -291,9 +292,11 @@ through them (`Executor::apply_kinds`, item 34):
     metadata (item 36). A one-byte transfer count precedes up to 16 entries of 48 bytes each.
     The delayed row uses the same count. General lists and byte strings
     retain four-byte lengths. The largest body is a full proposal with metadata
-    (1,181 bytes). Each role has a one-byte count and up to twelve authorizations,
-    each at most 17,121 bytes including the scheme tag and public key. The maximum
-    transaction size is 412,087 bytes (`Transaction::MAX_ENCODED_BYTES`).
+    (1,181 bytes). A signed transaction has a fixed 1 MiB wire limit
+    (`Transaction::MAX_ENCODED_BYTES`), independent of the signature schemes.
+    Each role has a one-byte count, with up to twelve sender and six guardian
+    authorizations. The current schemes fit the separate default 1 MiB HTTP
+    request limit even with hex encoding and the submission envelope.
     The Txs reply limit uses this same bound. A transaction's
     gas is at most `KIND_GAS_MAX` in every state, since every field it charges is capped; a network's
     `block_gas_limit` is at least that (a node refuses to start on a lower one, `ConfigError::BlockGasLimit`), so
@@ -690,11 +693,11 @@ validation, execution) is section 4.
 | `GetBlockTxHashes(List[block_hash])` | `BlockTxHashes(List[(block_hash, List[tx_entry])])` + `NotFound(List[block_hash])` | the transaction list of a block known only by its header (section 3) |
 
 - `tx_entry` starts with the 32-byte transaction hash (`tx_hash`), then the sender list and the guardian list.
-  Each list begins with a one-byte count from 0 through 12. A key takes one scheme byte and
+  One-byte counts allow 0–12 sender keys and 0–6 guardian keys. A key takes one scheme byte and
   32 public-key bytes. Keys increase strictly within a role by scheme tag and then key bytes.
-  A key shared by both roles appears in both lists. Entries occupy 34 to 826 bytes.
+  A key shared by both roles appears in both lists. Entries occupy 34 to 628 bytes.
 - `tx` consists of the signed body followed by the sender authorization list and the guardian
-  authorization list. Each list starts with a one-byte count from 0 through 12. Each entry holds
+  authorization list. The two one-byte counts have the same bounds as in `tx_entry`. Each entry holds
   the scheme tag, the full public key and a signature over `tx_hash`. The keys in these two lists,
   in the same order, must match the block's `tx_entry`.
 - The body encodes the version, sender, nonce, `price`, `priority`, action and optional metadata
@@ -799,7 +802,7 @@ Per `tx_hash`:
 A peer can request up to eight blocks at once. Each block's transaction list holds at most
 8,192 entries on the wire. The same list limit applies to `BlockAnnounce`. The network can
 set a lower limit for block production and validation. Eight lists of the maximum size and
-space for eight missing hashes require 54,133,289 bytes, within the 64 MiB frame limit.
+space for eight missing hashes require 41,157,161 bytes, within the 64 MiB frame limit.
 
 1. Reply `BlockTxHashes` with the transaction list (each hash with its public keys, item 35) of every requested block we
    store or hold as pending (the receiver checks each list against the header's commitment).
@@ -814,7 +817,7 @@ space for eight missing hashes require 54,133,289 bytes, within the 64 MiB frame
 3. Invalid proof of work (the AuxPoW is no proof of work of this header with the target's work, 6.1), or the
    transaction list doesn't match the header's commitment → drop, disconnect (no ban). A failed AuxPoW says
    nothing about the block: the block is not marked invalid, and is accepted when it comes with a good AuxPoW.
-4. Entries have two ordered lists of up to twelve scheme-tagged keys each.
+4. Entries list up to twelve sender keys and six guardian keys, ordered within each role.
    The active policy determines the exact counts at execution. A held copy
    failing a stateless check such as price or positive amounts invalidates
    the block without a penalty for the peer (4.5).
@@ -1257,7 +1260,7 @@ A block is valid when every rule below holds. The rules split by what they read:
 |---|---|---|
 | **Work**: the target is the one the difficulty adjustment prescribes, and the header meets it | ancestor headers | stateless |
 | **Commitment**: the Merkle root of the transaction list (each transaction hash with its signer-list digest, item 35) equals the header's `tx_list_commitment`; no hash twice | header + list | stateless |
-| **Signer lists**. At most twelve distinct keys per role in canonical order. | committed transaction list | stateless |
+| **Signer lists**. Up to twelve sender keys and six guardian keys, distinct and ordered within each role. | committed transaction list | stateless |
 | **Amount**: every listed recipient receives a positive amount | the block's transactions | stateless |
 | **Recipients**: 0–16 addresses in strictly increasing byte order, excluding the sender | the block's transactions | stateless |
 | **Price**: `base_price` is the value computed from the parent header's base price and gas; every transaction has `price ≥ base_price` | parent header, the block's transactions | stateless |
@@ -2146,7 +2149,7 @@ transaction or revive an expired one. Take `T` = (sender `A`, nonce `n`):
   part of the protocol.
 - The maturity rule for templates.
 - The size of a signature. It sets the cost of everything here that moves or stores transactions: relay, the
-  pool's byte limit, and full history (up to 12 sender and 12 guardian signatures per transaction).
+  pool's byte limit, and full history (up to 12 sender and 6 guardian signatures per transaction).
 - *Implementation:* the in-memory chain index (`ChainIndex` in `starknet-pq-p2p`) holds every stored header, about
   300 bytes per block, and a restart reads the whole `headers` table to rebuild it. Options: keep only
   `(parent, height, total_work)` per block and read headers from the store, or window the index near the head.

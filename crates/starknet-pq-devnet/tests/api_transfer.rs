@@ -21,11 +21,14 @@ use ledger_core::{
 };
 use ledger_core::{LedgerHash, LedgerHasher};
 use serde_json::{Value, json};
+use starknet_pq_api::api_server::{ApiLimits, serve};
 use starknet_pq_api::hex_param::from_hex;
 use starknet_pq_devnet::chain_params::{
     BASE_PRICE, CHAIN_ID, ChainParams, FUNDED_BALANCE, reward_address,
 };
-use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, NODE_COMMIT, launch, run};
+use starknet_pq_devnet::devnet_producer::{
+    DevnetConfig, DevnetProducer, NODE_COMMIT, api_network_info, launch, run,
+};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::Address;
@@ -314,7 +317,17 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     let producer_addr = producer.handle().local_addr().unwrap();
     let api_node = launch(&config(vec![producer_addr], None)).await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let api_server = api_node.serve_api(&PARAMS, listener).unwrap();
+    // Allow enough JSON for the hex of a transaction over the binary cap.
+    let api_server = serve(
+        listener,
+        api_node.handle().clone(),
+        api_network_info(&PARAMS, &api_node.accounts),
+        ApiLimits {
+            max_request_bytes: 3 << 20,
+            ..ApiLimits::default()
+        },
+    )
+    .unwrap();
     let api = api_server.local_addr();
     // The submission is announced to the peers of that moment: the producer must be one.
     wait_for("the API node to reach the producer", || async {

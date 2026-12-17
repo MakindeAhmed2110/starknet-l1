@@ -41,7 +41,7 @@ pub enum DecodeError {
     TrailingBytes { num_bytes: usize },
     /// An enum tag that names no variant of `type_name`.
     UnknownTag { type_name: &'static str, tag: u8 },
-    /// A length prefix of `len` above the cap `cap` for `type_name`.
+    /// A length of `len` above the cap `cap` for `type_name`.
     LengthOverCap {
         type_name: &'static str,
         len: u64,

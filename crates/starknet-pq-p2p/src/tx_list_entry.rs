@@ -3,8 +3,8 @@
 
 use ledger_core::domain_tags::SIGNERS_TAG;
 use ledger_core::{
-    BoundedVec, DIGEST_LEN, Decode, DecodeError, Digest, Encode, MAX_LOGICAL_KEYS, PublicKey,
-    Reader, RoleLists, TxHash, hash_encoded,
+    DIGEST_LEN, Decode, DecodeError, Digest, Encode, MAX_SIGNATURES, PublicKey, Reader, RoleLists,
+    TxHash, hash_encoded,
 };
 
 use crate::authorization_record::RecordSigners;
@@ -23,9 +23,9 @@ impl TxListEntry {
     pub const MIN_ENCODED_BYTES: usize = DIGEST_LEN + 2;
     const KEY_BYTES: usize = 1 + DIGEST_LEN;
 
-    /// Each of the two lists holds at most twelve tagged 32-byte public keys.
-    pub const MAX_ENCODED_BYTES: usize = Self::MIN_ENCODED_BYTES
-        + 2 * BoundedVec::<PublicKey, MAX_LOGICAL_KEYS>::MAX_LEN * Self::KEY_BYTES;
+    /// Each signer contributes one tagged 32-byte public key.
+    pub const MAX_ENCODED_BYTES: usize =
+        Self::MIN_ENCODED_BYTES + MAX_SIGNATURES as usize * Self::KEY_BYTES;
 
     /// Bytes occupied in a block's transaction list.
     pub fn encoded_len(&self) -> usize {
@@ -82,13 +82,13 @@ pub(crate) mod test_support {
     use crate::tx_list_entry::TxListEntry;
 
     pub(crate) fn keys(sender: &[u8], guardian: &[u8]) -> RoleLists<PublicKey> {
-        let list = |bytes: &[u8]| {
+        fn list<const MAX: u16>(bytes: &[u8]) -> BoundedVec<PublicKey, MAX> {
             let keys = bytes
                 .iter()
                 .map(|&b| PublicKey::new(SignatureScheme::SlhBlake2s128s, &[b; 32]).unwrap())
                 .collect();
             BoundedVec::new(keys).unwrap()
-        };
+        }
         RoleLists::new(list(sender), list(guardian)).unwrap()
     }
 

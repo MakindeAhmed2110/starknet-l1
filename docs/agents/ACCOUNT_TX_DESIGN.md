@@ -121,11 +121,11 @@ by its value.
 | ChangeConfig triplets | 1–6 in configured order, with any valid delay. |
 | Guardian | Optional address. Required if any triplet calls for a guardian. |
 | Watchers | Up to six distinct addresses in increasing order. |
-| Threshold as guardian | Optional one-byte count. Absence disables this role. |
+| Threshold as guardian | Optional one-byte count from 1 through 6. Absence disables this role. |
 | Threshold as watcher | Optional one-byte count. Absence disables this role. |
 
-An owner count cannot exceed the number of logical keys. Each enabled
-role requires between one and that many signatures. Reject identical
+Every count must fit the account's logical key count. A guardian can use any
+six of twelve logical keys. Owners and watchers can use all twelve. Reject identical
 triplets in one list. The same triplet can occur in both lists.
 
 Before installing the proposal, check the sender and network separately.
@@ -170,16 +170,17 @@ same transaction hash. The block entry commits the ordered public keys for both 
 Neither signature list contributes to it. The network ID takes no space on the wire.
 
 A full configuration change with metadata has a 1,181-byte body.
-With two counts and 24 entries of 17,121 bytes each, the signed
-transaction occupies 412,087 bytes.
+The signed transaction has a fixed 1 MiB limit across schemes. The two
+signature lists carry up to 12 sender and 6 guardian entries. All current
+combinations also fit the default 1 MiB HTTP request after hex encoding.
 
 ### Signatures under an account policy
 
 The library checks each role in two stages. `RoleLists<Authorization>`
 encodes the sender list followed by the guardian list. Encode each count in one
 byte and each entry as the scheme tag, public key and signature. The
-scheme fixes the byte lengths. Both counts are mandatory and neither
-may exceed twelve. Two zero counts decode. They cannot authorize any
+scheme fixes the byte lengths. Both counts are mandatory. The sender count is at most
+twelve and the guardian count at most six. Two zero counts decode. They cannot authorize any
 action because every valid rule requires at least one signature.
 
 Within each list, require strictly increasing pairs of numeric scheme

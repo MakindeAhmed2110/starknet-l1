@@ -25,7 +25,7 @@ proptest! {
         level in 0..=11_u8,
         scheme in sample::select(SignatureScheme::ALL.to_vec()),
         owner_count in 0..=12_u8,
-        guardian_count in 0..=12_u8,
+        guardian_count in 0..=6_u8,
     ) {
         let key = |byte| PublicKey::new(scheme, &[byte; 32]).unwrap();
         let index = TripletIndex::new(index).unwrap();
@@ -50,13 +50,13 @@ proptest! {
         prop_assert!(bytes.len() <= ActionBody::MAX_ENCODED_BYTES);
         prop_assert_eq!(decode_exact::<ActionBody>(&bytes), Ok(body.clone()));
 
-        let role = |count| list((0..count).map(|byte| {
+        let role = |count| (0..count).map(|byte| {
             let signature = Signature::new(scheme, &vec![byte; scheme.signature_bytes()]).unwrap();
             Authorization::new(key(byte), signature).unwrap()
-        }).collect());
+        }).collect();
         let transaction = Transaction {
             body,
-            authorization: RoleLists::new(role(owner_count), role(guardian_count)).unwrap(),
+            authorization: RoleLists::new(list(role(owner_count)), list(role(guardian_count))).unwrap(),
         };
         let bytes = transaction.encode();
         prop_assert_eq!(transaction.encoded_len(), bytes.len());
@@ -265,8 +265,8 @@ fn test_largest_policy_change_with_two_full_signature_lists() {
         triplets,
         Some([8; 32].into()),
         list((1..=6).map(|byte| [byte; 32].into()).collect()),
+        Some(6),
         Some(12),
-        Some(1),
     )
     .unwrap();
     let index = TripletIndex::new(5).unwrap();
@@ -284,18 +284,18 @@ fn test_largest_policy_change_with_two_full_signature_lists() {
 
     // Fill both roles with maximum-width entries for a codec test, without signing.
     let signature = Signature::new(scheme, &vec![0; scheme.signature_bytes()]).unwrap();
-    let role = list(
-        (1..=12)
+    let role = |count| {
+        (1..=count)
             .map(|byte| Authorization::new(first_key(byte), signature.clone()).unwrap())
-            .collect(),
-    );
+            .collect()
+    };
     let transaction = Transaction {
         body: change,
-        authorization: RoleLists::new(role.clone(), role).unwrap(),
+        authorization: RoleLists::new(list(role(12)), list(role(6))).unwrap(),
     };
     let wire = transaction.encode();
-    assert_eq!(wire.len(), 412_087);
-    assert_eq!(transaction.encoded_len(), Transaction::MAX_ENCODED_BYTES);
+    assert_eq!(Transaction::MAX_ENCODED_BYTES, 1_048_576);
+    assert!(wire.len() <= Transaction::MAX_ENCODED_BYTES);
     assert_eq!(transaction.encoded_len(), wire.len());
     assert_eq!(transaction.body.encoded_len(), bytes.len());
     assert_eq!(decode_exact::<Transaction>(&wire), Ok(transaction));
@@ -625,6 +625,13 @@ fn test_the_undecodable_encodings_of_the_vectors_do_not_decode() {
         ("watchers_out_of_order", watcher_order.clone()),
         ("repeated_watcher", watcher_order),
         ("threshold_as_guardian_0", role_threshold.clone()),
+        (
+            "threshold_as_guardian_7",
+            invalid(
+                "AccountPolicy",
+                "a guardian may require at most six signatures",
+            ),
+        ),
         ("threshold_as_watcher_above_keys", role_threshold),
         ("unknown_alert_delay_12", unknown_tag("Delay", 12)),
         ("metadata_byte_2", unknown_tag("ActionBody.metadata", 2)),

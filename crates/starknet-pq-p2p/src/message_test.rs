@@ -332,11 +332,11 @@ fn only_payloads_use_the_bulk_channel() {
 fn the_messages_with_an_aux_pow_fit_a_frame_at_their_largest() {
     assert_eq!(AuxPow::MAX_ENCODED_BYTES, 18_490);
     assert_eq!(MAX_HEADERS_REPLY_BYTES, 1 + 4 + 2_000 * (172 + 18_490));
-    assert_eq!(TxListEntry::MAX_ENCODED_BYTES, 826);
-    assert_eq!(MAX_BLOCK_ANNOUNCE_BYTES, 1 + 172 + 18_490 + 4 + 8_192 * 826);
+    assert_eq!(TxListEntry::MAX_ENCODED_BYTES, 628);
+    assert_eq!(MAX_BLOCK_ANNOUNCE_BYTES, 1 + 172 + 18_490 + 4 + 8_192 * 628);
     assert_eq!(
         MAX_BLOCK_TX_HASHES_REPLY_BYTES,
-        1 + 4 + 8 * (32 + 4 + 8_192 * 826) + 4 + 8 * 32
+        1 + 4 + 8 * (32 + 4 + 8_192 * 628) + 4 + 8 * 32
     );
     assert_eq!(MAX_MESSAGE_BYTES, 67_108_864);
 }
@@ -346,7 +346,7 @@ fn test_block_lists_round_trip_at_both_wire_limits() {
     let all: Vec<_> = (0..u8::try_from(MAX_LOGICAL_KEYS).unwrap()).collect();
     let entry = TxListEntry {
         tx_hash: TxHash::from([2; 32]),
-        keys: keys(&all, &all),
+        keys: keys(&all, &all[..6]),
     };
     let blocks = (0..MAX_BLOCKS_PER_TX_HASHES_REQUEST)
         .map(|index| BlockTxHashes {

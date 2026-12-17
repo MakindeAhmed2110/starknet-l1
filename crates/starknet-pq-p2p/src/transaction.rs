@@ -11,7 +11,7 @@ use crate::hash::AuthorizationDigest;
 use ledger_core::domain_tags::AUTHORIZATION_DIGEST_TAG;
 use ledger_core::hash_encoded;
 
-/// Longest encoded transaction, in bytes.
+/// Wire limit for one signed transaction, in bytes.
 pub const MAX_TRANSACTION_BYTES: usize = Transaction::MAX_ENCODED_BYTES;
 /// Longest encoded transaction body, in bytes.
 pub const MAX_TX_BODY_BYTES: usize = ActionBody::MAX_ENCODED_BYTES;

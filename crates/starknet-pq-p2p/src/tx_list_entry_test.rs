@@ -71,8 +71,10 @@ fn test_decode_rejects_truncated_and_trailing_entry_bytes() {
 
 #[test]
 fn test_decode_rejects_oversized_lists_and_unknown_key_schemes() {
-    let cap = u8::try_from(MAX_LOGICAL_KEYS).unwrap();
-    for (empty_sender, type_name) in [(false, "RoleLists.sender"), (true, "RoleLists.guardian")] {
+    for (empty_sender, type_name, cap) in [
+        (false, "RoleLists.sender", 12_u8),
+        (true, "RoleLists.guardian", 6),
+    ] {
         let mut bytes = vec![1; 32];
         if empty_sender {
             bytes.push(0);
@@ -131,12 +133,12 @@ fn test_decode_rejects_duplicate_and_out_of_order_keys_in_either_role() {
 fn test_empty_and_full_lists_set_the_entry_size_bounds() {
     let all: Vec<_> = (0..u8::try_from(MAX_LOGICAL_KEYS).unwrap()).collect();
     for (signers, size) in [
-        (&[][..], TxListEntry::MIN_ENCODED_BYTES),
-        (all.as_slice(), TxListEntry::MAX_ENCODED_BYTES),
+        (keys(&[], &[]), TxListEntry::MIN_ENCODED_BYTES),
+        (keys(&all, &all[..6]), TxListEntry::MAX_ENCODED_BYTES),
     ] {
         let entry = TxListEntry {
             tx_hash: TxHash::from([1; 32]),
-            keys: keys(signers, signers),
+            keys: signers,
         };
         let bytes = entry.encode();
         assert_eq!(bytes.len(), size);
