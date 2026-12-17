@@ -235,9 +235,9 @@ async fn a_second_node_stores_the_one_encoding_of_a_proof_whatever_was_handed_in
         stored_aux_pow_bytes(&second, next.block_hash, "the second node to store block 2").await,
         next_canonical
     );
-    wait_for("the second node on the producer's tip", || async {
-        let tip = second.handle().tip().await.unwrap();
-        tip.hash == next.block_hash && tip.height == Height(2)
+    wait_for("the second node on the producer's head", || async {
+        let head = second.handle().head().await.unwrap();
+        head.hash == next.block_hash && head.height == Height(2)
     })
     .await;
 

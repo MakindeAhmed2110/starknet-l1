@@ -28,7 +28,7 @@ import {
   releasedHashes,
   replacedFrom,
   summarize,
-  tipHealth,
+  headHealth,
   withBlocks,
 } from "@/lib/chain";
 import { type PeopleAccounts, fundedAccountsSetting, peopleAccounts } from "@/lib/faucet";
@@ -40,7 +40,7 @@ import {
   NODE_API_URL,
   NodeApi,
   type NetworkInfo,
-  type Tip,
+  type Head,
   type TxStatus,
   WALLET_TX_VERSION,
 } from "@/lib/nodeApi";
@@ -70,7 +70,7 @@ import { SendSheet } from "./SendSheet";
 
 /** The most block reads one refresh runs back to back: one asked during another, or a reorganization's. */
 const MAX_BLOCK_READ_ROUNDS = 3;
-/** How often the wallet reads the tip, in milliseconds. */
+/** How often the wallet reads the head, in milliseconds. */
 const POLL_MS = 5_000;
 /** The devnet's name, which the API does not report. */
 const NETWORK_LABEL = process.env.NEXT_PUBLIC_NETWORK_LABEL ?? "devnet";
@@ -91,13 +91,13 @@ interface Tracked extends TrackedBalance {
   account: AccountState | undefined;
 }
 
-/** The balance and nonce observed together at the tip of an account read. */
+/** The balance and nonce observed together at the head of an account read. */
 function snapshotOf(state: AccountState): BalanceSnapshot {
-  return { balance: state.balance, nonce: state.nonce, height: state.tipHeight, hash: state.tipHash };
+  return { balance: state.balance, nonce: state.nonce, height: state.headHeight, hash: state.headHash };
 }
 
 /** Each held child also confirms its parent hash, even when the parent body is missing. */
-function linkedHashes(held: ReadonlyMap<number, BlockInfo>, anchor?: Pick<Tip, "height" | "hash">) {
+function linkedHashes(held: ReadonlyMap<number, BlockInfo>, anchor?: Pick<Head, "height" | "hash">) {
   const hashes = new Map<number, string>();
   if (!anchor) return hashes;
   hashes.set(anchor.height, anchor.hash);
@@ -124,7 +124,7 @@ export function WalletApp() {
   const api = useMemo(() => new NodeApi(), []);
   const [signer, setSigner] = useState<SignerClient>();
   const [network, setNetwork] = useState<NetworkInfo>();
-  const [tip, setTip] = useState<Tip>();
+  const [head, setHead] = useState<Head>();
   // What the poll last failed with: the node does not answer.
   const [nodeError, setNodeError] = useState<string>();
   // A failure of this browser's own work, such as the signer: the node may be fine.
@@ -151,7 +151,7 @@ export function WalletApp() {
   const [checksOff, setChecksOff] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [loaded, setLoaded] = useState(false);
-  // The blocks the wallet read, by height: the window up to the tip and any read on demand.
+  // The blocks the wallet read, by height: the window up to the head and any read on demand.
   const [held, setHeld] = useState<Map<number, BlockInfo>>(() => new Map());
   // The height of the block that includes each transaction whose delayed transfers a looked-up
   // change's blocks released, by hash: the transfers' recipients and amounts are in its body.
@@ -162,7 +162,7 @@ export function WalletApp() {
   const [originReadsDone, setOriginReadsDone] = useState(0);
   const [blockGasLimit, setBlockGasLimit] = useState<number>();
   const [chainOpen, setChainOpen] = useState(false);
-  // The block the chain panel shows; `undefined` follows the tip.
+  // The block the chain panel shows; `undefined` follows the head.
   const [selectedHeight, setSelectedHeight] = useState<number>();
 
   const scheme = network === undefined || network.schemes.includes(DEFAULT_SCHEME)
@@ -337,12 +337,12 @@ export function WalletApp() {
     };
   }, [signer, network, choice, ownAccounts, people, storeKey]);
 
-  // The block the chain panel shows: none above the tip, which a devnet restart can bring below
-  // a height picked before it; the panel then follows the tip.
-  const selection = selectedHeight !== undefined && tip !== undefined && selectedHeight > tip.height ? undefined : selectedHeight;
+  // The block the chain panel shows: none above the head, which a devnet restart can bring below
+  // a height picked before it; the panel then follows the head.
+  const selection = selectedHeight !== undefined && head !== undefined && selectedHeight > head.height ? undefined : selectedHeight;
   useEffect(() => {
-    if (tip !== undefined && selectedHeight !== undefined && selectedHeight > tip.height) setSelectedHeight(undefined);
-  }, [tip, selectedHeight]);
+    if (head !== undefined && selectedHeight !== undefined && selectedHeight > head.height) setSelectedHeight(undefined);
+  }, [head, selectedHeight]);
 
   // The active account's activity, and the received changes whose senders the wallet looks for:
   // the newest `RECEIVED_LOOKUPS` of the ones Activity shows as received.
@@ -406,7 +406,7 @@ export function WalletApp() {
     const heights = new Set<number>();
     lookedUpChanges.forEach((change) => changeHeights(change).forEach((height) => heights.add(height)));
     // Every height read stays wanted while its release is in the looked-up changes, followed or
-    // not: at most the RELEASED_LOOKUPS asked for at each tip.
+    // not: at most the RELEASED_LOOKUPS asked for at each head.
     for (const hash of [...released.followed, ...released.skipped]) {
       const origin = releaseOrigins.get(hash);
       if (origin) heights.add(origin.height);
@@ -421,22 +421,22 @@ export function WalletApp() {
   }, [lookedUpChanges, released, releaseOrigins, selection]);
 
   // The heights of the transactions released in the looked-up changes, asked for the ones
-  // followed; the ones no longer released there, followed or not, are dropped. Each is asked for at most once per tip: one whose read failed
-  // leaves its sender "reading" and is asked again at the next tip, not in a loop. One the node
+  // followed; the ones no longer released there, followed or not, are dropped. Each is asked for at most once per head: one whose read failed
+  // leaves its sender "reading" and is asked again at the next head, not in a loop. One the node
   // gives another status than included is given up. A read that ends runs the effect again, for
   // a hash that appeared while it ran.
   const resolvingOrigins = useRef(false);
   const askedOrigins = useRef(new Map<string, number>());
-  const tipHeight = tip?.height;
+  const headHeight = head?.height;
   useEffect(() => {
-    if (tipHeight === undefined || resolvingOrigins.current) return;
+    if (headHeight === undefined || resolvingOrigins.current) return;
     const wanted = new Set([...released.followed, ...released.skipped]);
     for (const hash of askedOrigins.current.keys()) if (!wanted.has(hash)) askedOrigins.current.delete(hash);
     const missing = releasedInLookups.filter(
-      (hash) => !releaseOrigins.has(hash) && askedOrigins.current.get(hash) !== tipHeight,
+      (hash) => !releaseOrigins.has(hash) && askedOrigins.current.get(hash) !== headHeight,
     );
     if (missing.length === 0) return;
-    for (const hash of missing) askedOrigins.current.set(hash, tipHeight);
+    for (const hash of missing) askedOrigins.current.set(hash, headHeight);
     resolvingOrigins.current = true;
     void api
       .paymentOrigins(missing)
@@ -453,7 +453,7 @@ export function WalletApp() {
         resolvingOrigins.current = false;
         setOriginReadsDone((count) => count + 1);
       });
-  }, [api, released, releasedInLookups, releaseOrigins, tipHeight, originReadsDone]);
+  }, [api, released, releasedInLookups, releaseOrigins, headHeight, originReadsDone]);
 
   // The poll reads the latest state through a ref, so the interval never sees stale values.
   const latest = useRef({ network, active, watched, sent, wantedHeights, tracked });
@@ -464,17 +464,17 @@ export function WalletApp() {
   const rechecks = useRef(new Set<string>());
   const requestRead = useRef<() => void>(() => {});
   const rewindBalances = useCallback((
-    anchor?: Pick<Tip, "height" | "hash">,
+    anchor?: Pick<Head, "height" | "hash">,
     beforeRollback?: Record<string, Tracked>,
   ) => {
     // A receipt may need a full recheck even when an earlier balance can still be
-    // matched by hash to the rollback tip or one of its linked ancestors.
+    // matched by hash to the rollback head or one of its linked ancestors.
     const shared = linkedHashes(heldNow.current, anchor);
-    const tip = polledTip.current;
-    // An extension can confirm a newer account read, but only the rollback tip
+    const head = polledHead.current;
+    // An extension can confirm a newer account read, but only the rollback head
     // and its ancestors can supply the balance from before the fork.
-    const linkedTip = anchor && tip && linkedHashes(heldNow.current, tip).get(anchor.height) === anchor.hash
-      ? tip.hash
+    const linkedHead = anchor && head && linkedHashes(heldNow.current, head).get(anchor.height) === anchor.hash
+      ? head.hash
       : undefined;
     const seenAt = Date.now();
     const unresolved = unresolvedReleases(latest.current.sent, rechecks.current);
@@ -482,12 +482,12 @@ export function WalletApp() {
       const next = { ...previous };
       for (const [address, tracked] of Object.entries(previous)) {
         const prior = beforeRollback?.[address] ?? tracked;
-        const baseline = rewindBalance(prior, shared, tip?.height ?? 0);
+        const baseline = rewindBalance(prior, shared, head?.height ?? 0);
         // An account read can finish while its block is in flight. Recompute the
         // change from its verified balance, never from a delta across the two branches.
         const read = tracked.account;
         const balance = prior !== tracked && read && !unresolved.has(address) &&
-          (shared.get(read.tipHeight) === read.tipHash || linkedTip === read.tipHash)
+          (shared.get(read.headHeight) === read.headHash || linkedHead === read.headHash)
           ? withSnapshot(baseline, snapshotOf(read), seenAt)
           : baseline;
         next[address] = { ...balance, account: tracked.account };
@@ -498,7 +498,7 @@ export function WalletApp() {
 
   const recheckFrom = useCallback((
     height: number,
-    anchor?: Pick<Tip, "height" | "hash">,
+    anchor?: Pick<Head, "height" | "hash">,
     beforeRollback?: Record<string, Tracked>,
   ) => {
     const pending = new Set(rechecks.current);
@@ -520,19 +520,19 @@ export function WalletApp() {
   const readingBlocks = useRef<Promise<void> | undefined>(undefined);
   const blocksAgain = useRef(false);
   const heldNow = useRef(held);
-  // Polls can run again before React commits the previous tip.
-  const polledTip = useRef(tip);
+  // Polls can run again before React commits the previous head.
+  const polledHead = useRef(head);
 
   // The window's missing or unlinked blocks and the wanted ones, with their bodies; the rest of
   // what the wallet holds is dropped. A failed read leaves them missing, the next tick reads them
   // again, and it never fails the poll: `blockError` shows it.
   const readBlocksOnce = useCallback(
-    async (currentTip: Tip) => {
+    async (currentHead: Head) => {
       const blocks = heldNow.current;
       const wanted = latest.current.wantedHeights;
-      const heights = new Set(heightsToRead(blocks, currentTip));
+      const heights = new Set(heightsToRead(blocks, currentHead));
       for (const height of wanted) {
-        if (height <= currentTip.height && !blocks.has(height)) heights.add(height);
+        if (height <= currentHead.height && !blocks.has(height)) heights.add(height);
       }
       if (heights.size === 0) {
         // Nothing to read: an error from a read of a height no longer wanted no longer holds.
@@ -545,8 +545,8 @@ export function WalletApp() {
         const read = reads.blocks;
         // The heights wanted now, not when this read began: a block picked meanwhile is kept.
         const wantedNow = new Set(latest.current.wantedHeights);
-        // And the window around the tip now: a poll may have moved it during the read.
-        const tipNow = polledTip.current ?? currentTip;
+        // And the window around the head now: a poll may have moved it during the read.
+        const headNow = polledHead.current ?? currentHead;
         const previous = heldNow.current;
         // After a reorganization, a block kept outside the window may be the old branch's, and
         // nothing links it to the chain: drop those, and the next read takes them again. With one
@@ -557,7 +557,7 @@ export function WalletApp() {
           previous,
           read,
           (height) =>
-            inWindow(height, tipNow.height) || (wantedNow.has(height) && (!reorganized || read.has(height))),
+            inWindow(height, headNow.height) || (wantedNow.has(height) && (!reorganized || read.has(height))),
         );
         heldNow.current = next;
         // The same read may also have supplied previously missing ancestors.
@@ -566,7 +566,7 @@ export function WalletApp() {
           recheckFrom(fork, fork > 0 && block ? { height: fork - 1, hash: block.parentHash } : undefined);
         } else if (read.size > 0) {
           // Filling an absent block replaces no held block, but can link a prior rollback.
-          const linked = linkedHashes(next, tipNow);
+          const linked = linkedHashes(next, headNow);
           const seenAt = Date.now();
           setTracked((previous) => {
             let updated = previous;
@@ -589,8 +589,8 @@ export function WalletApp() {
         });
         setBlockError(reads.problem === undefined ? undefined : `Cannot read ${reads.problem}`);
         // Blocks dropped as stale and still wanted are read at once, not at the next tick.
-        // An advancing tip can reveal a different parent. Read it now to locate the fork.
-        if (reorganized || heightsToRead(next, tipNow).some((height) => next.has(height) && !heights.has(height))) {
+        // An advancing head can reveal a different parent. Read it now to locate the fork.
+        if (reorganized || heightsToRead(next, headNow).some((height) => next.has(height) && !heights.has(height))) {
           blocksAgain.current = true;
         }
       } catch (error) {
@@ -601,20 +601,20 @@ export function WalletApp() {
   );
 
   const refreshBlocks = useCallback(
-    (currentTip: Tip) => {
+    (currentHead: Head) => {
       if (readingBlocks.current) {
         blocksAgain.current = true;
         // A rollback must check the held chain after the in-flight read, too.
         return readingBlocks.current;
       }
       const readRounds = async () => {
-        let tipToRead = currentTip;
+        let headToRead = currentHead;
         // At most a few rounds here; a chain that keeps changing under the reads waits for the
         // next poll rather than holding this one up.
         for (let round = 0; round < MAX_BLOCK_READ_ROUNDS; round++) {
           blocksAgain.current = false;
-          await readBlocksOnce(tipToRead);
-          tipToRead = polledTip.current ?? tipToRead;
+          await readBlocksOnce(headToRead);
+          headToRead = polledHead.current ?? headToRead;
           if (!blocksAgain.current) break;
         }
       };
@@ -629,7 +629,7 @@ export function WalletApp() {
   // A block newly wanted, such as one picked in the chain panel, is read at once, not at the
   // next tick.
   useEffect(() => {
-    const current = polledTip.current;
+    const current = polledHead.current;
     if (current !== undefined) void refreshBlocks(current);
   }, [wantedHeights, refreshBlocks]);
 
@@ -703,10 +703,10 @@ export function WalletApp() {
   // Every read behind the tracked balances and statuses goes through the poll, one at a time, so
   // those reads never overlap and the last one applied is the newest. (The sheets read the node
   // for their own forms; they write none of this state.) The accounts are read again until a read succeeds at the
-  // current tip, not only when the tip moves. A changed account, watch entry or fork requests
+  // current head, not only when the head moves. A changed account, watch entry or fork requests
   // an immediate read. `readRequestsServed` counts the requests a read covered.
   const polling = useRef(false);
-  const refreshedTip = useRef<string | undefined>(undefined);
+  const refreshedHead = useRef<string | undefined>(undefined);
   const readRequests = useRef(0);
   const readRequestsServed = useRef(0);
   const poll = useCallback(async () => {
@@ -719,39 +719,39 @@ export function WalletApp() {
         if (latest.current.network === undefined) {
           setNetwork(await api.network());
         }
-        const nextTip = await api.tip();
-        const before = polledTip.current;
-        const changed = nextTip.hash !== before?.hash;
-        const rollback = changed && before !== undefined && nextTip.height <= before.height;
-        const heldTip = heldNow.current.get(nextTip.height);
+        const nextHead = await api.head();
+        const before = polledHead.current;
+        const changed = nextHead.hash !== before?.hash;
+        const rollback = changed && before !== undefined && nextHead.height <= before.height;
+        const heldHead = heldNow.current.get(nextHead.height);
         if (rollback) {
           // Returning to a cached block replaces no held block. Only skip it if it
-          // links to the previous tip. An unread branch may have replaced it in between.
-          if (heldTip?.hash === nextTip.hash) {
-            const shared = chainWindow(heldNow.current, before).includes(heldTip);
-            recheckFrom(shared ? nextTip.height + 1 : 0, nextTip);
+          // links to the previous head. An unread branch may have replaced it in between.
+          if (heldHead?.hash === nextHead.hash) {
+            const shared = chainWindow(heldNow.current, before).includes(heldHead);
+            recheckFrom(shared ? nextHead.height + 1 : 0, nextHead);
           }
-          if (nextTip.height < before.height) {
+          if (nextHead.height < before.height) {
             // A return to these heights must read new blocks, even when the shorter
             // window is complete and readBlocksOnce has nothing to fetch.
-            const kept = new Map([...heldNow.current].filter(([height]) => height <= nextTip.height));
+            const kept = new Map([...heldNow.current].filter(([height]) => height <= nextHead.height));
             heldNow.current = kept;
             setHeld(kept);
           }
         }
         if (changed) {
-          polledTip.current = nextTip;
-          setTip(nextTip);
+          polledHead.current = nextHead;
+          setHead(nextHead);
         }
-        // Balances and Send do not wait on block reads. If the rollback tip was missing,
+        // Balances and Send do not wait on block reads. If the rollback head was missing,
         // match its newly read chain against observations from before this poll.
         const checks = rechecks.current;
         const prior = latest.current.tracked;
-        void refreshBlocks(nextTip).then(() => {
+        void refreshBlocks(nextHead).then(() => {
           if (!rollback) return;
-          // The new branch may have grown while we read its rollback tip.
-          const anchor = heldNow.current.get(nextTip.height)?.hash === nextTip.hash ? nextTip : undefined;
-          if (checks === rechecks.current && heldTip?.hash !== nextTip.hash) {
+          // The new branch may have grown while we read its rollback head.
+          const anchor = heldNow.current.get(nextHead.height)?.hash === nextHead.hash ? nextHead : undefined;
+          if (checks === rechecks.current && heldHead?.hash !== nextHead.hash) {
             recheckFrom(0, anchor, prior);
           } else if (anchor) {
             // A fork detected during the read already queued receipt checks. Revisit
@@ -760,9 +760,9 @@ export function WalletApp() {
           }
         });
         const requests = readRequests.current;
-        if (nextTip.hash !== refreshedTip.current || requests !== readRequestsServed.current || rechecks.current.size > 0) {
+        if (nextHead.hash !== refreshedHead.current || requests !== readRequestsServed.current || rechecks.current.size > 0) {
           await refreshAccounts();
-          refreshedTip.current = nextTip.hash;
+          refreshedHead.current = nextHead.hash;
           readRequestsServed.current = requests;
           // An ask made during this read is served now, not at the next tick.
           readAgain = readRequests.current !== requests;
@@ -815,21 +815,21 @@ export function WalletApp() {
     setSettingUp(true);
     setAppError(undefined);
     try {
-      const [account, tip] = await Promise.all([api.account(active.address), api.tip()]);
+      const [account, head] = await Promise.all([api.account(active.address), api.head()]);
       if (account.nonce !== 0 || account.config.inForce.guardian !== null) {
         throw new Error("The account changed. Check its current configuration.");
       }
       const request = {
         network: network.networkId,
         nonce: 0,
-        price: offeredPrice(tip.nextBasePrice),
+        price: offeredPrice(head.nextBasePrice),
         priority: "1",
         signingMode: "owner",
         action: { kind: "changeConfig", tripletIndex: 0, proposedConfig: setup },
       } as const;
       const preview = await signer.previewAction(active.key, request, {
         balance: account.balance,
-        basePrice: tip.nextBasePrice,
+        basePrice: head.nextBasePrice,
       });
       if (preview.balanceAfter === null) throw new Error("Mint enough tokens to cover the setup fee first.");
       const signed = await signer.signAction(active.key, request);
@@ -903,10 +903,10 @@ export function WalletApp() {
     return undefined;
   }
 
-  const ready = signer !== undefined && network !== undefined && tip !== undefined;
-  const windowBlocks = useMemo(() => (tip === undefined ? [] : chainWindow(held, tip)), [held, tip]);
+  const ready = signer !== undefined && network !== undefined && head !== undefined;
+  const windowBlocks = useMemo(() => (head === undefined ? [] : chainWindow(held, head)), [held, head]);
   const summary = useMemo(() => summarize(windowBlocks, blockGasLimit), [windowBlocks, blockGasLimit]);
-  const health = tipHealth(tip?.timestamp, now, network?.blockIntervalSeconds, nodeError === undefined);
+  const health = headHealth(head?.timestamp, now, network?.blockIntervalSeconds, nodeError === undefined);
   const myHashes = useMemo(() => new Set(sent.map((entry) => entry.hash)), [sent]);
   const ownAddresses = useMemo(
     () => new Set([...ownAccounts.map((account) => account.address), ...(active === undefined ? [] : [active.address])]),
@@ -918,9 +918,9 @@ export function WalletApp() {
   );
   const incoming = (change: BalanceChange): IncomingLookup => {
     if (active === undefined || !lookedUp.has(`${change.height}:${change.seenAt}`)) return "too old";
-    // Until the first tip read, a change the wallet will look up is still being read.
-    if (tip === undefined) return "reading";
-    return lookupIncoming(change, held, tip.height, unavailable, active.address, ownRows, lookupOrigins);
+    // Until the first head read, a change the wallet will look up is still being read.
+    if (head === undefined) return "reading";
+    return lookupIncoming(change, held, head.height, unavailable, active.address, ownRows, lookupOrigins);
   };
   const openBlock = (height: number) => {
     setSelectedHeight(height);
@@ -944,7 +944,7 @@ export function WalletApp() {
           <StatusStrip
             health={health}
             networkId={network?.networkId}
-            tip={tip}
+            head={head}
             now={now}
             summary={summary}
             window={windowBlocks}
@@ -973,7 +973,7 @@ export function WalletApp() {
         </div>
         {chainOpen && (
           <ChainPanel
-            tip={tip}
+            head={head}
             now={now}
             summary={summary}
             window={windowBlocks}
@@ -1138,7 +1138,7 @@ export function WalletApp() {
               items={activity}
               incompleteThrough={myTracked?.incompleteThrough}
               sender={myAccount}
-              tipHeight={tip?.height}
+              headHeight={head?.height}
               now={now}
               incoming={incoming}
               onOpenBlock={openBlock}
@@ -1204,7 +1204,7 @@ export function WalletApp() {
         </aside>
       </main>
 
-      {sheet === "send" && !setup && current !== undefined && myAccount !== undefined && tip !== undefined && signer !== undefined && network !== undefined && (
+      {sheet === "send" && !setup && current !== undefined && myAccount !== undefined && head !== undefined && signer !== undefined && network !== undefined && (
         <SendSheet
           scheme={activeScheme}
           api={api}
@@ -1215,7 +1215,7 @@ export function WalletApp() {
           me={current}
           myAccount={myAccount}
           submission={submitted}
-          nextBasePrice={tip.nextBasePrice}
+          nextBasePrice={head.nextBasePrice}
           checksOff={checksOff}
           onClose={() => setSheet(undefined)}
           onSent={(entry) => setSent((previous) => withSent(previous, entry))}
@@ -1241,12 +1241,12 @@ export function WalletApp() {
         !setup &&
         active !== undefined &&
         myAccount !== undefined &&
-        tip !== undefined &&
+        head !== undefined &&
         signer !== undefined &&
         network !== undefined && (
           <ConfigSheet
             watcherChoices={[...fundedLabels.keys()]}
-            timestamp={tip.timestamp}
+            timestamp={head.timestamp}
             // Another account starts a sheet of its own, so a review never signs as an account it did not show.
             key={active.address}
             api={api}
@@ -1257,7 +1257,7 @@ export function WalletApp() {
             me={active}
             myAccount={myAccount}
             submission={submitted}
-            nextBasePrice={tip.nextBasePrice}
+            nextBasePrice={head.nextBasePrice}
             checksOff={checksOff}
             labelOf={labelOf}
             onClose={() => setSheet(undefined)}
@@ -1268,11 +1268,11 @@ export function WalletApp() {
       {sheet === "alert" &&
         active !== undefined &&
         myAccount !== undefined &&
-        tip !== undefined &&
+        head !== undefined &&
         signer !== undefined &&
         network !== undefined && (
           <AlertSheet
-            timestamp={tip.timestamp}
+            timestamp={head.timestamp}
             // Another account starts a sheet of its own, so a review never signs as an account it did not show.
             key={active.address}
             api={api}
@@ -1283,7 +1283,7 @@ export function WalletApp() {
             me={active}
             myAccount={myAccount}
             submission={submitted}
-            nextBasePrice={tip.nextBasePrice}
+            nextBasePrice={head.nextBasePrice}
             checksOff={checksOff}
             onClose={() => setSheet(undefined)}
             onSent={(entry) => setSent((previous) => withSent(previous, entry))}

@@ -56,8 +56,8 @@ pub struct Handshake {
     /// peer). Not a permission: any peer may send transactions.
     pub relay_txs: bool,
     /// The hash of the sender's best block.
-    pub tip: BlockHash,
-    /// Total work of the sender's chain up to `tip`, unverified until its headers are checked.
+    pub head: BlockHash,
+    /// Total work of the sender's chain up to `head`, unverified until its headers are checked.
     pub work: Work,
 }
 
@@ -66,7 +66,7 @@ impl Encode for Handshake {
         self.version.encode_to(out);
         self.network.encode_to(out);
         out.push(u8::from(self.relay_txs));
-        self.tip.encode_to(out);
+        self.head.encode_to(out);
         self.work.encode_to(out);
     }
 }
@@ -77,7 +77,7 @@ impl Decode for Handshake {
             version: ProtocolVersion::decode_from(reader)?,
             network: NetworkId::decode_from(reader)?,
             relay_txs: decode_flag(reader, "Handshake.relay_txs")?,
-            tip: BlockHash::decode_from(reader)?,
+            head: BlockHash::decode_from(reader)?,
             work: Work::decode_from(reader)?,
         })
     }
@@ -202,7 +202,7 @@ impl Decode for BlockTxHashes {
 /// A request for the headers after the sender's chain (design §3.1–3.3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GetHeaders {
-    /// Hashes the sender has, tip first (design §3.2); the receiver's first match is the fork
+    /// Hashes the sender has, head first (design §3.2); the receiver's first match is the fork
     /// point.
     pub locator: Vec<BlockHash>,
     /// The last header wanted, inclusive; `None` means up to the reply cap.

@@ -45,7 +45,7 @@ use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_net::service::NodeHandle;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::interval_size::IntervalSize;
-use starknet_pq_p2p::node::ProvenTip;
+use starknet_pq_p2p::node::ProvenHead;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::{SignatureScheme, Transaction};
 use starknet_pq_p2p::units::{Height, NetworkId};
@@ -153,9 +153,9 @@ fn is_covered(transaction: &Transaction) -> bool {
 /// The blocks of the node's chain that hold transactions, in chain order.
 async fn blocks_with_txs(handle: &NodeHandle) -> Vec<BlockWithTxs> {
     let network = params().network;
-    let tip = handle.tip().await.unwrap();
+    let head = handle.head().await.unwrap();
     let mut blocks = Vec::new();
-    for height in 1..=tip.height.0 {
+    for height in 1..=head.height.0 {
         let block_hash = handle.main_chain_at(Height(height)).await.unwrap().unwrap();
         let transactions = handle
             .block_transactions(block_hash)
@@ -245,14 +245,14 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     // The transactions are fixed once the node holds every block the producer does and a
     // block is above the last one with transactions.
     wait_for("the chain's transactions to settle", || async {
-        let tip = handle.tip().await.unwrap();
-        let producer_tip = producer.handle().tip().await.unwrap();
+        let head = handle.head().await.unwrap();
+        let producer_head = producer.handle().head().await.unwrap();
         let pool_empty = producer.handle().pool_size().await.unwrap() == 0;
         let last_with_txs = blocks_with_txs(&handle)
             .await
             .last()
             .map(|block| block.block_hash);
-        pool_empty && tip.hash == producer_tip.hash && last_with_txs != Some(tip.hash)
+        pool_empty && head.hash == producer_head.hash && last_with_txs != Some(head.hash)
     })
     .await;
     let all_blocks = blocks_with_txs(&handle).await;
@@ -332,7 +332,7 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
         || async {
             assert!(!prover.is_finished(), "the prover loop stopped");
             assert!(!worker.is_finished(), "the proving worker stopped");
-            handle.proven_tip().await.unwrap().end == last_proven
+            handle.proven_head().await.unwrap().end == last_proven
         },
     )
     .await;
@@ -341,8 +341,8 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     // per transaction, covered or not, and one entry per key that signed a covered one: two for
     // a transfer its guardian co-signs.
     assert_eq!(
-        handle.proven_tip().await.unwrap(),
-        ProvenTip {
+        handle.proven_head().await.unwrap(),
+        ProvenHead {
             end: last_proven,
             end_height: last_proven_height,
             since_checkpoint: IntervalSize {
@@ -386,12 +386,12 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     // against its own blocks, and holds the same proven chain and chain proof.
     wait_for(
         "the asking node's proven chain to reach the same end",
-        || async { asking_node.handle().proven_tip().await.unwrap().end == last_proven },
+        || async { asking_node.handle().proven_head().await.unwrap().end == last_proven },
     )
     .await;
     assert_eq!(
-        asking_node.handle().proven_tip().await.unwrap(),
-        handle.proven_tip().await.unwrap()
+        asking_node.handle().proven_head().await.unwrap(),
+        handle.proven_head().await.unwrap()
     );
     assert_eq!(
         asking_node.handle().chain_proof().await.unwrap(),
@@ -444,13 +444,16 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     // verifies. The blocks past the proven chain it syncs by their signatures, which are all
     // uncovered.
     let late_node = launch(&with_verifier(vec![node_addr])).await.unwrap();
-    wait_for("the late node to reach the prover's node's tip", || async {
-        let tip = handle.tip().await.unwrap();
-        late_node.handle().tip().await.unwrap().height >= tip.height
-    })
+    wait_for(
+        "the late node to reach the prover's node's head",
+        || async {
+            let head = handle.head().await.unwrap();
+            late_node.handle().head().await.unwrap().height >= head.height
+        },
+    )
     .await;
     assert_eq!(
-        late_node.handle().proven_tip().await.unwrap().end,
+        late_node.handle().proven_head().await.unwrap().end,
         last_proven
     );
     assert_eq!(
@@ -516,7 +519,7 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     wait_for("the proven chain to reach the same end again", || async {
         assert!(!prover.is_finished(), "the prover loop stopped");
         assert!(!worker.is_finished(), "the proving worker stopped");
-        handle.proven_tip().await.unwrap().end == last_proven
+        handle.proven_head().await.unwrap().end == last_proven
     })
     .await;
     let again = handle

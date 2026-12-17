@@ -35,7 +35,7 @@ use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::proven_range::ProvenRange;
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::storage::{
-    BlockBody, BlockUndo, ChainTip, StateRow, StateStorage, Storage, StoredHeader, WriteOp,
+    BlockBody, BlockUndo, ChainHead, StateRow, StateStorage, Storage, StoredHeader, WriteOp,
 };
 use starknet_pq_p2p::transfer_status::TransferStatusEntry;
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
@@ -45,9 +45,9 @@ use tracing::error;
 
 use crate::table_rows::{
     ban_key, decode_account, decode_block_records, decode_block_releases, decode_block_signer_keys,
-    decode_block_undo, decode_chain_tip, decode_stored_header, decode_tx_list, encode_account,
+    decode_block_undo, decode_chain_head, decode_stored_header, decode_tx_list, encode_account,
     encode_block_records, encode_block_releases, encode_block_signer_keys, encode_block_undo,
-    encode_chain_tip, encode_stored_header, encode_tx_list,
+    encode_chain_head, encode_stored_header, encode_tx_list,
 };
 
 type HashKey = &'static [u8; 32];
@@ -117,7 +117,7 @@ const TRANSFER_STATUS_KEY_BYTES: usize = 64;
 /// The height a checkpoint ends at → the encoded chain proof (design §8.4).
 const CHECKPOINTS: TableDefinition<'_, u64, &[u8]> = TableDefinition::new("checkpoints");
 
-const TIP_KEY: &str = "tip";
+const HEAD_KEY: &str = "head";
 /// The `chain_meta` row of the node's latest chain proof (design §8.4); absent while it holds
 /// none.
 const LATEST_CHAIN_PROOF_KEY: &str = "latest_chain_proof";
@@ -391,13 +391,13 @@ impl RedbStorage {
                             )?;
                         }
                     }
-                    WriteOp::ConnectTip { tip } => {
-                        main_chain.insert(tip.height.0, tip.hash.as_bytes())?;
-                        chain_meta.insert(TIP_KEY, encode_chain_tip(&tip).as_slice())?;
+                    WriteOp::ConnectHead { head } => {
+                        main_chain.insert(head.height.0, head.hash.as_bytes())?;
+                        chain_meta.insert(HEAD_KEY, encode_chain_head(&head).as_slice())?;
                     }
-                    WriteOp::DisconnectTip { new_tip } => {
-                        main_chain.remove(new_tip.height.0 + 1)?;
-                        chain_meta.insert(TIP_KEY, encode_chain_tip(&new_tip).as_slice())?;
+                    WriteOp::DisconnectHead { new_head } => {
+                        main_chain.remove(new_head.height.0 + 1)?;
+                        chain_meta.insert(HEAD_KEY, encode_chain_head(&new_head).as_slice())?;
                     }
                     WriteOp::PutStateRow(row) => {
                         let absent = row.is_absent();
@@ -729,9 +729,9 @@ impl RedbStorage {
             .map(|row| BlockHash::from(*row.value())))
     }
 
-    fn try_tip(&self) -> Result<Option<Vec<u8>>, redb::Error> {
+    fn try_head(&self) -> Result<Option<Vec<u8>>, redb::Error> {
         let table = self.database.begin_read()?.open_table(CHAIN_META)?;
-        Ok(table.get(TIP_KEY)?.map(|row| row.value().to_vec()))
+        Ok(table.get(HEAD_KEY)?.map(|row| row.value().to_vec()))
     }
 
     fn try_proven_by(&self, tx_hash: TxHash) -> Result<Option<BlockHash>, redb::Error> {
@@ -954,9 +954,9 @@ impl Storage for RedbStorage {
         or_abort("main_chain", self.try_main_chain_at(height))
     }
 
-    fn tip(&self) -> Option<ChainTip> {
-        or_abort("chain_meta", self.try_tip())
-            .map(|bytes| decoded("chain_meta", &bytes, decode_chain_tip))
+    fn head(&self) -> Option<ChainHead> {
+        or_abort("chain_meta", self.try_head())
+            .map(|bytes| decoded("chain_meta", &bytes, decode_chain_head))
     }
 
     fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo> {
@@ -1055,8 +1055,8 @@ const fn must_survive_a_crash(op: &WriteOp) -> bool {
         | WriteOp::PutBan { .. } => false,
         WriteOp::PutBlock { .. }
         | WriteOp::SetBlockStatus { .. }
-        | WriteOp::ConnectTip { .. }
-        | WriteOp::DisconnectTip { .. }
+        | WriteOp::ConnectHead { .. }
+        | WriteOp::DisconnectHead { .. }
         | WriteOp::PutStateRow(_)
         | WriteOp::PutBlockUndo { .. }
         | WriteOp::DeleteBlockUndo { .. }

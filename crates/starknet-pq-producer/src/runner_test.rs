@@ -7,7 +7,7 @@ use super::Status;
 fn the_status_line_shows_every_figure_and_where_the_proven_chain_ends() {
     let status = Status {
         height: Height(30),
-        tip: BlockHash::from([0xab; 32]),
+        head: BlockHash::from([0xab; 32]),
         num_peers: 3,
         pool_size: 4,
         own_in_chain: 10,
@@ -19,7 +19,7 @@ fn the_status_line_shows_every_figure_and_where_the_proven_chain_ends() {
     };
     assert_eq!(
         status.to_string(),
-        "h=30 tip=abababababab peers=3 pool=4 in-chain=10 reorgs=2 (max depth 5) \
+        "h=30 head=abababababab peers=3 pool=4 in-chain=10 reorgs=2 (max depth 5) \
          blocks-with-txs=21 txs-pooled=59 proven=24"
     );
 }

@@ -1,4 +1,4 @@
-//! Three producers on localhost, each with a miner on its mining calls, make one chain: their tips
+//! Three producers on localhost, each with a miner on its mining calls, make one chain: their heads
 //! converge, every main-chain block is one of theirs, more than one producer's blocks survive, the
 //! fabricated transactions the transaction simulator's node sends end up in blocks on all of them,
 //! the transaction simulator sees its delayed ones wait in the chain's queue, and applying those
@@ -16,7 +16,7 @@ use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::scheme_set::SchemeSet;
-use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
+use starknet_pq_p2p::storage::{AccountRecord, ChainHead};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
 
@@ -80,11 +80,11 @@ where
     }
 }
 
-/// A producer's tip and the records of the funded accounts and the three reward accounts,
-/// read before and after to make sure the tip did not move in between.
-async fn snapshot(producer: &DevnetProducer) -> (ChainTip, Vec<AccountRecord>) {
+/// A producer's head and the records of the funded accounts and the three reward accounts,
+/// read before and after to make sure the head did not move in between.
+async fn snapshot(producer: &DevnetProducer) -> (ChainHead, Vec<AccountRecord>) {
     loop {
-        let tip = producer.handle().tip().await.unwrap();
+        let head = producer.handle().head().await.unwrap();
         let mut accounts = Vec::new();
         for index in 0..producer.accounts.len() {
             let address = producer.accounts.address(index);
@@ -94,18 +94,18 @@ async fn snapshot(producer: &DevnetProducer) -> (ChainTip, Vec<AccountRecord>) {
             let address = reward_address(producer_id);
             accounts.push(producer.handle().account(address).await.unwrap());
         }
-        if producer.handle().tip().await.unwrap() == tip {
-            return (tip, accounts);
+        if producer.handle().head().await.unwrap() == head {
+            return (head, accounts);
         }
     }
 }
 
-async fn all_tips_agree_at(producers: &[DevnetProducer], height: Height) -> bool {
-    let mut tips = Vec::with_capacity(producers.len());
+async fn all_heads_agree_at(producers: &[DevnetProducer], height: Height) -> bool {
+    let mut heads = Vec::with_capacity(producers.len());
     for producer in producers {
-        tips.push(producer.handle().tip().await.unwrap());
+        heads.push(producer.handle().head().await.unwrap());
     }
-    tips.iter().all(|tip| tip.hash == tips[0].hash) && tips[0].height >= height
+    heads.iter().all(|head| head.hash == heads[0].hash) && heads[0].height >= height
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -137,8 +137,8 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
             && tx_simulator.handle().num_peers().await.unwrap() == 2
     })
     .await;
-    wait_for("tips agreeing at the target height", || {
-        all_tips_agree_at(&producers, TARGET_HEIGHT)
+    wait_for("heads agreeing at the target height", || {
+        all_heads_agree_at(&producers, TARGET_HEIGHT)
     })
     .await;
     wait_for("a block with transactions on every producer", || async {
@@ -150,31 +150,31 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
     })
     .await;
     // No header says anything about the state: the producers agree on it because they applied
-    // the same blocks. Read each one's tip and accounts; at a moment when the tips agree, the
+    // the same blocks. Read each one's head and accounts; at a moment when the heads agree, the
     // accounts must too.
-    wait_for("the same state at the same tip", || async {
+    wait_for("the same state at the same head", || async {
         let mut snapshots = Vec::with_capacity(producers.len());
         for producer in &producers {
             snapshots.push(snapshot(producer).await);
         }
-        let same_tip = snapshots
+        let same_head = snapshots
             .iter()
-            .all(|(tip, _)| tip.hash == snapshots[0].0.hash);
-        if same_tip {
+            .all(|(head, _)| head.hash == snapshots[0].0.hash);
+        if same_head {
             assert!(
                 snapshots
                     .iter()
                     .all(|(_, accounts)| *accounts == snapshots[0].1),
-                "one tip, different states"
+                "one head, different states"
             );
             let spent = snapshots[0].1.iter().any(|record| *record.nonce > 0);
             assert!(spent, "transactions were applied");
         }
-        same_tip
+        same_head
     })
     .await;
 
-    // The waits above read each node's tip. The chain watch follows the tip in a task of its
+    // The waits above read each node's head. The chain watch follows the head in a task of its
     // own, so it reaches a height some time after the node does: wait for it as well.
     wait_for("every chain watch at the target height", || async {
         let mut all = true;
@@ -217,7 +217,7 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
     )
     .await;
     // The payments of every other account wait 10 minutes, longer than the test runs: the
-    // transaction simulator, refreshing on each tip, sees one included and waiting. The executor's
+    // transaction simulator, refreshing on each head, sees one included and waiting. The executor's
     // tests follow a delayed transfer to its release.
     wait_for(
         "the transaction simulator seeing a delayed payment wait",
@@ -254,7 +254,7 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
         assert!(status.producer.txs_pooled > 0, "{status}");
     }
     // The miners mined every block of the chain, and more when two candidates were mined on
-    // one tip.
+    // one head.
     let mut own_blocks = 0;
     for producer in &producers {
         let status = producer.status().await.unwrap();

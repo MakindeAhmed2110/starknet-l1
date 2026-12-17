@@ -141,7 +141,7 @@ pub(crate) fn pay(
 
 /// Whether a block may be stamped `now`, in seconds since the Unix epoch: at most
 /// [`MAX_BLOCK_TIMESTAMP`]. Checked where a timestamp enters execution, the release phase
-/// and a transaction checked at the tip, so that every `due` of it fits a `u64`.
+/// and a transaction checked at the head, so that every `due` of it fits a `u64`.
 pub(crate) const fn check_block_timestamp(now: u64) -> Result<(), TxFailure> {
     if now > MAX_BLOCK_TIMESTAMP {
         return Err(TxFailure::TimestampPastBound { timestamp: now });

@@ -25,7 +25,7 @@ const NETWORK: NetworkId = NetworkId(1);
 /// The highest base price at which a test transaction pays its whole priority: its price is
 /// this plus its priority. The test rules hold the base price at 1.
 const MAX_BASE_PRICE: u128 = 3;
-/// When a transaction is checked at the tip. No test transaction waits, so any time does.
+/// When a transaction is checked at the head. No test transaction waits, so any time does.
 const NOW: u64 = 1_700_000_000;
 
 fn params() -> ExecutionParams {
@@ -128,16 +128,16 @@ fn gas_creating(nonce: u64) -> u128 {
     gas_with(&body(1, nonce, 0, 2, 1), |_| false)
 }
 
-/// The gas of `tx` at the tip's state, where it is valid.
-fn gas_at_tip(executor: &Executor, storage: &impl StateStorage, tx: &Tx) -> u128 {
+/// The gas of `tx` at the head's state, where it is valid.
+fn gas_at_head(executor: &Executor, storage: &impl StateStorage, tx: &Tx) -> u128 {
     let outcome = executor
-        .check_kind_at_tip(storage, &params(), NOW, tx.signed())
-        .expect("valid at the tip");
+        .check_kind_at_head(storage, &params(), NOW, tx.signed())
+        .expect("valid at the head");
     u128::from(outcome.gas.0)
 }
 
-/// What the check at the tip returns for a transfer of `gas` that pays at once.
-fn valid_at_tip(gas: u128) -> Result<TxOutcome, TxFailure> {
+/// What the check at the head returns for a transfer of `gas` that pays at once.
+fn valid_at_head(gas: u128) -> Result<TxOutcome, TxFailure> {
     Ok(TxOutcome {
         gas: GasAmount(u64::try_from(gas).unwrap()),
         priority_fee: Amount(0),
@@ -218,7 +218,7 @@ fn block_fields(
         .expect("the release phase passes: the queue is empty")
 }
 
-/// The writes that revert the block of `header`, the tip, from the undo record `storage`
+/// The writes that revert the block of `header`, the head, from the undo record `storage`
 /// holds for it: the executor reads no node storage, so the record is read here, as the node
 /// does. The blocks of these tests request no transfer that waits and release none, so they
 /// have no entry in the status index.
@@ -404,12 +404,12 @@ fn gas_charges_for_a_record_only_where_the_transfer_creates_it() {
     let mut executor = Executor::new(16);
     // To an account that has a record.
     assert_eq!(
-        gas_at_tip(&executor, &storage, &transaction(1, 0, 0, 2, 5)),
+        gas_at_head(&executor, &storage, &transaction(1, 0, 0, 2, 5)),
         gas_updating(0)
     );
     // To one that has none.
     assert_eq!(
-        gas_at_tip(&executor, &storage, &transaction(1, 0, 0, 7, 5)),
+        gas_at_head(&executor, &storage, &transaction(1, 0, 0, 7, 5)),
         gas_creating(0)
     );
     // Two transactions paying the same new address: only the first creates it.
@@ -419,7 +419,7 @@ fn gas_charges_for_a_record_only_where_the_transfer_creates_it() {
     assert_eq!(in_order.failed, Vec::<usize>::new());
     let in_order = u128::from(in_order.gas_used.0);
     assert_eq!(in_order, gas_creating(0) + gas_updating(0));
-    // A header carrying the sum of the gas at the tip is refused; the exact one is applied.
+    // A header carrying the sum of the gas at the head is refused; the exact one is applied.
     let header = block(9, 2 * gas_creating(0));
     assert_eq!(
         apply(&mut executor, &storage, &header, &txs),
@@ -434,10 +434,10 @@ fn gas_charges_for_a_record_only_where_the_transfer_creates_it() {
     assert_eq!(balance(&executor, &storage, 2), FUNDS - 5 - gas_updating(0));
     // The record exists now: a transfer to it no longer pays for one.
     let to_seven = transaction(3, 0, 0, 7, 5);
-    assert_eq!(gas_at_tip(&executor, &storage, &to_seven), gas_updating(0));
+    assert_eq!(gas_at_head(&executor, &storage, &to_seven), gas_updating(0));
     // Reverting the block removes the record, and the gas is back up.
     storage.write(revert(&mut executor, &storage, &header));
-    assert_eq!(gas_at_tip(&executor, &storage, &to_seven), gas_creating(0));
+    assert_eq!(gas_at_head(&executor, &storage, &to_seven), gas_creating(0));
 }
 
 #[test]
@@ -604,7 +604,7 @@ fn a_block_needs_the_debit_covered_and_admission_the_most_the_transaction_can_co
     let short_of_the_bound = funded(&[(1, max_cost - 1)]);
     let mut executor = Executor::new(16);
     assert_eq!(
-        executor.check_kind_at_tip(&short_of_the_bound, &params(), NOW, tx.signed()),
+        executor.check_kind_at_head(&short_of_the_bound, &params(), NOW, tx.signed()),
         Err(TxFailure::Balance)
     );
     assert!(
@@ -625,8 +625,8 @@ fn a_block_needs_the_debit_covered_and_admission_the_most_the_transaction_can_co
     let exact = funded(&[(1, max_cost)]);
     let mut executor = Executor::new(16);
     assert_eq!(
-        executor.check_kind_at_tip(&exact, &params(), NOW, tx.signed()),
-        valid_at_tip(gas_creating(0))
+        executor.check_kind_at_head(&exact, &params(), NOW, tx.signed()),
+        valid_at_head(gas_creating(0))
     );
 
     // Below the debit: the block is invalid; exactly the debit: valid.
@@ -718,19 +718,19 @@ fn test_a_block_cannot_pay_the_sender() {
 }
 
 #[test]
-fn check_kind_at_tip_names_each_outcome() {
+fn check_kind_at_head_names_each_outcome() {
     let mut storage = funded(&[(1, FUNDS), (4, FUNDS)]);
     let executor = Executor::new(16);
     let check = |storage: &MemoryStorage, tx: &Tx| {
-        executor.check_kind_at_tip(storage, &params(), NOW, tx.signed())
+        executor.check_kind_at_head(storage, &params(), NOW, tx.signed())
     };
     assert_eq!(
         check(&storage, &transaction(1, 0, 1, 2, 100)),
-        valid_at_tip(gas_creating(0))
+        valid_at_head(gas_creating(0))
     );
     assert_eq!(
         check(&storage, &transaction(1, 0, 1, 4, 100)),
-        valid_at_tip(gas_updating(0))
+        valid_at_head(gas_updating(0))
     );
     assert_eq!(
         check(&storage, &transaction(1, 0, 1, 2, FUNDS)),
@@ -747,15 +747,15 @@ fn check_kind_at_tip_names_each_outcome() {
         check(&storage, &transaction(3, 0, 1, 2, 1)),
         Err(TxFailure::Balance)
     );
-    // The gas at the tip is the gas in the tip's state: more where the transfer creates a
+    // The gas at the head is the gas in the head's state: more where the transfer creates a
     // record.
     assert_eq!(
         check(&storage, &transaction(1, 0, 1, 2, 100)),
-        valid_at_tip(gas_creating(0))
+        valid_at_head(gas_creating(0))
     );
     assert_eq!(
         check(&storage, &transaction(1, 0, 1, 4, 100)),
-        valid_at_tip(gas_updating(0))
+        valid_at_head(gas_updating(0))
     );
     // The signers are checked against the policy: a body signed by a key it does not
     // list is refused.
@@ -915,7 +915,7 @@ fn apply_and_revert_need_the_execution_state_and_no_node_storage() {
     let txs = [transaction(1, 0, 2, 2, 100)];
     let mut ops = apply(&mut executor, &state, &header, &txs).unwrap();
     assert_eq!(
-        gas_at_tip(&executor, &state, &transaction(3, 0, 0, 2, 5)),
+        gas_at_head(&executor, &state, &transaction(3, 0, 0, 2, 5)),
         gas_updating(0)
     );
     assert_eq!(
@@ -1060,7 +1060,7 @@ fn generated_record() -> impl proptest::strategy::Strategy<Value = AccountRecord
     ]
 }
 
-/// The transactions of `block` against the state at the tip, each signed by its sender's key:
+/// The transactions of `block` against the state at the head, each signed by its sender's key:
 /// each nonce is the sender's at that point of the block, plus the generated offset.
 fn generated_txs(executor: &Executor, storage: &MemoryStorage, block: &GeneratedBlock) -> Vec<Tx> {
     let mut num_sent: HashMap<u8, u64> = HashMap::new();
@@ -1084,7 +1084,7 @@ fn generated_txs(executor: &Executor, storage: &MemoryStorage, block: &Generated
         .collect()
 }
 
-/// Every generated account as the executor sees it at the tip.
+/// Every generated account as the executor sees it at the head.
 fn generated_views(executor: &Executor, storage: &MemoryStorage) -> Vec<AccountRecord> {
     (0..NUM_GENERATED_ACCOUNTS)
         .map(|index| executor.view(storage, generated_address(index)))
@@ -1152,7 +1152,7 @@ proptest::proptest! {
         let mut applied: Vec<(BlockHeader, Vec<StateRow>)> = Vec::new();
         let mut parent_hash = BlockHash::default();
         for block in &blocks {
-            let rows_at_tip = storage.state_rows();
+            let rows_at_head = storage.state_rows();
             let txs = generated_txs(&executor, &storage, block);
             let mut header = BlockHeader {
                 parent_hash,
@@ -1227,7 +1227,7 @@ proptest::proptest! {
                 total_before + REWARD - u128::from(header.gas_used.0) * header.base_price.0
             );
             prop_assert_eq!(&generated_views(&executor, &storage), &generated_rows(&storage));
-            applied.push((header, rows_at_tip));
+            applied.push((header, rows_at_head));
             parent_hash = header.hash();
         }
         prop_assert_eq!(storage.num_block_undos(), applied.len());
@@ -1405,7 +1405,7 @@ fn test_block_fields_leaves_out_each_failing_transaction_and_holds_the_valid_one
     let mut executor = executor;
     let header = block(9, u128::from(gas));
     apply(&mut executor, &storage, &header, &valid).unwrap();
-    // Every transaction fails on the tip (a sender that cannot pay, a nonce ahead): an empty
+    // Every transaction fails on the head (a sender that cannot pay, a nonce ahead): an empty
     // block.
     let failing = [selection[2].clone(), selection[4].clone()];
     assert_eq!(
@@ -1469,7 +1469,7 @@ fn test_block_fields_leaves_out_a_priority_fee_that_overflows_the_sum_and_undoes
         transaction(3, 0, 0, 7, 5),
     ];
     assert_eq!(
-        gas_at_tip(&executor, &storage, &selection[1]),
+        gas_at_head(&executor, &storage, &selection[1]),
         gas_updating(0)
     );
     assert_eq!(

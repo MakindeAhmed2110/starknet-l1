@@ -37,7 +37,7 @@ function sent(hash: string, { to, ...overrides }: Partial<SentTransaction> & { t
 describe("isOpen", () => {
   it("keeps tracking an absent transaction and stops once an immediate transfer is included", () => {
     expect(isOpen(sent("0x1"))).toBe(true);
-    expect(isOpen(sent("0x1", { status: { kind: "absent", tipHash: "0xaa" } }))).toBe(true);
+    expect(isOpen(sent("0x1", { status: { kind: "absent", headHash: "0xaa" } }))).toBe(true);
     const included = { kind: "included", blockHash: "0xff", height: 12, position: 0, depth: 1 } as const;
     expect(isOpen(sent("0x1", { status: included }))).toBe(false);
   });
@@ -56,7 +56,7 @@ describe("isOpen", () => {
     expect(describeSent(sent("0x1", { answer: lost }))).toBe(
       "Submission is unconfirmed (Failed to fetch). Asking for its status",
     );
-    expect(isOpen(sent("0x1", { answer: lost, status: { kind: "absent", tipHash: "0xaa" } }))).toBe(true);
+    expect(isOpen(sent("0x1", { answer: lost, status: { kind: "absent", headHash: "0xaa" } }))).toBe(true);
   });
 
   it("polls absent and waiting sends but holds the nonce only before the first status", () => {
@@ -71,7 +71,7 @@ describe("isOpen", () => {
     expect(isOpen(delayed("dropped"))).toBe(false);
     // Keep polling after a miss, but allow a retry.
     expect(holdsNonce(sent("0x1"))).toBe(true);
-    const absent = sent("0x1", { status: { kind: "absent", tipHash: "0xaa" } });
+    const absent = sent("0x1", { status: { kind: "absent", headHash: "0xaa" } });
     expect(isOpen(absent)).toBe(true);
     expect(holdsNonce(absent)).toBe(false);
   });
@@ -86,9 +86,9 @@ describe("isOpen", () => {
 describe("withStatuses", () => {
   it("applies statuses by hash and leaves the rest", () => {
     const log = [sent("0x1"), sent("0x2")];
-    const updated = withStatuses(log, new Map([["0x2", { kind: "absent", tipHash: "0xaa" } as const]]));
+    const updated = withStatuses(log, new Map([["0x2", { kind: "absent", headHash: "0xaa" } as const]]));
     expect(updated[0]?.status).toBeUndefined();
-    expect(updated[1]?.status).toEqual({ kind: "absent", tipHash: "0xaa" });
+    expect(updated[1]?.status).toEqual({ kind: "absent", headHash: "0xaa" });
   });
 });
 
@@ -115,18 +115,18 @@ describe("withSent", () => {
     expect(holdsNonce(merged[1] as SentTransaction)).toBe(false);
     expect(isOpen(merged[1] as SentTransaction)).toBe(false);
     // A status the resend brings wins over the stored one.
-    const absent = { kind: "absent", tipHash: "0xaa" } as const;
+    const absent = { kind: "absent", headHash: "0xaa" } as const;
     expect(withSent([first], { ...again, status: absent })[0]?.status).toEqual(absent);
   });
 
   it("keeps an accepted send's answer and status when its second send is lost", () => {
-    const first = sent("0x1", { sentAt: 10, status: { kind: "absent", tipHash: "0xaa" } });
+    const first = sent("0x1", { sentAt: 10, status: { kind: "absent", headHash: "0xaa" } });
     const lost = sent("0x1", { sentAt: 30, answer: { kind: "unconfirmed", hash: "0x1", reason: "Failed to fetch" } });
     expect(withSent([first], lost)).toEqual([first]);
   });
 
   it("keeps an accepted send's answer and status when its second send is refused", () => {
-    const first = sent("0x1", { sentAt: 10, status: { kind: "absent", tipHash: "0xaa" } });
+    const first = sent("0x1", { sentAt: 10, status: { kind: "absent", headHash: "0xaa" } });
     const refused = sent("0x1", {
       sentAt: 30,
       answer: { kind: "refused", reason: "the pool is full (POOL_FULL)", code: "POOL_FULL" },
@@ -136,7 +136,7 @@ describe("withSent", () => {
 
   it("clears the old status and uses the new answer after an accepted or unconfirmed retry", () => {
     // Still absent, then sent again and accepted.
-    const absent = sent("0x1", { sentAt: 10, status: { kind: "absent", tipHash: "0xaa" } });
+    const absent = sent("0x1", { sentAt: 10, status: { kind: "absent", headHash: "0xaa" } });
     const accepted = sent("0x1", { sentAt: 30 });
     const [resent] = withSent([absent], accepted);
     expect(resent).toEqual({ ...absent, status: undefined });
@@ -171,7 +171,7 @@ describe("withSent", () => {
 describe("describeSent", () => {
   it("says where the transaction is, in words", () => {
     expect(describeSent(sent("0x1"))).toBe("In the pool, waiting for a block");
-    expect(describeSent(sent("0x1", { status: { kind: "absent", tipHash: "0xaa" } }))).toBe("Awaiting inclusion");
+    expect(describeSent(sent("0x1", { status: { kind: "absent", headHash: "0xaa" } }))).toBe("Awaiting inclusion");
     expect(
       describeSent(
         sent("0x1", { status: { kind: "included", blockHash: "0xff", height: 18442, position: 3, depth: 1 } }),
@@ -218,7 +218,7 @@ describe("mergeSentLogs", () => {
       sentAt: 10,
       answer: { kind: "refused", reason: "the pool is full (POOL_FULL)", code: "POOL_FULL" },
     });
-    const accepted = sent("0x1", { sentAt: 30, status: { kind: "absent", tipHash: "0xaa" } });
+    const accepted = sent("0x1", { sentAt: 30, status: { kind: "absent", headHash: "0xaa" } });
     // Stored newest first, as `withSent` used to write it: the refused copy comes last.
     expect(mergeSentLogs([accepted, refused], [])).toEqual([{ ...accepted, sentAt: 10 }]);
   });
@@ -249,17 +249,17 @@ describe("sentState", () => {
   const included = { kind: "included", blockHash: "0xff", height: 18442, position: 3, depth: 2 } as const;
 
   it("names the pill and the place for each status", () => {
-    expect(sentState(sent("0x1", { status: included }), { nonce: 4, tipHash: "0xaa" })).toEqual({
+    expect(sentState(sent("0x1", { status: included }), { nonce: 4, headHash: "0xaa" })).toEqual({
       pill: "Included",
       inFlight: false,
       where: "block 18,442",
       note: undefined,
     });
-    expect(sentState(sent("0x1"), { nonce: 3, tipHash: "0xaa" })).toEqual({ pill: "Pending", inFlight: true, where: "in the pool", note: undefined });
-    expect(sentState(sent("0x1", { status: { kind: "absent", tipHash: "0xaa" } }), { nonce: 3, tipHash: "0xaa" })).toEqual({
+    expect(sentState(sent("0x1"), { nonce: 3, headHash: "0xaa" })).toEqual({ pill: "Pending", inFlight: true, where: "in the pool", note: undefined });
+    expect(sentState(sent("0x1", { status: { kind: "absent", headHash: "0xaa" } }), { nonce: 3, headHash: "0xaa" })).toEqual({
       pill: "Pending", inFlight: true, where: "awaiting inclusion", note: undefined,
     });
-    expect(sentState(sent("0x1", { answer: { kind: "accepted", hash: "0x1", where: "included" } }), { nonce: 3, tipHash: "0xaa" })).toEqual({
+    expect(sentState(sent("0x1", { answer: { kind: "accepted", hash: "0x1", where: "included" } }), { nonce: 3, headHash: "0xaa" })).toEqual({
       pill: "Included",
       inFlight: false,
       where: "in a block",
@@ -273,49 +273,49 @@ describe("sentState", () => {
       sent("0x1", {
         status: { ...included, delayed: { state, reason, releaseAt: 1_796_972_178 } },
       });
-    expect(sentState(delayed("waiting"), { nonce: 4, tipHash: "0xaa" })).toEqual({
+    expect(sentState(delayed("waiting"), { nonce: 4, headHash: "0xaa" })).toEqual({
       pill: "Delayed",
       inFlight: true,
       where: "block 18,442, releases at 06:56:18 UTC",
       note: "The fee is paid. This transfer is eligible for release at 06:56:18 UTC. A config change before release cancels it.",
     });
-    expect(sentState(delayed("released"), { nonce: 4, tipHash: "0xaa" })).toMatchObject({ pill: "Released", inFlight: false, where: "block 18,442" });
-    expect(sentState(delayed("dropped", "canceled"), { nonce: 4, tipHash: "0xaa" })).toMatchObject({
+    expect(sentState(delayed("released"), { nonce: 4, headHash: "0xaa" })).toMatchObject({ pill: "Released", inFlight: false, where: "block 18,442" });
+    expect(sentState(delayed("dropped", "canceled"), { nonce: 4, headHash: "0xaa" })).toMatchObject({
       pill: "Dropped",
       inFlight: false,
       note: "A config change canceled this transfer. Only the fee was charged.",
     });
-    expect(sentState(delayed("dropped", "insufficient_funds"), { nonce: 4, tipHash: "0xaa" }).note).toBe(
+    expect(sentState(delayed("dropped", "insufficient_funds"), { nonce: 4, headHash: "0xaa" }).note).toBe(
       "At its release the balance did not cover the amounts, so the transfers were dropped. The fee was paid; the amounts never left.",
     );
   });
 
   it("is Replaced once the sender's nonce passed it, and Pending before", () => {
-    const absent = sent("0x1", { nonce: 3, status: { kind: "absent", tipHash: "0xaa" } });
-    expect(sentState(absent, { nonce: 4, tipHash: "0xaa" })).toEqual({
+    const absent = sent("0x1", { nonce: 3, status: { kind: "absent", headHash: "0xaa" } });
+    expect(sentState(absent, { nonce: 4, headHash: "0xaa" })).toEqual({
       pill: "Replaced",
       inFlight: false,
       where: "not included",
       note: "Nonce 3 went to another transaction, so this one can never be included. Nothing was charged for it.",
     });
-    expect(sentState(absent, { nonce: 3, tipHash: "0xaa" }).pill).toBe("Pending");
-    expect(sentState(absent, { nonce: 4, tipHash: "0xbb" }).pill).toBe("Pending");
+    expect(sentState(absent, { nonce: 3, headHash: "0xaa" }).pill).toBe("Pending");
+    expect(sentState(absent, { nonce: 4, headHash: "0xbb" }).pill).toBe("Pending");
     expect(sentState(absent).pill).toBe("Pending");
   });
 
   it("says a refusal and a lost answer", () => {
     expect(
-      sentState(sent("0x1", { answer: { kind: "refused", reason: "the pool is full (POOL_FULL)", code: "POOL_FULL" } }), { nonce: 3, tipHash: "0xaa" }),
+      sentState(sent("0x1", { answer: { kind: "refused", reason: "the pool is full (POOL_FULL)", code: "POOL_FULL" } }), { nonce: 3, headHash: "0xaa" }),
     ).toEqual({ pill: "Refused", inFlight: false, where: "refused", note: "The node refused it: the pool is full (POOL_FULL)." });
     const lost = sent("0x1", { answer: { kind: "unconfirmed", hash: "0x1", reason: "Failed to fetch" } });
-    expect(sentState(lost, { nonce: 3, tipHash: "0xaa" })).toEqual({
+    expect(sentState(lost, { nonce: 3, headHash: "0xaa" })).toEqual({
       pill: "Unconfirmed",
       inFlight: true,
       where: "unconfirmed",
       note: "Submission is unconfirmed (Failed to fetch). The wallet asks for its status at each block.",
     });
     // Once a status is read, the lost answer no longer matters.
-    expect(sentState({ ...lost, status: included }, { nonce: 4, tipHash: "0xaa" }).pill).toBe("Included");
+    expect(sentState({ ...lost, status: included }, { nonce: 4, headHash: "0xaa" }).pill).toBe("Included");
   });
 });
 

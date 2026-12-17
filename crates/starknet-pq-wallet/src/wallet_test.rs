@@ -354,7 +354,7 @@ fn test_setup_uses_the_initial_key_and_the_guardian_can_cosign_at_nonce_zero() {
     assert!(wallet.may_send(1));
     assert_roles(&signed(&wallet, 1, payment(100)), Some(3), Some(1));
     wallet.observe(1, record(FUNDS, 0), 1_002);
-    wallet.observe_config(1, ConfigAtTip::default());
+    wallet.observe_config(1, ConfigAtHead::default());
     assert_eq!(wallet.due_rebroadcasts(2_000), vec![(1, tx)]);
     wallet.forget(1, Nonce(0));
     assert_eq!(
@@ -1137,13 +1137,13 @@ fn signatures(guardian: bool) -> NumRequiredSignatures {
     ))
 }
 
-fn configured_in_force(policy: AccountPolicy) -> ConfigAtTip {
-    ConfigAtTip {
+fn configured_in_force(policy: AccountPolicy) -> ConfigAtHead {
+    ConfigAtHead {
         active: Some(policy),
-        ..ConfigAtTip::default()
+        ..ConfigAtHead::default()
     }
 }
-fn after_one_change(policy: AccountPolicy, requested: Option<u64>) -> ConfigAtTip {
+fn after_one_change(policy: AccountPolicy, requested: Option<u64>) -> ConfigAtHead {
     let pending = requested.map(|now| {
         let change = PendingPolicyChange::schedule(
             PolicyRef::Stored(&policy),
@@ -1157,7 +1157,7 @@ fn after_one_change(policy: AccountPolicy, requested: Option<u64>) -> ConfigAtTi
         let deadline = change.initial_deadline();
         (change, deadline)
     });
-    ConfigAtTip {
+    ConfigAtHead {
         pending,
         ..configured_in_force(policy)
     }
@@ -1209,7 +1209,7 @@ fn test_a_change_holds_its_account_while_the_node_shows_it_pending() {
 
 #[test]
 fn test_a_change_the_node_shows_due_when_first_seen_holds_its_account_not_at_all() {
-    // The wallet first sees the cancel included at a tip where it is due already: nothing
+    // The wallet first sees the cancel included at a head where it is due already: nothing
     // holds the account, however late that is.
     let mut wallet = configured_wallet(vec![delayed_account(1)], CONFIG);
     wallet.observe(0, record(FUNDS, 3), 1_000);
@@ -1237,7 +1237,7 @@ fn test_a_pending_change_the_wallet_did_not_send_holds_its_account() {
     }
     assert!(wallet.may_send(0), "the guardian is not held");
 
-    // Due at the node's tip: nothing holds the account.
+    // Due at the node's head: nothing holds the account.
     wallet.observe_config(1, after_one_change(policy, None));
     assert!(wallet.may_send(1));
     assert!(wallet.prepare(1, payment(1)).is_ok());
@@ -1257,7 +1257,7 @@ fn test_a_reorg_back_to_a_pending_change_holds_its_account_again() {
     wallet.observe_config(0, after_one_change(delayed_policy(), None));
     assert!(wallet.may_send(0));
 
-    // A reorg to a branch that holds the change's block too, whose tip is stamped before the
+    // A reorg to a branch that holds the change's block too, whose head is stamped before the
     // change is due: the account's nonce is the same, and the change holds it again.
     wallet.observe(0, record(FUNDS - 10, 4), 1_006);
     wallet.observe_config(0, pending_from(1_005));
@@ -1496,7 +1496,7 @@ fn test_a_recovery_is_refused_without_its_key_or_a_guardian() {
     }
     // With no stored config the account has its original key and no guardian.
     let mut wallet = recovery_wallet(CONFIG);
-    wallet.observe_config(1, ConfigAtTip::default());
+    wallet.observe_config(1, ConfigAtHead::default());
     assert_eq!(wallet.send(1, RECOVER, 1_000), Err(OrderError::NoGuardian));
     assert!(wallet.is_idle(1));
     assert_eq!(wallet.stats().sent, 0);
@@ -1526,7 +1526,7 @@ fn test_a_recovery_holds_its_account_while_pending_then_its_key_signs_until_a_re
         Delay::Zero,
     )
     .unwrap();
-    let recovery_pending = ConfigAtTip {
+    let recovery_pending = ConfigAtHead {
         pending: Some((pending, 1003 + RECOVERY_DELAY)),
         ..configured_in_force(policy.clone())
     };
@@ -1541,7 +1541,7 @@ fn test_a_recovery_holds_its_account_while_pending_then_its_key_signs_until_a_re
     }
     assert!(wallet.may_send(0), "the guardian is not held");
 
-    // Due, and in force at the node's tip: the recovery key signs, the guardian co-signs.
+    // Due, and in force at the node's head: the recovery key signs, the guardian co-signs.
     wallet.observe_config(1, after_one_change(recovered_policy(), None));
     assert!(wallet.may_send(1));
     assert_roles(
@@ -1551,7 +1551,7 @@ fn test_a_recovery_holds_its_account_while_pending_then_its_key_signs_until_a_re
     );
     assert_roles(&signed(&wallet, 1, CANCEL), Some(RECOVERY_SEED), None);
 
-    // A reorg to a branch that holds the recovery's block, whose tip is stamped before it is
+    // A reorg to a branch that holds the recovery's block, whose head is stamped before it is
     // due: it is pending again, and holds the account again.
     wallet.observe(1, record(FUNDS - 10, 5), 1_009);
     wallet.observe_config(1, recovery_pending);
@@ -1596,11 +1596,11 @@ fn test_only_a_recovery_is_sent_when_no_key_of_the_wallet_signs_alone_under_the_
         Some(OrderError::RecoveryThresholdAboveOne)
     );
     assert_eq!(wallet.stats().sent, 0);
-    wallet.observe_config(1, ConfigAtTip::default());
+    wallet.observe_config(1, ConfigAtHead::default());
     assert_roles(&signed(&wallet, 1, CANCEL), Some(3), None);
 }
 
-/// Checks `transaction` against the state in `storage` as a node's admission does, at a tip
+/// Checks `transaction` against the state in `storage` as a node's admission does, at a head
 /// stamped `timestamp`, on the network of [`execution_params`].
 fn node_check(storage: &MemoryStorage, timestamp: u64, tx: &Transaction) -> Result<(), TxFailure> {
     let params = execution_params();
@@ -1608,7 +1608,7 @@ fn node_check(storage: &MemoryStorage, timestamp: u64, tx: &Transaction) -> Resu
         .verify_signatures(&tx.tx_hash(NETWORK), params.signature_schemes)
         .unwrap();
     Executor::new(8)
-        .check_action_at_tip(
+        .check_action_at_head(
             storage,
             &params,
             timestamp,

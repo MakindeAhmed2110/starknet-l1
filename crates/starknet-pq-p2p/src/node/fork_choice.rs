@@ -23,21 +23,21 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// it ends because every round marks at least one block.
     ///
     /// At startup (`None`), search all stored branches in case a stop interrupted a
-    /// switch. Afterwards only the newly stored block can beat the previous tip.
+    /// switch. Afterwards only the newly stored block can beat the previous head.
     /// Its verified copies that would replace existing rows travel with it until then.
     pub(super) fn activate_best_chain(
         &mut self,
         mut stored_block: Option<(BlockHash, Vec<Transaction>)>,
         now: u64,
     ) {
-        let start = self.chain.tip().hash;
+        let start = self.chain.head().hash;
         let mut moved = false;
         let mut reorged = false;
         let mut connected = Vec::new();
         let mut best = match stored_block {
             None => self.best_stored_block(start),
             Some((hash, _)) => {
-                let candidate = if self.chain.beats_tip(hash) {
+                let candidate = if self.chain.beats_head(hash) {
                     hash
                 } else {
                     start
@@ -45,7 +45,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 debug_assert_eq!(
                     candidate,
                     self.chain.best_block(Some(start)),
-                    "only the newly stored block can beat the tip"
+                    "only the newly stored block can beat the head"
                 );
                 candidate
             }
@@ -85,16 +85,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 );
                 start
             } else {
-                // At startup a third branch or the valid prefix can still beat the old tip.
+                // At startup a third branch or the valid prefix can still beat the old head.
                 self.best_stored_block(start)
             };
         }
-        self.tip_is_best_stored_block = true;
+        self.head_is_best_stored_block = true;
         if !moved && stored_block.is_some() {
             return;
         }
-        let new_tip = self.chain.tip().hash != start;
-        if reorged && new_tip {
+        let new_head = self.chain.head().hash != start;
+        if reorged && new_head {
             self.metrics.reorgs += 1;
         }
         // Design §2.5 step 7, once for the whole switch: a block that joined the chain goes to
@@ -116,8 +116,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 self.send(peer, Message::BlockAnnounce(block.clone()));
             }
         }
-        // Startup publishes the final tip and builds its template once, even without a move.
-        self.tip_changed(new_tip || stored_block.is_none(), now);
+        // Startup publishes the final head and builds its template once, even without a move.
+        self.head_changed(new_head || stored_block.is_none(), now);
     }
 
     /// The best stored block by a search of all of them, preferring `stood_on` among equals
@@ -159,14 +159,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .collect()
     }
 
-    /// E5: reverts the tip block and takes it off the current chain.
+    /// E5: reverts the head block and takes it off the current chain.
     fn disconnect_block(&mut self, block_hash: BlockHash) {
-        let tip = self.chain.tip();
-        assert_eq!(tip.hash, block_hash, "disconnect: not the tip");
+        let head = self.chain.head();
+        assert_eq!(head.hash, block_hash, "disconnect: not the head");
         let header = self
             .chain
             .get(block_hash)
-            .expect("the tip is stored")
+            .expect("the head is stored")
             .header;
         let tx_hashes = self.stored_block_tx_hashes(block_hash);
         // The executor reads no node storage: the undo record is read here and handed to it.
@@ -191,14 +191,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 .map(|release| release.tx_hash),
         );
         let mut ops = self.executor.revert(&header, undo, &transfer_hashes);
-        self.undone_since_tip_change = true;
+        self.undone_since_head_change = true;
         // What the block takes with it of the proven chain (design §8.6), in the same write.
-        let proven_drops = self.proven_drops_at_disconnect(tip.height);
+        let proven_drops = self.proven_drops_at_disconnect(head.height);
         let drops_proven_rows = !proven_drops.is_empty();
         ops.extend(proven_drops);
-        self.chain.disconnect_tip();
-        ops.push(WriteOp::DisconnectTip {
-            new_tip: self.chain.tip(),
+        self.chain.disconnect_head();
+        ops.push(WriteOp::DisconnectHead {
+            new_head: self.chain.head(),
         });
         self.storage.write(ops);
         if drops_proven_rows {
@@ -209,8 +209,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.returning.extend(tx_hashes);
     }
 
-    /// E4: applies a stored child of the tip, which is its state validation, and makes it the
-    /// tip. Returns false if the block fails (E8): it is marked invalid with its descendants
+    /// E4: applies a stored child of the head, which is its state validation, and makes it the
+    /// head. Returns false if the block fails (E8): it is marked invalid with its descendants
     /// and the state is unchanged.
     fn connect_block(
         &mut self,
@@ -262,8 +262,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             _ => None,
         }));
         self.chain.connect(block_hash);
-        ops.push(WriteOp::ConnectTip {
-            tip: self.chain.tip(),
+        ops.push(WriteOp::ConnectHead {
+            head: self.chain.head(),
         });
         for tx_hash in tx_hashes.iter().copied() {
             if self.pool.remove(tx_hash).is_some() {
@@ -300,11 +300,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// E6: the chain moved, by one block or by a whole switch. `new_tip` is false when a
-    /// failed switch brought the node back to the tip it started from: the pool is settled
-    /// all the same, but nobody is told of a tip change.
-    pub(super) fn tip_changed(&mut self, new_tip: bool, now: u64) {
-        let tip = self.chain.tip();
+    /// E6: the chain moved, by one block or by a whole switch. `new_head` is false when a
+    /// failed switch brought the node back to the head it started from: the pool is settled
+    /// all the same, but nobody is told of a head change.
+    pub(super) fn head_changed(&mut self, new_head: bool, now: u64) {
+        let head = self.chain.head();
 
         // Step 1: place again the transactions of every changed account, against the new
         // state: its pool transaction, its waiting transactions, and its returning
@@ -323,12 +323,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
         }
         // The pool's order is by the priority fee at the next block's base price.
-        let tip_header = self.chain.get(tip.hash).expect("tip is stored").header;
+        let head_header = self.chain.get(head.hash).expect("head is stored").header;
         self.pool
-            .set_base_price(self.rules.next_base_price(&tip_header));
+            .set_base_price(self.rules.next_base_price(&head_header));
         let mut accounts = std::mem::take(&mut self.touched);
         accounts.extend(returning.keys().copied());
-        if std::mem::take(&mut self.undone_since_tip_change) {
+        if std::mem::take(&mut self.undone_since_head_change) {
             // Undoing a block can remove a recipient's record, which raises the gas of a
             // transaction that pays it: every pool and waiting transaction is checked again.
             accounts.extend(self.pool.senders());
@@ -343,17 +343,17 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.age_out(now);
 
         self.first_seen_at_height
-            .retain(|height, _| height.plus(FIRST_SEEN_RETENTION) >= tip.height);
+            .retain(|height, _| height.plus(FIRST_SEEN_RETENTION) >= head.height);
         let (chain, pending) = (&self.chain, &self.pending);
         self.relay.retain(|hash, _| {
             let height = chain
                 .get(*hash)
                 .map(|stored| stored.height)
                 .or_else(|| pending.get(*hash).map(|block| block.height));
-            height.is_some_and(|height| height.plus(FIRST_SEEN_RETENTION) >= tip.height)
+            height.is_some_and(|height| height.plus(FIRST_SEEN_RETENTION) >= head.height)
         });
-        if new_tip {
-            self.actions.push(Action::TipChanged(tip));
+        if new_head {
+            self.actions.push(Action::HeadChanged(head));
         }
         self.rebuild_template(now, true);
     }
@@ -389,7 +389,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         for transaction in returned {
             offers.push((transaction, CopySource::Offered, now));
         }
-        // Within a nonce the pool's own goes first: a tip change is no new offer, so another of
+        // Within a nonce the pool's own goes first: a head change is no new offer, so another of
         // the sender's takes the slot only by the replacement margin, as on arrival.
         offers.sort_by_key(|(transaction, _, _)| {
             let body = &transaction.body;

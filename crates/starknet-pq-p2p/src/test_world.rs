@@ -330,7 +330,7 @@ impl World {
             .sum()
     }
 
-    /// The rows the release phase of a block stamped `now` on the tip examines, each with its
+    /// The rows the release phase of a block stamped `now` on the head examines, each with its
     /// hash and local effect, and the gas of each of `txs` executed in order after it, up to
     /// the first that fails: what the header of a block of them must commit to and sum. A
     /// phase that fails gives no row.
@@ -442,7 +442,7 @@ impl World {
         failure
     }
 
-    /// Reverts the block `applied`, the tip, from its undo record.
+    /// Reverts the block `applied`, the head, from its undo record.
     pub(crate) fn revert(&mut self, applied: &Applied) {
         let undo = self
             .storage
@@ -460,15 +460,15 @@ impl World {
         self.storage.write(ops);
     }
 
-    /// The transaction against the tip, as admission checks it for a block stamped `now`.
-    pub(crate) fn outcome_at_tip(&self, now: u64, tx: &Tx) -> Result<TxOutcome, TxFailure> {
+    /// The transaction against the head, as admission checks it for a block stamped `now`.
+    pub(crate) fn outcome_at_head(&self, now: u64, tx: &Tx) -> Result<TxOutcome, TxFailure> {
         self.executor
-            .check_kind_at_tip(&self.storage, &self.params, now, tx.signed())
+            .check_kind_at_head(&self.storage, &self.params, now, tx.signed())
     }
 
-    /// The gas of [`Self::outcome_at_tip`].
+    /// The gas of [`Self::outcome_at_head`].
     pub(crate) fn check(&self, now: u64, tx: &Tx) -> Result<GasAmount, TxFailure> {
-        self.outcome_at_tip(now, tx).map(|outcome| outcome.gas)
+        self.outcome_at_head(now, tx).map(|outcome| outcome.gas)
     }
 }
 

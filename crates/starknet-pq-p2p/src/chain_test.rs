@@ -19,13 +19,13 @@ fn chain_of(length: u64) -> ChainIndex {
 }
 
 #[test]
-fn new_index_holds_genesis_as_tip() {
+fn new_index_holds_genesis_as_head() {
     let index = ChainIndex::new(genesis());
     let hash = genesis().hash();
     assert_eq!(index.genesis_hash(), hash);
     assert_eq!(
-        index.tip(),
-        ChainTip {
+        index.head(),
+        ChainHead {
             hash,
             height: Height::GENESIS,
             total_work: Work::from(2)
@@ -66,7 +66,7 @@ fn locator_from_puts_the_last_received_hash_first_without_duplicates() {
     let mut expected = vec![foreign];
     expected.extend(index.locator());
     assert_eq!(index.locator_from(foreign), expected);
-    assert_eq!(index.locator_from(index.tip().hash), index.locator());
+    assert_eq!(index.locator_from(index.head().hash), index.locator());
 }
 
 #[test]
@@ -103,22 +103,22 @@ fn side_chain_blocks_are_known_but_not_on_main_chain() {
 }
 
 #[test]
-fn best_block_requires_strictly_more_work_to_leave_the_tip() {
+fn best_block_requires_strictly_more_work_to_leave_the_head() {
     let mut index = chain_of(5);
-    let tip = index.tip().hash;
+    let head = index.head().hash;
     let fork_parent = index.main_chain_at(Height(3)).unwrap();
     // Side chain of 2 blocks with the same total work as the main chain: a tie stays.
     let side = extend(&mut index, fork_parent, 2, 100, 1, false);
-    assert!(!index.beats_tip(side[1]));
-    assert!(!index.beats_tip(tip));
-    assert!(!index.beats_tip(BlockHash::from([9; 32])));
-    // Fork choice that begins on the tip names the tip as the block it prefers.
-    assert_eq!(index.best_block(None), tip);
-    assert_eq!(index.best_block(Some(tip)), tip);
+    assert!(!index.beats_head(side[1]));
+    assert!(!index.beats_head(head));
+    assert!(!index.beats_head(BlockHash::from([9; 32])));
+    // Fork choice that begins on the head names the head as the block it prefers.
+    assert_eq!(index.best_block(None), head);
+    assert_eq!(index.best_block(Some(head)), head);
     // One more side block: more work, so it is the best.
     let more = extend(&mut index, side[1], 1, 200, 1, false);
     assert_eq!(index.best_block(None), more[0]);
-    assert!(index.beats_tip(more[0]));
+    assert!(index.beats_head(more[0]));
     let reorg = index.path_to(more[0]).unwrap();
     assert_eq!(
         reorg.disconnect,
@@ -129,7 +129,7 @@ fn best_block_requires_strictly_more_work_to_leave_the_tip() {
     );
     assert_eq!(reorg.connect, vec![side[0], side[1], more[0]]);
     assert_eq!(index.path_to(BlockHash::from([9; 32])), None);
-    assert_eq!(index.path_to(index.tip().hash), None);
+    assert_eq!(index.path_to(index.head().hash), None);
 }
 
 #[test]
@@ -161,35 +161,35 @@ fn path_to_an_ancestor_only_disconnects() {
 #[test]
 fn invalid_blocks_and_their_descendants_leave_fork_choice() {
     let mut index = chain_of(2);
-    let tip = index.tip().hash;
+    let head = index.head().hash;
     let genesis_hash = index.genesis_hash();
     // A heavier branch a–b–c and a lighter one d, both from genesis.
     let heavy = extend(&mut index, genesis_hash, 3, 100, 2, false);
     let light = extend(&mut index, genesis_hash, 1, 200, 4, false);
     assert_eq!(index.best_block(None), heavy[2]);
     // b fails: b and c are marked, a stays valid.
-    assert!(index.beats_tip(heavy[2]));
+    assert!(index.beats_head(heavy[2]));
     assert_eq!(index.mark_invalid(heavy[1]), vec![heavy[1], heavy[2]]);
-    assert!(!index.beats_tip(heavy[2]), "marked invalid");
+    assert!(!index.beats_head(heavy[2]), "marked invalid");
     assert!(index.is_invalid(heavy[2]));
     assert!(!index.is_invalid(heavy[0]));
     assert_eq!(index.mark_invalid(heavy[1]), vec![]);
-    // Now the best is the lighter branch (work 5) over the tip (3) and a (3).
+    // Now the best is the lighter branch (work 5) over the head (3) and a (3).
     assert_eq!(index.best_block(None), light[0]);
     index.mark_invalid(light[0]);
-    // The tip and a tie at work 3: the tip wins over a block that is not preferred, and the
-    // preferred one wins over the tip, wherever the node stands.
-    assert_eq!(index.best_block(None), tip);
+    // The head and a tie at work 3: the head wins over a block that is not preferred, and the
+    // preferred one wins over the head, wherever the node stands.
+    assert_eq!(index.best_block(None), head);
     assert_eq!(index.best_block(Some(heavy[0])), heavy[0]);
     // A switch that failed part of the way leaves the node on the other block: the block it
-    // stood on before is the preferred one and wins the tie; with no preference the tip does.
-    index.disconnect_tip();
-    index.disconnect_tip();
+    // stood on before is the preferred one and wins the tie; with no preference the head does.
+    index.disconnect_head();
+    index.disconnect_head();
     index.connect(heavy[0]);
-    assert_eq!(index.best_block(Some(tip)), tip);
+    assert_eq!(index.best_block(Some(head)), head);
     assert_eq!(index.best_block(None), heavy[0]);
-    index.disconnect_tip();
-    assert_eq!(index.best_block(Some(tip)), tip);
+    index.disconnect_head();
+    assert_eq!(index.best_block(Some(head)), head);
     assert!(!index.is_invalid(BlockHash::from([9; 32])));
 }
 
@@ -197,30 +197,30 @@ fn invalid_blocks_and_their_descendants_leave_fork_choice() {
 #[should_panic(expected = "on the current chain")]
 fn a_block_of_the_current_chain_cannot_be_marked_invalid() {
     let mut index = chain_of(2);
-    let tip = index.tip().hash;
-    index.mark_invalid(tip);
+    let head = index.head().hash;
+    index.mark_invalid(head);
 }
 
 #[test]
-fn connect_and_disconnect_move_the_tip() {
+fn connect_and_disconnect_move_the_head() {
     let mut index = chain_of(2);
-    let tip_before = index.tip();
-    let child = extend(&mut index, tip_before.hash, 1, 50, 1, false);
+    let head_before = index.head();
+    let child = extend(&mut index, head_before.hash, 1, 50, 1, false);
     index.connect(child[0]);
-    assert_eq!(index.tip().hash, child[0]);
-    assert_eq!(index.tip().height, Height(3));
-    assert_eq!(index.tip().total_work, Work::from(5));
-    assert_eq!(index.disconnect_tip(), child[0]);
-    assert_eq!(index.tip(), tip_before);
+    assert_eq!(index.head().hash, child[0]);
+    assert_eq!(index.head().height, Height(3));
+    assert_eq!(index.head().total_work, Work::from(5));
+    assert_eq!(index.disconnect_head(), child[0]);
+    assert_eq!(index.head(), head_before);
     assert!(index.contains(child[0]));
     assert!(!index.is_on_main_chain(child[0]));
 }
 
 #[test]
-fn extending_the_tip_plans_a_pure_connect() {
+fn extending_the_head_plans_a_pure_connect() {
     let mut index = chain_of(2);
-    let tip_hash = index.tip().hash;
-    let child = extend(&mut index, tip_hash, 1, 50, 1, false);
+    let head_hash = index.head().hash;
+    let child = extend(&mut index, head_hash, 1, 50, 1, false);
     assert_eq!(
         index.path_to(child[0]),
         Some(Reorg {
@@ -247,8 +247,8 @@ fn from_storage_rebuilds_blocks_and_main_chain() {
         });
     }
     for (height, hash) in index.main_chain.iter().enumerate() {
-        ops.push(WriteOp::ConnectTip {
-            tip: ChainTip {
+        ops.push(WriteOp::ConnectHead {
+            head: ChainHead {
                 hash: *hash,
                 height: Height(u64::try_from(height).unwrap()),
                 total_work: index.blocks[hash].total_work,
@@ -257,7 +257,7 @@ fn from_storage_rebuilds_blocks_and_main_chain() {
     }
     store.write(ops);
     let rebuilt = ChainIndex::from_storage(&store).unwrap();
-    assert_eq!(rebuilt.tip(), index.tip());
+    assert_eq!(rebuilt.head(), index.head());
     assert_eq!(rebuilt.main_chain, index.main_chain);
     assert_eq!(rebuilt.blocks, index.blocks);
     assert!(rebuilt.contains(side[0]));

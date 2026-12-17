@@ -11,7 +11,7 @@ const OWN_DUE_AT: u64 = 1_764_836_400;
 
 #[test]
 fn test_initial_policy_has_no_published_key_or_watcher_authority() {
-    let result = ConfigResult::from(&ConfigAtTip::default());
+    let result = ConfigResult::from(&ConfigAtHead::default());
     assert_eq!(result.in_force.keys, None);
     assert_eq!(result.in_force.threshold_as_guardian, Some(1));
     assert_eq!(result.in_force.threshold_as_watcher, None);
@@ -113,11 +113,11 @@ fn at(timestamp: u64, watcher: &WatcherState) -> ConfigResult {
         AccountPolicyState::request(Some(&row), proposal(), index, REQUESTED_AT, |_| &idle)
             .unwrap();
     let view = changed.in_force(timestamp, |_| watcher.history());
-    ConfigResult::from(&ConfigAtTip {
+    ConfigResult::from(&ConfigAtHead {
         active: Some(view.active.clone()),
         pending: view
             .pending
             .map(|(change, deadline)| (change.clone(), deadline)),
-        ..ConfigAtTip::default()
+        ..ConfigAtHead::default()
     })
 }

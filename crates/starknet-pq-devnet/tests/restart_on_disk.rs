@@ -1,5 +1,5 @@
 //! A producer and the transaction simulator that keep their tables on disk are stopped and started
-//! again: the producer comes back with the tip and the account state it stopped at, without a peer
+//! again: the producer comes back with the head and the account state it stopped at, without a peer
 //! to sync from, and that state is what a new node computes by validating the stored chain; then
 //! the two continue the chain. A data directory of another network is refused. And the order in
 //! which processes start does not matter.
@@ -17,7 +17,7 @@ use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::scheme_set::SchemeSet;
-use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
+use starknet_pq_p2p::storage::{AccountRecord, ChainHead};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
 use tempfile::TempDir;
@@ -93,10 +93,10 @@ where
     }
 }
 
-/// The tip and the records of the funded accounts and the producer's reward account. Only
-/// for a node whose tip stands still.
-async fn snapshot(node: &DevnetProducer) -> (ChainTip, Vec<AccountRecord>) {
-    let tip = node.handle().tip().await.unwrap();
+/// The head and the records of the funded accounts and the producer's reward account. Only
+/// for a node whose head stands still.
+async fn snapshot(node: &DevnetProducer) -> (ChainHead, Vec<AccountRecord>) {
+    let head = node.handle().head().await.unwrap();
     let mut accounts = Vec::new();
     for index in 0..node.accounts.len() {
         let address = node.accounts.address(index);
@@ -108,8 +108,8 @@ async fn snapshot(node: &DevnetProducer) -> (ChainTip, Vec<AccountRecord>) {
             .await
             .unwrap(),
     );
-    assert_eq!(node.handle().tip().await.unwrap(), tip);
-    (tip, accounts)
+    assert_eq!(node.handle().head().await.unwrap(), head);
+    (head, accounts)
 }
 
 async fn confirmed(tx_simulator: &DevnetProducer) -> u64 {
@@ -123,7 +123,7 @@ async fn confirmed(tx_simulator: &DevnetProducer) -> u64 {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
+async fn a_restarted_producer_continues_from_its_stored_head_and_state() {
     let directory = TempDir::new().unwrap();
     let producer_dir = directory.path().join("producer");
     let tx_simulator_dir = directory.path().join("tx-simulator");
@@ -140,34 +140,34 @@ async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
         .unwrap();
     wait_for("payments in blocks", || async {
         confirmed(&tx_simulator).await >= 5
-            && producer.handle().tip().await.unwrap().height >= Height(5)
+            && producer.handle().head().await.unwrap().height >= Height(5)
     })
     .await;
-    let seen_tip = producer.handle().tip().await.unwrap();
+    let seen_head = producer.handle().head().await.unwrap();
     let num_confirmed = confirmed(&tx_simulator).await;
     tx_simulator.shutdown().await;
     miner.shutdown().await;
     producer.shutdown().await;
 
-    // Second run, alone and without mining: the tip and the state come from the disk.
+    // Second run, alone and without mining: the head and the state come from the disk.
     let restarted = launch(&config(vec![], Some(&producer_dir))).await.unwrap();
-    let (tip, accounts) = snapshot(&restarted).await;
+    let (head, accounts) = snapshot(&restarted).await;
     assert!(
-        tip.height >= seen_tip.height,
-        "{tip:?} is behind {seen_tip:?}"
+        head.height >= seen_head.height,
+        "{head:?} is behind {seen_head:?}"
     );
     // The status reports the stored chain before any new block arrives.
     let status = restarted.status().await.unwrap().producer;
-    assert_eq!((status.height, status.tip), (tip.height, tip.hash));
+    assert_eq!((status.height, status.head), (head.height, head.hash));
     assert!(status.blocks_with_txs >= 1, "{status}");
     assert!(
         restarted
             .handle()
-            .header(seen_tip.hash)
+            .header(seen_head.hash)
             .await
             .unwrap()
             .is_some(),
-        "the tip seen before the stop is not stored"
+        "the head seen before the stop is not stored"
     );
     // The transaction simulator's node had the producer's chain or a prefix of it, so the stored
     // state holds every transaction the transaction simulator saw confirmed, each of which raised
@@ -190,10 +190,10 @@ async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
     let restarted_addr = restarted.handle().local_addr().unwrap();
     let verifier = launch(&config(vec![restarted_addr], None)).await.unwrap();
     wait_for("the new node syncing the stored chain", || async {
-        verifier.handle().tip().await.unwrap() == tip
+        verifier.handle().head().await.unwrap() == head
     })
     .await;
-    assert_eq!(snapshot(&verifier).await, (tip, accounts.clone()));
+    assert_eq!(snapshot(&verifier).await, (head, accounts.clone()));
     verifier.shutdown().await;
     restarted.shutdown().await;
 
@@ -209,16 +209,16 @@ async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
         .unwrap();
     // The transaction simulator's node kept its own copy of the chain, at most a block behind the
     // producer's.
-    assert!(tx_simulator.handle().tip().await.unwrap().height + 1 >= seen_tip.height);
+    assert!(tx_simulator.handle().head().await.unwrap().height + 1 >= seen_head.height);
     wait_for("the chain and the payments continuing", || async {
-        let now = producer.handle().tip().await.unwrap();
-        now.height >= Height(tip.height.0 + 3)
-            && tx_simulator.handle().tip().await.unwrap().height >= Height(tip.height.0 + 3)
+        let now = producer.handle().head().await.unwrap();
+        now.height >= Height(head.height.0 + 3)
+            && tx_simulator.handle().head().await.unwrap().height >= Height(head.height.0 + 3)
             && confirmed(&tx_simulator).await >= 3
     })
     .await;
     // The continued chain is on top of the stored one.
-    assert!(producer.handle().header(tip.hash).await.unwrap().is_some());
+    assert!(producer.handle().header(head.hash).await.unwrap().is_some());
     tx_simulator.shutdown().await;
     miner.shutdown().await;
     producer.shutdown().await;
@@ -284,28 +284,31 @@ async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
         .await;
 }
 
-/// The tip and the account records of two nodes at a moment when both are on the same tip.
+/// The head and the account records of two nodes at a moment when both are on the same head.
 async fn common_snapshot(
     first: &DevnetProducer,
     second: &DevnetProducer,
-) -> (ChainTip, Vec<AccountRecord>, Vec<AccountRecord>) {
+) -> (ChainHead, Vec<AccountRecord>, Vec<AccountRecord>) {
     let started = Instant::now();
     loop {
-        let before = first.handle().tip().await.unwrap();
-        let (second_tip, second_accounts) = moving_snapshot(second).await;
-        let (first_tip, first_accounts) = moving_snapshot(first).await;
-        if before == first_tip && first_tip == second_tip {
-            return (first_tip, first_accounts, second_accounts);
+        let before = first.handle().head().await.unwrap();
+        let (second_head, second_accounts) = moving_snapshot(second).await;
+        let (first_head, first_accounts) = moving_snapshot(first).await;
+        if before == first_head && first_head == second_head {
+            return (first_head, first_accounts, second_accounts);
         }
-        assert!(started.elapsed() < WAIT, "the two nodes never shared a tip");
+        assert!(
+            started.elapsed() < WAIT,
+            "the two nodes never shared a head"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
-/// [`snapshot`] of a node whose tip moves: read again until the tip stood still meanwhile.
-async fn moving_snapshot(node: &DevnetProducer) -> (ChainTip, Vec<AccountRecord>) {
+/// [`snapshot`] of a node whose head moves: read again until the head stood still meanwhile.
+async fn moving_snapshot(node: &DevnetProducer) -> (ChainHead, Vec<AccountRecord>) {
     loop {
-        let tip = node.handle().tip().await.unwrap();
+        let head = node.handle().head().await.unwrap();
         let mut accounts = Vec::new();
         for index in 0..node.accounts.len() {
             let address = node.accounts.address(index);
@@ -315,14 +318,14 @@ async fn moving_snapshot(node: &DevnetProducer) -> (ChainTip, Vec<AccountRecord>
             let address = reward_address(producer_id);
             accounts.push(node.handle().account(address).await.unwrap());
         }
-        if node.handle().tip().await.unwrap() == tip {
-            return (tip, accounts);
+        if node.handle().head().await.unwrap() == head {
+            return (head, accounts);
         }
     }
 }
 
 /// A producer on disk is stopped and started again while another producer keeps mining the
-/// transaction simulator's payments: it comes back at its stored tip or later, catches up, mines
+/// transaction simulator's payments: it comes back at its stored head or later, catches up, mines
 /// again, and the two agree on the account state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
@@ -362,25 +365,25 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
             && confirmed(&tx_simulator).await >= 3
     })
     .await;
-    let stopped_at = first_run.handle().tip().await.unwrap();
+    let stopped_at = first_run.handle().head().await.unwrap();
     first_run_miner.shutdown().await;
     first_run.shutdown().await;
 
     // The chain goes on without it.
     wait_for("the other producer continuing alone", || async {
-        running.handle().tip().await.unwrap().height >= Height(stopped_at.height.0 + 5)
+        running.handle().head().await.unwrap().height >= Height(stopped_at.height.0 + 5)
     })
     .await;
 
     let second_run = launch(&on_disk).await.unwrap();
     // Before anything else, it stands at least where it stopped.
-    assert!(second_run.handle().tip().await.unwrap().height >= stopped_at.height);
+    assert!(second_run.handle().head().await.unwrap().height >= stopped_at.height);
     let own_blocks_stored = second_run.status().await.unwrap().producer.own_in_chain;
     // It is a new process: its miner starts with it.
     let second_run_miner = LocalMiner::launch(&second_run, reward_address(PRODUCER))
         .await
         .unwrap();
-    let rejoined_at = running.handle().tip().await.unwrap().height;
+    let rejoined_at = running.handle().head().await.unwrap().height;
     wait_for(
         "the restarted producer mining on the common chain",
         || async {
@@ -390,8 +393,8 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
         },
     )
     .await;
-    let (tip, running_accounts, restarted_accounts) = common_snapshot(&running, &second_run).await;
-    assert!(tip.height > rejoined_at);
+    let (head, running_accounts, restarted_accounts) = common_snapshot(&running, &second_run).await;
+    assert!(head.height > rejoined_at);
     assert_eq!(running_accounts, restarted_accounts);
     // The block it stopped at is still part of what it stores.
     assert!(

@@ -37,7 +37,7 @@ fn heights(window: &ChainProofWindow) -> Vec<u64> {
 
 #[test]
 fn test_the_window_keeps_the_range_ends_of_the_last_blocks_and_the_last_one_before_them() {
-    // A tip at height 500 and a depth of 100: a fork can be at height 400 or above.
+    // A head at height 500 and a depth of 100: a fork can be at height 400 or above.
     let mut window = window_at(&[40, 300, 399, 400, 401, 450, 500]);
     window.forget_below(Height(500), 100);
     // The range end at 400 is the one before a fork at 400, the deepest: those below go.

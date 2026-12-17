@@ -37,7 +37,7 @@ pub struct ProducerConfig {
     /// How long the candidate of a reward address stands before new transactions give the
     /// address a new one ([`crate::node::Node::candidate_for`], design §6.8).
     pub candidate_refresh: CandidateRefreshSecs,
-    /// The most candidates remembered for reward addresses on one tip (design §6.8).
+    /// The most candidates remembered for reward addresses on one head (design §6.8).
     pub candidate_cap: CandidateCap,
 }
 

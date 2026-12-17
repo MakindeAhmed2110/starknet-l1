@@ -3,16 +3,16 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { summarize } from "@/lib/chain";
-import type { BlockInfo, BlockTx, Tip } from "@/lib/nodeApi";
+import type { BlockInfo, BlockTx, Head } from "@/lib/nodeApi";
 
 import { ChainPanel } from "./ChainPanel";
 
 afterEach(cleanup);
 
-const tip: Tip = { hash: "0x" + "22".repeat(32), height: 10, timestamp: 1_000, nextBasePrice: "1" };
+const head: Head = { hash: "0x" + "22".repeat(32), height: 10, timestamp: 1_000, nextBasePrice: "1" };
 
-/** Block 10 of the branch the tip replaced: another hash at the tip's height. */
-const oldTipBlock: BlockInfo = {
+/** Block 10 of the branch the head replaced: another hash at the head's height. */
+const oldHeadBlock: BlockInfo = {
   hash: "0x" + "99".repeat(32),
   height: 10,
   parentHash: "0x" + "09".repeat(32),
@@ -26,14 +26,14 @@ const oldTipBlock: BlockInfo = {
 };
 
 describe("ChainPanel", () => {
-  it("does not show a replaced block as the tip while the window is empty", () => {
+  it("does not show a replaced block as the head while the window is empty", () => {
     render(
       <ChainPanel
-        tip={tip}
+        head={head}
         now={1_000_000}
         summary={summarize([], undefined)}
         window={[]}
-        held={new Map([[10, oldTipBlock]])}
+        held={new Map([[10, oldHeadBlock]])}
         targetSecs={10}
         blockGasLimit={undefined}
         selectedHeight={undefined}
@@ -43,7 +43,7 @@ describe("ChainPanel", () => {
       />,
     );
     expect(screen.getByText("Reading block 10…")).toBeDefined();
-    expect(screen.queryByTitle(oldTipBlock.hash)).toBeNull();
+    expect(screen.queryByTitle(oldHeadBlock.hash)).toBeNull();
   });
 
   it("shows the metadata of a transaction that carries some, and none for one that carries none", () => {
@@ -63,19 +63,19 @@ describe("ChainPanel", () => {
     const withZeros: BlockTx = { ...payment("0x" + "c2".repeat(32)), metadata: zeros };
     const without = payment("0x" + "c3".repeat(32));
     const missing = "0x" + "c4".repeat(32);
-    const tipBlock: BlockInfo = {
-      ...oldTipBlock,
-      hash: tip.hash,
+    const headBlock: BlockInfo = {
+      ...oldHeadBlock,
+      hash: head.hash,
       txHashes: [withMetadata.hash, missing, withZeros.hash, without.hash],
       transactions: [withMetadata, null, withZeros, without],
     };
     render(
       <ChainPanel
-        tip={tip}
+        head={head}
         now={1_000_000}
-        summary={summarize([tipBlock], undefined)}
-        window={[tipBlock]}
-        held={new Map([[10, tipBlock]])}
+        summary={summarize([headBlock], undefined)}
+        window={[headBlock]}
+        held={new Map([[10, headBlock]])}
         targetSecs={10}
         blockGasLimit={undefined}
         selectedHeight={undefined}

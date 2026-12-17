@@ -100,7 +100,7 @@ async fn test_the_loop_follows_its_delayed_transfers_in_one_round_trip_a_refresh
 #[tokio::test]
 async fn test_a_refresh_carries_a_pending_change_through_to_the_hold() {
     // After setup the account sent a cancel at nonce 1. A block
-    // stamped 1_010 includes it, and the node's tip shows it pending until 1_012.
+    // stamped 1_010 includes it, and the node's head shows it pending until 1_012.
     let mut wallet = Wallet::new(vec![delayed_account(), single_key_account(2)], CONFIG);
     wallet.observe(0, record(1), 1_000);
     wallet.observe_config(0, observed(delayed_account().policy().clone()));
@@ -128,7 +128,7 @@ async fn test_a_refresh_carries_a_pending_change_through_to_the_hold() {
     .unwrap();
     node.configs.insert(
         address,
-        ConfigAtTip {
+        ConfigAtHead {
             pending: Some((pending, 1610)),
             ..observed(policy.clone())
         },
@@ -172,7 +172,7 @@ async fn test_a_refresh_takes_in_the_config_in_force_the_node_shows() {
         ..ScriptedNode::default()
     };
 
-    // The recovery is in force at the node's tip: the recovery key signs.
+    // The recovery is in force at the node's head: the recovery key signs.
     node.configs.insert(address, observed(recovered));
     refresh(&node, &wallet, &mut None).await.unwrap();
     assert_eq!(owner_of_payment(&wallet), Some(recovery_key_hash));
@@ -296,10 +296,10 @@ const END_BLOCK: BlockHash = BlockHash(Digest([0xe1; 32]));
 struct ScriptedNode {
     /// The record of every account, whatever its address.
     record: AccountRecord,
-    /// The config in force of each account at the node's tip, with its pending change while
+    /// The config in force of each account at the node's head, with its pending change while
     /// that change is not due, or the error of a row that gives none; an account not here has
     /// its initial config.
-    configs: HashMap<Address, ConfigAtTip>,
+    configs: HashMap<Address, ConfigAtHead>,
     /// What the node's status index says of each transfer, or the error of an index that
     /// breaks its rules; a transfer not here is one whose request the current chain does not
     /// hold.
@@ -309,7 +309,7 @@ struct ScriptedNode {
 }
 
 impl NodeReads for ScriptedNode {
-    async fn tip_hash(&self) -> Result<BlockHash, ServiceStopped> {
+    async fn head_hash(&self) -> Result<BlockHash, ServiceStopped> {
         Ok(BlockHash(Digest([0x7e; 32])))
     }
 
@@ -351,10 +351,10 @@ fn wallet_with_two_delayed_transfers() -> (SharedWallet, [TxHash; 2]) {
 }
 
 /// The account of key 1 whose transfers and owner's changes wait 2 seconds.
-fn observed(policy: AccountPolicy) -> ConfigAtTip {
-    ConfigAtTip {
+fn observed(policy: AccountPolicy) -> ConfigAtHead {
+    ConfigAtHead {
         active: Some(policy),
-        ..ConfigAtTip::default()
+        ..ConfigAtHead::default()
     }
 }
 

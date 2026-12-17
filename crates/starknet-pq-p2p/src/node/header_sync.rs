@@ -321,10 +321,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     .headers_paused = true;
             }
         } else {
-            // The peer's tip is reached: its header chain must hold the work it claimed
+            // The peer's head is reached: its header chain must hold the work it claimed
             // (design §3.8).
             state.headers_synced = true;
-            let best = state.best_header_work.max(self.chain.tip().total_work);
+            let best = state.best_header_work.max(self.chain.head().total_work);
             if state.claimed_work > best {
                 let claimed = state.claimed_work;
                 self.disconnect(
@@ -522,7 +522,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         };
         if !state.is_syncing() {
             if self.is_synced() {
-                self.announce_tip_once();
+                self.announce_head_once();
             }
             self.rebuild_template(now, true);
         }

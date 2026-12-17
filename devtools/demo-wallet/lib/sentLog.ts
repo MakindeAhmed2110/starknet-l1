@@ -210,8 +210,8 @@ export interface SentState {
   note: string | undefined;
 }
 
-/** An advanced sender nonce proves replacement only at the same tip as the absent status. */
-export function sentState(sent: SentTransaction, sender?: Pick<AccountState, "nonce" | "tipHash">): SentState {
+/** An advanced sender nonce proves replacement only at the same head as the absent status. */
+export function sentState(sent: SentTransaction, sender?: Pick<AccountState, "nonce" | "headHash">): SentState {
   if (sent.answer.kind === "refused") {
     return { pill: "Refused", inFlight: false, where: "refused", note: `The node refused it: ${sent.answer.reason}.` };
   }
@@ -268,7 +268,7 @@ export function sentState(sent: SentTransaction, sender?: Pick<AccountState, "no
         note: "The node holds it outside the pool until it can enter.",
       };
     case "absent":
-      if (status?.kind === "absent" && sender?.tipHash !== undefined && sender.tipHash === status.tipHash && sender.nonce > sent.nonce) {
+      if (status?.kind === "absent" && sender?.headHash !== undefined && sender.headHash === status.headHash && sender.nonce > sent.nonce) {
         return {
           pill: "Replaced",
           inFlight: false,

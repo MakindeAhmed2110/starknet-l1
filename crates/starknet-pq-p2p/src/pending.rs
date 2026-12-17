@@ -284,7 +284,7 @@ impl PendingBlocks {
     /// deepest first, a block's depth being how many pending blocks lie between it and a stored
     /// block; among blocks as deep, first received earliest first; then the lowest hash. A block
     /// whose parent is stored (depth 0) validates as soon as its transactions arrive, so in a
-    /// header sync the block it needs next stays; near the tip, where every candidate's parent
+    /// header sync the block it needs next stays; near the head, where every candidate's parent
     /// is stored, a block that has waited longest goes before a new one.
     pub fn forget_order(&self) -> Vec<BlockHash> {
         let mut depths: HashMap<BlockHash, usize> = HashMap::new();

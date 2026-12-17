@@ -11,7 +11,7 @@ import {
   heightsToRead,
   inWindow,
   summarize,
-  tipHealth,
+  headHealth,
   touches,
   transfersTo,
   txKindLabel,
@@ -61,7 +61,7 @@ function held(...blocks: BlockInfo[]): Map<number, BlockInfo> {
 }
 
 describe("chainWindow", () => {
-  it("takes the linked blocks from the tip down, lowest first, at most the window", () => {
+  it("takes the linked blocks from the head down, lowest first, at most the window", () => {
     const blocks = held(...[1, 2, 3, 4, 5].map((height) => block(height)));
     expect(chainWindow(blocks, { hash: hashOf(5), height: 5 }, 3).map((each) => each.height)).toEqual([3, 4, 5]);
   });
@@ -74,13 +74,13 @@ describe("chainWindow", () => {
     expect(chainWindow(gap, { hash: hashOf(5), height: 5 }).map((each) => each.height)).toEqual([4, 5]);
   });
 
-  it("is empty when the held tip is another block", () => {
+  it("is empty when the held head is another block", () => {
     expect(chainWindow(held(block(5)), { hash: hashOf(5, "1"), height: 5 })).toEqual([]);
   });
 });
 
 describe("heightsToRead", () => {
-  it("reads only the new tip when the blocks below it are held", () => {
+  it("reads only the new head when the blocks below it are held", () => {
     const blocks = held(...[1, 2, 3, 4, 5].map((height) => block(height)));
     expect(heightsToRead(blocks, { hash: hashOf(6), height: 6 }, 5)).toEqual([6]);
     expect(heightsToRead(blocks, { hash: hashOf(5), height: 5 }, 5)).toEqual([]);
@@ -226,15 +226,15 @@ describe("touches", () => {
   });
 });
 
-describe("tipHealth", () => {
+describe("headHealth", () => {
   it("is late past three intervals, and down while the node does not answer", () => {
-    expect(tipHealth(1_000, 1_030_000, 10, true)).toBe("ok");
-    expect(tipHealth(1_000, 1_031_000, 10, true)).toBe("late");
-    expect(tipHealth(1_000, 1_001_000, 10, false)).toBe("down");
-    // Before the first tip read nothing has failed yet.
-    expect(tipHealth(undefined, 1_001_000, 10, true)).toBe("starting");
-    expect(tipHealth(undefined, 1_001_000, 10, false)).toBe("down");
-    expect(tipHealth(1_000, 9_999_000, undefined, true)).toBe("ok");
+    expect(headHealth(1_000, 1_030_000, 10, true)).toBe("ok");
+    expect(headHealth(1_000, 1_031_000, 10, true)).toBe("late");
+    expect(headHealth(1_000, 1_001_000, 10, false)).toBe("down");
+    // Before the first head read nothing has failed yet.
+    expect(headHealth(undefined, 1_001_000, 10, true)).toBe("starting");
+    expect(headHealth(undefined, 1_001_000, 10, false)).toBe("down");
+    expect(headHealth(1_000, 9_999_000, undefined, true)).toBe("ok");
   });
 });
 
@@ -275,9 +275,9 @@ describe("lookupIncoming", () => {
   it("ends without a sender where none can be named", () => {
     // Over more blocks than the lookup reads: a sender in some of them may have paid only part.
     expect(lookupIncoming({ ...change, heightBefore: 1 }, held(...paid), 12, new Set(), me, new Set())).toBe("too wide");
-    // An account read a block or two ahead of the polled tip: still to read.
+    // An account read a block or two ahead of the polled head: still to read.
     expect(lookupIncoming(change, held(...paid), 8, new Set(), me, new Set())).toBe("reading");
-    // The tip far below the change, or a read found no block, as after a devnet restart.
+    // The head far below the change, or a read found no block, as after a devnet restart.
     expect(lookupIncoming(change, held(...paid), 6, new Set(), me, new Set())).toBe("unavailable");
     expect(lookupIncoming(change, held(paid[1] as BlockInfo), 12, new Set([8]), me, new Set())).toBe("unavailable");
     // Mid-repair of a reorganization: block 9 names another parent than the held 8.
@@ -370,7 +370,7 @@ describe("replacedFrom", () => {
 });
 
 describe("inWindow", () => {
-  it("covers the size heights ending at the tip, none below 0 or above the tip", () => {
+  it("covers the size heights ending at the head, none below 0 or above the head", () => {
     expect([79, 80, 99, 100, 101].map((height) => inWindow(height, 99, 20))).toEqual([false, true, true, false, false]);
     expect([-1, 0, 3].map((height) => inWindow(height, 3, 20))).toEqual([false, true, true]);
   });

@@ -1,5 +1,5 @@
 //! Where a verified transaction goes (design §4.4 steps 4 and 5): the checks against the state at
-//! the tip, the pool and its replacements, the waiting cache, the copies the node holds, and
+//! the head, the pool and its replacements, the waiting cache, the copies the node holds, and
 //! aging out.
 
 use crate::pool_replacement::{PoolAction, ReplacementBid, ReplacementRefusal};
@@ -122,20 +122,20 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// The state checks of admission (design §4.4 step 4, `ACCOUNT_TX_DESIGN.md` 4.5) against
-    /// the tip: every rule of execution, with the most the transaction can pay in place of
-    /// its fee, on the tip's state at the tip's own timestamp. No release phase runs first,
-    /// and the clock is not read, so every node on the tip judges a transaction alike. A
+    /// the head: every rule of execution, with the most the transaction can pay in place of
+    /// its fee, on the head's state at the head's own timestamp. No release phase runs first,
+    /// and the clock is not read, so every node on the head judges a transaction alike. A
     /// transaction whose standing the next block's timestamp or release phase changes is
     /// misjudged: one they make valid is refused, and its wallet offers it again a block
     /// later; one they make invalid is admitted, fails in a template and is dropped there.
     /// The keys of its signatures are read and the signatures are not: these checks read a
     /// few rows, so they come before the authorization. Returns the transaction's gas at the
-    /// tip's state.
+    /// head's state.
     pub(super) fn check_state(&self, transaction: &Transaction) -> Result<GasAmount, Refusal> {
-        match self.executor.check_action_at_tip(
+        match self.executor.check_action_at_head(
             &self.storage,
             &self.config.execution_params(),
-            self.chain.tip_timestamp(),
+            self.chain.head_timestamp(),
             &transaction.body,
             &transaction.authorization.signers(),
         ) {
@@ -154,7 +154,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Step 2: one no block can ever include is not admitted. Step 4: the state checks and
     /// the replacement margin, which cost little, come before the authorization. They are
     /// skipped for a copy a pending block lists, signed by the keys the block names (step 3):
-    /// the block needs it whatever the tip's state says of it, and the block's state
+    /// the block needs it whatever the head's state says of it, and the block's state
     /// validation checks those keys. A copy signed by other keys is not the block's and is
     /// checked as any other. Each role list must use canonical key order.
     ///
@@ -205,10 +205,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         Ok(())
     }
 
-    /// Check both bids on the same tip. Return the hash to move to waiting if the
+    /// Check both bids on the same head. Return the hash to move to waiting if the
     /// offer wins and is authorized. A stale incumbent skips waiting.
     fn replacement(&mut self, body: &ActionBody, id: TxHash) -> Result<Option<TxHash>, Refusal> {
-        let tip = self.chain.tip().hash;
+        let head = self.chain.head().hash;
         let cached = self.pool.get(id).and_then(|entry| entry.checked_bid);
         let config = self.account_config(body.sender);
         let active = config
@@ -237,7 +237,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 priority: body.priority,
             })
         };
-        let old = if let Some(checked) = cached.filter(|checked| checked.tip == tip) {
+        let old = if let Some(checked) = cached.filter(|checked| checked.head == head) {
             checked.bid
         } else {
             let incumbent = self.storage.tx(id).ok_or(Refusal::ReplacementNotAllowed)?;
@@ -246,7 +246,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             } else {
                 None
             };
-            self.pool.record_bid(id, CheckedBid { tip, bid: old });
+            self.pool.record_bid(id, CheckedBid { head, bid: old });
             old
         };
         let Some(old) = old else {
@@ -322,7 +322,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if self.is_included(tx_hash) {
             return SubmitOutcome::AlreadyIncluded;
         }
-        // Pending blocks may have changed the tip. Keep a valid local copy, but let a
+        // Pending blocks may have changed the head. Keep a valid local copy, but let a
         // valid new authorization replace a stale one without a fee bump.
         if offer.from.is_none()
             && let Some((held, placement)) = self.local_copy(tx_hash)
@@ -344,7 +344,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Design §4.4 steps 4 and 5: where a verified transaction goes, judged against the state
-    /// at the tip. An account has a single live transaction, the one with its next free nonce:
+    /// at the head. An account has a single live transaction, the one with its next free nonce:
     /// the pool holds it, and a verified same-nonce transaction that does not replace it waits.
     /// A nonce ahead is refused. A transaction that arrives on its own does not get here unless
     /// it would replace the pool's ([`Self::check_before_authorization`]); the ones that wait

@@ -7,7 +7,7 @@ use ledger_core::{Amount, GasAmount, GasPrice};
 use crate::block::BlockHeader;
 use crate::hash::{Address, BlockHash, Digest, TxHash};
 use crate::pool::TxPool;
-use crate::storage::ChainTip;
+use crate::storage::ChainHead;
 use crate::tx_list_entry::TxListEntry;
 use crate::units::Height;
 use starknet_pq_pow::compact_target::CompactTarget;
@@ -61,7 +61,7 @@ pub struct BlockContent {
 /// can change release outcomes or which account policy is in force.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuiltBlock {
-    /// The tip the block extends.
+    /// The head the block extends.
     pub parent: BlockHash,
     /// The pool transactions the block was selected from, in the order of selection, without
     /// those that failed in it.
@@ -92,12 +92,12 @@ impl BuiltBlock {
 
 /// A mature pool transaction that is eligible for the block (its `price` is at least the
 /// block's base price), offered to the template (design §6.2). The pool holds one transaction
-/// per sender, each valid on the tip's state, so any selection of candidates passes the Nonce
+/// per sender, each valid on the head's state, so any selection of candidates passes the Nonce
 /// and Balance rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TemplateCandidate {
     pub tx_hash: TxHash,
-    /// Its gas at the tip's state, which bounds the selection. Its gas inside the block is
+    /// Its gas at the head's state, which bounds the selection. Its gas inside the block is
     /// found by executing the selection.
     pub gas: GasAmount,
     /// What it pays the producer per unit of gas in this block.
@@ -116,7 +116,7 @@ pub struct TemplateCandidate {
 pub struct SharedTemplate {
     /// The height of the block: one above its parent's.
     pub height: Height,
-    /// The tip the block extends.
+    /// The head the block extends.
     pub parent_hash: BlockHash,
     /// When the block is stamped, in seconds since the Unix epoch.
     pub timestamp: u64,
@@ -139,7 +139,7 @@ impl SharedTemplate {
     /// `tx_list` and `timestamp`: computed, or taken from the block last worked out for the
     /// same parent and selection at the same timestamp ([`BuiltBlock::block_for`]).
     pub fn new(
-        parent: ChainTip,
+        parent: ChainHead,
         base_price: GasPrice,
         difficulty_target: CompactTarget,
         timestamp: u64,
@@ -192,7 +192,7 @@ impl SharedTemplate {
 /// Picks transactions for a block: highest priority fee first (the priority fees are the
 /// producer's income beyond the constant reward), then earliest `first_seen` (design §6.2,
 /// *policy*), each at most once, skipping any that would exceed `block_gas_limit` or `max_txs`.
-/// Returns the transactions in selection order and the sum of their gas at the tip's state,
+/// Returns the transactions in selection order and the sum of their gas at the head's state,
 /// which the selection is bounded by: the block's own is found by executing them in this order.
 pub fn select_transactions(
     mut candidates: Vec<TemplateCandidate>,

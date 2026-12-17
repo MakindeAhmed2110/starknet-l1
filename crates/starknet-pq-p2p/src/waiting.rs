@@ -1,4 +1,4 @@
-//! The `waiting` cache (design §5.2): verified transactions that are valid on the tip's state
+//! The `waiting` cache (design §5.2): verified transactions that are valid on the head's state
 //! but are not the pool's choice for their sender, which another producer may include. They
 //! are the transaction a replacement pushed out of the pool, and a same-nonce transaction the
 //! node verified for another reason (a pending block lists it, or it came back from a reverted

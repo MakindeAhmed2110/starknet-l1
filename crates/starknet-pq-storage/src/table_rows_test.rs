@@ -131,15 +131,15 @@ fn test_a_block_releases_row_records_each_hash_and_local_effect() {
 }
 
 #[test]
-fn a_chain_tip_and_a_transaction_hash_list_round_trip() {
-    let tip = ChainTip {
+fn a_chain_head_and_a_transaction_hash_list_round_trip() {
+    let head = ChainHead {
         hash: BlockHash::from([1; 32]),
         height: Height(2),
         total_work: Work::from(3),
     };
     assert_eq!(
-        decode_chain_tip(&mut Reader::new(&encode_chain_tip(&tip))),
-        Ok(tip)
+        decode_chain_head(&mut Reader::new(&encode_chain_head(&head))),
+        Ok(head)
     );
     let key = |byte| PublicKey::new(SignatureScheme::SlhBlake2s128s, &[byte; 32]).unwrap();
     let owner_only = TxListEntry {

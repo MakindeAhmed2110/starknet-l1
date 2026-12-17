@@ -25,7 +25,7 @@ export interface AlertContext {
   threshold: number | null;
   /** The sender's alert, as its record holds it. */
   alert: AccountAlert | undefined;
-  /** The time the node judges a submission at: the tip's timestamp, in seconds. */
+  /** The time the node judges a submission at: the head's timestamp, in seconds. */
   now: number;
   params: DelayParams;
 }

@@ -341,8 +341,8 @@ fn proof_params(params: &[Value]) -> Result<(BlockHash, Vec<u8>), CallError> {
 
 /// What became of a `submitauxblock` for the candidate `block_hash`, from what the node made
 /// of the proof. The call answers `true` for [`SubmissionOutcome::Stored`], when the block
-/// is the new tip, and `false` for the others: the proof fails, or passes and the block did
-/// not become the tip, which is logged here since the caller is told no reason.
+/// is the new head, and `false` for the others: the proof fails, or passes and the block did
+/// not become the head, which is logged here since the caller is told no reason.
 ///
 /// # Errors
 ///
@@ -360,7 +360,7 @@ fn proof_outcome(
         )),
         Err(AuxProofRefusal::UnknownCandidate) => Err(CallError::new(
             UNKNOWN_BLOCK,
-            "no candidate of this hash on the current tip",
+            "no candidate of this hash on the current head",
         )),
         Err(AuxProofRefusal::Undecodable(error)) => Err(CallError::new(
             UNDECODABLE_PROOF,
@@ -375,7 +375,7 @@ fn proof_outcome(
                 target: "api",
                 %block_hash,
                 ?refusal,
-                "a submitted proof passes, and its block did not become the tip"
+                "a submitted proof passes, and its block did not become the head"
             );
             Ok(if matches!(refusal, AuxProofRefusal::TransactionGone) {
                 SubmissionOutcome::TransactionGone

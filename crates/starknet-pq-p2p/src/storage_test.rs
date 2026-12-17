@@ -169,22 +169,24 @@ fn block_undo_records_are_kept_per_block() {
 }
 
 #[test]
-fn main_chain_tip_accounts_and_bans() {
+fn main_chain_head_accounts_and_bans() {
     let mut storage = MemoryStorage::new();
-    assert_eq!(storage.tip(), None);
-    let tip = |byte: u8, height: u64| ChainTip {
+    assert_eq!(storage.head(), None);
+    let head = |byte: u8, height: u64| ChainHead {
         hash: BlockHash::from([byte; 32]),
         height: Height(height),
         total_work: Work::from(u128::from(height) + 1),
     };
     storage.write(vec![
-        WriteOp::ConnectTip { tip: tip(0, 0) },
-        WriteOp::ConnectTip { tip: tip(1, 1) },
+        WriteOp::ConnectHead { head: head(0, 0) },
+        WriteOp::ConnectHead { head: head(1, 1) },
     ]);
-    assert_eq!(storage.tip(), Some(tip(1, 1)));
-    assert_eq!(storage.main_chain_at(Height(1)), Some(tip(1, 1).hash));
-    storage.write(vec![WriteOp::DisconnectTip { new_tip: tip(0, 0) }]);
-    assert_eq!(storage.tip(), Some(tip(0, 0)));
+    assert_eq!(storage.head(), Some(head(1, 1)));
+    assert_eq!(storage.main_chain_at(Height(1)), Some(head(1, 1).hash));
+    storage.write(vec![WriteOp::DisconnectHead {
+        new_head: head(0, 0),
+    }]);
+    assert_eq!(storage.head(), Some(head(0, 0)));
     assert_eq!(storage.main_chain_at(Height(1)), None);
 
     assert_eq!(storage.account(address(1)), AccountRecord::default());

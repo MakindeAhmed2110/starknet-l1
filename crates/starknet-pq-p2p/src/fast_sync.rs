@@ -56,7 +56,7 @@ pub(crate) struct ProvenRangesRequest {
 /// Where a node's proven chain ends, and how much of it lies past its last checkpoint. Kept in
 /// memory and rebuilt from the storage at a start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ProvenTip {
+pub struct ProvenHead {
     /// The last block of the node's last range; genesis for a node with no range.
     pub end: BlockHash,
     /// The height of `end`.
@@ -65,8 +65,8 @@ pub struct ProvenTip {
     pub since_checkpoint: IntervalSize,
 }
 
-impl ProvenTip {
-    /// The proven tip the rows of `storage` give, on the chain of `chain`: the ranges that
+impl ProvenHead {
+    /// The proven head the rows of `storage` give, on the chain of `chain`: the ranges that
     /// follow one another from the last checkpoint, or from genesis.
     pub(crate) fn from_storage(storage: &impl Storage, chain: &ChainIndex) -> Self {
         let (mut end, mut end_height) = last_checkpoint(storage).map_or_else(
@@ -371,8 +371,8 @@ pub(crate) struct Extension {
     derived_ranges: Vec<DerivedRange>,
     /// The size of the listing.
     listed: IntervalSize,
-    /// `Node::num_proven_tip_changes` when the listing was derived.
-    num_proven_tip_changes: u64,
+    /// `Node::num_proven_head_changes` when the listing was derived.
+    num_proven_head_changes: u64,
 }
 
 /// Who gave the node a listing whose proof is being verified.
@@ -399,18 +399,18 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Sets where the node's proven chain ends: what was derived of a listing before no
     /// longer holds ([`Extension`]).
-    pub(crate) fn set_proven_tip(&mut self, proven_tip: ProvenTip) {
-        self.proven_tip = proven_tip;
-        self.num_proven_tip_changes = self
-            .num_proven_tip_changes
+    pub(crate) fn set_proven_head(&mut self, proven_head: ProvenHead) {
+        self.proven_head = proven_head;
+        self.num_proven_head_changes = self
+            .num_proven_head_changes
             .checked_add(1)
             .expect("a node's proven chain changes fewer than u64::MAX times while it runs");
     }
 
-    /// How many times the node's proven tip was set since it started: what was derived of a
+    /// How many times the node's proven head was set since it started: what was derived of a
     /// listing at one count holds only while the count is the same.
-    pub(crate) const fn num_proven_tip_changes(&self) -> u64 {
-        self.num_proven_tip_changes
+    pub(crate) const fn num_proven_head_changes(&self) -> u64 {
+        self.num_proven_head_changes
     }
 
     /// Asks for `proof` to be verified with `output` ([`Action::VerifyProof`]), and returns
@@ -497,8 +497,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Where the node's proven chain ends, and how much of it lies past its last checkpoint.
-    pub const fn proven_tip(&self) -> ProvenTip {
-        self.proven_tip
+    pub const fn proven_head(&self) -> ProvenHead {
+        self.proven_head
     }
 
     /// Asking for proven ranges (design §8.5), on a tick: gives up a request past its
@@ -530,7 +530,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             && self.proven_ranges_request.is_none()
             && self.extensions_awaiting_verdict.is_empty()
             && self.is_synced()
-            && self.chain.tip().height > self.proven_tip.end_height
+            && self.chain.head().height > self.proven_head.end_height
     }
 
     /// Asks one peer for the ranges after the node's proven chain, if the node may ask
@@ -565,7 +565,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Sends `peer` the request for the ranges after the node's proven chain.
     fn send_proven_ranges_request(&mut self, peer: PeerId, now: u64) {
-        let after = self.proven_tip.end;
+        let after = self.proven_head.end;
         self.proven_ranges_asked_at.insert(peer, now);
         let ip = self
             .peers
@@ -704,20 +704,20 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 found: listing.format(),
             });
         }
-        let tip = self.proven_tip;
-        if after != tip.end {
+        let head = self.proven_head;
+        if after != head.end {
             return Err(ExtendProvenChainError::NotAtProvenEnd {
-                proven_end: tip.end,
+                proven_end: head.end,
             });
         }
-        if !self.is_on_current_chain(tip.end, tip.end_height) {
+        if !self.is_on_current_chain(head.end, head.end_height) {
             return Err(ExtendProvenChainError::ProvenEndNotOnChain {
-                proven_end: tip.end,
+                proven_end: head.end,
             });
         }
         let output = self.output_at_proven_end(verifier)?;
         let mut derived_ranges = Vec::with_capacity(listing.ranges().len());
-        let (mut range_start, mut range_start_height) = (tip.end, tip.end_height);
+        let (mut range_start, mut range_start_height) = (head.end, head.end_height);
         for (index, listed_range) in listing.ranges().iter().enumerate() {
             let derived = self.derive_range(
                 verifier,
@@ -736,7 +736,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             output,
             derived_ranges,
             listed,
-            num_proven_tip_changes: self.num_proven_tip_changes,
+            num_proven_head_changes: self.num_proven_head_changes,
         })
     }
 
@@ -749,9 +749,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// [`ExtendProvenChainError::RangeNotOnChain`] if a reorg took a listed block off the
     /// current chain. Nothing is written then.
     fn write_extension(&mut self, extension: Extension) -> Result<(), ExtendProvenChainError> {
-        if extension.num_proven_tip_changes != self.num_proven_tip_changes {
+        if extension.num_proven_head_changes != self.num_proven_head_changes {
             return Err(ExtendProvenChainError::NotAtProvenEnd {
-                proven_end: self.proven_tip.end,
+                proven_end: self.proven_head.end,
             });
         }
         // A block is on the current chain with every block below it, so the last block of
@@ -767,16 +767,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             extension.output,
             &extension.derived_ranges,
         );
-        let (ops, proven_tip) =
+        let (ops, proven_head) =
             self.proven_chain_writes(extension.derived_ranges, extension.listed, chain_proof);
         self.storage.write(ops);
-        self.set_proven_tip(proven_tip);
+        self.set_proven_head(proven_head);
         Ok(())
     }
 
     /// The writes that extend the proven chain by `derived_ranges`, whose size is `listed`,
     /// under `chain_proof`, the verified chain proof that ends at the last of them; and the
-    /// proven tip once they are written. The chain proof this one replaces ends the interval
+    /// proven head once they are written. The chain proof this one replaces ends the interval
     /// so far: it is kept as a checkpoint if the new ranges do not fit that interval, and
     /// they then start the next one.
     pub(crate) fn proven_chain_writes(
@@ -784,22 +784,22 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         derived_ranges: Vec<DerivedRange>,
         listed: IntervalSize,
         chain_proof: ChainProof,
-    ) -> (Vec<WriteOp>, ProvenTip) {
-        let tip = self.proven_tip;
+    ) -> (Vec<WriteOp>, ProvenHead) {
+        let head = self.proven_head;
         let mut ops = Vec::new();
         let replaced = self
             .storage
             .chain_proof()
-            .filter(|replaced| replaced.last == tip.end);
+            .filter(|replaced| replaced.last == head.end);
         let since_checkpoint = match replaced {
-            Some(replaced) if tip.since_checkpoint.ends_at_checkpoint_before(listed) => {
+            Some(replaced) if head.since_checkpoint.ends_at_checkpoint_before(listed) => {
                 ops.extend(self.digest_drops_at_a_new_checkpoint());
                 ops.push(WriteOp::PutCheckpoint {
                     chain_proof: replaced,
                 });
                 listed
             }
-            _ => tip
+            _ => head
                 .since_checkpoint
                 .checked_plus(listed)
                 .expect("an interval grows by one reply's counts at a time, far under u64::MAX"),
@@ -818,13 +818,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     }),
             );
         }
-        let proven_tip = ProvenTip {
+        let proven_head = ProvenHead {
             end: chain_proof.last,
             end_height: chain_proof.last_height,
             since_checkpoint,
         };
         ops.push(WriteOp::PutChainProof { chain_proof });
-        (ops, proven_tip)
+        (ops, proven_head)
     }
 
     /// Replacing signatures (design §8.7), on a tick, for a node set to replace them.
@@ -901,7 +901,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// there (design §8.6). `None` at genesis, and where the proven chain ends at a range
     /// whose chain proof the node replaced or dropped.
     pub fn proven_end_proof(&self) -> Option<ChainProof> {
-        let end = self.proven_tip.end;
+        let end = self.proven_head.end;
         self.storage
             .chain_proof()
             .filter(|chain_proof| chain_proof.last == end)
@@ -923,25 +923,25 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.proven_chain_cut_back();
     }
 
-    /// Rebuilds the proven tip from the rows once a write dropped ranges of the proven chain,
+    /// Rebuilds the proven head from the rows once a write dropped ranges of the proven chain,
     /// and takes the range end the node has replaced signatures up to back to the new end if
     /// it was past it: the ranges that follow that end from then on are new.
     pub(crate) fn proven_chain_cut_back(&mut self) {
-        self.set_proven_tip(ProvenTip::from_storage(&self.storage, &self.chain));
-        if self.replaced_signatures_to.1 > self.proven_tip.end_height {
-            self.replaced_signatures_to = (self.proven_tip.end, self.proven_tip.end_height);
+        self.set_proven_head(ProvenHead::from_storage(&self.storage, &self.chain));
+        if self.replaced_signatures_to.1 > self.proven_head.end_height {
+            self.replaced_signatures_to = (self.proven_head.end, self.proven_head.end_height);
         }
     }
 
     /// The writes that drop what a reorg reverts of the proven chain (design §8.6), for the
-    /// write that disconnects the tip, the block at `height`: none for a block above the
+    /// write that disconnects the head, the block at `height`: none for a block above the
     /// proven chain's end. Otherwise the range that holds the block goes, and every range
     /// after it, with their records; so do the latest chain proof and the checkpoints that
     /// end at or above the block. The ranges below stay up to the first, after the last
     /// checkpoint left, that has lost its digest: the node cannot compute the output past
-    /// it. The caller rebuilds the proven tip once the write is done.
+    /// it. The caller rebuilds the proven head once the write is done.
     pub(crate) fn proven_drops_at_disconnect(&self, height: Height) -> Vec<WriteOp> {
-        if height > self.proven_tip.end_height {
+        if height > self.proven_head.end_height {
             return Vec::new();
         }
         let mut ops = Vec::new();
@@ -993,7 +993,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 // Not a range that goes forward: nothing follows it.
                 break;
             }
-            // The blocks are still on the current chain: a reorg disconnects from the tip
+            // The blocks are still on the current chain: a reorg disconnects from the head
             // down, and drops a range at the first of its blocks that goes.
             ops.extend(
                 (range_start_height.0 + 1..=range.last_height.0)
@@ -1099,9 +1099,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         &self,
         verifier: &dyn ProofVerifier,
     ) -> Result<Option<ProofOutput>, ExtendProvenChainError> {
-        let tip = self.proven_tip;
+        let head = self.proven_head;
         if let Some(chain_proof) = self.storage.chain_proof()
-            && chain_proof.last == tip.end
+            && chain_proof.last == head.end
         {
             return Ok(Some(chain_proof.output));
         }
@@ -1109,7 +1109,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             || (None, self.chain.genesis_hash()),
             |checkpoint| (Some(checkpoint.output), checkpoint.last),
         );
-        while range_start != tip.end {
+        while range_start != head.end {
             let range = self
                 .storage
                 .proven_range(range_start)

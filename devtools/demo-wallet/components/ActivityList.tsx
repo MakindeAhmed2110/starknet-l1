@@ -39,10 +39,10 @@ interface ActivityListProps {
   items: ActivityItem[];
   /** Last height where no shared balance was available after a chain change. */
   incompleteThrough?: number;
-  /** The nonce and the tip at which the account was read. */
-  sender: Pick<AccountState, "nonce" | "tipHash"> | undefined;
-  /** The tip's height, for how deep a block is. */
-  tipHeight: number | undefined;
+  /** The nonce and the head at which the account was read. */
+  sender: Pick<AccountState, "nonce" | "headHash"> | undefined;
+  /** The head's height, for how deep a block is. */
+  headHeight: number | undefined;
   now: number;
   /**
    * The transfers into the account in a change's blocks, found in their bodies; "reading" until
@@ -319,11 +319,11 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
           <Cell label="Block">
             <BlockLink
               height={status.height}
-              // From the tip: the wallet stops reading a status once it is included. None past the
-              // tip, as after a devnet restart to a shorter chain.
+              // From the head: the wallet stops reading a status once it is included. None past the
+              // head, as after a devnet restart to a shorter chain.
               text={`${status.height.toLocaleString("en-US")} · position ${status.position}${depthText(
                 status.height,
-                props.tipHeight,
+                props.headHeight,
                 status.depth,
               )}`}
               onOpenBlock={props.onOpenBlock}
@@ -399,7 +399,7 @@ function actionView(
               height={status.height}
               text={`${status.height.toLocaleString("en-US")} · position ${status.position}${depthText(
                 status.height,
-                props.tipHeight,
+                props.headHeight,
                 status.depth,
               )}`}
               onOpenBlock={props.onOpenBlock}
@@ -508,7 +508,7 @@ function TransferCells(props: ActivityListProps & { transfer: IncomingTransfer }
           height={transfer.height}
           text={`${transfer.height.toLocaleString("en-US")} · position ${transfer.position}${depthText(
             transfer.height,
-            props.tipHeight,
+            props.headHeight,
           )}`}
           onOpenBlock={props.onOpenBlock}
         />
@@ -517,7 +517,7 @@ function TransferCells(props: ActivityListProps & { transfer: IncomingTransfer }
         <Cell label="Released in block">
           <BlockLink
             height={transfer.releasedAt}
-            text={`${transfer.releasedAt.toLocaleString("en-US")}${depthText(transfer.releasedAt, props.tipHeight)}`}
+            text={`${transfer.releasedAt.toLocaleString("en-US")}${depthText(transfer.releasedAt, props.headHeight)}`}
             onOpenBlock={props.onOpenBlock}
           />
         </Cell>
@@ -566,12 +566,12 @@ function receivedWhere(change: BalanceChange, transfers: IncomingTransfer[] | un
 }
 
 /**
- * " · N deep" for a block at `height` under a tip at `tipHeight` (1 is the tip), or `fallback`
- * without a tip; nothing for a block above the tip, which the current chain does not have.
+ * " · N deep" for a block at `height` under a head at `headHeight` (1 is the head), or `fallback`
+ * without a head; nothing for a block above the head, which the current chain does not have.
  */
-function depthText(height: number, tipHeight: number | undefined, fallback?: number): string {
-  if (tipHeight === undefined) return fallback === undefined ? "" : ` · ${fallback} deep`;
-  return height > tipHeight ? "" : ` · ${tipHeight - height + 1} deep`;
+function depthText(height: number, headHeight: number | undefined, fallback?: number): string {
+  if (headHeight === undefined) return fallback === undefined ? "" : ` · ${fallback} deep`;
+  return height > headHeight ? "" : ` · ${headHeight - height + 1} deep`;
 }
 
 function blockWhere(height: number): string {

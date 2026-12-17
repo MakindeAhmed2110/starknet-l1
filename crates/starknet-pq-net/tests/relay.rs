@@ -21,8 +21,8 @@ use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::{
-    AccountAtTip, BlockContents, BlockParts, BlockSelector, MissingReleaseList, NodeEvent,
-    NodeHandle, ServiceConfig, SubmitReport, SyncState, TipWithHeader, TxStatus, start,
+    AccountAtHead, BlockContents, BlockParts, BlockSelector, HeadWithHeader, MissingReleaseList,
+    NodeEvent, NodeHandle, ServiceConfig, SubmitReport, SyncState, TxStatus, start,
 };
 use starknet_pq_net::transport::{NoSessionAuth, dial};
 use starknet_pq_p2p::block::BlockHeader;
@@ -32,8 +32,8 @@ use starknet_pq_p2p::hash::{Address, BlockHash, Digest};
 use starknet_pq_p2p::interval_size::IntervalSize;
 use starknet_pq_p2p::message::{Channel, Handshake, MAX_TX_HASHES_PER_REQUEST, Message, TxsReply};
 use starknet_pq_p2p::node::{
-    AuxProofRefusal, CandidateRefusal, ConfigAtTip, ExtendProvenChainError, Node, Placement,
-    ProvenTip, Refusal, SubmitOutcome,
+    AuxProofRefusal, CandidateRefusal, ConfigAtHead, ExtendProvenChainError, Node, Placement,
+    ProvenHead, Refusal, SubmitOutcome,
 };
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::proven_ranges_reply::{ListedRange, RangeListing};
@@ -348,7 +348,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
         .unwrap()
         .unwrap();
     assert_eq!(block_hash, candidate.block_hash);
-    assert_eq!(producer.tip().await.unwrap().hash, block_hash);
+    assert_eq!(producer.head().await.unwrap().hash, block_hash);
     let stored = producer.header(block_hash).await.unwrap().unwrap();
     assert_eq!(stored.height, Height(1));
     assert_eq!(stored.header, mined);
@@ -374,8 +374,8 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
         None
     );
     wait_for("block relay", || async {
-        pool_node.tip().await.unwrap().hash == block_hash
-            && observer.tip().await.unwrap().hash == block_hash
+        pool_node.head().await.unwrap().hash == block_hash
+            && observer.head().await.unwrap().hash == block_hash
     })
     .await;
     // The observer fetched the transaction to validate the block (design §2.8, "a node
@@ -417,7 +417,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     let late = spawn_node(true, false).await;
     late.add_candidate(producer_addr).await.unwrap();
     wait_for("late sync", || async {
-        late.tip().await.unwrap().hash == block_hash
+        late.head().await.unwrap().hash == block_hash
     })
     .await;
     assert!(late.has_tx(tx_hash).await.unwrap());
@@ -528,7 +528,7 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
         version: ProtocolVersion::V1,
         network: NETWORK,
         relay_txs: false,
-        tip: genesis_hash,
+        head: genesis_hash,
         work: Work::default(),
     });
     write_message(&mut control, &handshake).await.unwrap();
@@ -587,39 +587,39 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
 }
 
 /// The reads a process outside the node asks through the handle, as the JSON-RPC API does:
-/// each answers in one turn of the service, so what it returns belongs to one tip, and a
+/// each answers in one turn of the service, so what it returns belongs to one head, and a
 /// refusal carries the nonce and pool slot observed when the node made its decision.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
     let node = spawn_node(true, false).await;
     let payer = payer_address();
     let recipient = Address(Digest([7; 32]));
-    let genesis_tip = node.tip().await.unwrap();
-    assert_eq!(genesis_tip.height, Height::GENESIS);
+    let genesis_head = node.head().await.unwrap();
+    assert_eq!(genesis_head.height, Height::GENESIS);
 
     // Before submission the account is funded and the node is caught up.
-    let funded = AccountAtTip {
-        tip: genesis_tip,
+    let funded = AccountAtHead {
+        head: genesis_head,
         record: AccountRecord {
             balance: Amount(PAYER_FUNDS),
             ..AccountRecord::default()
         },
-        config: ConfigAtTip::default(),
+        config: ConfigAtHead::default(),
     };
-    assert_eq!(node.account_at_tip(payer).await.unwrap(), funded);
+    assert_eq!(node.account_at_head(payer).await.unwrap(), funded);
     assert_eq!(
         node.sync_state().await.unwrap(),
         SyncState {
-            tip_height: Height::GENESIS,
+            head_height: Height::GENESIS,
             synced: true,
-            tip_is_best_stored_block: true,
+            head_is_best_stored_block: true,
             num_peers: 0,
         }
     );
     assert_eq!(
-        node.tip_with_header().await.unwrap(),
-        Some(TipWithHeader {
-            tip: genesis_tip,
+        node.head_with_header().await.unwrap(),
+        Some(HeadWithHeader {
+            head: genesis_head,
             header: genesis(),
             next_base_price: GasPrice(1),
         })
@@ -639,13 +639,13 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
     assert_eq!(
         node.tx_status(first_hash).await.unwrap(),
         TxStatus {
-            tip: genesis_tip,
+            head: genesis_head,
             inclusion: None,
             delayed: Ok(None),
         }
     );
 
-    assert_eq!(node.account_at_tip(payer).await.unwrap(), funded);
+    assert_eq!(node.account_at_head(payer).await.unwrap(), funded);
 
     // Refused: another transaction at the same nonce that pays no more, then the next nonce
     // before this one is included. Each report carries the pool transaction and the nonce the
@@ -673,18 +673,18 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
     assert_eq!(node.tx_status(rival_hash).await.unwrap().inclusion, None);
 
     // Blocks: the genesis block by each way of naming it, with and without its bodies and its
-    // list of releases, which is empty: genesis has no release phase. Nothing above the tip
+    // list of releases, which is empty: genesis has no release phase. Nothing above the head
     // or under an unknown hash.
     let genesis_block = BlockContents {
-        hash: genesis_tip.hash,
-        stored: node.header(genesis_tip.hash).await.unwrap().unwrap(),
+        hash: genesis_head.hash,
+        stored: node.header(genesis_head.hash).await.unwrap().unwrap(),
         tx_list: vec![],
         bodies: None,
         releases: Ok(None),
     };
     for selector in [
-        BlockSelector::Tip,
-        BlockSelector::Hash(genesis_tip.hash),
+        BlockSelector::Head,
+        BlockSelector::Hash(genesis_head.hash),
         BlockSelector::Height(Height::GENESIS),
     ] {
         assert_eq!(
@@ -778,12 +778,12 @@ impl ProofVerifier for RefusingVerifier {
 async fn a_listing_given_to_the_handle_is_the_node_s_to_check_once_it_has_a_verifier() {
     let node = spawn_node(false, false).await;
     let genesis_hash = genesis().hash();
-    let at_genesis = ProvenTip {
+    let at_genesis = ProvenHead {
         end: genesis_hash,
         end_height: Height(0),
         since_checkpoint: IntervalSize::EMPTY,
     };
-    assert_eq!(node.proven_tip().await.unwrap(), at_genesis);
+    assert_eq!(node.proven_head().await.unwrap(), at_genesis);
     assert_eq!(node.chain_proof().await.unwrap(), None);
 
     let unknown_block = BlockHash::from([9; 32]);
@@ -829,7 +829,7 @@ async fn a_listing_given_to_the_handle_is_the_node_s_to_check_once_it_has_a_veri
             .unwrap(),
         Err(ExtendProvenChainError::RangeNotOnChain { index: 0 })
     );
-    assert_eq!(node.proven_tip().await.unwrap(), at_genesis);
+    assert_eq!(node.proven_head().await.unwrap(), at_genesis);
     assert_eq!(node.chain_proof().await.unwrap(), None);
     // At genesis there is no chain proof to fold onto, and nothing to go back from.
     assert_eq!(node.proven_end_proof().await.unwrap(), None);
@@ -915,13 +915,13 @@ async fn the_service_goes_on_while_a_proof_is_verified_and_the_listing_s_result_
             .expect("the verifier is alive");
         // The verifier holds the proof and has not answered: the service answers meanwhile,
         // and nothing is written.
-        assert_eq!(node.proven_tip().await.unwrap().end, genesis_hash);
-        assert_eq!(node.tip().await.unwrap().hash, block_hash);
+        assert_eq!(node.proven_head().await.unwrap().end, genesis_hash);
+        assert_eq!(node.head().await.unwrap().hash, block_hash);
         assert!(!extending.is_finished());
 
         verdicts_tx.send(verifies).unwrap();
         assert_eq!(extending.await.unwrap().unwrap(), result);
-        assert_eq!(node.proven_tip().await.unwrap().end, proven_end);
+        assert_eq!(node.proven_head().await.unwrap().end, proven_end);
     }
     let counts = node.proof_check_counts();
     assert_eq!((counts.num_verified, counts.num_rejected), (1, 1));
@@ -1012,9 +1012,9 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
             .unwrap(),
         Err(AuxProofRefusal::ProofFails(AuxPowError::WrongAuxRoot))
     );
-    assert_eq!(producer.tip().await.unwrap().hash, genesis_hash);
+    assert_eq!(producer.head().await.unwrap().hash, genesis_hash);
 
-    // The proof makes the block: it is the producer's tip, stored with the proof's AuxPoW.
+    // The proof makes the block: it is the producer's head, stored with the proof's AuxPoW.
     assert_eq!(
         producer
             .aux_proof_submitted(candidate.block_hash, proof.clone())
@@ -1022,14 +1022,14 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
             .unwrap(),
         Ok(candidate.block_hash)
     );
-    assert_eq!(producer.tip().await.unwrap().hash, candidate.block_hash);
+    assert_eq!(producer.head().await.unwrap().hash, candidate.block_hash);
     assert_eq!(
         producer.aux_pow(candidate.block_hash).await.unwrap(),
         Some(aux_pow)
     );
     // The second node takes it, and both credit the pool's address what the call said.
     wait_for("block relay", || async {
-        other.tip().await.unwrap().hash == candidate.block_hash
+        other.head().await.unwrap().hash == candidate.block_hash
     })
     .await;
     for node in [&producer, &other] {
@@ -1042,7 +1042,7 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
             0
         );
     }
-    // The candidate went with its tip: the proof again is of no candidate.
+    // The candidate went with its head: the proof again is of no candidate.
     assert_eq!(
         producer
             .aux_proof_submitted(candidate.block_hash, proof)
@@ -1068,19 +1068,19 @@ async fn test_a_block_of_the_current_chain_without_its_list_of_releases_is_a_bro
         .unwrap();
     assert_eq!(node.storage().block_releases(block_hash), Some(vec![]));
 
-    // The seeded break: the list's row goes, and the block stays the tip of a node restarted
+    // The seeded break: the list's row goes, and the block stays the head of a node restarted
     // on the storage.
     let mut storage = node.into_storage();
     storage.write(vec![WriteOp::DeleteBlockReleases { block_hash }]);
     let node = serve(Node::new(node_config(true, true), storage, rules(), now)).await;
-    assert_eq!(node.tip().await.unwrap().hash, block_hash);
+    assert_eq!(node.head().await.unwrap().hash, block_hash);
 
     // Not asked for, the list is not read; asked for, its absence is the typed error.
     let without = node
-        .block_contents(BlockSelector::Tip, BlockParts::default())
+        .block_contents(BlockSelector::Head, BlockParts::default())
         .await
         .unwrap()
-        .expect("the tip is stored");
+        .expect("the head is stored");
     assert_eq!(without.releases, Ok(None));
     assert_eq!(
         releases_of(&node, block_hash).await,
@@ -1104,7 +1104,7 @@ async fn test_a_block_that_leaves_the_current_chain_lists_no_releases() {
         .await
         .unwrap();
     wait_for("the reorg to the winner's chain", || async {
-        loser.tip().await.unwrap().hash == second_block
+        loser.head().await.unwrap().hash == second_block
     })
     .await;
     for block_hash in [first_block, second_block] {
@@ -1117,15 +1117,15 @@ async fn test_a_block_that_leaves_the_current_chain_lists_no_releases() {
     assert_eq!(releases_of(&loser, left_block).await, Ok(None));
 }
 
-/// Makes a block on `node`'s tip that pays `reward_address`, as a pool does: a candidate for
+/// Makes a block on `node`'s head that pays `reward_address`, as a pool does: a candidate for
 /// the address, and its proof of work.
 async fn mine_a_block(node: &NodeHandle, reward_address: Address) -> BlockHash {
-    let tip_hash = node.tip().await.unwrap().hash;
-    wait_for("a template on the tip", || async {
+    let head_hash = node.head().await.unwrap().hash;
+    wait_for("a template on the head", || async {
         node.template()
             .await
             .unwrap()
-            .is_some_and(|template| template.header.parent_hash == tip_hash)
+            .is_some_and(|template| template.header.parent_hash == head_hash)
     })
     .await;
     let candidate = node.candidate_for(reward_address).await.unwrap().unwrap();

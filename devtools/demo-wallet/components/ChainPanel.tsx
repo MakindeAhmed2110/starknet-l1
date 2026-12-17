@@ -4,13 +4,13 @@ import { formatAmount } from "@/lib/amounts";
 import {
   type ChainSummary,
   SPARKLINE_BLOCKS,
-  type TipHealth,
+  type HeadHealth,
   blockStats,
   inWindow,
   touches,
   txKindLabel,
 } from "@/lib/chain";
-import type { BlockInfo, Tip } from "@/lib/nodeApi";
+import type { BlockInfo, Head } from "@/lib/nodeApi";
 import { timeAgo } from "@/lib/timeAgo";
 
 import { CopyChip } from "./Copy";
@@ -47,9 +47,9 @@ function percent(share: number): string {
 }
 
 interface StripProps {
-  health: TipHealth;
+  health: HeadHealth;
   networkId: number | undefined;
-  tip: Tip | undefined;
+  head: Head | undefined;
   now: number;
   summary: ChainSummary;
   /** The window's blocks, lowest first: the sparkline draws the last of them. */
@@ -60,7 +60,7 @@ interface StripProps {
 
 /** The header's status line: a button that opens the chain panel. */
 export function StatusStrip(props: StripProps) {
-  const { tip, health } = props;
+  const { head, health } = props;
   if (health === "starting") {
     return (
       <button type="button" className="strip" aria-expanded={props.open} aria-controls="chain" onClick={props.onToggle}>
@@ -74,13 +74,13 @@ export function StatusStrip(props: StripProps) {
       <button type="button" className="strip down" aria-expanded={props.open} aria-controls="chain" onClick={props.onToggle}>
         <span className="dot down" aria-hidden="true" />
         <strong style={{ color: "inherit" }}>No answer from the node</strong>
-        {tip !== undefined && (
+        {head !== undefined && (
           <>
             <span className="sep" aria-hidden="true">
               |
             </span>
             <span className="num">
-              last block {fmt(tip.height)}, {timeAgo(tip.timestamp * 1_000, props.now)}
+              last block {fmt(head.height)}, {timeAgo(head.timestamp * 1_000, props.now)}
             </span>
           </>
         )}
@@ -103,10 +103,10 @@ export function StatusStrip(props: StripProps) {
         |
       </span>
       <span>
-        Block <strong className="num">{tip === undefined ? "…" : fmt(tip.height)}</strong>
+        Block <strong className="num">{head === undefined ? "…" : fmt(head.height)}</strong>
       </span>
-      {tip !== undefined && (
-        <span className={health === "late" ? "num late-age" : "num"}>{timeAgo(tip.timestamp * 1_000, props.now)}</span>
+      {head !== undefined && (
+        <span className={health === "late" ? "num late-age" : "num"}>{timeAgo(head.timestamp * 1_000, props.now)}</span>
       )}
       {health === "ok" && props.summary.avgIntervalSecs !== undefined && (
         <>
@@ -127,7 +127,7 @@ export function StatusStrip(props: StripProps) {
 }
 
 interface PanelProps {
-  tip: Tip | undefined;
+  head: Head | undefined;
   now: number;
   summary: ChainSummary;
   window: BlockInfo[];
@@ -145,15 +145,15 @@ interface PanelProps {
 
 /** The chain panel under the header: the window's figures, its blocks, and one block in detail. */
 export function ChainPanel(props: PanelProps) {
-  const { tip, summary } = props;
-  const selectedHeight = props.selectedHeight ?? tip?.height;
+  const { head, summary } = props;
+  const selectedHeight = props.selectedHeight ?? head?.height;
   // Within the window's heights only the window's block, which is on the current chain: while
-  // the window is short or empty (as mid-repair of a replaced tip), a held block there may be the
+  // the window is short or empty (as mid-repair of a replaced head), a held block there may be the
   // old branch's, and the panel waits for the read. Below the window, the held one.
   const selected =
-    selectedHeight === undefined || tip === undefined
+    selectedHeight === undefined || head === undefined
       ? undefined
-      : inWindow(selectedHeight, tip.height)
+      : inWindow(selectedHeight, head.height)
         ? props.window.find((block) => block.height === selectedHeight)
         : props.held.get(selectedHeight);
   const parent = selectedHeight === undefined ? undefined : props.held.get(selectedHeight - 1);
@@ -165,9 +165,9 @@ export function ChainPanel(props: PanelProps) {
       <div className="chain-inner">
         <div className="tiles">
           <Tile
-            label="Tip"
-            value={tip === undefined ? "…" : fmt(tip.height)}
-            sub={tip === undefined ? "" : `${timeAgo(tip.timestamp * 1_000, props.now)} · ${clock(tip.timestamp)}`}
+            label="Head"
+            value={head === undefined ? "…" : fmt(head.height)}
+            sub={head === undefined ? "" : `${timeAgo(head.timestamp * 1_000, props.now)} · ${clock(head.timestamp)}`}
           />
           <Tile
             label="Block time"
@@ -188,7 +188,7 @@ export function ChainPanel(props: PanelProps) {
                 : `gas used of ${fmt(props.blockGasLimit)}, average`
             }
           />
-          <Tile label="Next base price" value={tip === undefined ? "…" : formatAmount(tip.nextBasePrice)} sub="per unit of gas" />
+          <Tile label="Next base price" value={head === undefined ? "…" : formatAmount(head.nextBasePrice)} sub="per unit of gas" />
         </div>
 
         <div className="chain-row">
@@ -271,19 +271,19 @@ function SelectedBlock(
     mine: boolean;
   },
 ) {
-  const { selected, selectedHeight, tip } = props;
+  const { selected, selectedHeight, head } = props;
   const style = { flex: "2 1 560px", minWidth: 0, padding: 16, display: "flex", flexDirection: "column", gap: 14 } as const;
   if (selectedHeight === undefined) {
     return <div className="card" style={style} />;
   }
   const atFirst = selectedHeight <= 0;
-  const atLast = tip === undefined || selectedHeight >= tip.height;
-  const head = (
+  const atLast = head === undefined || selectedHeight >= head.height;
+  const cardHead = (
     <div className="card-head" style={{ justifyContent: "flex-start", gap: 8 }}>
       <h2>
         Block <span className="num">{fmt(selectedHeight)}</span>
       </h2>
-      {tip !== undefined && selectedHeight === tip.height && <span className="pill now">Tip</span>}
+      {head !== undefined && selectedHeight === head.height && <span className="pill now">Head</span>}
       {props.mine && <span className="pill mine">Yours in it</span>}
       {selected !== undefined && (
         <span className="label">
@@ -302,7 +302,7 @@ function SelectedBlock(
   if (selected === undefined) {
     return (
       <div className="card" style={style}>
-        {head}
+        {cardHead}
         <p className="empty">Reading block {fmt(selectedHeight)}…</p>
       </div>
     );
@@ -310,11 +310,11 @@ function SelectedBlock(
   const stats = blockStats(selected, props.parent);
   const delta = stats.intervalSecs === undefined || props.targetSecs === undefined ? undefined : stats.intervalSecs - props.targetSecs;
   const fill = props.blockGasLimit === undefined ? undefined : selected.gas / props.blockGasLimit;
-  // Not past the tip: a held block above a rewound tip has no depth on the current chain.
-  const depth = tip === undefined || selected.height > tip.height ? undefined : tip.height - selected.height + 1;
+  // Not past the head: a held block above a rewound head has no depth on the current chain.
+  const depth = head === undefined || selected.height > head.height ? undefined : head.height - selected.height + 1;
   return (
     <div className="card" style={style}>
-      {head}
+      {cardHead}
       <div className="stats">
         <Stat label="Transactions" value={fmt(stats.txs)} sub={stats.transfers === undefined ? "" : `${fmt(stats.transfers)} transfers`} />
         <Stat label="Senders" value={stats.senders === undefined ? "–" : fmt(stats.senders)} sub="distinct accounts" />
@@ -332,7 +332,7 @@ function SelectedBlock(
         <Stat label="Base price" value={formatAmount(selected.basePrice)} sub="per unit of gas" />
         <Stat label="Fees burned" value={fmt(stats.burned)} sub="gas × base price" />
         <Stat label="Value moved" value={stats.valueMoved === undefined ? "–" : fmt(stats.valueMoved)} sub="sum of transfer amounts" />
-        <Stat label="Depth" value={depth === undefined ? "–" : fmt(depth)} sub="1 is the tip" />
+        <Stat label="Depth" value={depth === undefined ? "–" : fmt(depth)} sub="1 is the head" />
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
         <div className="card-head">

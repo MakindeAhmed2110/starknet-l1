@@ -87,17 +87,17 @@ where
 }
 
 async fn height(node: &DevnetProducer) -> Height {
-    node.handle().tip().await.unwrap().height
+    node.handle().head().await.unwrap().height
 }
 
-/// The headers of `node`'s chain from `tip` down to genesis, by hash and by height.
+/// The headers of `node`'s chain from `head` down to genesis, by hash and by height.
 async fn chain(
     node: &DevnetProducer,
-    tip: BlockHash,
+    head: BlockHash,
 ) -> (HashMap<BlockHash, StoredHeader>, Vec<StoredHeader>) {
     let mut by_hash = HashMap::new();
     let mut by_height = Vec::new();
-    let mut block_hash = tip;
+    let mut block_hash = head;
     loop {
         let stored = node
             .handle()
@@ -123,8 +123,8 @@ fn num_measured_adjustments(by_height: &[StoredHeader]) -> usize {
     let expected_secs = PERIOD_BLOCKS * PARAMS.block_interval_secs;
     let period = usize::try_from(PERIOD_BLOCKS).unwrap();
     let timestamp = |height: usize| by_height[height].header.timestamp;
-    let tip_height = by_height.len() - 1;
-    (2 * period..=tip_height)
+    let head_height = by_height.len() - 1;
+    (2 * period..=head_height)
         .step_by(period)
         .filter(|period_end| {
             let took_secs = timestamp(*period_end).saturating_sub(timestamp(period_end - period));
@@ -168,8 +168,8 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
     .await;
 
     // The chain up to the first block of the fifth period, read back from the producer.
-    let tip = producer.handle().tip().await.unwrap();
-    let (by_hash, by_height) = chain(&producer, tip.hash).await;
+    let head = producer.handle().head().await.unwrap();
+    let (by_hash, by_height) = chain(&producer, head.hash).await;
     let adjustment = DifficultyAdjustment {
         block_interval_secs: PARAMS.block_interval_secs,
         period_blocks: PERIOD_BLOCKS,
@@ -227,13 +227,13 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
     let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
         .unwrap();
-    let stored_tip = producer.handle().tip().await.unwrap();
-    assert!(stored_tip.height >= TARGET_HEIGHT);
+    let stored_head = producer.handle().head().await.unwrap();
+    assert!(stored_head.height >= TARGET_HEIGHT);
     assert_eq!(
-        producer.handle().header(tip.hash).await.unwrap(),
-        Some(by_hash[&tip.hash])
+        producer.handle().header(head.hash).await.unwrap(),
+        Some(by_hash[&head.hash])
     );
-    let continued_height = Height(stored_tip.height.0 + 2 * PERIOD_BLOCKS);
+    let continued_height = Height(stored_head.height.0 + 2 * PERIOD_BLOCKS);
     let mut continued = (by_hash, by_height);
     let started = Instant::now();
     while u64::try_from(continued.1.len()).unwrap() <= continued_height.0
@@ -245,16 +245,16 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
             continued.1.len()
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let tip = producer.handle().tip().await.unwrap();
-        continued = chain(&producer, tip.hash).await;
+        let head = producer.handle().head().await.unwrap();
+        continued = chain(&producer, head.hash).await;
     }
     let (by_hash, by_height) = continued;
     // The chain mined before the restart is the start of the one mined after it.
     assert_eq!(
-        by_height[usize::try_from(tip.height.0).unwrap()]
+        by_height[usize::try_from(head.height.0).unwrap()]
             .header
             .hash(),
-        tip.hash
+        head.hash
     );
     assert_every_target_follows_the_rule(&adjustment, &by_hash, &by_height);
 
@@ -263,17 +263,17 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
     let joiner = launch(&config(PARAMS, vec![producer_addr], None))
         .await
         .unwrap();
-    let continued_tip = *by_height.last().expect("the chain has a tip");
+    let continued_head = *by_height.last().expect("the chain has a head");
     wait_for("the joiner to sync", || async {
-        height(&joiner).await >= continued_tip.height
+        height(&joiner).await >= continued_head.height
     })
     .await;
     let joined = joiner
         .handle()
-        .header(continued_tip.header.hash())
+        .header(continued_head.header.hash())
         .await
         .unwrap();
-    assert_eq!(joined, Some(continued_tip));
+    assert_eq!(joined, Some(continued_head));
 
     // A node that takes the difficulty for fixed shares the genesis block and nothing else:
     // the headers it is sent hold a target its rule does not give, so it drops the peer that

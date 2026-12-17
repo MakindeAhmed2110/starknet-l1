@@ -78,7 +78,7 @@ spec:
           resources:
             {{- toYaml .Values.api.resources | nindent 12 }}
           {{- include "spq.nodeProbes" . | nindent 10 }}
-          # GET /health answers 200 only once the node has synced and its tip is the best
+          # GET /health answers 200 only once the node has synced and its head is the best
           # block it stores; until then the Services send it nothing.
           readinessProbe:
             httpGet:

@@ -19,15 +19,15 @@ const TIMESTAMP: u64 = 1_700_000_123;
 /// A commitment to the outcomes of a release phase: any digest, the template carries it.
 const RELEASE_COMMITMENT: Digest = Digest([8; 32]);
 
-fn parent_tip() -> ChainTip {
-    ChainTip {
+fn parent_head() -> ChainHead {
+    ChainHead {
         hash: BlockHash::from([1; 32]),
         height: Height(41),
         total_work: Work::from(100),
     }
 }
 
-/// The shared part of the templates on [`parent_tip`] stamped `timestamp` holding `tx_list`,
+/// The shared part of the templates on [`parent_head`] stamped `timestamp` holding `tx_list`,
 /// whose gas is `gas`.
 fn shared_at(tx_list: Vec<TxListEntry>, gas: u64, timestamp: u64) -> SharedTemplate {
     let content = BlockContent {
@@ -37,7 +37,7 @@ fn shared_at(tx_list: Vec<TxListEntry>, gas: u64, timestamp: u64) -> SharedTempl
         priority_fees: Amount(110),
     };
     SharedTemplate::new(
-        parent_tip(),
+        parent_head(),
         GasPrice(7),
         CompactTarget::from_bits(0x1d00_ffff).unwrap(),
         timestamp,

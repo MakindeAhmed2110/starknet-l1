@@ -65,11 +65,11 @@ impl ChainProofWindow {
         self.proofs.push_back(proof);
     }
 
-    /// Forgets the proofs a reorg within `depth` blocks of a tip at `tip_height` cannot need:
+    /// Forgets the proofs a reorg within `depth` blocks of a head at `head_height` cannot need:
     /// every one but those at range ends of the last `depth` blocks and the last one at or
     /// before them, which is the range end before a fork anywhere in those blocks.
-    pub fn forget_below(&mut self, tip_height: Height, depth: u64) {
-        let Some(deepest_fork) = tip_height.minus(depth) else {
+    pub fn forget_below(&mut self, head_height: Height, depth: u64) {
+        let Some(deepest_fork) = head_height.minus(depth) else {
             return;
         };
         // The second proof ends at or before the deepest fork, so the first is not the last

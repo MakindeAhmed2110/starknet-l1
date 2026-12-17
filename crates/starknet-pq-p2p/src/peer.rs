@@ -37,7 +37,7 @@ pub struct Peer {
     pub relay_txs: Option<bool>,
     /// The protocol version agreed with the peer.
     pub version: Option<ProtocolVersion>,
-    pub claimed_tip: Option<BlockHash>,
+    pub claimed_head: Option<BlockHash>,
     /// The total work the peer claimed in its `Handshake`.
     pub claimed_work: Work,
     /// Transaction and block hashes the peer has, or was sent.
@@ -49,7 +49,7 @@ pub struct Peer {
     pub headers_deadline: u64,
     /// The next headers page waits for pending blocks from this peer to drain (design §3.8).
     pub headers_paused: bool,
-    /// The last `Headers` reply was shorter than the maximum: its tip is known.
+    /// The last `Headers` reply was shorter than the maximum: its head is known.
     pub headers_synced: bool,
     /// The most work any header received from this peer represents.
     pub best_header_work: Work,
@@ -90,7 +90,7 @@ impl Peer {
             direction,
             relay_txs: None,
             version: None,
-            claimed_tip: None,
+            claimed_head: None,
             claimed_work: Work::ZERO,
             known_inventory: RecentSet::new(inventory_capacity),
             headers_in_flight: false,

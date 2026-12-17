@@ -74,15 +74,15 @@ async function included(hash) {
  * signer previewed: the amount and the fee of the previewed gas. Returns the preview.
  */
 async function pay(what, network, key, recipient, amount) {
-  const [tip, sender, receiver] = await Promise.all([
-    call("spq_getTip"),
+  const [head, sender, receiver] = await Promise.all([
+    call("spq_getHead"),
     call("spq_getAccount", { address: key.address }),
     call("spq_getAccount", { address: recipient }),
   ]);
   const request = {
     network: network.network_id,
     nonce: sender.nonce,
-    price: offeredPrice(tip.next_base_price),
+    price: offeredPrice(head.next_base_price),
     priority: "1",
     transfers: [{ recipient, amount: amount.toString() }],
   };
@@ -93,7 +93,7 @@ async function pay(what, network, key, recipient, amount) {
   const preview = JSON.parse(
     key.previewAction(
       JSON.stringify(payment),
-      JSON.stringify({ newRecipients, basePrice: tip.next_base_price, balance: sender.balance }),
+      JSON.stringify({ newRecipients, basePrice: head.next_base_price, balance: sender.balance }),
     ),
   );
   check(preview.balanceAfter !== null, `${what}: the balance ${sender.balance} does not cover the payment`);
@@ -126,32 +126,32 @@ async function submitAndCheck(what, key, sender, request, signed, gas, amount) {
 async function coSignedPay(what, network, key, guardian, recipient, amount) {
   const initial = await call("spq_getAccount", { address: key.address });
   if (initial.nonce === 0) {
-    const tip = await call("spq_getTip");
+    const head = await call("spq_getHead");
     const request = {
       network: network.network_id,
       nonce: 0,
-      price: offeredPrice(tip.next_base_price),
+      price: offeredPrice(head.next_base_price),
       priority: "1",
       signingMode: "owner",
       action: { kind: "changeConfig", tripletIndex: 0, proposedConfig: JSON.parse(key.setupChange()) },
     };
-    const context = { basePrice: tip.next_base_price, balance: initial.balance };
+    const context = { basePrice: head.next_base_price, balance: initial.balance };
     const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify(context)));
     const signed = JSON.parse(key.signAction(JSON.stringify(request)));
     await submitAndCheck("install guardian", key, initial, request, signed, preview.gas, 0n);
   }
-  const [tip, sender] = await Promise.all([call("spq_getTip"), call("spq_getAccount", { address: key.address })]);
+  const [head, sender] = await Promise.all([call("spq_getHead"), call("spq_getAccount", { address: key.address })]);
   const request = {
     network: network.network_id,
     nonce: sender.nonce,
-    price: offeredPrice(tip.next_base_price),
+    price: offeredPrice(head.next_base_price),
     priority: "1",
     signingMode: "both",
     action: { kind: "transfers", tripletIndex: 0, transfers: [{ recipient, amount: amount.toString() }] },
   };
   const context = {
     policy: JSON.parse(key.setupChange()),
-    basePrice: tip.next_base_price,
+    basePrice: head.next_base_price,
     balance: sender.balance,
   };
   const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify(context)));
@@ -229,13 +229,13 @@ function offeredPrice(nextBasePrice) {
 
 /** Submit a complete replacement signed under the current owner rule. */
 async function changeConfig(what, network, key, proposedConfig) {
-  const [tip, sender] = await Promise.all([call("spq_getTip"), call("spq_getAccount", { address: key.address })]);
+  const [head, sender] = await Promise.all([call("spq_getHead"), call("spq_getAccount", { address: key.address })]);
   const request = {
-    network: network.network_id, nonce: sender.nonce, price: offeredPrice(tip.next_base_price),
+    network: network.network_id, nonce: sender.nonce, price: offeredPrice(head.next_base_price),
     priority: "1", signingMode: "owner", action: { kind: "changeConfig", tripletIndex: 0, proposedConfig },
   };
   const { after, status, block, preview } = await sendAction(what, key, request, {
-    basePrice: tip.next_base_price, balance: sender.balance,
+    basePrice: head.next_base_price, balance: sender.balance,
   });
   check(!preview.waits && preview.totalAmount === "0", "unexpected payment in config preview");
   check(!("cancel_count" in after.config), "the account view exposed the cancellation counter");
@@ -310,14 +310,14 @@ const changed = await changeConfig("follow a watcher", network, own, {
 });
 check(changed.after.config.in_force.watchers[0] === watcher.address, "missing watcher");
 
-const tip = await call("spq_getTip");
+const head = await call("spq_getHead");
 const raised = await sendAction("raise the two-hour alert", watcher, {
-  network: network.network_id, nonce: optedIn.after.nonce, price: offeredPrice(tip.next_base_price),
+  network: network.network_id, nonce: optedIn.after.nonce, price: offeredPrice(head.next_base_price),
   priority: "1", signingMode: "owner", action: { kind: "alert", level: 3 },
-}, { basePrice: tip.next_base_price, balance: optedIn.after.balance });
+}, { basePrice: head.next_base_price, balance: optedIn.after.balance });
 check(raised.after.alert?.level === 3 && raised.after.alert.level_set_at === raised.block.timestamp, "incorrect alert");
 
-const afterAlert = await call("spq_getTip");
+const afterAlert = await call("spq_getHead");
 const followed = await sendAction("pay under an active alert", own, {
   network: network.network_id, nonce: changed.after.nonce, price: offeredPrice(afterAlert.next_base_price),
   priority: "1", signingMode: "owner",

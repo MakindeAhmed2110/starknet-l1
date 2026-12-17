@@ -1,4 +1,4 @@
-//! Block production (design §6.5, §6.8): the template a producer builds on the tip, the
+//! Block production (design §6.5, §6.8): the template a producer builds on the head, the
 //! candidates it makes for the reward addresses miners name, and storing its own block once a
 //! proof of work comes for one.
 
@@ -32,14 +32,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// hash: no transaction is chosen or executed for it. The time is the template's because
     /// what the block releases and what its transactions do depend on it.
     ///
-    /// While a tip stands, an address is answered with the candidate it was answered with
+    /// While a head stands, an address is answered with the candidate it was answered with
     /// before, timestamp included, unless one of two things happened. At least the refresh
     /// time ([`crate::config::ProducerConfig::candidate_refresh`]) passed since that
     /// candidate was made and the template's transactions are no longer the candidate's; or
     /// a transaction of the candidate left the pool, evicted or replaced, so that its block
     /// might not be stored (design §6.5). The address then gets a new candidate, and the
     /// earlier ones stay remembered, since a proof of work may still come for them. The
-    /// clock alone makes no new candidate. A new tip, or block production that stops,
+    /// clock alone makes no new candidate. A new head, or block production that stops,
     /// forgets every candidate.
     pub fn candidate_for(
         &mut self,
@@ -100,7 +100,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// The candidate whose block hash is `block_hash`, if this producer made it for a reward
-    /// address on the current tip ([`Node::candidate_for`]) and still remembers it.
+    /// address on the current head ([`Node::candidate_for`]) and still remembers it.
     pub fn address_candidate(&self, block_hash: BlockHash) -> Option<&Candidate> {
         self.producer.as_ref()?.candidates.get(block_hash)
     }
@@ -110,7 +110,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// ([`read_submitted_aux_pow`]), and `now` is in seconds since the Unix epoch. When the proof
     /// passes the AuxPoW check of design §6.1, which includes that it names the chain's slot of
     /// the aux tree, the candidate's block is stored with the AuxPoW the proof reads as,
-    /// becomes the tip and is relayed (design §6.5). Returns the block's hash, which is
+    /// becomes the head and is relayed (design §6.5). Returns the block's hash, which is
     /// `block_hash`.
     ///
     /// The candidate is looked up before the proof is read, as Namecoin's `submitauxblock`
@@ -120,7 +120,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// # Errors
     ///
     /// An [`AuxProofRefusal`]; the node is then as it was, but for
-    /// [`AuxProofRefusal::NotConnected`], where the block is stored and is not the tip.
+    /// [`AuxProofRefusal::NotConnected`], where the block is stored and is not the head.
     pub fn aux_proof_submitted(
         &mut self,
         block_hash: BlockHash,
@@ -132,10 +132,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if !self.is_synced() {
             return Err(AuxProofRefusal::Syncing);
         }
-        let tip_hash = self.chain.tip().hash;
+        let head_hash = self.chain.head().hash;
         let template = self
             .address_candidate(block_hash)
-            .filter(|candidate| candidate.header().parent_hash == tip_hash)
+            .filter(|candidate| candidate.header().parent_hash == head_hash)
             .map(|candidate| {
                 SharedTemplate::clone(candidate.template())
                     .into_template(candidate.reward_address())
@@ -160,8 +160,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             })
     }
 
-    /// Stores the block of `template`, a candidate on the current tip, with `aux_pow`, which the
-    /// caller checked, and makes it the tip.
+    /// Stores the block of `template`, a candidate on the current head, with `aux_pow`, which the
+    /// caller checked, and makes it the head.
     fn store_own_block(
         &mut self,
         template: Template,
@@ -170,8 +170,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     ) -> Result<BlockHash, NotStored> {
         let header = template.header;
         let block_hash = header.hash();
-        let tip = self.chain.tip();
-        // A second AuxPoW of a block that is stored and did not become the tip: its state
+        let head = self.chain.head();
+        // A second AuxPoW of a block that is stored and did not become the head: its state
         // validation failed, and another AuxPoW does not change that.
         if self.chain.contains(block_hash) {
             return Err(NotStored::NotConnected);
@@ -220,7 +220,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let stored = StoredHeader {
             header,
             height: template.height,
-            total_work: tip.total_work.plus(header.difficulty_target.work()),
+            total_work: head.total_work.plus(header.difficulty_target.work()),
             status: BlockStatus::Stored,
         };
         ops.push(WriteOp::PutBlock {
@@ -237,7 +237,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // We validated it ourselves: it goes to all peers once it is connected.
         self.relay.insert(block_hash, Relay::NotForwarded);
         self.activate_best_chain(Some((block_hash, Vec::new())), now);
-        // A new tip drops expired pool transactions, which may move to `held`.
+        // A new head drops expired pool transactions, which may move to `held`.
         self.forget_past_held_cap(now);
         if self.chain.is_on_main_chain(block_hash) {
             Ok(block_hash)
@@ -262,17 +262,17 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// The block on the tip stamped `timestamp` at `base_price` that is selected from
+    /// The block on the head stamped `timestamp` at `base_price` that is selected from
     /// `selected`, pool transactions in the order of selection: what it holds, its gas, its
     /// `release_commitment` and its priority fees, found by running the release phase and then the transactions
-    /// from the tip's state, once ([`Executor::block_fields`], `ACCOUNT_TX_DESIGN.md`, 4.5).
+    /// from the head's state, once ([`Executor::block_fields`], `ACCOUNT_TX_DESIGN.md`, 4.5).
     /// A transaction that fails there is left out and returned, for the pool to drop. So are
     /// the first whose gas would take the block's above the limit and every one after it, and
     /// one whose priority fee would overflow the sum of the block's; they did not fail, and
     /// stay in the pool. `None` where the release phase itself fails, which no block on this
-    /// tip at this time passes.
+    /// head at this time passes.
     ///
-    /// The last block worked out is taken where it is for the same tip, the same selection
+    /// The last block worked out is taken where it is for the same head, the same selection
     /// and the same timestamp: nothing is executed, and no
     /// transaction is returned as failed.
     ///
@@ -284,10 +284,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         base_price: GasPrice,
         timestamp: u64,
     ) -> Option<(BuiltBlock, Vec<TxHash>)> {
-        let tip = self.chain.tip();
+        let head = self.chain.head();
         if let Some(built_before) = producer.built_block.as_ref()
             && built_before
-                .block_for(tip.hash, &selected, timestamp)
+                .block_for(head.hash, &selected, timestamp)
                 .is_some()
         {
             return Some((built_before.clone(), Vec::new()));
@@ -303,7 +303,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .iter()
             .map(|(body, entry)| SignedBody::from_entry(body, entry))
             .collect();
-        // The one failure is the release phase's: no block on this tip at this time.
+        // The one failure is the release phase's: no block on this head at this time.
         let fields = self
             .executor
             .block_fields(
@@ -343,7 +343,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             priority_fees: fields.priority_fees,
         };
         let built = BuiltBlock {
-            parent: tip.hash,
+            parent: head.hash,
             selection,
             timestamp,
             tx_list,
@@ -352,13 +352,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         Some((built, failed))
     }
 
-    /// Builds the next template and emits it if it changed, or if `force` (a new tip or
+    /// Builds the next template and emits it if it changed, or if `force` (a new head or
     /// timestamp). Emits `Template(None)` when block production must stop: while the node is
-    /// not synced, when the difficulty rule cannot say the target of the tip's child, or while
-    /// a block on the tip would be stamped further ahead of the clock than nodes accept.
+    /// not synced, when the difficulty rule cannot say the target of the head's child, or while
+    /// a block on the head would be stamped further ahead of the clock than nodes accept.
     ///
     /// The selection is made again every time; the block's gas, its release commitment and
-    /// the root of its transaction list are computed only when the tip, the selection or the
+    /// the root of its transaction list are computed only when the head, the selection or the
     /// timestamp changed ([`Self::template_block`]). A pool transaction that fails in the
     /// block is dropped from the pool and from the tables, like one evicted
     /// (`ACCOUNT_TX_DESIGN.md`, 4.5): it is not moved to `waiting`.
@@ -369,9 +369,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let Some(producer) = &self.producer else {
             return;
         };
-        let tip = self.chain.tip();
-        let tip_header = self.chain.get(tip.hash).expect("tip is stored");
-        // A tip stamped ahead of this node's clock moves the block ahead with it; past the
+        let head = self.chain.head();
+        let head_header = self.chain.get(head.hash).expect("head is stored");
+        // A head stamped ahead of this node's clock moves the block ahead with it; past the
         // bound no node would take the block yet, this one included, so none is built until
         // the clock catches up.
         let timestamp = self.chain.next_block_timestamp(now);
@@ -379,14 +379,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let built = (self.is_synced() && stamped_in_bound)
             .then_some(())
             .and_then(|()| {
-                let base_price = self.rules.next_base_price(&tip_header.header);
-                // Every ancestor of the tip is in the chain, so only a rule that reads further
+                let base_price = self.rules.next_base_price(&head_header.header);
+                // Every ancestor of the head is in the chain, so only a rule that reads further
                 // than genesis gives no target here. There is then no block to build.
                 let target = self
                     .rules
-                    .next_target(tip_header, &|hash| self.chain.get(hash).copied())?;
+                    .next_target(head_header, &|hash| self.chain.get(hash).copied())?;
                 // Design §6.2: pool transactions that are mature and eligible, their `price` at
-                // or above the base price. Each is valid on the tip's state and the pool has one
+                // or above the base price. Each is valid on the head's state and the pool has one
                 // per sender, so any selection passes the Nonce and Balance rules.
                 let mature_before = now.saturating_sub(producer_config.maturity_secs);
                 let candidates: Vec<TemplateCandidate> = self
@@ -411,7 +411,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 let (built_block, failed) =
                     self.template_block(producer, tx_hashes, base_price, timestamp)?;
                 let shared = Arc::new(SharedTemplate::new(
-                    tip,
+                    head,
                     base_price,
                     target,
                     timestamp,
@@ -440,13 +440,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // would rebuild a template that is not there.
         producer.dirty = !stamped_in_bound;
         if changed || force {
-            // The candidates made for reward addresses are of the tip they were made on, and
+            // The candidates made for reward addresses are of the head they were made on, and
             // of a producer that produces (design §6.5, §6.8).
-            let on_the_same_tip = producer
+            let on_the_same_head = producer
                 .last_shared
                 .as_ref()
-                .is_some_and(|last_shared| last_shared.parent_hash == tip.hash);
-            if template.is_none() || !on_the_same_tip {
+                .is_some_and(|last_shared| last_shared.parent_hash == head.hash);
+            if template.is_none() || !on_the_same_head {
                 producer.candidates.clear();
             }
             if let Some(template) = &template {

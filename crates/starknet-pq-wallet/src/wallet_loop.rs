@@ -11,7 +11,7 @@ use ledger_core::{AccountRecord, Address, Nonce, TxHash};
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::hash::BlockHash;
-use starknet_pq_p2p::node::ConfigAtTip;
+use starknet_pq_p2p::node::ConfigAtHead;
 use starknet_pq_p2p::node::{Placement, SubmitOutcome};
 use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError};
 use starknet_pq_p2p::units::PeerId;
@@ -70,7 +70,7 @@ pub fn timings(wallet: &SharedWallet) -> WalletTimings {
     lock(wallet).timings().clone()
 }
 
-/// Every `interval`, check the chain tip and refresh account records if it changed.
+/// Every `interval`, check the chain head and refresh account records if it changed.
 /// With peers connected, reannounce transactions that are due and send at most one
 /// new order from an account that may send one ([`next_sender`]). `routing` selects the recipients
 /// of each announcement.
@@ -95,10 +95,10 @@ pub fn spawn(
         let mut next_account = 0usize;
         let mut failed_at = vec![None; lock(&wallet).num_accounts()];
         let mut num_peers = 0usize;
-        let mut refreshed_at_tip = None;
+        let mut refreshed_at_head = None;
         loop {
             ticker.tick().await;
-            if refresh(&handle, &wallet, &mut refreshed_at_tip)
+            if refresh(&handle, &wallet, &mut refreshed_at_head)
                 .await
                 .is_err()
             {
@@ -291,18 +291,18 @@ fn lock(wallet: &SharedWallet) -> std::sync::MutexGuard<'_, Wallet> {
 }
 
 /// Reads the account records of `wallet` from `node`, each with its config in force, if its
-/// tip changed since `refreshed_at_tip`, then follows the wallet's delayed transfers. A record
+/// head changed since `refreshed_at_head`, then follows the wallet's delayed transfers. A record
 /// and its config are read in one turn of the node, so a change the record shows included is
 /// in the config, pending while it is not due, and holds the account
-/// ([`Wallet::observe_config`]). The tip's hash is read before the records: if the tip moves
+/// ([`Wallet::observe_config`]). The head's hash is read before the records: if the head moves
 /// during the reads, the next round sees a different hash and refreshes the records again.
 async fn refresh(
     node: &impl NodeReads,
     wallet: &SharedWallet,
-    refreshed_at_tip: &mut Option<BlockHash>,
+    refreshed_at_head: &mut Option<BlockHash>,
 ) -> Result<(), ServiceStopped> {
-    let tip = node.tip_hash().await?;
-    if *refreshed_at_tip == Some(tip) {
+    let head = node.head_hash().await?;
+    if *refreshed_at_head == Some(head) {
         return Ok(());
     }
     let addresses: Vec<_> = {
@@ -324,26 +324,26 @@ async fn refresh(
         }
     }
     follow_releases(node, wallet).await?;
-    *refreshed_at_tip = Some(tip);
+    *refreshed_at_head = Some(head);
     Ok(())
 }
 
-/// What the node's state says of an account at its tip.
+/// What the node's state says of an account at its head.
 pub(crate) struct AccountReading {
     pub record: AccountRecord,
-    /// The account's config in force at the tip's timestamp, with its pending change while
+    /// The account's config in force at the head's timestamp, with its pending change while
     /// that change is not due there.
-    pub config_in_force: ConfigAtTip,
+    pub config_in_force: ConfigAtHead,
 }
 
-/// What the wallet reads from its node: the tip and the accounts' records with their configs
+/// What the wallet reads from its node: the head and the accounts' records with their configs
 /// in force, and what became of its delayed transfers.
 pub(crate) trait NodeReads {
-    /// The hash of the node's tip ([`NodeHandle::tip`]).
-    async fn tip_hash(&self) -> Result<BlockHash, ServiceStopped>;
+    /// The hash of the node's head ([`NodeHandle::head`]).
+    async fn head_hash(&self) -> Result<BlockHash, ServiceStopped>;
 
-    /// The record of `address` at the node's tip, with its config in force there, both read
-    /// in one turn of the node ([`NodeHandle::account_at_tip`]).
+    /// The record of `address` at the node's head, with its config in force there, both read
+    /// in one turn of the node ([`NodeHandle::account_at_head`]).
     async fn account(&self, address: Address) -> Result<AccountReading, ServiceStopped>;
 
     /// [`NodeHandle::delayed_statuses`]: where the delayed transfer requested by each of
@@ -355,15 +355,15 @@ pub(crate) trait NodeReads {
 }
 
 impl NodeReads for NodeHandle {
-    async fn tip_hash(&self) -> Result<BlockHash, ServiceStopped> {
-        Ok(self.tip().await?.hash)
+    async fn head_hash(&self) -> Result<BlockHash, ServiceStopped> {
+        Ok(self.head().await?.hash)
     }
 
     async fn account(&self, address: Address) -> Result<AccountReading, ServiceStopped> {
-        let at_tip = self.account_at_tip(address).await?;
+        let at_head = self.account_at_head(address).await?;
         Ok(AccountReading {
-            record: at_tip.record,
-            config_in_force: at_tip.config,
+            record: at_head.record,
+            config_in_force: at_head.config,
         })
     }
 

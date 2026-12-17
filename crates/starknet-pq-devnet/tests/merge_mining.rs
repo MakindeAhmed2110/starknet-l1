@@ -78,12 +78,12 @@ where
     }
 }
 
-async fn all_tips_agree_at(nodes: &[&DevnetProducer], height: Height) -> bool {
-    let mut tips = Vec::with_capacity(nodes.len());
+async fn all_heads_agree_at(nodes: &[&DevnetProducer], height: Height) -> bool {
+    let mut heads = Vec::with_capacity(nodes.len());
     for node in nodes {
-        tips.push(node.handle().tip().await.unwrap());
+        heads.push(node.handle().head().await.unwrap());
     }
-    tips.iter().all(|tip| tip.hash == tips[0].hash) && tips[0].height >= height
+    heads.iter().all(|head| head.hash == heads[0].hash) && heads[0].height >= height
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -112,7 +112,7 @@ async fn producers_make_blocks_only_with_miners_which_are_paid_for_them() {
     for producer in [&producer_0, &producer_1, &producer_2] {
         assert!(producer.handle().template().await.unwrap().is_some());
         assert_eq!(
-            producer.handle().tip().await.unwrap().height,
+            producer.handle().head().await.unwrap().height,
             Height::GENESIS
         );
     }
@@ -129,8 +129,8 @@ async fn producers_make_blocks_only_with_miners_which_are_paid_for_them() {
         miners.push(miner);
     }
     let nodes = [&producer_0, &producer_1, &producer_2, &tx_simulator];
-    wait_for("every node on one tip at the target height", || {
-        all_tips_agree_at(&nodes, TARGET_HEIGHT)
+    wait_for("every node on one head at the target height", || {
+        all_heads_agree_at(&nodes, TARGET_HEIGHT)
     })
     .await;
 
@@ -155,15 +155,15 @@ async fn producers_make_blocks_only_with_miners_which_are_paid_for_them() {
         miner.shutdown().await;
     }
     assert!(proofs_accepted >= TARGET_HEIGHT.0, "{proofs_accepted}");
-    wait_for("every node on one tip once the miners stopped", || {
-        all_tips_agree_at(&nodes, TARGET_HEIGHT)
+    wait_for("every node on one head once the miners stopped", || {
+        all_heads_agree_at(&nodes, TARGET_HEIGHT)
     })
     .await;
 
-    // The chain, from the first producer's tip down to genesis.
+    // The chain, from the first producer's head down to genesis.
     let miner_addresses = MINER_IDS.map(reward_address);
     let mut num_blocks_of = [0u64; 3];
-    let mut block_hash = producer_0.handle().tip().await.unwrap().hash;
+    let mut block_hash = producer_0.handle().head().await.unwrap().hash;
     loop {
         let stored = producer_0
             .handle()
@@ -194,7 +194,7 @@ async fn producers_make_blocks_only_with_miners_which_are_paid_for_them() {
         "the blocks are one miner's: {num_blocks_of:?}"
     );
 
-    // Each miner was paid the reward of its blocks, and the tips of the transaction simulator's
+    // Each miner was paid the reward of its blocks, and the heads of the transaction simulator's
     // payments in them on top; the producers, whose candidates these were, nothing.
     for (address, num_blocks) in miner_addresses.into_iter().zip(num_blocks_of) {
         let record = producer_0.handle().account(address).await.unwrap();

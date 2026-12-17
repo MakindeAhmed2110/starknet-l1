@@ -125,10 +125,10 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
     })
     .await;
     // The service handles or drops what it read from a peer before it reports the peer gone,
-    // and the node ignores a peer it no longer has, so the follower's tip no longer moves. The
-    // chain watch follows the tip on its own task, so it is waited for.
-    let stale_height = follower.handle().tip().await.unwrap().height;
-    wait_for("the chain watch reaching the follower's tip", || async {
+    // and the node ignores a peer it no longer has, so the follower's head no longer moves. The
+    // chain watch follows the head on its own task, so it is waited for.
+    let stale_height = follower.handle().head().await.unwrap().height;
+    wait_for("the chain watch reaching the follower's head", || async {
         follower.chain_watch().await.height() == stale_height
     })
     .await;
@@ -150,7 +150,7 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
         .account(reward_address(FIRST_PRODUCER))
         .await
         .unwrap();
-    // The constant reward for every block, and the tips of the transactions on top.
+    // The constant reward for every block, and the heads of the transactions on top.
     assert!(*first_reward.balance > BLOCK_REWARD * u128::from(stale_height.0));
 
     // The second producer mines a heavier chain on its own, without transactions.
@@ -219,9 +219,9 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
     // From then on the follower tracks the second producer without further switches.
     let switched_height = follower.chain_watch().await.height();
     wait_for("the follower following the new chain", || async {
-        let follower_tip = follower.handle().tip().await.unwrap();
-        follower_tip.height >= switched_height.plus(LEAD)
-            && follower_tip.hash == second_producer.handle().tip().await.unwrap().hash
+        let follower_head = follower.handle().head().await.unwrap();
+        follower_head.height >= switched_height.plus(LEAD)
+            && follower_head.hash == second_producer.handle().head().await.unwrap().hash
     })
     .await;
     assert_eq!(follower.chain_watch().await.num_reorgs(), 1);

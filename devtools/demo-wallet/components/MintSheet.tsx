@@ -10,7 +10,7 @@ import type { AccountState, NodeApi } from "@/lib/nodeApi";
 import { shortAddress } from "@/lib/recipient";
 import { type SentTransaction, describeSent } from "@/lib/sentLog";
 import type { SignerClient } from "@/lib/signer/signerClient";
-import { waitForNewTip } from "@/lib/waitForTip";
+import { waitForNewHead } from "@/lib/waitForHead";
 
 interface MintSheetProps {
   api: NodeApi;
@@ -90,22 +90,22 @@ export function MintSheet(props: MintSheetProps) {
     }
     const blockMs = props.blockIntervalSeconds * 1_000;
     // Someone else's mint holds the faucet this block: say so, and wait for the next one.
-    const waitForFaucet = async (tipHash: string, attempt: number) => {
+    const waitForFaucet = async (headHash: string, attempt: number) => {
       setStep({
         kind: "working",
         message: `The faucet is busy this block: someone else is minting. Trying again at the next block, attempt ${attempt + 1} of ${MAX_MINT_ATTEMPTS}.`,
       });
-      await waitForNewTip(() => props.api.tip(), tipHash, 3 * blockMs);
+      await waitForNewHead(() => props.api.head(), headHash, 3 * blockMs);
     };
     setStep({ kind: "working", message: "Signing with the faucet's key…" });
     try {
       for (let attempt = 1; attempt <= MAX_MINT_ATTEMPTS; attempt++) {
-        const tip = await props.api.tip();
+        const head = await props.api.head();
         const faucetState = await props.api.account(faucet.address);
         const request = {
           network: props.networkId,
           nonce: faucetState.nonce,
-          price: offeredPrice(tip.nextBasePrice),
+          price: offeredPrice(head.nextBasePrice),
           priority: "1",
           transfers: [{ recipient: props.me.address, amount: parsed.amount }],
         };
@@ -113,7 +113,7 @@ export function MintSheet(props: MintSheetProps) {
           faucetKey,
           request,
           props.meExists ? [] : [props.me.address],
-          tip.nextBasePrice,
+          head.nextBasePrice,
           faucetState.balance,
         );
         if (preview.balanceAfter === null) {
@@ -149,7 +149,7 @@ export function MintSheet(props: MintSheetProps) {
           setStep({ kind: "failed", reason: `The node refused the mint: ${answer.reason}` });
           return;
         }
-        await waitForFaucet(tip.hash, attempt);
+        await waitForFaucet(head.hash, attempt);
       }
     } catch (error) {
       setStep({ kind: "failed", reason: errorText(error) });

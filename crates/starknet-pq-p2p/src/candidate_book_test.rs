@@ -6,7 +6,7 @@ use super::*;
 use crate::hash::{Digest, TxHash};
 use crate::merkle::tx_list_root;
 use crate::producer::BlockContent;
-use crate::storage::ChainTip;
+use crate::storage::ChainHead;
 use crate::tx_list_entry::test_support::entry_of_hash;
 use crate::units::Height;
 use starknet_pq_pow::work::Work;
@@ -22,7 +22,7 @@ fn template(tx_byte: u8) -> Arc<SharedTemplate> {
 /// A shared template on one parent, stamped `timestamp`, whose only transaction is
 /// `[tx_byte; 32]`.
 fn template_at(tx_byte: u8, timestamp: u64) -> Arc<SharedTemplate> {
-    let parent = ChainTip {
+    let parent = ChainHead {
         hash: BlockHash::from([1; 32]),
         height: Height(41),
         total_work: Work::from(100),

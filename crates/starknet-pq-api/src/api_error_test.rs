@@ -6,8 +6,8 @@ use serde_json::Value;
 
 use super::*;
 
-fn tip_ref() -> TipRef {
-    TipRef {
+fn head_ref() -> HeadRef {
+    HeadRef {
         hash: BlockHash(Digest([0xaa; 32])),
         height: Height(9),
     }
@@ -184,10 +184,10 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             Some(json!({"pool_tx_hash":null})),
         ),
         (
-            ApiError::TipMoved { tip: tip_ref() },
+            ApiError::HeadMoved { head: head_ref() },
             28,
-            "TIP_MOVED",
-            Some(json!({"tip": {"hash": format!("0x{}", "aa".repeat(32)), "height": "9"}})),
+            "HEAD_MOVED",
+            Some(json!({"head": {"hash": format!("0x{}", "aa".repeat(32)), "height": "9"}})),
         ),
         (ApiError::SelfTransfer, 29, "SELF_TRANSFER", None),
         (

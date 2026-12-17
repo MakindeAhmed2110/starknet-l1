@@ -47,17 +47,17 @@ export interface DelayParams {
   maxAlertTip: string;
 }
 
-/** The chain's tip, from spq_getTip. */
-export interface Tip {
+/** The chain's head, from spq_getHead. */
+export interface Head {
   hash: string;
   height: number;
-  /** The tip's block timestamp, in seconds since the Unix epoch. */
+  /** The head's block timestamp, in seconds since the Unix epoch. */
   timestamp: number;
   /** The next block's base price per unit of gas, a decimal string. */
   nextBasePrice: string;
 }
 
-/** An account at the tip, from spq_getAccount. */
+/** An account at the head, from spq_getAccount. */
 export interface AccountState {
   address: string;
   /** Whether the account has a record. One without a record has balance 0 and nonce 0. */
@@ -66,17 +66,17 @@ export interface AccountState {
   balance: string;
   /** The nonce its next transaction must carry. */
   nonce: number;
-  /** The height of the tip the node read. */
-  tipHeight: number;
-  /** The hash of the tip the node read. */
-  tipHash: string;
-  /** Its config at the tip. */
+  /** The height of the head the node read. */
+  headHeight: number;
+  /** The hash of the head the node read. */
+  headHash: string;
+  /** Its config at the head. */
   config: AccountConfig;
   /** The current alert, absent while idle or after a clear. */
   alert?: AccountAlert | undefined;
 }
 
-/** An account's config at the tip, from spq_getAccount's `config`. */
+/** An account's config at the head, from spq_getAccount's `config`. */
 export interface AccountConfig {
   /** The policy in force: what signs for the account and how long its transfers wait. */
   inForce: ActivePolicy;
@@ -225,7 +225,7 @@ export const REFUSAL_NAMES: Readonly<Record<number, string>> = {
   25: "WAITING_FULL",
   26: "MARGIN_NOT_MET",
   27: "REPLACEMENT_NOT_ALLOWED",
-  28: "TIP_MOVED",
+  28: "HEAD_MOVED",
   29: "SELF_TRANSFER",
   30: "DUPLICATE_RECIPIENT",
   31: "INVALID_RECIPIENT_ORDER",
@@ -255,7 +255,7 @@ export type PaymentOrigin = { height: number; hash: string } | null;
 
 /** A transaction's status, from spq_getTransactionStatus. */
 export type TxStatus =
-  | { kind: "absent"; tipHash: string }
+  | { kind: "absent"; headHash: string }
   | {
       kind: "included";
       blockHash: string;
@@ -325,8 +325,8 @@ export class NodeApi {
     return parseNetwork(await this.call("spq_getNetwork", undefined));
   }
 
-  async tip(): Promise<Tip> {
-    return parseTip(await this.call("spq_getTip", undefined));
+  async head(): Promise<Head> {
+    return parseHead(await this.call("spq_getHead", undefined));
   }
 
   /** The account at `address`. Throws a `NodeApiError` when the read fails. */
@@ -826,26 +826,26 @@ function parseDelayParams(value: unknown): DelayParams {
   };
 }
 
-export function parseTip(value: unknown): Tip {
-  const record = asRecord(value, "tip");
+export function parseHead(value: unknown): Head {
+  const record = asRecord(value, "head");
   return {
-    hash: asHex(field(record, "hash"), "tip hash"),
-    height: asDecimalNumber(field(record, "height"), "tip height"),
-    timestamp: asDecimalNumber(field(record, "timestamp"), "tip timestamp"),
+    hash: asHex(field(record, "hash"), "head hash"),
+    height: asDecimalNumber(field(record, "height"), "head height"),
+    timestamp: asDecimalNumber(field(record, "timestamp"), "head timestamp"),
     nextBasePrice: asDecimal(field(record, "nextBasePrice"), "base price"),
   };
 }
 
 export function parseAccount(address: string, value: unknown): AccountState {
   const record = asRecord(value, "account");
-  const tip = asRecord(field(record, "tip"), "account tip");
+  const head = asRecord(field(record, "head"), "account head");
   return {
     address,
     exists: field(record, "exists") === true,
     balance: asDecimal(field(record, "balance"), "balance"),
     nonce: asDecimalNumber(field(record, "nonce"), "nonce"),
-    tipHeight: asDecimalNumber(tip.height, "tip height"),
-    tipHash: asHex(tip.hash, "tip hash"),
+    headHeight: asDecimalNumber(head.height, "head height"),
+    headHash: asHex(head.hash, "head hash"),
     config: parseConfig(field(record, "config")),
     alert: parseAlert(field(record, "alert")),
   };
@@ -961,8 +961,8 @@ export function parseSubmit(value: unknown): SubmitOutcome {
 export function parseStatus(value: unknown): TxStatus {
   const record = asRecord(value, "status");
   if (record.inclusion === null) {
-    const tip = asRecord(record.tip, "status tip");
-    return { kind: "absent", tipHash: asHex(tip.hash, "tip hash") };
+    const head = asRecord(record.head, "status head");
+    return { kind: "absent", headHash: asHex(head.hash, "head hash") };
   }
   const inclusion = asRecord(record.inclusion, "inclusion");
   const delayed = parseDelayed(record.delayed);

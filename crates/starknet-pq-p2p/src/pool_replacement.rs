@@ -31,10 +31,10 @@ impl PoolAction {
     }
 }
 
-/// Fields used to compare two otherwise valid transactions at one tip.
+/// Fields used to compare two otherwise valid transactions at one head.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReplacementBid {
-    /// Kind and base delay at this tip.
+    /// Kind and base delay at this head.
     pub action: PoolAction,
     /// Maximum price per gas unit.
     pub price: GasPrice,

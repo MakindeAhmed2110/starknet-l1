@@ -1,37 +1,37 @@
 /**
- * What the chain panel shows, from blocks read with spq_getBlock: the last blocks up to the tip,
+ * What the chain panel shows, from blocks read with spq_getBlock: the last blocks up to the head,
  * their pace and fill, one block's figures, and the transfers into an account.
  */
 
 import type { BlockInfo, BlockTx, PaymentOrigin } from "./nodeApi";
 
-/** How many blocks, up to the tip, the chain panel shows. */
+/** How many blocks, up to the head, the chain panel shows. */
 export const CHAIN_WINDOW = 20;
 
 /** How many of those the status strip's sparkline shows. */
 export const SPARKLINE_BLOCKS = 12;
 
-/** A tip older than this many block intervals is late. */
+/** A head older than this many block intervals is late. */
 export const LATE_INTERVALS = 3;
 
-/** Whether `height` is in the window of `size` blocks ending at the tip of height `tipHeight`. */
-export function inWindow(height: number, tipHeight: number, size: number = CHAIN_WINDOW): boolean {
-  return height >= 0 && height <= tipHeight && height > tipHeight - size;
+/** Whether `height` is in the window of `size` blocks ending at the head of height `headHeight`. */
+export function inWindow(height: number, headHeight: number, size: number = CHAIN_WINDOW): boolean {
+  return height >= 0 && height <= headHeight && height > headHeight - size;
 }
 
 /**
- * The blocks of `held` from the tip down that form one chain, each the parent of the next, at
+ * The blocks of `held` from the head down that form one chain, each the parent of the next, at
  * most `size` of them, lowest first. It stops below the first height `held` lacks or whose block
  * is not the parent of the one above, as after a reorganization: the poll reads those again.
  */
 export function chainWindow(
   held: ReadonlyMap<number, BlockInfo>,
-  tip: { hash: string; height: number },
+  head: { hash: string; height: number },
   size: number = CHAIN_WINDOW,
 ): BlockInfo[] {
   const window: BlockInfo[] = [];
-  let expectedHash = tip.hash;
-  for (let height = tip.height; inWindow(height, tip.height, size); height--) {
+  let expectedHash = head.hash;
+  for (let height = head.height; inWindow(height, head.height, size); height--) {
     const block = held.get(height);
     if (block === undefined || block.hash !== expectedHash) {
       break;
@@ -43,22 +43,22 @@ export function chainWindow(
 }
 
 /**
- * The heights of the window ending at `tip` to read, highest first: a height `held` lacks, and
- * one whose block is not the parent named by the block above it (the tip's own hash at the top).
+ * The heights of the window ending at `head` to read, highest first: a height `held` lacks, and
+ * one whose block is not the parent named by the block above it (the head's own hash at the top).
  * Such a block shows a reorganization, and every held block below it in the window may be the
- * old branch's too, so those are read in the same batch. Below a gap, as at a new tip, the parent
- * is not known yet and a held block is kept until the read shows whether it links: at a new tip
- * this is just the tip.
+ * old branch's too, so those are read in the same batch. Below a gap, as at a new head, the parent
+ * is not known yet and a held block is kept until the read shows whether it links: at a new head
+ * this is just the head.
  */
 export function heightsToRead(
   held: ReadonlyMap<number, BlockInfo>,
-  tip: { hash: string; height: number },
+  head: { hash: string; height: number },
   size: number = CHAIN_WINDOW,
 ): number[] {
   const heights: number[] = [];
-  let expectedHash: string | undefined = tip.hash;
+  let expectedHash: string | undefined = head.hash;
   let reorganized = false;
-  for (let height = tip.height; inWindow(height, tip.height, size); height--) {
+  for (let height = head.height; inWindow(height, head.height, size); height--) {
     const block = held.get(height);
     if (block !== undefined && expectedHash !== undefined && block.hash !== expectedHash) reorganized = true;
     if (reorganized || block === undefined || (expectedHash !== undefined && block.hash !== expectedHash)) {
@@ -224,23 +224,23 @@ export function touches(block: BlockInfo, address: string, hashes: ReadonlySet<s
   );
 }
 
-/** How the tip looks: on time, late, or unknown because the node does not answer. */
-export type TipHealth = "starting" | "ok" | "late" | "down";
+/** How the head looks: on time, late, or unknown because the node does not answer. */
+export type HeadHealth = "starting" | "ok" | "late" | "down";
 
 /**
- * The tip's health: `starting` before the first tip read, while nothing has failed; `down` while
+ * The head's health: `starting` before the first head read, while nothing has failed; `down` while
  * the node does not answer; `late` once its block is older than `LATE_INTERVALS` block intervals
  * of `targetSecs`.
  */
-export function tipHealth(
-  tipTimestampSecs: number | undefined,
+export function headHealth(
+  headTimestampSecs: number | undefined,
   nowMs: number,
   targetSecs: number | undefined,
   answering: boolean,
-): TipHealth {
+): HeadHealth {
   if (!answering) return "down";
-  if (tipTimestampSecs === undefined) return "starting";
-  if (targetSecs !== undefined && nowMs / 1_000 - tipTimestampSecs > LATE_INTERVALS * targetSecs) return "late";
+  if (headTimestampSecs === undefined) return "starting";
+  if (targetSecs !== undefined && nowMs / 1_000 - headTimestampSecs > LATE_INTERVALS * targetSecs) return "late";
   return "ok";
 }
 
@@ -284,8 +284,8 @@ export function transfersTo(
   return found;
 }
 
-/** How many blocks an account read may be ahead of the polled tip: it is read just after it. */
-export const TIP_LAG_BLOCKS = 2;
+/** How many blocks an account read may be ahead of the polled head: it is read just after it. */
+export const HEAD_LAG_BLOCKS = 2;
 
 /** How many of the newest received changes the wallet reads blocks for, to name their senders. */
 export const RECEIVED_LOOKUPS = 20;
@@ -317,11 +317,11 @@ export function changeHeights(change: { height: number; heightBefore: number }):
 
 /**
  * The incoming transfers found, marked partial when some bodies are missing, or why none show:
- * - "reading" until its blocks are read, also for a change up to `TIP_LAG_BLOCKS` above the
- *   polled tip, which an account read saw first;
+ * - "reading" until its blocks are read, also for a change up to `HEAD_LAG_BLOCKS` above the
+ *   polled head, which an account read saw first;
  * - "too wide" for a change over more than `BLOCKS_PER_LOOKUP` blocks;
- * - "unavailable" when the chain no longer has one of them: more than `TIP_LAG_BLOCKS` above the
- *   tip, or a read found none, as after a devnet restart;
+ * - "unavailable" when the chain no longer has one of them: more than `HEAD_LAG_BLOCKS` above the
+ *   head, or a read found none, as after a devnet restart;
  * - "no bodies" when bodies are missing and no known transfer explains the change;
  * - "replaced" when the block at the change's height is no longer the one it came with;
  * - "too old" for a change past the newest `RECEIVED_LOOKUPS`.
@@ -387,7 +387,7 @@ function releasedTo(
 }
 
 /**
- * The lookup of `change`'s senders for `address` in `held`, at a tip of height `tipHeight`, with
+ * The lookup of `change`'s senders for `address` in `held`, at a head of height `headHeight`, with
  * `unavailable` the heights a read found no block at, leaving out the transactions in `excluded`.
  * A transfer its blocks released is read from the block that includes it, at the height
  * `origins` gives for its transaction.
@@ -395,7 +395,7 @@ function releasedTo(
 export function lookupIncoming(
   change: { height: number; heightBefore: number; blockHash: string },
   held: ReadonlyMap<number, BlockInfo>,
-  tipHeight: number,
+  headHeight: number,
   unavailable: ReadonlySet<number>,
   address: string,
   excluded: ReadonlySet<string>,
@@ -403,10 +403,10 @@ export function lookupIncoming(
 ): IncomingLookup {
   if (change.height - change.heightBefore > BLOCKS_PER_LOOKUP) return "too wide";
   const heights = changeHeights(change);
-  // An account read can see a block or two the polled tip has not yet: those are still to read.
-  // A height further above the tip is gone, as after a devnet restart to a shorter chain.
-  if (heights.some((height) => height > tipHeight + TIP_LAG_BLOCKS || unavailable.has(height))) return "unavailable";
-  if (heights.some((height) => height > tipHeight)) return "reading";
+  // An account read can see a block or two the polled head has not yet: those are still to read.
+  // A height further above the head is gone, as after a devnet restart to a shorter chain.
+  if (heights.some((height) => height > headHeight + HEAD_LAG_BLOCKS || unavailable.has(height))) return "unavailable";
+  if (heights.some((height) => height > headHeight)) return "reading";
   const blocks = heights.map((height) => held.get(height));
   if (blocks.some((block) => block === undefined)) return "reading";
   // Another block at the change's height than the one it came with means a reorganization

@@ -3,7 +3,7 @@
 //! The producer is `starknet-pq-net`'s service around the `starknet-pq-p2p` state machine. What
 //! this crate adds is the process around the service:
 //!
-//! - [`chain_watch`]: the producer's main chain as seen through its tip changes, for reorg depth
+//! - [`chain_watch`]: the producer's main chain as seen through its head changes, for reorg depth
 //!   and stale-block counts.
 //! - [`runner`]: launching the service and the chain watch together, and the status they
 //!   report.

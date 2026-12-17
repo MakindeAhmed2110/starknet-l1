@@ -1,29 +1,29 @@
 /**
- * Balance tracking: each watched account's balance and nonce as read at successive tips, and
- * the changes between reads, each with the height of the tip that showed it.
+ * Balance tracking: each watched account's balance and nonce as read at successive heads, and
+ * the changes between reads, each with the height of the head that showed it.
  */
 
-/** An account as read at one tip. */
+/** An account as read at one head. */
 export interface BalanceSnapshot {
   /** The balance in base units, a decimal string. */
   balance: string;
   nonce: number;
-  /** The height of the tip the read saw. */
+  /** The height of the head the read saw. */
   height: number;
-  /** The hash of that tip. */
+  /** The hash of that head. */
   hash: string;
 }
 
 /** A change between two reads of one account. */
 export interface BalanceChange {
-  /** The height of the tip that first showed the new balance. */
+  /** The height of the head that first showed the new balance. */
   height: number;
-  /** That tip's hash, which names the block at `height` the change came with. */
+  /** That head's hash, which names the block at `height` the change came with. */
   blockHash: string;
   /**
    * The height of the read before it: the change holds the blocks after `heightBefore` up to
    * `height` (inclusive), more than one when reads skipped blocks. Equal to `height` when a
-   * block replaced the tip block at the same height; such a change holds no block the wallet can
+   * block replaced the head block at the same height; such a change holds no block the wallet can
    * name, and Activity shows it as a replaced block.
    */
   heightBefore: number;
@@ -71,7 +71,7 @@ export function balanceChange(
 interface BalanceHistory {
   last: BalanceSnapshot | undefined;
   changes: BalanceChange[];
-  /** Prior distinct tips, newest first, including reads where nothing changed. */
+  /** Prior distinct heads, newest first, including reads where nothing changed. */
   history?: BalanceSnapshot[];
   /** End of a gap where the wallet could not compare balances across a fork. */
   incompleteThrough?: number;
@@ -91,9 +91,9 @@ export interface TrackedBalance extends BalanceHistory {
 export function rewindBalance(
   tracked: TrackedBalance,
   shared: ReadonlyMap<number, string>,
-  tipHeight: number,
+  headHeight: number,
 ): TrackedBalance {
-  // A matching new tip does not resolve the gap preceding it. Prefer an earlier
+  // A matching new head does not resolve the gap preceding it. Prefer an earlier
   // verified observation, or retain the evidence for another block read.
   const restored = beforeGap(tracked, shared);
   if (restored) return restored;
@@ -103,7 +103,7 @@ export function rewindBalance(
   return {
     last: undefined,
     changes: [],
-    incompleteThrough: tipHeight,
+    incompleteThrough: headHeight,
     beforeFork: tracked.beforeFork ?? { last, changes, history, incompleteThrough },
   };
 }
@@ -154,12 +154,12 @@ export function recoverBalance(
   const reads = [last, ...(history ?? [])].reverse();
   // A recovered credit belongs before any later activity already observed.
   const firstSeen = tracked.changes.at(-1)?.seenAt ?? seenAt;
-  const tipHeight = Math.max(...chain.keys());
+  const headHeight = Math.max(...chain.keys());
   let restored = baseline;
   for (const read of reads) {
-    // As in an ordinary poll, an account can be newer than the tip we just read.
-    // At or below the tip, require its hash to match the recovered chain.
-    if (read.height <= tipHeight && chain.get(read.height) !== read.hash) return tracked;
+    // As in an ordinary poll, an account can be newer than the head we just read.
+    // At or below the head, require its hash to match the recovered chain.
+    if (read.height <= headHeight && chain.get(read.height) !== read.hash) return tracked;
     const change = tracked.changes.find((row) => row.blockHash === read.hash);
     restored = withSnapshot(restored, read, change?.seenAt ?? firstSeen);
   }
@@ -168,7 +168,7 @@ export function recoverBalance(
 
 /**
  * `tracked` after a read `current` seen at `seenAt`. The wallet's reads never overlap, so the
- * latest read is the account as it is. A read at a lower tip than the last one means the chain
+ * latest read is the account as it is. A read at a lower head than the last one means the chain
  * went back, by a reorganization or a devnet that started over: the wallet takes the account as
  * it now is and records no change, since no block made one.
  */

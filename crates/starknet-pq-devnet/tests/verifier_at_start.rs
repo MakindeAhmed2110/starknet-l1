@@ -75,7 +75,7 @@ async fn a_node_started_with_a_verifier_asks_a_peer_with_more_work_for_its_prove
         version: ProtocolVersion::V1,
         network: NETWORK,
         relay_txs: false,
-        tip: BlockHash::from([7; 32]),
+        head: BlockHash::from([7; 32]),
         work: Work::from(u128::MAX),
     };
     write_message(&mut stream, &Message::Handshake(peer_handshake))
@@ -94,7 +94,7 @@ async fn a_node_started_with_a_verifier_asks_a_peer_with_more_work_for_its_prove
         .await
         .expect("the node asks the peer that claims more work")
         .unwrap();
-    assert_eq!(first_request, Message::GetProvenRanges(node_handshake.tip));
+    assert_eq!(first_request, Message::GetProvenRanges(node_handshake.head));
 
     let node = launching.await.unwrap().expect("the node started");
     node.shutdown().await;

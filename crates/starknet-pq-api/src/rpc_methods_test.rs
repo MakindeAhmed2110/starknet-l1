@@ -149,17 +149,17 @@ fn test_rule_failures_report_the_matching_rpc_error() {
 }
 
 #[test]
-fn a_read_pinned_to_another_block_than_the_tip_fails_and_names_the_tip() {
-    let tip = ChainTip {
+fn a_read_pinned_to_another_block_than_the_head_fails_and_names_the_head() {
+    let head = ChainHead {
         hash: BlockHash(Digest([1; 32])),
         height: Height(9),
         total_work: Work::from(10),
     };
     let pinned = |digest| Some(DigestParam(Digest(digest)));
-    assert_eq!(check_pinned(None, tip), Ok(()));
-    assert_eq!(check_pinned(pinned([1; 32]), tip), Ok(()));
+    assert_eq!(check_pinned(None, head), Ok(()));
+    assert_eq!(check_pinned(pinned([1; 32]), head), Ok(()));
     assert_eq!(
-        check_pinned(pinned([3; 32]), tip),
-        Err(ApiError::TipMoved { tip: tip.into() })
+        check_pinned(pinned([3; 32]), head),
+        Err(ApiError::HeadMoved { head: head.into() })
     );
 }

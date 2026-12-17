@@ -680,7 +680,7 @@ function timingText(review: Review, many: boolean): string {
 }
 
 /**
- * The longest step among the alerts, active at the tip `account` was read at, of the watchtowers
+ * The longest step among the alerts, active at the head `account` was read at, of the watchtowers
  * it follows; `undefined` when none is active.
  */
 async function followedAlertStep(

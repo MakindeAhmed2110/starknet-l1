@@ -2,22 +2,22 @@
 
 use ledger_core::{Address, PolicyRef, PublicKey, Triplet, due};
 use serde::Serialize;
-use starknet_pq_p2p::node::ConfigAtTip;
+use starknet_pq_p2p::node::ConfigAtHead;
 
 use crate::decimal_u64::DecimalU64;
 use crate::hex_param::to_hex;
 
-/// Configuration of an account at the requested tip.
+/// Configuration of an account at the requested head.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ConfigResult {
-    /// Policy applied at the tip.
+    /// Policy applied at the head.
     pub in_force: PolicyResult,
     /// Proposed replacement, if a change is pending.
     pub pending_change: Option<PendingChangeResult>,
 }
 
-impl From<&ConfigAtTip> for ConfigResult {
-    fn from(config: &ConfigAtTip) -> Self {
+impl From<&ConfigAtHead> for ConfigResult {
+    fn from(config: &ConfigAtHead) -> Self {
         let active = config
             .active
             .as_ref()
@@ -50,7 +50,7 @@ pub struct PendingChangeResult {
     pub requested_at: DecimalU64,
     /// Base deadline in Unix seconds before watcher delays.
     pub own_due_at: DecimalU64,
-    /// Expected activation in Unix seconds given the alerts at the tip.
+    /// Expected activation in Unix seconds given the alerts at the head.
     pub expected_activation_at: DecimalU64,
 }
 

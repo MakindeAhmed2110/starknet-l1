@@ -570,8 +570,8 @@ This lets disconnect remove the block's status entries and restore the queue ato
 queue keeps the sender. The RPC returns `[]` for genesis and `null` for blocks off the current
 chain. A missing row on the canonical chain above genesis is an internal error.
 
-**`spq_getTransactionStatus`** reports the canonical chain at one tip. A transaction outside
-that chain returns `tip` and `inclusion: null`, including while it is in the pool or waiting
+**`spq_getTransactionStatus`** reports the canonical chain at one head. A transaction outside
+that chain returns `head` and `inclusion: null`, including while it is in the pool or waiting
 cache. Submission still reports the local admission result.
 
 An included transaction has an `inclusion` with the original block hash, height, zero-based
@@ -580,7 +580,7 @@ A delayed transfer keeps its last scheduled `release_at` even after a final outc
 While pending, `outcome`, `reason` and `release_block` are null. The final block gives
 `accepted` on payment or `rejected` with reason `canceled` or `insufficient_funds`.
 The release block has its own hash, height and depth. Both depths count from the respective
-block through the same tip, inclusive.
+block through the same head, inclusive.
 
 - **The status index.** Each canonical block that requests or examines a delayed transfer
   contributes an entry keyed by transaction hash and block hash. A request stores tag 0 and its
@@ -605,7 +605,7 @@ and admission errors.
 ### Configurable policy replacement in the pool
 
 Compare two valid requests with the same sender and nonce. Recheck the pooled
-request at the same tip and timestamp before comparing. A stale request
+request at the same head and timestamp before comparing. A stale request
 does not compete. Check the incoming request's own priority cap at admission.
 
 `ReplacementBid` gives ChangeConfig precedence over Alert and Alert over
@@ -633,14 +633,14 @@ Only a new admission can evict another sender.
 These rules govern local node policy.
 
 - **The pool takes all three actions**, transfers that wait included, one transaction per account.
-- Admission checks against the tip without running the next release phase.
+- Admission checks against the head without running the next release phase.
   A release can change the sender's funds in either direction. The block
   timestamp can also activate a new policy. Recheck candidates at execution.
 - Same-nonce competition follows the [pool rule](#configurable-policy-replacement-in-the-pool).
 - **A pool transaction that fails in a template is dropped**, unless it failed only because it did not fit
   the block's gas.
 - **A template runs the release phase and then its selection.** Reuse that result only with
-  the same tip, ordered selection and exact block timestamp.
+  the same head, ordered selection and exact block timestamp.
   - What is kept is what the block holds and what its header carries: the transactions of the selection
     that it includes, its gas, and `release_commitment`.
   - **No state is kept.** What a block's own requests store depends on its exact timestamp (part 1), and a

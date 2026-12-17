@@ -6,9 +6,9 @@
 # Starts two block producers, a miner on the first one's mining calls and the transaction simulator
 # on localhost, in memory, and checks from the nodes' metrics endpoints and the miner's status lines
 # that the chain grows, the miner's proofs made its blocks and they pay its producer, the
-# simulator's payments are included and its delayed ones wait, both producers are on the same tip,
+# simulator's payments are included and its delayed ones wait, both producers are on the same head,
 # and no process judged a signature or a block invalid; and from the second producer's JSON-RPC API
-# that it answers its health check and names a tip at that height, and that the account the
+# that it answers its health check and names a head at that height, and that the account the
 # simulator has its guardian recover has that recovery pending. A devnet's delays are minutes, so
 # the run sees no delay out: the executor's tests follow delayed transfers to their release, cancel
 # or drop, and a recovery into force. Prints one line per step, so a failure names the step that
@@ -232,16 +232,16 @@ recovery_pending() {
         && [ "$triplet_index" = 1 ] && [ "$nonce" = "$((recovery_nonce + 1))" ]
 }
 
-# Two samples of one producer are not atomic, so the tip is read as (height, hash prefix) and
+# Two samples of one producer are not atomic, so the head is read as (height, hash prefix) and
 # compared only when both producers report the same height.
 producers_agree() {
-    local height_0 height_1 tip_0 tip_1
+    local height_0 height_1 head_0 head_1
     height_0=$(metric 0 spq_chain_height)
-    tip_0=$(metric 0 spq_chain_tip_hash_prefix)
+    head_0=$(metric 0 spq_chain_head_hash_prefix)
     height_1=$(metric 1 spq_chain_height)
-    tip_1=$(metric 1 spq_chain_tip_hash_prefix)
-    seen="producer-0 height=${height_0:-?} tip=${tip_0:-?}, producer-1 height=${height_1:-?} tip=${tip_1:-?}"
-    [ -n "$tip_0" ] && [ "$height_0" = "$height_1" ] && [ "$tip_0" = "$tip_1" ]
+    head_1=$(metric 1 spq_chain_head_hash_prefix)
+    seen="producer-0 height=${height_0:-?} head=${head_0:-?}, producer-1 height=${height_1:-?} head=${head_1:-?}"
+    [ -n "$head_0" ] && [ "$height_0" = "$height_1" ] && [ "$head_0" = "$head_1" ]
 }
 
 nothing_invalid() {
@@ -263,30 +263,30 @@ nothing_invalid() {
     [ "$total" -eq 0 ]
 }
 
-# The second producer's API: the health check passes, and spq_getTip names a tip at the target
+# The second producer's API: the health check passes, and spq_getHead names a head at the target
 # height or above.
 api_answers() {
-    local health tip height
+    local health head height
     health=$(curl --silent --max-time 2 --noproxy '*' --output /dev/null \
         --write-out '%{http_code}' "http://127.0.0.1:$api_port/health" || true)
-    tip=$(curl --silent --max-time 2 --noproxy '*' --header 'Content-Type: application/json' \
-        --data '{"jsonrpc":"2.0","id":1,"method":"spq_getTip"}' \
+    head=$(curl --silent --max-time 2 --noproxy '*' --header 'Content-Type: application/json' \
+        --data '{"jsonrpc":"2.0","id":1,"method":"spq_getHead"}' \
         "http://127.0.0.1:$api_port/v0" || true)
-    height=$(printf '%s' "$tip" | sed -n 's/.*"height":"\([0-9][0-9]*\)".*/\1/p')
-    seen="health check: HTTP ${health:-no answer}; spq_getTip: ${tip:-no answer}"
+    height=$(printf '%s' "$head" | sed -n 's/.*"height":"\([0-9][0-9]*\)".*/\1/p')
+    seen="health check: HTTP ${health:-no answer}; spq_getHead: ${head:-no answer}"
     [ "$health" = 200 ] && [ -n "$height" ] && [ "$height" -ge "$target_height" ]
 }
 
 step "every process answers on its metrics endpoint" all_answer
 step "the chain reaches height $target_height on every process" chain_grows
-step "the second producer's API passes its health check and names the tip" api_answers
+step "the second producer's API passes its health check and names the head" api_answers
 step "the miner's proofs were accepted for the chain's blocks, which pay its producer" \
     miner_proofs_accepted
 step "the transaction simulator's payments are included in blocks" payments_included
 step "the transaction simulator's delayed payments wait for their release" delayed_payments_wait
 step "the transaction simulator's recovery is pending, signed by the guardian, and its key not yet in force" \
     recovery_pending
-step "both producers are on the same tip" producers_agree
+step "both producers are on the same head" producers_agree
 step "no signature or block was judged invalid" nothing_invalid
 
 rm -rf "$log_dir"

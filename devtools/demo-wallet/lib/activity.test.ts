@@ -248,7 +248,7 @@ describe("activityOf", () => {
     ]);
   });
   it("points out a nonce move at the nonce of an absent send", () => {
-    const dropped = sent({ status: { kind: "absent", tipHash: "0xaa" } });
+    const dropped = sent({ status: { kind: "absent", headHash: "0xaa" } });
     expect(activityOf(me, [dropped], [change({})]).map((item) => item.kind)).toEqual(["elsewhere", "sent"]);
   });
 
@@ -324,7 +324,7 @@ describe("activityOf", () => {
     ]);
   });
 
-  it("shows a change from a replaced tip block as such, and takes no mint out of it", () => {
+  it("shows a change from a replaced head block as such, and takes no mint out of it", () => {
     const mint = sent({
       kind: "mint",
       from: "0xfaucet",

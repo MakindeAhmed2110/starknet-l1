@@ -19,8 +19,8 @@ use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::message::{Channel, Message};
 use starknet_pq_p2p::node::{
-    Action, AddressCandidate, AuxProofRefusal, CandidateRefusal, ConfigAtTip,
-    ExtendProvenChainError, Node, NodeMetrics, ProvenTip, SubmitOutcome, TxInclusion,
+    Action, AddressCandidate, AuxProofRefusal, CandidateRefusal, ConfigAtHead,
+    ExtendProvenChainError, Node, NodeMetrics, ProvenHead, SubmitOutcome, TxInclusion,
 };
 use starknet_pq_p2p::peer::{Direction, PeerCounts};
 use starknet_pq_p2p::producer::Template;
@@ -28,7 +28,7 @@ use starknet_pq_p2p::proof_check::ProofCheckId;
 use starknet_pq_p2p::proven_ranges_reply::RangeListing;
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::rules::ConsensusRules;
-use starknet_pq_p2p::storage::{AccountRecord, BlockBody, ChainTip, Storage, StoredHeader};
+use starknet_pq_p2p::storage::{AccountRecord, BlockBody, ChainHead, Storage, StoredHeader};
 use starknet_pq_p2p::transaction::{Nonce, Transaction};
 use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError};
 use starknet_pq_p2p::tx_list_entry::{TxListEntry, listed_tx_hashes};
@@ -97,7 +97,7 @@ impl ServiceConfig {
 /// What the node reports to the process around it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NodeEvent {
-    TipChanged(ChainTip),
+    HeadChanged(ChainHead),
     /// The producer's template changed. `None` when block production stopped.
     Template(Option<Template>),
     PeerConnected {
@@ -111,29 +111,29 @@ pub enum NodeEvent {
     },
 }
 
-/// The record and configuration of an account at one tip.
+/// The record and configuration of an account at one head.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AccountAtTip {
-    pub tip: ChainTip,
+pub struct AccountAtHead {
+    pub head: ChainHead,
     pub record: AccountRecord,
-    /// Policy and watcher state in force at the tip, including any pending change.
-    pub config: ConfigAtTip,
+    /// Policy and watcher state in force at the head, including any pending change.
+    pub config: ConfigAtHead,
 }
 
-/// The tip with its header, and the base price of the block after it, read in one turn of the
+/// The head with its header, and the base price of the block after it, read in one turn of the
 /// service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TipWithHeader {
-    pub tip: ChainTip,
+pub struct HeadWithHeader {
+    pub head: ChainHead,
     pub header: BlockHeader,
     /// The base price the next block will carry, from the consensus rules.
     pub next_base_price: GasPrice,
 }
 
-/// A transaction's canonical inclusion and delayed status at one tip.
+/// A transaction's canonical inclusion and delayed status at one head.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TxStatus {
-    pub tip: ChainTip,
+    pub head: ChainHead,
     pub inclusion: Option<TxInclusion>,
     /// For an included transaction, where the transfer it requested stands
     /// ([`Node::delayed_status`]); `Ok(None)` for one that requested no delayed transfer, and
@@ -144,8 +144,8 @@ pub struct TxStatus {
 /// Which stored block a read is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockSelector {
-    /// The tip.
-    Tip,
+    /// The head.
+    Head,
     /// The block with this hash, on the current chain or off it.
     Hash(BlockHash),
     /// The current chain's block at this height.
@@ -204,13 +204,13 @@ impl std::error::Error for MissingReleaseList {}
 /// Whether the node has caught up with its peers, for a health check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SyncState {
-    pub tip_height: Height,
+    pub head_height: Height,
     /// Whether no header sync or block download from a peer is under way
     /// ([`Node::is_synced`]): what a producer waits for before it produces.
     pub synced: bool,
-    /// Whether the tip is the best block the node stores
-    /// ([`Node::tip_is_best_stored_block`]). Startup runs fork choice before serving requests.
-    pub tip_is_best_stored_block: bool,
+    /// Whether the head is the best block the node stores
+    /// ([`Node::head_is_best_stored_block`]). Startup runs fork choice before serving requests.
+    pub head_is_best_stored_block: bool,
     pub num_peers: usize,
 }
 
@@ -218,7 +218,7 @@ pub struct SyncState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubmitReport {
     pub outcome: SubmitOutcome,
-    /// The sender's next nonce at the canonical tip when the node handled this submission.
+    /// The sender's next nonce at the canonical head when the node handled this submission.
     pub expected_nonce: Nonce,
     /// The transaction holding the sender's pool slot after this attempt.
     pub pool_tx: Option<TxHash>,
@@ -258,14 +258,14 @@ enum Command {
     AuxPow(BlockHash, oneshot::Sender<Option<AuxPow>>),
     AddCandidate(SocketAddr),
     AddStaticPeer(SocketAddr),
-    Tip(oneshot::Sender<ChainTip>),
+    Head(oneshot::Sender<ChainHead>),
     Metrics(oneshot::Sender<NodeMetrics>),
     NumPeers(oneshot::Sender<usize>),
     PeerCounts(oneshot::Sender<PeerCounts>),
     HasTx(TxHash, oneshot::Sender<bool>),
     Account(Address, oneshot::Sender<AccountRecord>),
-    AccountAtTip(Address, oneshot::Sender<AccountAtTip>),
-    TipWithHeader(oneshot::Sender<Option<TipWithHeader>>),
+    AccountAtHead(Address, oneshot::Sender<AccountAtHead>),
+    HeadWithHeader(oneshot::Sender<Option<HeadWithHeader>>),
     TxStatus(TxHash, oneshot::Sender<TxStatus>),
     DelayedStatuses(
         Vec<TxHash>,
@@ -286,10 +286,10 @@ enum Command {
     BlockTransactions(BlockHash, oneshot::Sender<Option<Vec<Transaction>>>),
     BlockSignerKeys(BlockHash, oneshot::Sender<Option<Vec<SignerKeys>>>),
     SetProofVerifier(Box<dyn ProofVerifier + Send + Sync>),
-    ProvenTip(oneshot::Sender<ProvenTip>),
+    ProvenHead(oneshot::Sender<ProvenHead>),
     ChainProof(oneshot::Sender<Option<ChainProof>>),
     ProvenEndProof(oneshot::Sender<Option<ChainProof>>),
-    RewindProvenChain(oneshot::Sender<ProvenTip>),
+    RewindProvenChain(oneshot::Sender<ProvenHead>),
     ExtendProvenChain(
         BlockHash,
         Box<RangeListing>,
@@ -407,7 +407,7 @@ impl NodeHandle {
     /// Reports a proof of work for the candidate `block_hash` that [`Self::candidate_for`]
     /// answered with, in the bytes pool software sends it: the node's side of
     /// `submitauxblock` (design §6.8, [`Node::aux_proof_submitted`]). Returns the hash of
-    /// the block the proof made, which is then the tip.
+    /// the block the proof made, which is then the head.
     pub async fn aux_proof_submitted(
         &self,
         block_hash: BlockHash,
@@ -440,8 +440,8 @@ impl NodeHandle {
         self.tell(Command::RemoveStaticPeer(addr)).await
     }
 
-    pub async fn tip(&self) -> Result<ChainTip, ServiceStopped> {
-        self.ask(Command::Tip).await
+    pub async fn head(&self) -> Result<ChainHead, ServiceStopped> {
+        self.ask(Command::Head).await
     }
 
     pub async fn metrics(&self) -> Result<NodeMetrics, ServiceStopped> {
@@ -463,29 +463,29 @@ impl NodeHandle {
         self.ask(|reply| Command::HasTx(tx_hash, reply)).await
     }
 
-    /// The account's balance and nonce at the tip.
+    /// The account's balance and nonce at the head.
     pub async fn account(&self, address: Address) -> Result<AccountRecord, ServiceStopped> {
         self.ask(|reply| Command::Account(address, reply)).await
     }
 
-    /// The account's record and configuration at one tip.
-    pub async fn account_at_tip(&self, address: Address) -> Result<AccountAtTip, ServiceStopped> {
-        self.ask(|reply| Command::AccountAtTip(address, reply))
+    /// The account's record and configuration at one head.
+    pub async fn account_at_head(&self, address: Address) -> Result<AccountAtHead, ServiceStopped> {
+        self.ask(|reply| Command::AccountAtHead(address, reply))
             .await
     }
 
-    /// The tip, its header and the next block's base price; `None` only if the tip's header
+    /// The head, its header and the next block's base price; `None` only if the head's header
     /// is missing from the node's index, which a sound node never has.
-    pub async fn tip_with_header(&self) -> Result<Option<TipWithHeader>, ServiceStopped> {
-        self.ask(Command::TipWithHeader).await
+    pub async fn head_with_header(&self) -> Result<Option<HeadWithHeader>, ServiceStopped> {
+        self.ask(Command::HeadWithHeader).await
     }
 
-    /// The canonical inclusion and delayed status at one tip.
+    /// The canonical inclusion and delayed status at one head.
     pub async fn tx_status(&self, tx_hash: TxHash) -> Result<TxStatus, ServiceStopped> {
         self.ask(|reply| Command::TxStatus(tx_hash, reply)).await
     }
 
-    /// Where the delayed transfer requested by each of `tx_hashes` stands at the tip, in their
+    /// Where the delayed transfer requested by each of `tx_hashes` stands at the head, in their
     /// order ([`Node::delayed_status`]). One round trip answers for all of them, on one view
     /// of the chain.
     pub async fn delayed_statuses(
@@ -497,7 +497,7 @@ impl NodeHandle {
     }
 
     /// The selected stored block with its transaction list, and the `parts` asked for;
-    /// `None` for a block the node does not store, or a height above the tip.
+    /// `None` for a block the node does not store, or a height above the head.
     pub async fn block_contents(
         &self,
         selector: BlockSelector,
@@ -533,7 +533,7 @@ impl NodeHandle {
             .await
     }
 
-    /// Transactions in the pool: valid on the tip's state, one per sender.
+    /// Transactions in the pool: valid on the head's state, one per sender.
     pub async fn pool_size(&self) -> Result<usize, ServiceStopped> {
         self.ask(Command::PoolSize).await
     }
@@ -543,7 +543,7 @@ impl NodeHandle {
         self.ask(Command::WaitingSize).await
     }
 
-    /// The hash of the current chain's block at `height`; `None` above the tip.
+    /// The hash of the current chain's block at `height`; `None` above the head.
     pub async fn main_chain_at(&self, height: Height) -> Result<Option<BlockHash>, ServiceStopped> {
         self.ask(|reply| Command::MainChainAt(height, reply)).await
     }
@@ -585,8 +585,8 @@ impl NodeHandle {
 
     /// Where the node's proven chain ends, and how much of it lies past its last checkpoint
     /// (design §8.4).
-    pub async fn proven_tip(&self) -> Result<ProvenTip, ServiceStopped> {
-        self.ask(Command::ProvenTip).await
+    pub async fn proven_head(&self) -> Result<ProvenHead, ServiceStopped> {
+        self.ask(Command::ProvenHead).await
     }
 
     /// The node's latest chain proof, if it holds one (design §8.4): its bytes included,
@@ -606,7 +606,7 @@ impl NodeHandle {
     /// a prover that holds no chain proof at the proven chain's end.
     pub async fn rewind_proven_chain_to_last_checkpoint(
         &self,
-    ) -> Result<ProvenTip, ServiceStopped> {
+    ) -> Result<ProvenHead, ServiceStopped> {
         self.ask(Command::RewindProvenChain).await
     }
 
@@ -953,9 +953,9 @@ where
     }
 
     /// The account at `address` as the node holds it now.
-    fn account_at_tip(&self, address: Address) -> AccountAtTip {
-        AccountAtTip {
-            tip: self.node.tip(),
+    fn account_at_head(&self, address: Address) -> AccountAtHead {
+        AccountAtHead {
+            head: self.node.head(),
             record: self.node.account(address),
             config: self.node.account_config(address),
         }
@@ -965,7 +965,7 @@ where
     fn block_contents(&self, selector: BlockSelector, parts: BlockParts) -> Option<BlockContents> {
         let chain = self.node.chain();
         let hash = match selector {
-            BlockSelector::Tip => chain.tip().hash,
+            BlockSelector::Head => chain.head().hash,
             BlockSelector::Hash(hash) => hash,
             BlockSelector::Height(height) => chain.main_chain_at(height)?,
         };
@@ -1068,8 +1068,8 @@ where
                 self.manager.add_static_peer(addr);
                 self.refill_dials();
             }
-            Command::Tip(reply) => {
-                let _ = reply.send(self.node.tip());
+            Command::Head(reply) => {
+                let _ = reply.send(self.node.head());
             }
             Command::Metrics(reply) => {
                 let _ = reply.send(self.node.metrics());
@@ -1086,16 +1086,21 @@ where
             Command::Account(address, reply) => {
                 let _ = reply.send(self.node.account(address));
             }
-            Command::AccountAtTip(address, reply) => {
-                let _ = reply.send(self.account_at_tip(address));
+            Command::AccountAtHead(address, reply) => {
+                let _ = reply.send(self.account_at_head(address));
             }
-            Command::TipWithHeader(reply) => {
-                let tip = self.node.tip();
-                let _ = reply.send(self.node.chain().get(tip.hash).map(|stored| TipWithHeader {
-                    tip,
-                    header: stored.header,
-                    next_base_price: self.node.pool().base_price(),
-                }));
+            Command::HeadWithHeader(reply) => {
+                let head = self.node.head();
+                let _ = reply.send(
+                    self.node
+                        .chain()
+                        .get(head.hash)
+                        .map(|stored| HeadWithHeader {
+                            head,
+                            header: stored.header,
+                            next_base_price: self.node.pool().base_price(),
+                        }),
+                );
             }
             Command::TxStatus(tx_hash, reply) => {
                 let inclusion = self.node.tx_inclusion(tx_hash);
@@ -1105,7 +1110,7 @@ where
                     Ok(None)
                 };
                 let _ = reply.send(TxStatus {
-                    tip: self.node.tip(),
+                    head: self.node.head(),
                     inclusion,
                     delayed,
                 });
@@ -1122,9 +1127,9 @@ where
             }
             Command::SyncState(reply) => {
                 let _ = reply.send(SyncState {
-                    tip_height: self.node.tip().height,
+                    head_height: self.node.head().height,
                     synced: self.node.is_synced(),
-                    tip_is_best_stored_block: self.node.tip_is_best_stored_block(),
+                    head_is_best_stored_block: self.node.head_is_best_stored_block(),
                     num_peers: self.node.num_peers(),
                 });
             }
@@ -1155,8 +1160,8 @@ where
                 let _ = reply.send(self.node.storage().block_signer_keys(block_hash));
             }
             Command::SetProofVerifier(verifier) => self.node.set_proof_verifier(verifier),
-            Command::ProvenTip(reply) => {
-                let _ = reply.send(self.node.proven_tip());
+            Command::ProvenHead(reply) => {
+                let _ = reply.send(self.node.proven_head());
             }
             Command::ChainProof(reply) => {
                 let _ = reply.send(self.node.storage().chain_proof());
@@ -1166,7 +1171,7 @@ where
             }
             Command::RewindProvenChain(reply) => {
                 self.node.rewind_proven_chain_to_last_checkpoint();
-                let _ = reply.send(self.node.proven_tip());
+                let _ = reply.send(self.node.proven_head());
             }
             Command::ExtendProvenChain(after, listing, reply) => {
                 match self.node.begin_extend_proven_chain(after, &listing) {
@@ -1379,8 +1384,8 @@ where
                 Action::Template(template) => {
                     let _ = self.events.send(NodeEvent::Template(template));
                 }
-                Action::TipChanged(tip) => {
-                    let _ = self.events.send(NodeEvent::TipChanged(tip));
+                Action::HeadChanged(head) => {
+                    let _ = self.events.send(NodeEvent::HeadChanged(head));
                 }
                 Action::DelayTxRequests {
                     batch,

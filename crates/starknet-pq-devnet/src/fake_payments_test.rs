@@ -1,5 +1,5 @@
 use ledger_core::{AccountRecord, RoleLists};
-use starknet_pq_p2p::node::ConfigAtTip;
+use starknet_pq_p2p::node::ConfigAtHead;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
@@ -222,9 +222,9 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
         balance: Amount(FUNDED_BALANCE),
         nonce: Nonce(nonce),
     };
-    let in_force = |policy| ConfigAtTip {
+    let in_force = |policy| ConfigAtHead {
         active: Some(policy),
-        ..ConfigAtTip::default()
+        ..ConfigAtHead::default()
     };
     let guardian = accounts.key(0).public_key();
     let recovery_key = accounts.recovery_key(5).unwrap().public_key();
@@ -296,9 +296,9 @@ fn test_the_overdrawn_amount_is_far_above_the_most_a_fake_payment_costs_in_fees(
     wallet.observe(3, balance, 1_000);
     wallet.observe_config(
         3,
-        ConfigAtTip {
+        ConfigAtHead {
             active: Some(accounts.policy(3).clone()),
-            ..ConfigAtTip::default()
+            ..ConfigAtHead::default()
         },
     );
     let highest_price = FAKE_MAX_BASE_PRICE.0 + u128::from(MAX_FAKE_PRIORITY);

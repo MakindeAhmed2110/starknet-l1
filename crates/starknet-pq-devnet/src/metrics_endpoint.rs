@@ -110,8 +110,8 @@ pub struct MetricsSnapshot {
     pub blocks_dropped: u64,
     /// Gas of the main chain's blocks above genesis.
     pub chain_gas: u128,
-    /// The tip's header; `None` if the node no longer had it when it was asked.
-    pub tip_header: Option<BlockHeader>,
+    /// The head's header; `None` if the node no longer had it when it was asked.
+    pub head_header: Option<BlockHeader>,
     /// The time between each block that joined the main chain and its parent.
     pub block_intervals: Histogram,
     /// What the connections carried and what handling it cost, at each kind's
@@ -128,9 +128,9 @@ pub struct MetricsSnapshot {
 }
 
 /// The first six bytes of `block_hash` as a big-endian number. Six bytes are exact in the
-/// double a Prometheus sample is, so processes on the same tip expose the same value and a
-/// query can count the distinct tips of a network.
-pub fn tip_hash_prefix(block_hash: BlockHash) -> u64 {
+/// double a Prometheus sample is, so processes on the same head expose the same value and a
+/// query can count the distinct heads of a network.
+pub fn head_hash_prefix(block_hash: BlockHash) -> u64 {
     let digest = block_hash.0.as_bytes();
     let mut bytes = [0; 8];
     bytes[2..].copy_from_slice(&digest[..6]);
@@ -354,8 +354,8 @@ pub fn render_miner(info: &MinerInfo, status: &RpcMinerStatus) -> String {
 
 /// `snapshot` and `info` in the Prometheus text exposition format: the body of the answer to
 /// a scrape. Counters and histograms count since the process started. The transaction
-/// simulator's metrics are there only for the transaction simulator, the tip header's only when
-/// `snapshot.tip_header` is set, and the storage's only when `snapshot.storage_file_bytes` is.
+/// simulator's metrics are there only for the transaction simulator, the head header's only when
+/// `snapshot.head_header` is set, and the storage's only when `snapshot.storage_file_bytes` is.
 pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
     let mut out = Exposition::new();
     let status = &snapshot.status.producer;
@@ -378,15 +378,15 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         "When the process started, in seconds since the Unix epoch.",
         info.start_time_secs,
     );
-    // The tip's difficulty; the one the chain started at while the tip's header is unknown.
+    // The head's difficulty; the one the chain started at while the head's header is unknown.
     let difficulty = snapshot
-        .tip_header
-        .map_or(Work::from(u128::from(info.difficulty)), |tip_header| {
-            tip_header.difficulty_target.work()
+        .head_header
+        .map_or(Work::from(u128::from(info.difficulty)), |head_header| {
+            head_header.difficulty_target.work()
         });
     out.gauge(
         "spq_difficulty_hashes",
-        "Expected hashes per block at the tip's difficulty target.",
+        "Expected hashes per block at the head's difficulty target.",
         difficulty,
     );
     out.gauge(
@@ -396,27 +396,27 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         info.block_interval_secs,
     );
 
-    out.gauge("spq_chain_height", "Height of the tip.", status.height.0);
+    out.gauge("spq_chain_height", "Height of the head.", status.height.0);
     out.gauge(
-        "spq_chain_tip_hash_prefix",
-        "First six bytes of the tip's hash as a number: equal on processes with the same tip.",
-        tip_hash_prefix(status.tip),
+        "spq_chain_head_hash_prefix",
+        "First six bytes of the head's hash as a number: equal on processes with the same head.",
+        head_hash_prefix(status.head),
     );
-    if let Some(tip_header) = &snapshot.tip_header {
+    if let Some(head_header) = &snapshot.head_header {
         out.gauge(
-            "spq_chain_tip_timestamp_seconds",
-            "The tip header's timestamp, in seconds since the Unix epoch.",
-            tip_header.timestamp,
+            "spq_chain_head_timestamp_seconds",
+            "The head header's timestamp, in seconds since the Unix epoch.",
+            head_header.timestamp,
         );
         out.gauge(
-            "spq_chain_tip_base_price",
-            "The base price in force for the tip.",
-            tip_header.base_price,
+            "spq_chain_head_base_price",
+            "The base price in force for the head.",
+            head_header.base_price,
         );
         out.gauge(
-            "spq_chain_tip_gas_used",
-            "Gas of the tip's transactions.",
-            tip_header.gas_used,
+            "spq_chain_head_gas_used",
+            "Gas of the head's transactions.",
+            head_header.gas_used,
         );
     }
     out.gauge(
@@ -436,7 +436,7 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
     );
     out.counter(
         "spq_chain_reorgs_total",
-        "Tip changes that took at least one block out of the main chain.",
+        "Head changes that took at least one block out of the main chain.",
         status.num_reorgs,
     );
     out.counter(
@@ -640,7 +640,7 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         );
         out.gauge(
             "spq_tx_simulator_balance",
-            "Sum of the transaction simulator's balances at the tip.",
+            "Sum of the transaction simulator's balances at the head.",
             tx_simulator.balance,
         );
         out.counter(

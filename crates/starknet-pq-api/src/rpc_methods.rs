@@ -14,7 +14,7 @@ use ledger_core::{
 use starknet_pq_net::service::{BlockParts, NodeHandle};
 use starknet_pq_p2p::hash::TxHash;
 use starknet_pq_p2p::node::{Placement, Refusal, SubmitOutcome};
-use starknet_pq_p2p::storage::ChainTip;
+use starknet_pq_p2p::storage::ChainHead;
 use starknet_pq_p2p::transaction::{MAX_TRANSACTION_BYTES, Nonce, Transaction};
 use starknet_pq_p2p::tx_execution::TxFailure;
 use tokio::sync::Semaphore;
@@ -24,15 +24,15 @@ use crate::api_error::{ApiError, Role};
 use crate::hex_param::{DigestParam, from_hex};
 use crate::method_params::{AccountParams, BlockParams, StatusParams, SubmitParams};
 use crate::method_results::{
-    AccountResult, BlockResult, StatusName, SubmitResult, TipResult, TxStatusResult,
+    AccountResult, BlockResult, HeadResult, StatusName, SubmitResult, TxStatusResult,
 };
 use crate::network_info::NetworkInfo;
 
 /// The network's parameters and the build.
 pub const GET_NETWORK: &str = "spq_getNetwork";
-/// The tip and the next block's base price.
-pub const GET_TIP: &str = "spq_getTip";
-/// An account's record and configuration at one tip.
+/// The head and the next block's base price.
+pub const GET_HEAD: &str = "spq_getHead";
+/// An account's record and configuration at one head.
 pub const GET_ACCOUNT: &str = "spq_getAccount";
 /// Hands the node a transaction.
 pub const SUBMIT_TRANSACTION: &str = "spq_submitTransaction";
@@ -72,9 +72,10 @@ pub fn rpc_module(
             Ok::<_, ErrorObjectOwned>(context.network.clone())
         },
     )?;
-    module.register_async_method(GET_TIP, |_params: Params<'static>, context, _| async move {
-        get_tip(&context).await
-    })?;
+    module.register_async_method(
+        GET_HEAD,
+        |_params: Params<'static>, context, _| async move { get_head(&context).await },
+    )?;
     module.register_async_method(
         GET_ACCOUNT,
         |params: Params<'static>, context, _| async move {
@@ -109,24 +110,24 @@ pub fn rpc_module(
     Ok(module)
 }
 
-/// Fails a read pinned to `at` when it was made at another tip.
-fn check_pinned(at: Option<DigestParam>, tip: ChainTip) -> Result<(), ApiError> {
+/// Fails a read pinned to `at` when it was made at another head.
+fn check_pinned(at: Option<DigestParam>, head: ChainHead) -> Result<(), ApiError> {
     match at {
-        Some(at) if at.block_hash() != tip.hash => Err(ApiError::TipMoved { tip: tip.into() }),
+        Some(at) if at.block_hash() != head.hash => Err(ApiError::HeadMoved { head: head.into() }),
         _ => Ok(()),
     }
 }
 
-async fn get_tip(context: &ApiContext) -> Result<TipResult, ApiError> {
-    // The tip's header is always in the node's index; without it the node is not sound.
-    let tip = context
+async fn get_head(context: &ApiContext) -> Result<HeadResult, ApiError> {
+    // The head's header is always in the node's index; without it the node is not sound.
+    let head = context
         .node
-        .tip_with_header()
+        .head_with_header()
         .await?
         .ok_or_else(|| ApiError::Internal {
-            reason: "the tip header is missing".to_owned(),
+            reason: "the head header is missing".to_owned(),
         })?;
-    Ok(tip.into())
+    Ok(head.into())
 }
 
 async fn get_account(
@@ -134,8 +135,8 @@ async fn get_account(
     params: AccountParams,
 ) -> Result<AccountResult, ApiError> {
     let address = params.address.address();
-    let account = context.node.account_at_tip(address).await?;
-    check_pinned(params.at, account.tip)?;
+    let account = context.node.account_at_head(address).await?;
+    check_pinned(params.at, account.head)?;
     Ok(AccountResult::new(address, &account))
 }
 
@@ -145,7 +146,7 @@ async fn get_transaction_status(
 ) -> Result<TxStatusResult, ApiError> {
     let tx_hash = params.hash.tx_hash();
     let status = context.node.tx_status(tx_hash).await?;
-    check_pinned(params.at, status.tip)?;
+    check_pinned(params.at, status.head)?;
     TxStatusResult::new(tx_hash, status)
 }
 

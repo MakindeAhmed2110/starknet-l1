@@ -74,9 +74,9 @@ impl Headers {
         hash
     }
 
-    fn tip(&self, hash: BlockHash) -> ChainTip {
+    fn head(&self, hash: BlockHash) -> ChainHead {
         let stored = self.0[&hash];
-        ChainTip {
+        ChainHead {
             hash,
             height: stored.height,
             total_work: stored.total_work,
@@ -114,23 +114,23 @@ async fn extensions_add_without_dropping_and_a_reorg_counts_its_depth() {
     let (mut headers, genesis) = Headers::genesis();
     let mut watch = ChainWatch::new(&genesis);
     assert_eq!(watch.height(), Height::GENESIS);
-    assert_eq!(watch.tip().hash, genesis.hash());
+    assert_eq!(watch.head().hash, genesis.hash());
 
     let a1 = headers.add(genesis.hash(), 1, 0);
     let a2 = headers.add(a1, 1, 10);
     let switch = watch
-        .tip_changed(headers.tip(a2), |hash| headers.lookup(hash))
+        .head_changed(headers.head(a2), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(
         switch,
-        TipSwitch {
+        HeadSwitch {
             height: Height(2),
             dropped: 0,
             added: 2,
         }
     );
-    assert_eq!(watch.tip().hash, a2);
+    assert_eq!(watch.head().hash, a2);
     assert_eq!(watch.blocks_by(Address::from([1; 32])), 2);
     assert_eq!(watch.blocks_with_txs(), 1);
     assert_eq!(watch.gas_used(), 10);
@@ -140,18 +140,18 @@ async fn extensions_add_without_dropping_and_a_reorg_counts_its_depth() {
     let b2 = headers.add(a1, 2, 0);
     let b3 = headers.add(b2, 2, 7);
     let switch = watch
-        .tip_changed(headers.tip(b3), |hash| headers.lookup(hash))
+        .head_changed(headers.head(b3), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(
         switch,
-        TipSwitch {
+        HeadSwitch {
             height: Height(3),
             dropped: 1,
             added: 2,
         }
     );
-    assert_eq!(watch.tip().hash, b3);
+    assert_eq!(watch.head().hash, b3);
     assert_eq!(watch.blocks_by(Address::from([1; 32])), 1);
     assert_eq!(watch.blocks_by(Address::from([2; 32])), 2);
     assert_eq!(watch.blocks_with_txs(), 1);
@@ -163,12 +163,12 @@ async fn extensions_add_without_dropping_and_a_reorg_counts_its_depth() {
     // Back to genesis's other child, two deep.
     let c1 = headers.add(genesis.hash(), 3, 0);
     let switch = watch
-        .tip_changed(headers.tip(c1), |hash| headers.lookup(hash))
+        .head_changed(headers.head(c1), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(
         switch,
-        TipSwitch {
+        HeadSwitch {
             height: Height(1),
             dropped: 3,
             added: 1,
@@ -179,14 +179,14 @@ async fn extensions_add_without_dropping_and_a_reorg_counts_its_depth() {
     assert_eq!(watch.blocks_dropped(), 4);
     assert_eq!(watch.blocks_by(Address::from([2; 32])), 0);
 
-    // The same tip again changes nothing.
+    // The same head again changes nothing.
     let switch = watch
-        .tip_changed(headers.tip(c1), |hash| headers.lookup(hash))
+        .head_changed(headers.head(c1), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(
         switch,
-        TipSwitch {
+        HeadSwitch {
             height: Height(1),
             dropped: 0,
             added: 0,
@@ -199,14 +199,14 @@ async fn a_missing_header_and_a_foreign_genesis_are_errors() {
     let (headers, genesis) = Headers::genesis();
     let mut watch = ChainWatch::new(&genesis);
     let unknown = BlockHash(Digest([8; 32]));
-    let unknown_tip = ChainTip {
+    let unknown_head = ChainHead {
         hash: unknown,
         height: Height(1),
         total_work: Work::from(1),
     };
     assert_eq!(
         watch
-            .tip_changed(unknown_tip, |hash| headers.lookup(hash))
+            .head_changed(unknown_head, |hash| headers.lookup(hash))
             .await,
         Err(ChainWatchError::MissingHeader(unknown))
     );
@@ -229,7 +229,7 @@ async fn a_missing_header_and_a_foreign_genesis_are_errors() {
     let foreign = other_headers.add(other_genesis.hash(), 1, 0);
     assert_eq!(
         watch
-            .tip_changed(other_headers.tip(foreign), |hash| other_headers
+            .head_changed(other_headers.head(foreign), |hash| other_headers
                 .lookup(hash))
             .await,
         Err(ChainWatchError::ForeignGenesis(other_genesis.hash()))
@@ -239,7 +239,7 @@ async fn a_missing_header_and_a_foreign_genesis_are_errors() {
 }
 
 #[tokio::test]
-async fn a_watch_started_on_a_stored_chain_reports_it_and_continues_from_its_tip() {
+async fn a_watch_started_on_a_stored_chain_reports_it_and_continues_from_its_head() {
     let (mut headers, genesis) = Headers::genesis();
     let a1 = headers.add(genesis.hash(), 1, 0);
     let a2 = headers.add(a1, 2, 10);
@@ -254,19 +254,19 @@ async fn a_watch_started_on_a_stored_chain_reports_it_and_continues_from_its_tip
     };
     let mut watch = ChainWatch::from_main_chain(vec![block(genesis.hash()), block(a1), block(a2)]);
     assert_eq!(watch.height(), Height(2));
-    assert_eq!(watch.tip().hash, a2);
+    assert_eq!(watch.head().hash, a2);
     assert_eq!(watch.blocks_by(Address::from([2; 32])), 1);
     assert_eq!(watch.blocks_with_txs(), 1);
 
-    // The tip it started on changes nothing; the next block adds one.
+    // The head it started on changes nothing; the next block adds one.
     let same = watch
-        .tip_changed(headers.tip(a2), |hash| headers.lookup(hash))
+        .head_changed(headers.head(a2), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!((same.dropped, same.added), (0, 0));
     let a3 = headers.add(a2, 1, 0);
     let next = watch
-        .tip_changed(headers.tip(a3), |hash| headers.lookup(hash))
+        .head_changed(headers.head(a3), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!((next.height, next.dropped, next.added), (Height(3), 0, 1));
@@ -284,7 +284,7 @@ async fn block_intervals_are_the_gaps_between_the_timestamps_of_joining_blocks()
     let a1 = headers.add_at(genesis.hash(), 1, 0, 1_000_010);
     let a2 = headers.add_at(a1, 1, 0, 1_000_022);
     watch
-        .tip_changed(headers.tip(a2), |hash| headers.lookup(hash))
+        .head_changed(headers.head(a2), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(watch.block_intervals().count(), 1);
@@ -304,7 +304,7 @@ async fn block_intervals_are_the_gaps_between_the_timestamps_of_joining_blocks()
     let b2 = headers.add_at(a1, 2, 0, 1_000_310);
     let b3 = headers.add_at(b2, 2, 0, 1_000_300);
     watch
-        .tip_changed(headers.tip(b3), |hash| headers.lookup(hash))
+        .head_changed(headers.head(b3), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(watch.block_intervals().count(), 3);
@@ -313,9 +313,9 @@ async fn block_intervals_are_the_gaps_between_the_timestamps_of_joining_blocks()
     assert_eq!(at_or_below(&watch, 180_000), 2);
     assert_eq!(at_or_below(&watch, 300_000), 3);
 
-    // The same tip again measures nothing.
+    // The same head again measures nothing.
     watch
-        .tip_changed(headers.tip(b3), |hash| headers.lookup(hash))
+        .head_changed(headers.head(b3), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(watch.block_intervals().count(), 3);
@@ -326,7 +326,7 @@ async fn block_intervals_are_the_gaps_between_the_timestamps_of_joining_blocks()
     let c3 = headers.add_at(c2, 3, 0, 1_000_405);
     let c4 = headers.add_at(c3, 3, 0, 1_000_405);
     watch
-        .tip_changed(headers.tip(c4), |hash| headers.lookup(hash))
+        .head_changed(headers.head(c4), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(watch.block_intervals().count(), 6);
@@ -356,13 +356,13 @@ async fn the_gas_total_is_exact_for_blocks_of_the_largest_gas() {
     let a1 = headers.add(genesis.hash(), 1, u64::MAX);
     let a2 = headers.add(a1, 1, u64::MAX);
     watch
-        .tip_changed(headers.tip(a1), |hash| headers.lookup(hash))
+        .head_changed(headers.head(a1), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(watch.gas_used(), u128::from(u64::MAX));
     // Two such blocks: more than a `u64` holds.
     watch
-        .tip_changed(headers.tip(a2), |hash| headers.lookup(hash))
+        .head_changed(headers.head(a2), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(watch.gas_used(), 2 * u128::from(u64::MAX));
@@ -371,7 +371,7 @@ async fn the_gas_total_is_exact_for_blocks_of_the_largest_gas() {
     // A reorg to a block without gas takes both off the chain, and all of their gas.
     let b1 = headers.add(genesis.hash(), 2, 0);
     let switch = watch
-        .tip_changed(headers.tip(b1), |hash| headers.lookup(hash))
+        .head_changed(headers.head(b1), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!((switch.dropped, switch.added), (2, 1));
@@ -380,11 +380,11 @@ async fn the_gas_total_is_exact_for_blocks_of_the_largest_gas() {
 }
 
 proptest! {
-    /// On any tree of blocks and any order of tips in it, the watch holds the chain to the
-    /// tip it was last given, and every figure it reports is the one a walk of that chain
+    /// On any tree of blocks and any order of heads in it, the watch holds the chain to the
+    /// head it was last given, and every figure it reports is the one a walk of that chain
     /// gives.
     #[test]
-    fn the_watch_reports_the_chain_to_the_last_tip_of_any_sequence_of_tips(
+    fn the_watch_reports_the_chain_to_the_last_head_of_any_sequence_of_heads(
         // Each block is a child of one of the blocks before it: the first, of genesis.
         blocks in vec(
             (
@@ -394,7 +394,7 @@ proptest! {
             ),
             1..24,
         ),
-        tips in vec(any::<Index>(), 1..12),
+        heads in vec(any::<Index>(), 1..12),
     ) {
         let (mut headers, genesis) = Headers::genesis();
         let mut block_hashes = vec![genesis.hash()];
@@ -409,9 +409,9 @@ proptest! {
         let mut watch = ChainWatch::new(&genesis);
         let mut chain = headers.chain_to(genesis.hash());
         let (mut num_reorgs, mut max_reorg_depth, mut blocks_dropped) = (0, 0, 0);
-        for tip in tips {
-            let tip_hash = block_hashes[tip.index(block_hashes.len())];
-            let new_chain = headers.chain_to(tip_hash);
+        for head in heads {
+            let head_hash = block_hashes[head.index(block_hashes.len())];
+            let new_chain = headers.chain_to(head_hash);
             let num_shared = chain
                 .iter()
                 .zip(&new_chain)
@@ -427,12 +427,12 @@ proptest! {
             chain = new_chain;
 
             let switch = runtime
-                .block_on(watch.tip_changed(headers.tip(tip_hash), |hash| headers.lookup(hash)));
+                .block_on(watch.head_changed(headers.head(head_hash), |hash| headers.lookup(hash)));
             let height = Height(u64::try_from(chain.len() - 1).unwrap());
-            prop_assert_eq!(switch, Ok(TipSwitch { height, dropped, added }));
+            prop_assert_eq!(switch, Ok(HeadSwitch { height, dropped, added }));
             prop_assert_eq!(&watch.main_chain, &chain);
             prop_assert_eq!(watch.height(), height);
-            prop_assert_eq!(watch.tip().hash, tip_hash);
+            prop_assert_eq!(watch.head().hash, head_hash);
 
             let above_genesis = &chain[1..];
             let gas_used: u128 = above_genesis.iter().map(|block| u128::from(block.gas_used.0)).sum();

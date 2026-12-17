@@ -63,7 +63,7 @@ async fn a_peer_given_by_name_is_resolved_and_dialed() {
     let started = Instant::now();
     loop {
         let synced = follower.handle().num_peers().await.unwrap() == 1
-            && follower.handle().tip().await.unwrap().height >= Height(3);
+            && follower.handle().head().await.unwrap().height >= Height(3);
         if synced {
             break;
         }

@@ -84,7 +84,7 @@ export function AlertSheet(props: AlertSheetProps) {
     const warnings: string[] = [];
     try {
       // Read now, not at the last poll: the nonce and the alert may have moved.
-      const [read, { timestamp: now }] = await Promise.all([props.api.account(props.me.address), props.api.tip()]);
+      const [read, { timestamp: now }] = await Promise.all([props.api.account(props.me.address), props.api.head()]);
       const hasPending = props.submission?.nonce === read.nonce;
       const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
       if (pendingError !== undefined) return fail(pendingError);

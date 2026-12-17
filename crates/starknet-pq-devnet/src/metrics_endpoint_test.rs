@@ -9,7 +9,7 @@ use starknet_pq_wallet::wallet::{INCLUSION_BOUNDS_MS, SIGNING_BOUNDS_MS, WalletS
 
 use super::*;
 
-fn tip() -> BlockHash {
+fn head() -> BlockHash {
     let mut bytes = [0xff; 32];
     bytes[..6].copy_from_slice(&[0x00, 0x01, 0x02, 0x03, 0x04, 0x05]);
     BlockHash::from(bytes)
@@ -32,12 +32,15 @@ fn info(role: Role) -> ProcessInfo {
 }
 
 /// A snapshot whose every figure is a different number, so a swapped pair shows.
-fn snapshot(tx_simulator: Option<WalletStats>, tip_header: Option<BlockHeader>) -> MetricsSnapshot {
+fn snapshot(
+    tx_simulator: Option<WalletStats>,
+    head_header: Option<BlockHeader>,
+) -> MetricsSnapshot {
     MetricsSnapshot {
         status: DevnetStatus {
             producer: Status {
                 height: Height(30),
-                tip: tip(),
+                head: head(),
                 num_peers: 3,
                 pool_size: 4,
                 own_in_chain: 10,
@@ -77,7 +80,7 @@ fn snapshot(tx_simulator: Option<WalletStats>, tip_header: Option<BlockHeader>) 
         waiting_size: 13,
         blocks_dropped: 14,
         chain_gas: 987_654,
-        tip_header,
+        head_header,
         block_intervals: block_intervals(),
         messages: messages(),
         proof_checks: ProofCheckCounts {
@@ -253,7 +256,7 @@ fn histogram_samples(name: &str, bounds_ms: &[u64], durations_ms: &[u64]) -> Vec
     samples
 }
 
-fn tip_header() -> BlockHeader {
+fn head_header() -> BlockHeader {
     BlockHeader {
         parent_hash: BlockHash::default(),
         height: Height(1),
@@ -278,10 +281,10 @@ fn samples(exposition: &str) -> Vec<&str> {
 }
 
 #[test]
-fn the_tip_hash_prefix_is_the_first_six_bytes_big_endian() {
-    assert_eq!(tip_hash_prefix(tip()), 0x0001_0203_0405);
-    assert_eq!(tip_hash_prefix(BlockHash::from([0xff; 32])), (1 << 48) - 1);
-    assert_eq!(tip_hash_prefix(BlockHash::default()), 0);
+fn the_head_hash_prefix_is_the_first_six_bytes_big_endian() {
+    assert_eq!(head_hash_prefix(head()), 0x0001_0203_0405);
+    assert_eq!(head_hash_prefix(BlockHash::from([0xff; 32])), (1 << 48) - 1);
+    assert_eq!(head_hash_prefix(BlockHash::default()), 0);
 }
 
 #[test]
@@ -294,7 +297,7 @@ fn the_info_line_names_every_scheme_of_the_network() {
         .unwrap(),
         ..info(Role::Producer)
     };
-    let exposition = render(&info, &snapshot(None, Some(tip_header())));
+    let exposition = render(&info, &snapshot(None, Some(head_header())));
     let info_lines: Vec<&str> = exposition
         .lines()
         .filter(|line| line.starts_with("spq_info{"))
@@ -309,17 +312,17 @@ fn the_info_line_names_every_scheme_of_the_network() {
 
 #[test]
 fn a_producer_exposes_every_figure_under_its_own_name() {
-    let exposition = render(&info(Role::Producer), &snapshot(None, Some(tip_header())));
+    let exposition = render(&info(Role::Producer), &snapshot(None, Some(head_header())));
     let mut expected: Vec<String> = [
         "spq_info{network=\"7\",scheme=\"SLH-BLAKE2s-128s\",role=\"producer\"} 1",
         "spq_process_start_time_seconds 1794750000",
         "spq_difficulty_hashes 268435455",
         "spq_block_interval_target_seconds 180",
         "spq_chain_height 30",
-        "spq_chain_tip_hash_prefix 4328719365",
-        "spq_chain_tip_timestamp_seconds 1794753000",
-        "spq_chain_tip_base_price 15",
-        "spq_chain_tip_gas_used 4200",
+        "spq_chain_head_hash_prefix 4328719365",
+        "spq_chain_head_timestamp_seconds 1794753000",
+        "spq_chain_head_base_price 15",
+        "spq_chain_head_gas_used 4200",
         "spq_chain_gas 987654",
         "spq_chain_blocks_with_txs 21",
         "spq_chain_own_blocks 10",
@@ -415,7 +418,7 @@ fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
     };
     let exposition = render(
         &info(Role::TxSimulator),
-        &snapshot(Some(tx_simulator), Some(tip_header())),
+        &snapshot(Some(tx_simulator), Some(head_header())),
     );
     assert!(exposition.ends_with('\n'));
     let lines: Vec<&str> = exposition.lines().collect();
@@ -460,7 +463,7 @@ fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
 }
 
 #[test]
-fn the_tx_simulator_adds_its_figures_and_a_missing_tip_header_drops_its_three() {
+fn the_tx_simulator_adds_its_figures_and_a_missing_head_header_drops_its_three() {
     let tx_simulator = WalletStats {
         num_accounts: 32,
         // Above what a double holds exactly: printed in full all the same.
@@ -529,12 +532,12 @@ fn the_tx_simulator_adds_its_figures_and_a_missing_tip_header_drops_its_three() 
     );
     // Without a transaction simulator there are no timings of its wallet either.
     assert!(!render(&info(Role::Producer), &snapshot(None, None)).contains("spq_tx_simulator_"));
-    // Without the tip's header, the difficulty is the one the chain started at.
+    // Without the head's header, the difficulty is the one the chain started at.
     assert!(exposition.contains("\nspq_difficulty_hashes 75000000\n"));
-    assert!(!exposition.contains("spq_chain_tip_timestamp_seconds"));
-    assert!(!exposition.contains("spq_chain_tip_base_price"));
-    assert!(!exposition.contains("spq_chain_tip_gas_used"));
-    assert!(exposition.contains("\nspq_chain_tip_hash_prefix 4328719365\n"));
+    assert!(!exposition.contains("spq_chain_head_timestamp_seconds"));
+    assert!(!exposition.contains("spq_chain_head_base_price"));
+    assert!(!exposition.contains("spq_chain_head_gas_used"));
+    assert!(exposition.contains("\nspq_chain_head_hash_prefix 4328719365\n"));
 }
 
 #[test]
@@ -722,7 +725,7 @@ fn the_dashboard_queries_only_metrics_a_process_exposes() {
     let tx_simulator = WalletStats::default();
     let everything = MetricsSnapshot {
         storage_file_bytes: Some(1),
-        ..snapshot(Some(tx_simulator), Some(tip_header()))
+        ..snapshot(Some(tx_simulator), Some(head_header()))
     };
     let mut exposition = render(&info(Role::TxSimulator), &everything);
     exposition.push_str(&render_mining_port(&MiningCounts::default()));

@@ -19,7 +19,7 @@ import {
   parseNetwork,
   parseStatus,
   parseSubmit,
-  parseTip,
+  parseHead,
 } from "./nodeApi";
 
 type SentCall = { id: number; method: string; params?: Record<string, unknown> };
@@ -50,12 +50,12 @@ const policy = {
 const config = { in_force: policy, pending_change: null };
 /** An account as `spq_getAccount` gives it, with `fields` in place of its own. */
 function accountAnswer(fields: Record<string, unknown> = {}): Record<string, unknown> {
-  return { tip: { hash, height: "1234" }, exists: true, balance: "10", nonce: "1", config, alert: null, ...fields };
+  return { head: { hash, height: "1234" }, exists: true, balance: "10", nonce: "1", config, alert: null, ...fields };
 }
 /** That account as the wallet reads it at `address`. */
 function accountRead(address: string) {
   return {
-    address, exists: true, balance: "10", nonce: 1, tipHeight: 1234, tipHash: hash,
+    address, exists: true, balance: "10", nonce: 1, headHeight: 1234, headHash: hash,
     config: { inForce: parsePolicy(policy), pendingChange: undefined }, alert: undefined,
   };
 }
@@ -110,8 +110,8 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     }
   });
 
-  it("read a tip", () => {
-    expect(parseTip({ hash, height: "1234", timestamp: "1764750000", next_base_price: "25" })).toEqual({
+  it("read a head", () => {
+    expect(parseHead({ hash, height: "1234", timestamp: "1764750000", next_base_price: "25" })).toEqual({
       hash,
       height: 1234,
       timestamp: 1764750000,
@@ -120,19 +120,19 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
   });
 
   it("read a 64-bit integer only from its canonical decimal string, up to the largest a number holds exactly", () => {
-    const tip = { hash, height: "1234", timestamp: "1764750000", next_base_price: "25" };
+    const head = { hash, height: "1234", timestamp: "1764750000", next_base_price: "25" };
     const largestSafe = "9007199254740991";
-    expect(parseTip({ ...tip, height: largestSafe }).height).toBe(Number.MAX_SAFE_INTEGER);
-    expect(parseTip({ ...tip, height: "0" }).height).toBe(0);
+    expect(parseHead({ ...head, height: largestSafe }).height).toBe(Number.MAX_SAFE_INTEGER);
+    expect(parseHead({ ...head, height: "0" }).height).toBe(0);
     for (const height of ["9007199254740992", "9007199254740993", "18446744073709551615"]) {
-      expect(() => parseTip({ ...tip, height })).toThrow("the node's tip height is larger than this wallet can hold");
+      expect(() => parseHead({ ...head, height })).toThrow("the node's head height is larger than this wallet can hold");
     }
     // A JSON number, a decimal that is not canonical, and one longer than any u64 are not read.
     for (const height of [1234, "07", "00", "+7", "-1", "1e3", "1.0", " 7", "", "0x10", null, undefined, "1".repeat(21)]) {
-      expect(() => parseTip({ ...tip, height })).toThrow("the node's tip height is not a whole number in decimal");
+      expect(() => parseHead({ ...head, height })).toThrow("the node's head height is not a whole number in decimal");
     }
-    expect(() => parseTip({ ...tip, timestamp: 1764750000 })).toThrow(
-      "the node's tip timestamp is not a whole number in decimal",
+    expect(() => parseHead({ ...head, timestamp: 1764750000 })).toThrow(
+      "the node's head timestamp is not a whole number in decimal",
     );
     expect(() => parseNetwork({ ...network, network_id: 1 })).toThrow(
       "the node's network id is not a whole number in decimal",
@@ -151,15 +151,15 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     expect(parseNetwork({ ...network, funded_accounts: null }).fundedAccounts).toBeUndefined();
   });
 
-  it("refuse an account without its tip or its config", () => {
-    expect(() => parseAccount("0x01", accountAnswer({ tip: undefined }))).toThrow("the node's account tip is not an object");
-    expect(() => parseAccount("0x01", accountAnswer({ tip: { hash } }))).toThrow(
-      "the node's tip height is not a whole number in decimal",
+  it("refuse an account without its head or its config", () => {
+    expect(() => parseAccount("0x01", accountAnswer({ head: undefined }))).toThrow("the node's account head is not an object");
+    expect(() => parseAccount("0x01", accountAnswer({ head: { hash } }))).toThrow(
+      "the node's head height is not a whole number in decimal",
     );
-    expect(() => parseAccount("0x01", accountAnswer({ tip: { hash, height: 1234 } }))).toThrow(
-      "the node's tip height is not a whole number in decimal",
+    expect(() => parseAccount("0x01", accountAnswer({ head: { hash, height: 1234 } }))).toThrow(
+      "the node's head height is not a whole number in decimal",
     );
-    expect(() => parseAccount("0x01", accountAnswer({ tip: { height: "1234" } }))).toThrow("the node's tip hash is not 0x hex");
+    expect(() => parseAccount("0x01", accountAnswer({ head: { height: "1234" } }))).toThrow("the node's head hash is not 0x hex");
     for (const absent of [undefined, null]) {
       expect(() => parseAccount("0x01", accountAnswer({ config: absent }))).toThrow(
         "the node's account configuration is not an object",
@@ -167,7 +167,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     }
   });
 
-  it("read the canonical account at its tip", () => {
+  it("read the canonical account at its head", () => {
     expect(parseAccount("0x01", accountAnswer({ address: "0x01", balance: "1000000", nonce: "7" }))).toEqual({
       ...accountRead("0x01"),
       balance: "1000000",
@@ -205,9 +205,9 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
   });
 
   it("separates submission feedback from canonical inclusion", () => {
-    expect(parseStatus({ tip: { hash, height: "1" }, inclusion: null })).toEqual({ kind: "absent", tipHash: hash });
-    expect(() => parseStatus({ tip: 7, inclusion: null })).toThrow("the node's status tip is not an object");
-    expect(() => parseStatus({ tip: { hash: "nope" }, inclusion: null })).toThrow("the node's tip hash is not 0x hex");
+    expect(parseStatus({ head: { hash, height: "1" }, inclusion: null })).toEqual({ kind: "absent", headHash: hash });
+    expect(() => parseStatus({ head: 7, inclusion: null })).toThrow("the node's status head is not an object");
+    expect(() => parseStatus({ head: { hash: "nope" }, inclusion: null })).toThrow("the node's head hash is not 0x hex");
     expect(parseStatus({ inclusion: { hash, height: "1230", position: 3, depth: "5" }, delayed: null })).toEqual({
       kind: "included", blockHash: hash, height: 1230, position: 3, depth: 5,
     });
@@ -289,12 +289,12 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
 describe("NodeApi", () => {
   it("posts to the endpoint, with params by name and none where a method takes none", async () => {
     const { batches, urls, fetchImpl } = nodeFetch((method) =>
-      method === "spq_getTip"
+      method === "spq_getHead"
         ? { result: { hash, height: "1", timestamp: "2", next_base_price: "1" } }
         : { result: { hash, status: "pool" } },
     );
     const api = new NodeApi(endpoint, fetchImpl);
-    await api.tip();
+    await api.head();
     await api.submit("0xabcd");
     expect(urls).toEqual([endpoint, endpoint]);
     expect(batches[0]?.[0]).not.toHaveProperty("params");
@@ -352,7 +352,7 @@ describe("NodeApi", () => {
     for (const [code, message] of [
       [3, "DUPLICATE_SIGNER"], [5, "SIGNATURE_COUNT_MISMATCH"], [8, "ROLE_DISABLED"], [17, "TRANSFER_BLOCKED"],
       [19, "CHANGE_DELAY_LONGER_THAN_PENDING"], [20, "CHANGE_REPLACEMENT_TOO_EARLY"], [22, "ALERT_LEVEL_UNCHANGED"],
-      [23, "ALERT_LOWERING_TOO_EARLY"], [28, "TIP_MOVED"],
+      [23, "ALERT_LOWERING_TOO_EARLY"], [28, "HEAD_MOVED"],
       [29, "SELF_TRANSFER"], [30, "DUPLICATE_RECIPIENT"], [31, "INVALID_RECIPIENT_ORDER"],
     ] as const) expect(await refusal({ code, message })).toMatchObject({ kind: "refused", code: message });
     expect(await refusal({ code: 13, message: "PRIORITY_ABOVE_CAP", data: { priority: "2000", cap: "1000" } }))
@@ -415,11 +415,11 @@ describe("NodeApi", () => {
         ? { error: { code: -32603, message: "busy" } }
         : params?.hash === other
           ? { result: { inclusion: { hash, height: "not a number" }, delayed: null } }
-          : { result: { tip: { hash, height: "1" }, inclusion: null } },
+          : { result: { head: { hash, height: "1" }, inclusion: null } },
     );
     const statuses = await new NodeApi(endpoint, fetchImpl).statuses([hash, other, third]);
     expect([...statuses.keys()]).toEqual([third]);
-    expect(statuses.get(third)).toEqual({ kind: "absent", tipHash: hash });
+    expect(statuses.get(third)).toEqual({ kind: "absent", headHash: hash });
   });
 
   it("reads the release height from status without a second block lookup", async () => {
@@ -454,12 +454,12 @@ describe("NodeApi", () => {
 
   it("throws the node's error for a single call", async () => {
     const { fetchImpl } = nodeFetch(() => ({ error: { code: -32601, message: "Method not found" } }));
-    await expect(new NodeApi(endpoint, fetchImpl).tip()).rejects.toThrow("Method not found");
+    await expect(new NodeApi(endpoint, fetchImpl).head()).rejects.toThrow("Method not found");
   });
 
   it("says when the endpoint refuses this network", async () => {
     const forbidden = (async () => new Response("Forbidden", { status: 403 })) as typeof fetch;
-    await expect(new NodeApi(endpoint, forbidden).tip()).rejects.toThrow(
+    await expect(new NodeApi(endpoint, forbidden).head()).rejects.toThrow(
       "the node's endpoint refused this request (403): it may answer only some networks",
     );
   });
@@ -470,7 +470,7 @@ describe("NodeApi", () => {
         status: 200,
       })) as typeof fetch;
     const api = new NodeApi(endpoint, fetchImpl);
-    await expect(api.tip()).rejects.toThrow("Parse error");
+    await expect(api.head()).rejects.toThrow("Parse error");
     const statuses = await api.statuses([hash]);
     expect(statuses.size).toBe(0);
   });
@@ -480,7 +480,7 @@ describe("NodeApi", () => {
         init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
       })) as typeof fetch;
     const api = new NodeApi(endpoint, hanging, 20);
-    const failure = await api.tip().catch((error: unknown) => error);
+    const failure = await api.head().catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(NodeApiError);
     expect((failure as NodeApiError).code).toBe(TIMED_OUT);
     expect((failure as NodeApiError).message).toBe("the node did not answer within 0.02 s");

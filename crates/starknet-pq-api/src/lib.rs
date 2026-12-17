@@ -13,8 +13,8 @@
 //! heights, times, nonces, gas and the network ID. An integer of 32 bits or fewer is a JSON
 //! number. Each type of the ledger has its one JSON form, and a 64-bit number without a type
 //! of its own is a [`decimal_u64::DecimalU64`]. The reads of an account
-//! and of a transaction's status name the tip they were made at, and take an optional `at`, a
-//! block hash: the read fails with [`api_error::ApiError::TipMoved`] if the tip is another
+//! and of a transaction's status name the head they were made at, and take an optional `at`, a
+//! block hash: the read fails with [`api_error::ApiError::HeadMoved`] if the head is another
 //! block. A block is read by its own hash or height, and takes no `at`.
 //!
 //! - [`rpc_methods`]: the methods, on a node's [`starknet_pq_net::service::NodeHandle`].
@@ -43,7 +43,7 @@
 //! - [`mining_server`]: their server.
 //! - [`node_build`]: `getnetworkinfo`, which tells a caller the node's build and connections.
 //!
-//! Every read takes one turn of the node's service loop, so its answer belongs to one tip.
+//! Every read takes one turn of the node's service loop, so its answer belongs to one head.
 //! Reads from a database snapshot, and the block stream over WebSocket, come later.
 
 pub mod api_error;

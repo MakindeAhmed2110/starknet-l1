@@ -59,7 +59,7 @@ pub struct ChainProver {
     pub format: ProofFormat,
     /// Closed ranges that wait for their proofs at once, at least 1.
     pub max_ranges_in_flight: usize,
-    /// Blocks back from the tip for which the prover keeps, in memory, the chain proof at
+    /// Blocks back from the head for which the prover keeps, in memory, the chain proof at
     /// every range end, and the last one at or before them, to resume from after a reorg
     /// (design §8.6).
     pub reorg_depth: u64,
@@ -107,9 +107,9 @@ impl ChainProver {
     /// those the policy closes, while fewer ranges wait for their proofs than the prover
     /// takes.
     async fn step(&self, work: &mut Work) -> Result<Pace, ProverStopped> {
-        let tip = self.handle.tip().await?;
-        let proven_tip = self.handle.proven_tip().await?;
-        let mut end = (proven_tip.end, proven_tip.end_height);
+        let head = self.handle.head().await?;
+        let proven_head = self.handle.proven_head().await?;
+        let mut end = (proven_head.end, proven_head.end_height);
         if self.handle.main_chain_at(end.1).await? != Some(end.0) {
             // No listing extends such a proven chain (design §8.4): nothing to prove from it.
             self.abandon(work);
@@ -174,11 +174,11 @@ impl ChainProver {
                 }
                 Delivered::Kept => {
                     end = range_end;
-                    // The tip as it is now: the fold and the node's check took time, and a
-                    // reorg meanwhile may have left a tip below the one this step began with.
-                    let tip_now = self.handle.tip().await?;
+                    // The head as it is now: the fold and the node's check took time, and a
+                    // reorg meanwhile may have left a head below the one this step began with.
+                    let head_now = self.handle.head().await?;
                     work.chain_proofs
-                        .forget_below(tip_now.height, self.reorg_depth);
+                        .forget_below(head_now.height, self.reorg_depth);
                 }
                 Delivered::Abandoned => {
                     self.abandon(work);
@@ -194,7 +194,7 @@ impl ChainProver {
             Some(range) => range,
             None => OpenRange::starting_after(work.next_start(end)),
         };
-        let deep_height = tip.height.0.saturating_sub(self.policy.depth);
+        let deep_height = head.height.0.saturating_sub(self.policy.depth);
         loop {
             if work.closed.len() >= self.max_ranges_in_flight {
                 break;

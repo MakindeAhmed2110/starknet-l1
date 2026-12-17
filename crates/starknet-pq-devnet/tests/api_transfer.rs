@@ -331,7 +331,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     let recipient_address = Address::from([0xab; 32]);
     let recipient = hex(recipient_address.as_bytes());
 
-    // --- The network, the tip and the accounts before anything is sent. No miner runs yet,
+    // --- The network, the head and the accounts before anything is sent. No miner runs yet,
     // so the chain stands at genesis and the pool keeps what it is given.
     assert_eq!(
         result(api, "spq_getNetwork", json!({})).await,
@@ -353,7 +353,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         })
     );
     assert_eq!(
-        result(api, "spq_getTip", json!({})).await,
+        result(api, "spq_getHead", json!({})).await,
         json!({
             "hash": genesis_hash,
             "height": "0",
@@ -361,12 +361,12 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "next_base_price": BASE_PRICE.to_string(),
         })
     );
-    let genesis_tip = json!({"hash": genesis_hash, "height": "0"});
+    let genesis_head = json!({"hash": genesis_hash, "height": "0"});
     let before = result(api, "spq_getAccount", json!({"address": payer})).await;
     assert_eq!(
         before,
         json!({
-            "tip": genesis_tip,
+            "head": genesis_head,
             "address": payer,
             "exists": true,
             "balance": FUNDED_BALANCE.to_string(),
@@ -378,7 +378,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(
         result(api, "spq_getAccount", json!({"address": recipient})).await,
         json!({
-            "tip": genesis_tip,
+            "head": genesis_head,
             "address": recipient,
             "exists": false,
             "balance": "0",
@@ -397,13 +397,13 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(submit(api, &paid).await["result"], pooled);
     assert_eq!(
         result(api, "spq_getTransactionStatus", json!({"hash": paid_hash})).await,
-        json!({"tip": genesis_tip, "inclusion": null})
+        json!({"head": genesis_head, "inclusion": null})
     );
     assert_eq!(
         result(api, "spq_getAccount", json!({"address": payer})).await,
         before
     );
-    // A read pinned to the tip it is made at succeeds.
+    // A read pinned to the head it is made at succeeds.
     assert_eq!(
         result(
             api,
@@ -518,31 +518,31 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         status["inclusion"].is_object().then_some(status)
     })
     .await;
-    // The chain stops, so the reads below are all at one tip.
+    // The chain stops, so the reads below are all at one head.
     miner.shutdown().await;
-    let tip = wait_for("the tip to settle", || async {
-        let before = result(api, "spq_getTip", json!({})).await;
-        // A fixed wait, to show that the tip did not move within it: a block the miner mined
+    let head = wait_for("the head to settle", || async {
+        let before = result(api, "spq_getHead", json!({})).await;
+        // A fixed wait, to show that the head did not move within it: a block the miner mined
         // before it stopped would have arrived by then.
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let after = result(api, "spq_getTip", json!({})).await;
-        let producer_tip = producer.handle().tip().await.unwrap();
-        (before == after && after["hash"] == json!(hex(producer_tip.hash.as_bytes())))
+        let after = result(api, "spq_getHead", json!({})).await;
+        let producer_head = producer.handle().head().await.unwrap();
+        (before == after && after["hash"] == json!(hex(producer_head.hash.as_bytes())))
             .then_some(after)
     })
     .await;
-    let tip_ref = json!({"hash": tip["hash"], "height": tip["height"]});
+    let head_ref = json!({"hash": head["hash"], "height": head["height"]});
     let status = result(api, "spq_getTransactionStatus", json!({"hash": paid_hash})).await;
     let included_height = number_of(&included["inclusion"]["height"]);
     assert_eq!(
         status,
         json!({
-            "tip": tip_ref,
+            "head": head_ref,
             "inclusion": {
                 "hash": included["inclusion"]["hash"],
                 "height": included_height.to_string(),
                 "position": 0,
-                "depth": (number_of(&tip["height"]) - included_height + 1).to_string(),
+                "depth": (number_of(&head["height"]) - included_height + 1).to_string(),
             },
             // Paid at once: nothing waits.
             "delayed": null,
@@ -667,13 +667,13 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(both_forms["raw_header"], json!(hex(&raw_header.encode())));
 
     let latest = result(api, "spq_getBlock", json!({"block_id": "latest"})).await;
-    assert_eq!(latest["hash"], tip["hash"]);
-    assert_eq!(latest["height"], tip["height"]);
+    assert_eq!(latest["hash"], head["hash"]);
+    assert_eq!(latest["height"], head["height"]);
     assert_eq!(
         result(
             api,
             "spq_getBlock",
-            json!({"block_id": (number_of(&tip["height"]) + 1).to_string()})
+            json!({"block_id": (number_of(&head["height"]) + 1).to_string()})
         )
         .await,
         Value::Null
@@ -691,7 +691,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(
         result(api, "spq_getAccount", json!({"address": payer})).await,
         json!({
-            "tip": tip_ref,
+            "head": head_ref,
             "address": payer,
             "exists": true,
             "balance": (FUNDED_BALANCE - AMOUNT - fee).to_string(),
@@ -703,7 +703,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(
         result(api, "spq_getAccount", json!({"address": recipient})).await,
         json!({
-            "tip": tip_ref,
+            "head": head_ref,
             "address": recipient,
             "exists": true,
             "balance": AMOUNT.to_string(),
@@ -743,10 +743,10 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             json!({"hash": hex(&[0x55; 32])})
         )
         .await,
-        json!({"tip": tip_ref, "inclusion": null})
+        json!({"head": head_ref, "inclusion": null})
     );
 
-    // --- A read pinned to a block that is no longer the tip fails, and names the tip.
+    // --- A read pinned to a block that is no longer the head fails, and names the head.
     assert_eq!(
         error(
             api,
@@ -754,7 +754,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             json!({"address": payer, "at": genesis_hash})
         )
         .await,
-        (28, "TIP_MOVED".to_string(), json!({"tip": tip_ref}))
+        (28, "HEAD_MOVED".to_string(), json!({"head": head_ref}))
     );
     assert_eq!(
         error(
@@ -798,8 +798,8 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(unparsable["error"]["code"], json!(-32700));
 
     // --- Batches: answered call by call, up to the cap.
-    let tip_call = |id: usize| json!({"jsonrpc": "2.0", "id": id, "method": "spq_getTip"});
-    let batch = Value::Array((0..50).map(tip_call).collect());
+    let head_call = |id: usize| json!({"jsonrpc": "2.0", "id": id, "method": "spq_getHead"});
+    let batch = Value::Array((0..50).map(head_call).collect());
     let answer = http(api, "POST", "/v0", &[], Some(&batch.to_string())).await;
     let answers: Value = serde_json::from_str(&answer.body).unwrap();
     assert_eq!(answers.as_array().unwrap().len(), 50);
@@ -808,10 +808,10 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             .as_array()
             .unwrap()
             .iter()
-            .all(|answer| answer["result"] == tip),
+            .all(|answer| answer["result"] == head),
         "{answers}"
     );
-    let over_cap = Value::Array((0..51).map(tip_call).collect());
+    let over_cap = Value::Array((0..51).map(head_call).collect());
     let answer = http(api, "POST", "/v0", &[], Some(&over_cap.to_string())).await;
     let refused_batch: Value = serde_json::from_str(&answer.body).unwrap();
     assert_eq!(
@@ -1175,7 +1175,7 @@ async fn the_api_port_answers_health_checks_and_preflights_and_nothing_else() {
     assert_eq!(health.status, 200, "{}", health.body);
     assert_eq!(
         serde_json::from_str::<Value>(&health.body).unwrap(),
-        json!({"status": "ok", "tip_height": "0", "peers": 0})
+        json!({"status": "ok", "head_height": "0", "peers": 0})
     );
     assert_eq!(health.header("access-control-allow-origin"), Some("*"));
 
@@ -1205,7 +1205,7 @@ async fn the_api_port_answers_health_checks_and_preflights_and_nothing_else() {
     assert_eq!(preflight.body, "");
 
     // The answer to the call itself carries the header the browser checks.
-    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "spq_getTip"}).to_string();
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "spq_getHead"}).to_string();
     let answer = http(
         api,
         "POST",
@@ -1240,7 +1240,7 @@ async fn the_api_port_answers_health_checks_and_preflights_and_nothing_else() {
     );
     assert_eq!(health.header("access-control-allow-origin"), Some("*"));
     assert_eq!(
-        error(api, "spq_getTip", json!({})).await,
+        error(api, "spq_getHead", json!({})).await,
         (-32603, "Internal error".to_string(), Value::Null)
     );
     api_server.stop().await;
@@ -1283,7 +1283,7 @@ async fn a_process_serves_the_api_where_its_configuration_says_and_stops_it_with
     let process = tokio::spawn(async move { run(&config, &mut out).await.map(|_| ()) });
     let api = wait_for("the `api on` line", || async { printed.api_addr() }).await;
     assert_eq!(
-        result(api, "spq_getTip", json!({})).await["height"],
+        result(api, "spq_getHead", json!({})).await["height"],
         json!("0")
     );
     // The run ends at its deadline, and the API with it.

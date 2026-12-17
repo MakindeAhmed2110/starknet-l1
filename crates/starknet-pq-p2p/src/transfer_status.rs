@@ -60,7 +60,7 @@ impl Decode for TransferStatusEntry {
     }
 }
 
-/// Where a delayed transfer stands at the tip (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4).
+/// Where a delayed transfer stands at the head (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DelayedStatus {
     pub state: DelayedState,
@@ -102,7 +102,7 @@ pub enum DropReason {
 pub enum TransferEffect {
     /// The block paid it: the sender was debited and every recipient credited.
     Paid,
-    /// The block queued it. See [`DelayedStatus`] for its schedule at the tip.
+    /// The block queued it. See [`DelayedStatus`] for its schedule at the head.
     Delayed,
 }
 

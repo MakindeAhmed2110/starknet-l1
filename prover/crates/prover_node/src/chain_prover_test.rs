@@ -13,7 +13,7 @@ use starknet_pq_net::transport::NoSessionAuth;
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::interval_size::IntervalSize;
-use starknet_pq_p2p::node::{Node, ProvenTip};
+use starknet_pq_p2p::node::{Node, ProvenHead};
 use starknet_pq_p2p::proven_range::ProvenRange;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage, WriteOp};
@@ -107,8 +107,8 @@ async fn prover_on(rows: impl FnOnce(BlockHash) -> Vec<WriteOp>) -> ChainProver 
     }
 }
 
-async fn proven_tip(handle: &NodeHandle) -> ProvenTip {
-    handle.proven_tip().await.expect("the node runs")
+async fn proven_head(handle: &NodeHandle) -> ProvenHead {
+    handle.proven_head().await.expect("the node runs")
 }
 
 #[tokio::test]
@@ -139,7 +139,7 @@ async fn test_a_proof_the_node_holds_at_its_proven_end_replaces_the_window() {
     })
     .await;
     let end = (block(5), Height(5));
-    assert_eq!(proven_tip(&prover.handle).await.end, end.0);
+    assert_eq!(proven_head(&prover.handle).await.end, end.0);
 
     // The window holds proofs of a chain that did not lead here: one below the end, and one
     // at the end's height on another block.
@@ -155,7 +155,7 @@ async fn test_a_proof_the_node_holds_at_its_proven_end_replaces_the_window() {
     // Asked again, the window answers: the node's proven chain is as it was.
     assert_eq!(prover.holds_chain_proof_at(&mut work, end).await, Ok(true));
     assert_eq!(work.chain_proofs.heights().count(), 1);
-    assert_eq!(proven_tip(&prover.handle).await.end, end.0);
+    assert_eq!(proven_head(&prover.handle).await.end, end.0);
 }
 
 #[tokio::test]
@@ -174,7 +174,7 @@ async fn test_a_proof_the_window_holds_at_the_proven_end_is_used_without_the_nod
     // has none there, was not sent back.
     assert_eq!(work.chain_proofs.heights().count(), 1);
     assert_eq!(work.chain_proofs.latest(), Some(&kept));
-    assert_eq!(proven_tip(&prover.handle).await.end, end.0);
+    assert_eq!(proven_head(&prover.handle).await.end, end.0);
 }
 
 #[tokio::test]
@@ -197,7 +197,7 @@ async fn test_a_proof_of_another_format_at_the_proven_end_stops_the_prover() {
     );
     // Nothing was taken from it, and the node's proven chain is untouched.
     assert_eq!(work.chain_proofs.latest(), None);
-    assert_eq!(proven_tip(&prover.handle).await.end, block(5));
+    assert_eq!(proven_head(&prover.handle).await.end, block(5));
 }
 
 #[tokio::test]
@@ -217,8 +217,8 @@ async fn test_with_no_proof_at_the_proven_end_the_node_goes_back_to_its_last_che
     })
     .await;
     assert_eq!(
-        proven_tip(&prover.handle).await,
-        ProvenTip {
+        proven_head(&prover.handle).await,
+        ProvenHead {
             end: block(5),
             end_height: Height(5),
             since_checkpoint: IntervalSize {
@@ -241,8 +241,8 @@ async fn test_with_no_proof_at_the_proven_end_the_node_goes_back_to_its_last_che
     );
     // The node's proven chain ends at its checkpoint now.
     assert_eq!(
-        proven_tip(&prover.handle).await,
-        ProvenTip {
+        proven_head(&prover.handle).await,
+        ProvenHead {
             end: block(3),
             end_height: Height(3),
             since_checkpoint: IntervalSize::EMPTY,
@@ -271,8 +271,8 @@ async fn test_with_no_proof_and_no_checkpoint_the_node_goes_back_to_genesis() {
         Ok(false)
     );
     assert_eq!(
-        proven_tip(&prover.handle).await,
-        ProvenTip {
+        proven_head(&prover.handle).await,
+        ProvenHead {
             end: genesis,
             end_height: Height::GENESIS,
             since_checkpoint: IntervalSize::EMPTY,

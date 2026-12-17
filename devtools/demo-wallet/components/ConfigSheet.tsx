@@ -49,7 +49,7 @@ interface Review {
   lines: string[];
   /** How long it waits, in seconds, under the config in force. */
   delaySeconds: number;
-  /** The tip's timestamp when it was reviewed: the earliest its block can be stamped. */
+  /** The head's timestamp when it was reviewed: the earliest its block can be stamped. */
   now: number;
   /** Whether it replaces a change that waits. */
   replaces: boolean;
@@ -98,7 +98,7 @@ export function ConfigSheet(props: ConfigSheetProps) {
     setStep({ kind: "form", error: undefined, busy: true });
     const warnings: string[] = [];
     try {
-      const [mine, { timestamp: now }] = await Promise.all([props.api.account(props.me.address), props.api.tip()]);
+      const [mine, { timestamp: now }] = await Promise.all([props.api.account(props.me.address), props.api.head()]);
       const current = mine.config;
       if (JSON.stringify(withOwnerKey(current.inForce, props.me.keySlot)) !== JSON.stringify(policy)) {
         return fail("The configuration changed. Reopen Config to review the current rules.");

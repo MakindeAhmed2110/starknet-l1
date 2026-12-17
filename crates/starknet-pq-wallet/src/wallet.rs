@@ -1,7 +1,7 @@
 //! The wallet's accounts and the transactions it sent, without I/O.
 //!
 //! The caller feeds it what the node's state says about each account ([`Wallet::observe`]) and
-//! its config in force at the node's tip ([`Wallet::observe_config`]), and where the node's
+//! its config in force at the node's head ([`Wallet::observe_config`]), and where the node's
 //! status index says each delayed transfer it follows stands ([`Wallet::observe_release`]), and
 //! asks it to pay, to cancel an account's delayed transfers, to overdraw it or to recover it
 //! ([`Wallet::send`] with an [`Order`]), and which transactions to announce again
@@ -25,7 +25,7 @@ use ledger_core::{
     num_required_signatures,
 };
 use starknet_pq_metrics::histogram::Histogram;
-use starknet_pq_p2p::node::ConfigAtTip;
+use starknet_pq_p2p::node::ConfigAtHead;
 use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus};
 
 /// The buckets of [`WalletTimings::inclusion`], in milliseconds: 1 second to 10 minutes.
@@ -93,7 +93,7 @@ pub enum Order {
     /// the one the wallet holds a key of. The selected guardian-only row determines
     /// the base wait. Any applicable watcher raises can extend it. The account pays the fee.
     /// The wallet sends
-    /// nothing from the account while the account's config in force at the node's tip has it
+    /// nothing from the account while the account's config in force at the node's head has it
     /// pending, and signs the account's orders with the recovery key once that config lists it
     /// ([`Wallet::observe_config`]).
     Recover {
@@ -114,7 +114,7 @@ pub enum OrderError {
     /// The account's transaction at its current nonce is not included yet: an account has a
     /// single live transaction.
     Busy,
-    /// The account's config in force at the node's tip, as the wallet last observed it
+    /// The account's config in force at the node's head, as the wallet last observed it
     /// ([`Wallet::observe_config`]), has a pending change that is not due, whoever sent it:
     /// the node refuses the account's transfers until it is.
     ChangePending,
@@ -562,7 +562,7 @@ struct Account {
     record: AccountRecord,
     sent: BTreeMap<Nonce, Sent>,
     /// The last observation, initially the single key at this address.
-    config_in_force: ConfigAtTip,
+    config_in_force: ConfigAtHead,
 }
 
 impl Account {
@@ -644,7 +644,7 @@ pub struct SignedOrder {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WalletStats {
     pub num_accounts: usize,
-    /// The sum of the accounts' balances at the node's tip.
+    /// The sum of the accounts' balances at the node's head.
     pub balance: Amount,
     /// Transactions signed and sent.
     pub sent: u64,
@@ -714,7 +714,7 @@ impl Wallet {
                     account,
                     record: AccountRecord::default(),
                     sent: BTreeMap::new(),
-                    config_in_force: ConfigAtTip::default(),
+                    config_in_force: ConfigAtHead::default(),
                 }
             })
             .collect();
@@ -779,7 +779,7 @@ impl Wallet {
             .is_none_or(|promised| promised > self.accounts[account].record.balance)
     }
 
-    /// Whether the config in force of account `account` at the node's tip, as last observed
+    /// Whether the config in force of account `account` at the node's head, as last observed
     /// ([`Self::observe_config`]), has a pending change that is not due: the node refuses the
     /// account's transfers while it does, whoever sent the change and whatever holds it, its
     /// own due time or an alert. False until the wallet observes a config of the account, and
@@ -824,11 +824,11 @@ impl Wallet {
             .ok_or(OrderError::GuardianNotHeld { named })
     }
 
-    /// Takes in the account's record at the node's tip, read at `now` in seconds. A nonce past
+    /// Takes in the account's record at the node's head, read at `now` in seconds. A nonce past
     /// a sent transaction confirms it; a nonce back at or before one that was confirmed means
     /// a reorg took it out of the chain, and it is pending again. Whether a change holds the
     /// account is not the record's to say but its config in force's, which the caller passes
-    /// in with [`Self::observe_config`], read from the same tip.
+    /// in with [`Self::observe_config`], read from the same head.
     pub fn observe(&mut self, account: usize, record: AccountRecord, now: u64) {
         let keep_nonces = self.config.keep_nonces;
         let state_nonce = record.nonce;
@@ -872,18 +872,18 @@ impl Wallet {
         entry.record = record;
     }
 
-    /// Takes in the config in force of account `account` at the node's tip, as the node shows
+    /// Takes in the config in force of account `account` at the node's head, as the node shows
     /// it. With no config row the account is back to its initial key.
     ///
     /// The wallet signs the account's orders with whichever of its keys that config's
     /// policy lists, so a recovery in force has them signed with the recovery key, and a
     /// reorg that takes the recovery out has them signed with the original key again. While
-    /// the config has a pending change that is not due (`ConfigAtTip::pending_change`), the
+    /// the config has a pending change that is not due (`ConfigAtHead::pending_change`), the
     /// node refuses the account's transfers, and the wallet sends nothing from the account
     /// ([`OrderError::ChangePending`]): a change it sent or not, held by its own due time or by
     /// an alert. The next config the node shows says when that ends, or, after a reorg, that
     /// a change holds the account again.
-    pub fn observe_config(&mut self, account: usize, config_in_force: ConfigAtTip) {
+    pub fn observe_config(&mut self, account: usize, config_in_force: ConfigAtHead) {
         self.accounts[account].config_in_force = config_in_force;
     }
 

@@ -27,7 +27,7 @@ use crate::node::tests::{
 };
 use crate::node::{
     Action, DisconnectReason, ExtendProvenChainError, Node, PROOF_REQUEST_TIMEOUT_SECS,
-    PROVEN_RANGES_ASK_INTERVAL_SECS, ProvenTip,
+    PROVEN_RANGES_ASK_INTERVAL_SECS, ProvenHead,
 };
 use crate::proof_check::ProofCheckId;
 use crate::proven_range::ProvenRange;
@@ -71,14 +71,14 @@ fn proof_bytes(byte: u8) -> ProofBytes {
 fn node_on_five_blocks() -> (TestNode, PeerId, Vec<BlockHash>) {
     let mut node = node_with(funded(&[(1, FUNDS)]));
     let peer = pool_peer(&mut node, 1);
-    let mut hashes = vec![node.tip().hash];
+    let mut hashes = vec![node.head().hash];
     for height in 1..=5 {
         let block: RelayedBlock = block_on(*hashes.last().unwrap(), &[], height);
         announce(&mut node, peer, &block);
         hashes.push(block.hash());
     }
-    assert_eq!(node.tip().height, Height(5));
-    assert_eq!(node.tip().hash, hashes[5]);
+    assert_eq!(node.head().height, Height(5));
+    assert_eq!(node.head().hash, hashes[5]);
     (node, peer, hashes)
 }
 
@@ -198,7 +198,7 @@ fn a_node_lists_nothing_from_a_block_that_starts_no_range_of_its_chain() {
     // Inside a range, a block the node does not know, and a block of a side chain.
     let side: RelayedBlock = block_on(hashes[1], &[], 77);
     announce(&mut node, peer, &side);
-    assert_eq!(node.tip().hash, hashes[5], "the side block does not win");
+    assert_eq!(node.head().hash, hashes[5], "the side block does not win");
     for after in [hashes[1], hashes[4], BlockHash::from([9; 32]), side.hash()] {
         assert_eq!(
             reply_from(&mut node, peer, after),
@@ -423,7 +423,7 @@ pub(crate) fn node_on_blocks_with_transactions() -> (TestNode, Vec<BlockHash>, V
         transaction(6, 0, 1, 2, 10),
     ];
     let blocks: [&[usize]; 6] = [&[0], &[], &[1, 2], &[3], &[], &[4]];
-    let mut hashes = vec![node.tip().hash];
+    let mut hashes = vec![node.head().hash];
     for (salt, indexes) in (1..).zip(blocks) {
         let block_txs: Vec<&Transaction> = indexes.iter().map(|index| &txs[*index]).collect();
         for tx in &block_txs {
@@ -433,7 +433,7 @@ pub(crate) fn node_on_blocks_with_transactions() -> (TestNode, Vec<BlockHash>, V
         announce(&mut node, peer, &block);
         hashes.push(block.hash());
     }
-    assert_eq!(node.tip().hash, hashes[6]);
+    assert_eq!(node.head().hash, hashes[6]);
     (node, hashes, txs)
 }
 
@@ -482,7 +482,7 @@ pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHas
         co_signed,
         transaction(9, 1, 1, 2, 10),
     ];
-    let mut hashes = vec![node.tip().hash];
+    let mut hashes = vec![node.head().hash];
     deliver(&mut node, peer, &txs[0]);
     let first = block_on(hashes[0], &[&txs[0]], 1);
     announce(&mut node, peer, &first);
@@ -521,7 +521,7 @@ pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHas
     let second = block_with_gas(hashes[1], &block_txs, 2, u128::from(gas.0));
     announce(&mut node, peer, &second);
     hashes.push(second.hash());
-    assert_eq!(node.tip().hash, hashes[2]);
+    assert_eq!(node.head().hash, hashes[2]);
     (node, hashes, txs)
 }
 
@@ -614,13 +614,13 @@ fn test_a_co_signed_transaction_and_a_later_one_are_covered_under_the_configs_in
         node.extend_proven_chain(hashes[0], &listed(&[CO_SIGNED, SIGNED], owner_alone)),
         Err(ExtendProvenChainError::ProofRejected)
     );
-    assert_eq!(node.proven_tip().end, hashes[0]);
+    assert_eq!(node.proven_head().end, hashes[0]);
 
     assert_eq!(
         node.extend_proven_chain(hashes[0], &listed(&[CO_SIGNED, SIGNED], output)),
         Ok(())
     );
-    assert_eq!(node.proven_tip().end, hashes[2]);
+    assert_eq!(node.proven_head().end, hashes[2]);
     assert_eq!(
         stored_range(&node, &hashes, 1).map(|range| range.num_entries),
         Some(3)
@@ -658,8 +658,8 @@ pub(crate) fn stored_range(
 fn a_listing_over_held_blocks_extends_the_proven_chain_and_is_then_served() {
     let (mut node, hashes, txs) = node_on_blocks_with_transactions();
     assert_eq!(
-        node.proven_tip(),
-        ProvenTip {
+        node.proven_head(),
+        ProvenHead {
             end: hashes[0],
             end_height: Height(0),
             since_checkpoint: IntervalSize::EMPTY,
@@ -711,8 +711,8 @@ fn a_listing_over_held_blocks_extends_the_proven_chain_and_is_then_served() {
     );
     assert_eq!(node.storage.checkpoint_heights(), vec![]);
     assert_eq!(
-        node.proven_tip(),
-        ProvenTip {
+        node.proven_head(),
+        ProvenHead {
             end: hashes[4],
             end_height: Height(4),
             since_checkpoint: IntervalSize {
@@ -743,12 +743,12 @@ fn a_listing_over_held_blocks_extends_the_proven_chain_and_is_then_served() {
         node.storage.chain_proof().map(|proof| proof.output),
         Some(next_output)
     );
-    assert_eq!(node.proven_tip().end, hashes[6]);
-    assert_eq!(node.proven_tip().since_checkpoint.num_ranges, 3);
-    // A node that restarts finds the same proven tip in its rows.
-    let proven_tip = node.proven_tip();
+    assert_eq!(node.proven_head().end, hashes[6]);
+    assert_eq!(node.proven_head().since_checkpoint.num_ranges, 3);
+    // A node that restarts finds the same proven head in its rows.
+    let proven_head = node.proven_head();
     let restarted: TestNode = Node::new(node.config().clone(), node.into_storage(), rules(), NOW);
-    assert_eq!(restarted.proven_tip(), proven_tip);
+    assert_eq!(restarted.proven_head(), proven_head);
 }
 
 #[test]
@@ -869,7 +869,7 @@ fn a_listing_that_does_not_hold_is_refused_and_nothing_is_written() {
             Err(refusal),
             "{name}"
         );
-        assert_eq!(node.proven_tip().end, hashes[0], "{name}");
+        assert_eq!(node.proven_head().end, hashes[0], "{name}");
         assert_eq!(node.storage.chain_proof(), None, "{name}");
         assert_eq!(stored_range(&node, &hashes, 0), None, "{name}");
         assert_eq!(node.storage.block_records(hashes[1]), None, "{name}");
@@ -924,7 +924,7 @@ fn a_transaction_the_proof_does_not_cover_needs_the_signature_the_node_holds() {
         Some(records[1..].to_vec())
     );
     assert_eq!(
-        node.proven_tip().since_checkpoint,
+        node.proven_head().since_checkpoint,
         IntervalSize {
             num_ranges: 1,
             num_records: 3,
@@ -1080,7 +1080,7 @@ fn the_cap_on_entries_counts_the_listing_alone() {
     let (mut node, hashes, txs) = node_on_blocks_with_transactions();
     let listed = listing(&hashes, &[(1, &[SIGNED])], digest(&[&txs[0]]));
     // The count is of the listing alone, whatever the node's interval holds.
-    node.proven_tip.since_checkpoint.num_entries = CHECKPOINT_ENTRIES;
+    node.proven_head.since_checkpoint.num_entries = CHECKPOINT_ENTRIES;
     assert_eq!(node.extend_proven_chain(hashes[0], &listed), Ok(()));
 }
 
@@ -1127,7 +1127,7 @@ fn no_listing_extends_a_proven_chain_that_ends_off_the_current_chain() {
     assert_eq!(node.extend_proven_chain(hashes[0], &listed), Ok(()));
 
     // A branch from block 2 with more work than the chain: blocks 3 to 6 are reverted. The
-    // node drops the range that ended at block 3 (design §8.6); here its proven tip is put
+    // node drops the range that ended at block 3 (design §8.6); here its proven head is put
     // back there, as in a node whose rows were not cleaned.
     let peer = pool_peer(&mut node, 2);
     let mut branch = vec![hashes[2]];
@@ -1136,10 +1136,10 @@ fn no_listing_extends_a_proven_chain_that_ends_off_the_current_chain() {
         announce(&mut node, peer, &block);
         branch.push(block.hash());
     }
-    assert_eq!(node.tip().hash, branch[5]);
-    assert_eq!(node.proven_tip().end, hashes[1]);
-    node.proven_tip.end = hashes[3];
-    node.proven_tip.end_height = Height(3);
+    assert_eq!(node.head().hash, branch[5]);
+    assert_eq!(node.proven_head().end, hashes[1]);
+    node.proven_head.end = hashes[3];
+    node.proven_head.end_height = Height(3);
 
     // A listing that starts at that end and goes on over the new branch is not taken: the
     // range it would store starts at a block that is not below it on the chain.
@@ -1194,7 +1194,7 @@ fn the_replaced_chain_proof_is_kept_as_a_checkpoint_when_its_interval_is_full() 
     // The first range, then a second that fits the interval: the chain proof is replaced.
     let first = listing(&hashes, &[(1, &[SIGNED])], outputs[0]);
     assert_eq!(node.extend_proven_chain(hashes[0], &first), Ok(()));
-    node.proven_tip.since_checkpoint = IntervalSize {
+    node.proven_head.since_checkpoint = IntervalSize {
         num_ranges: 1,
         num_records: CHECKPOINT_ENTRIES - 2,
         num_entries: CHECKPOINT_ENTRIES - 2,
@@ -1203,7 +1203,7 @@ fn the_replaced_chain_proof_is_kept_as_a_checkpoint_when_its_interval_is_full() 
     assert_eq!(node.extend_proven_chain(hashes[1], &second), Ok(()));
     assert_eq!(node.storage.checkpoint_heights(), vec![]);
     assert_eq!(
-        node.proven_tip().since_checkpoint.num_entries,
+        node.proven_head().since_checkpoint.num_entries,
         CHECKPOINT_ENTRIES
     );
 
@@ -1223,7 +1223,7 @@ fn the_replaced_chain_proof_is_kept_as_a_checkpoint_when_its_interval_is_full() 
         })
     );
     assert_eq!(
-        node.proven_tip().since_checkpoint,
+        node.proven_head().since_checkpoint,
         IntervalSize {
             num_ranges: 1,
             num_records: 1,
@@ -1236,7 +1236,7 @@ fn the_replaced_chain_proof_is_kept_as_a_checkpoint_when_its_interval_is_full() 
 
     // A second checkpoint, at height 4: the ranges up to the first lose their digests, and
     // the ranges since keep theirs.
-    node.proven_tip.since_checkpoint = full(1);
+    node.proven_head.since_checkpoint = full(1);
     let fourth = listing(&hashes, &[(6, &[SIGNED])], outputs[3]);
     assert_eq!(node.extend_proven_chain(hashes[4], &fourth), Ok(()));
     assert_eq!(
@@ -1255,8 +1255,8 @@ fn the_replaced_chain_proof_is_kept_as_a_checkpoint_when_its_interval_is_full() 
     // A node that restarts counts its interval from its last checkpoint.
     let restarted: TestNode = Node::new(node.config().clone(), node.into_storage(), rules(), NOW);
     assert_eq!(
-        restarted.proven_tip(),
-        ProvenTip {
+        restarted.proven_head(),
+        ProvenHead {
             end: hashes[6],
             end_height: Height(6),
             since_checkpoint: IntervalSize {
@@ -1285,7 +1285,7 @@ fn without_its_latest_chain_proof_a_node_folds_the_digests_onto_its_checkpoint()
         node.extend_proven_chain(hashes[0], &listing(&hashes, &[(1, &[SIGNED])], at_1)),
         Ok(())
     );
-    node.proven_tip.since_checkpoint = full(1);
+    node.proven_head.since_checkpoint = full(1);
     // A checkpoint at height 1, then ranges to heights 3 and 4.
     let two_ranges = listing(&hashes, &[(3, &[SIGNED; 2]), (4, &[SIGNED])], at_4);
     assert_eq!(node.extend_proven_chain(hashes[1], &two_ranges), Ok(()));
@@ -1297,7 +1297,7 @@ fn without_its_latest_chain_proof_a_node_folds_the_digests_onto_its_checkpoint()
     let last = listing(&hashes, &[(6, &[SIGNED])], at_6);
     let mut without_digest = Node::new(node.config().clone(), node.into_storage(), rules(), NOW);
     without_digest.set_proof_verifier(Box::new(HashingVerifier));
-    assert_eq!(without_digest.proven_tip().end, hashes[4]);
+    assert_eq!(without_digest.proven_head().end, hashes[4]);
     assert_eq!(without_digest.extend_proven_chain(hashes[4], &last), Ok(()));
     assert_eq!(
         without_digest
@@ -1324,8 +1324,8 @@ fn without_its_latest_chain_proof_a_node_folds_the_digests_onto_its_checkpoint()
             },
         },
     ]);
-    node.proven_tip = ProvenTip::from_storage(&node.storage, &node.chain);
-    assert_eq!(node.proven_tip().end, hashes[4]);
+    node.proven_head = ProvenHead::from_storage(&node.storage, &node.chain);
+    assert_eq!(node.proven_head().end, hashes[4]);
     assert_eq!(
         node.extend_proven_chain(hashes[4], &last),
         Err(ExtendProvenChainError::NoOutputToFoldOnto)
@@ -1379,7 +1379,7 @@ fn reorg_to_a_branch_on(
         announce(node, peer, &block);
         branch.push(block.hash());
     }
-    assert_eq!(node.tip().hash, *branch.last().unwrap(), "the branch wins");
+    assert_eq!(node.head().hash, *branch.last().unwrap(), "the branch wins");
     branch
 }
 
@@ -1397,7 +1397,7 @@ fn a_reorg_drops_the_ranges_it_reverts_and_the_node_goes_on_from_those_below() {
 
     // A reorg above the proven chain's end takes nothing from it.
     let above = reorg_to_a_branch_on(&mut node, hashes[4], &[], 3);
-    assert_eq!(node.proven_tip().end, hashes[4]);
+    assert_eq!(node.proven_head().end, hashes[4]);
     assert_eq!(
         node.storage.chain_proof().map(|proof| proof.last),
         Some(hashes[4])
@@ -1412,7 +1412,7 @@ fn a_reorg_drops_the_ranges_it_reverts_and_the_node_goes_on_from_those_below() {
         announce(&mut node, peer, &block);
         hashes.push(block.hash());
     }
-    assert_eq!(node.tip().hash, hashes[8], "longer than {above:?}");
+    assert_eq!(node.head().hash, hashes[8], "longer than {above:?}");
     extend_by_one_range(&mut node, &hashes, 4, 6, 1, at_6);
 
     // A branch from block 4 reverts blocks 5 to 8, and with block 6 the range that ends
@@ -1429,8 +1429,8 @@ fn a_reorg_drops_the_ranges_it_reverts_and_the_node_goes_on_from_those_below() {
     );
     assert_eq!(node.storage.block_records(hashes[4]), Some(vec![SIGNED]));
     assert_eq!(
-        node.proven_tip(),
-        ProvenTip {
+        node.proven_head(),
+        ProvenHead {
             end: hashes[4],
             end_height: Height(4),
             since_checkpoint: IntervalSize {
@@ -1459,7 +1459,7 @@ fn a_reorg_drops_the_ranges_it_reverts_and_the_node_goes_on_from_those_below() {
     )
     .unwrap();
     assert_eq!(node.extend_proven_chain(hashes[4], &on_the_branch), Ok(()));
-    assert_eq!(node.proven_tip().end, branch[1]);
+    assert_eq!(node.proven_head().end, branch[1]);
     assert_eq!(
         reply_from(&mut node, asker, hashes[4]),
         ProvenRangesReply::Ranges(on_the_branch)
@@ -1476,10 +1476,10 @@ fn a_reorg_below_the_last_checkpoint_falls_back_to_the_one_before() {
     let at_6 = fold(at_4, digests[3]);
     // Checkpoints at heights 1 and 4: the interval between them holds two ranges.
     extend_by_one_range(&mut node, &hashes, 0, 1, 1, at_1);
-    node.proven_tip.since_checkpoint = full(1);
+    node.proven_head.since_checkpoint = full(1);
     extend_by_one_range(&mut node, &hashes, 1, 3, 2, at_3);
     extend_by_one_range(&mut node, &hashes, 3, 4, 1, at_4);
-    node.proven_tip.since_checkpoint = full(2);
+    node.proven_head.since_checkpoint = full(2);
     extend_by_one_range(&mut node, &hashes, 4, 6, 1, at_6);
     assert_eq!(
         node.storage.checkpoint_heights(),
@@ -1499,8 +1499,8 @@ fn a_reorg_below_the_last_checkpoint_falls_back_to_the_one_before() {
         Some(Some(digests[1]))
     );
     assert_eq!(
-        node.proven_tip(),
-        ProvenTip {
+        node.proven_head(),
+        ProvenHead {
             end: hashes[3],
             end_height: Height(3),
             since_checkpoint: IntervalSize {
@@ -1521,7 +1521,7 @@ fn a_reorg_below_the_last_checkpoint_falls_back_to_the_one_before() {
     )
     .unwrap();
     assert_eq!(node.extend_proven_chain(hashes[3], &on_the_branch), Ok(()));
-    assert_eq!(node.proven_tip().end, branch[1]);
+    assert_eq!(node.proven_head().end, branch[1]);
 }
 
 #[test]
@@ -1537,9 +1537,9 @@ fn a_reorg_below_the_checkpoint_before_the_last_takes_the_proven_chain_back_to_w
     // their digests.
     extend_by_one_range(&mut node, &hashes, 0, 1, 1, at_1);
     extend_by_one_range(&mut node, &hashes, 1, 3, 2, at_3);
-    node.proven_tip.since_checkpoint = full(2);
+    node.proven_head.since_checkpoint = full(2);
     extend_by_one_range(&mut node, &hashes, 3, 4, 1, at_4);
-    node.proven_tip.since_checkpoint = full(1);
+    node.proven_head.since_checkpoint = full(1);
     extend_by_one_range(&mut node, &hashes, 4, 6, 1, at_6);
     assert_eq!(
         node.storage.checkpoint_heights(),
@@ -1563,8 +1563,8 @@ fn a_reorg_below_the_checkpoint_before_the_last_takes_the_proven_chain_back_to_w
         assert_eq!(node.storage.block_records(*block_hash), None);
     }
     assert_eq!(
-        node.proven_tip(),
-        ProvenTip {
+        node.proven_head(),
+        ProvenHead {
             end: hashes[0],
             end_height: Height(0),
             since_checkpoint: IntervalSize::EMPTY,
@@ -1572,7 +1572,7 @@ fn a_reorg_below_the_checkpoint_before_the_last_takes_the_proven_chain_back_to_w
     );
     // From there a listing extends it again, the range to height 1 first.
     extend_by_one_range(&mut node, &hashes, 0, 1, 1, at_1);
-    assert_eq!(node.proven_tip().end, hashes[1]);
+    assert_eq!(node.proven_head().end, hashes[1]);
 }
 
 #[test]
@@ -1594,12 +1594,12 @@ fn a_reorg_that_drops_a_checkpoint_does_not_give_back_the_digests_it_took() {
     // Checkpoints at heights 1, 4 and 6. The interval between the first two holds two
     // ranges, to heights 3 and 4, which lose their digests when the third is made.
     extend_by_one_range(&mut node, &hashes, 0, 1, 1, at_1);
-    node.proven_tip.since_checkpoint = full(1);
+    node.proven_head.since_checkpoint = full(1);
     extend_by_one_range(&mut node, &hashes, 1, 3, 2, at_3);
     extend_by_one_range(&mut node, &hashes, 3, 4, 1, at_4);
-    node.proven_tip.since_checkpoint = full(2);
+    node.proven_head.since_checkpoint = full(2);
     extend_by_one_range(&mut node, &hashes, 4, 6, 1, at_6);
-    node.proven_tip.since_checkpoint = full(1);
+    node.proven_head.since_checkpoint = full(1);
     extend_by_one_range(&mut node, &hashes, 6, 7, 1, at_7);
     assert_eq!(
         node.storage.checkpoint_heights(),
@@ -1620,7 +1620,7 @@ fn a_reorg_that_drops_a_checkpoint_does_not_give_back_the_digests_it_took() {
         node.storage.checkpoint_heights(),
         vec![Height(1), Height(4)]
     );
-    assert_eq!(node.proven_tip().end, hashes[4]);
+    assert_eq!(node.proven_head().end, hashes[4]);
     assert_eq!(digest_after(&node, 1), Some(None));
 
     // A second reorg, before any new checkpoint, from block 3: the checkpoint at height 4
@@ -1630,8 +1630,8 @@ fn a_reorg_that_drops_a_checkpoint_does_not_give_back_the_digests_it_took() {
     reorg_to_a_branch_on(&mut node, hashes[3], &[], 6);
     assert_eq!(node.storage.checkpoint_heights(), vec![Height(1)]);
     assert_eq!(
-        node.proven_tip(),
-        ProvenTip {
+        node.proven_head(),
+        ProvenHead {
             end: hashes[1],
             end_height: Height(1),
             since_checkpoint: IntervalSize::EMPTY,
@@ -1645,7 +1645,7 @@ fn a_reorg_that_drops_a_checkpoint_does_not_give_back_the_digests_it_took() {
     assert_eq!(node.proven_end_proof(), node.storage.checkpoint(Height(1)));
     // From there a listing extends it again.
     extend_by_one_range(&mut node, &hashes, 1, 3, 2, at_3);
-    assert_eq!(node.proven_tip().end, hashes[3]);
+    assert_eq!(node.proven_head().end, hashes[3]);
 }
 
 #[test]
@@ -1658,7 +1658,7 @@ fn a_node_takes_its_proven_chain_back_to_its_last_checkpoint_when_told() {
     extend_by_one_range(&mut node, &hashes, 0, 1, 1, at_1);
     // With no checkpoint, back to genesis.
     node.rewind_proven_chain_to_last_checkpoint();
-    assert_eq!(node.proven_tip().end, hashes[0]);
+    assert_eq!(node.proven_head().end, hashes[0]);
     assert_eq!(node.storage.chain_proof(), None);
     assert_eq!(stored_range(&node, &hashes, 0), None);
     assert_eq!(node.storage.block_records(hashes[1]), None);
@@ -1667,14 +1667,14 @@ fn a_node_takes_its_proven_chain_back_to_its_last_checkpoint_when_told() {
     // With a checkpoint at height 1 and two ranges after it, back to the checkpoint, whose
     // proof is then the one the proven chain ends with.
     extend_by_one_range(&mut node, &hashes, 0, 1, 1, at_1);
-    node.proven_tip.since_checkpoint = full(1);
+    node.proven_head.since_checkpoint = full(1);
     extend_by_one_range(&mut node, &hashes, 1, 3, 2, at_3);
     extend_by_one_range(&mut node, &hashes, 3, 4, 1, at_4);
     assert_eq!(node.proven_end_proof(), node.storage.chain_proof());
     node.rewind_proven_chain_to_last_checkpoint();
     assert_eq!(
-        node.proven_tip(),
-        ProvenTip {
+        node.proven_head(),
+        ProvenHead {
             end: hashes[1],
             end_height: Height(1),
             since_checkpoint: IntervalSize::EMPTY,
@@ -1692,7 +1692,7 @@ fn a_node_takes_its_proven_chain_back_to_its_last_checkpoint_when_told() {
     );
     // And it goes on from the checkpoint.
     extend_by_one_range(&mut node, &hashes, 1, 3, 2, at_3);
-    assert_eq!(node.proven_tip().end, hashes[3]);
+    assert_eq!(node.proven_head().end, hashes[3]);
 }
 
 // Asking for proven ranges.
@@ -1779,19 +1779,19 @@ fn a_synced_node_with_a_verifier_asks_a_peer_and_extends_its_proven_chain_by_the
     let first = listing(&hashes, &[(1, &[SIGNED]), (3, &[SIGNED; 2])], at_3);
     let actions = replied(&mut node, FIRST_PEER, ProvenRangesReply::Ranges(first));
     assert_eq!(disconnects(&actions), vec![]);
-    assert_eq!(node.proven_tip().end, hashes[3]);
+    assert_eq!(node.proven_head().end, hashes[3]);
     assert_eq!(
         proven_ranges_requests(&actions),
         vec![(FIRST_PEER, hashes[3])]
     );
     let second = listing(&hashes, &[(4, &[SIGNED]), (6, &[SIGNED])], at_6);
     let actions = replied(&mut node, FIRST_PEER, ProvenRangesReply::Ranges(second));
-    assert_eq!(node.proven_tip().end, hashes[6]);
+    assert_eq!(node.proven_head().end, hashes[6]);
     assert_eq!(
         node.storage.chain_proof().map(|proof| proof.output),
         Some(at_6)
     );
-    // Its proven chain ends at its tip: nothing to ask for, now or later.
+    // Its proven chain ends at its head: nothing to ask for, now or later.
     assert_eq!(proven_ranges_requests(&actions), vec![]);
     assert_eq!(asked_on_tick(&mut node, NOW + 1_000), vec![]);
 }
@@ -1802,7 +1802,7 @@ fn a_reply_that_extends_nothing_is_asked_for_again_only_after_the_interval() {
     assert_eq!(asked_on_tick(&mut node, NOW), vec![(FIRST_PEER, hashes[0])]);
     let actions = replied(&mut node, FIRST_PEER, ProvenRangesReply::Nothing);
     assert_eq!(actions, vec![]);
-    assert_eq!(node.proven_tip().end, hashes[0]);
+    assert_eq!(node.proven_head().end, hashes[0]);
     let before_the_interval = NOW + PROVEN_RANGES_ASK_INTERVAL_SECS - 1;
     assert_eq!(asked_on_tick(&mut node, before_the_interval), vec![]);
     assert_eq!(
@@ -1843,10 +1843,10 @@ fn a_peer_that_does_not_answer_holds_the_node_back_for_the_timeout_and_another_i
         ProvenRangesReply::Ranges(late.clone()),
     );
     assert_eq!(actions, vec![]);
-    assert_eq!(node.proven_tip().end, hashes[0]);
+    assert_eq!(node.proven_head().end, hashes[0]);
     // The second peer's is the one asked for.
     replied(&mut node, second_peer, ProvenRangesReply::Ranges(late));
-    assert_eq!(node.proven_tip().end, hashes[1]);
+    assert_eq!(node.proven_head().end, hashes[1]);
 }
 
 #[test]
@@ -1895,7 +1895,7 @@ fn a_listing_that_is_wrong_for_anyone_disconnects_its_sender_and_one_the_node_ca
             DisconnectReason::InvalidProvenRanges(ExtendProvenChainError::ProofRejected)
         )]
     );
-    assert_eq!(node.proven_tip().end, hashes[0]);
+    assert_eq!(node.proven_head().end, hashes[0]);
     assert_eq!(node.storage.chain_proof(), None);
 }
 
@@ -1935,7 +1935,7 @@ fn test_a_record_of_other_keys_than_its_block_lists_disconnects_its_sender() {
             DisconnectReason::InvalidProvenRanges(not_the_listed_keys)
         )]
     );
-    assert_eq!(node.proven_tip().end, hashes[0]);
+    assert_eq!(node.proven_head().end, hashes[0]);
     assert_eq!(node.storage.chain_proof(), None);
 }
 
@@ -1962,19 +1962,19 @@ fn test_a_range_covers_the_keys_its_block_lists_whatever_copy_the_node_holds() {
     node.config.replace_proven_signatures = true;
     let peer = pool_peer(&mut node, 3);
     deliver(&mut node, peer, &by_first_key);
-    let genesis = node.tip().hash;
+    let genesis = node.head().hash;
     let first = block_on(genesis, &[&by_first_key], 1);
     announce(&mut node, peer, &first);
-    assert_eq!(node.tip().hash, first.hash());
+    assert_eq!(node.head().hash, first.hash());
     let block = block_on(genesis, &[&by_second_key], 2);
     announce(&mut node, peer, &block);
     node.handle_message(peer, txs_reply(&[&by_second_key]), NOW);
     node.drain_actions();
-    assert_eq!(node.tip().hash, first.hash());
+    assert_eq!(node.head().hash, first.hash());
     assert!(node.storage.header(block.hash()).is_some());
     let child = block_on(block.hash(), &[], 3);
     announce(&mut node, peer, &child);
-    assert_eq!(node.tip().hash, child.hash());
+    assert_eq!(node.head().hash, child.hash());
     assert_eq!(node.storage.tx(tx_hash), Some(by_first_key));
     let hashes = vec![genesis, block.hash()];
     let second_key_signed = SignerKeys {
@@ -2014,7 +2014,7 @@ fn test_a_range_covers_the_keys_its_block_lists_whatever_copy_the_node_holds() {
         ),
         Ok(())
     );
-    assert_eq!(node.proven_tip().end, hashes[1]);
+    assert_eq!(node.proven_head().end, hashes[1]);
     // The body is then held alone with the keys the block lists, in place of the copy of
     // other keys, so what the node serves agrees with its records.
     node.replace_signatures(1);
@@ -2101,7 +2101,7 @@ fn a_node_that_asks_a_node_that_lists_ends_with_the_same_proven_chain() {
     }
     // The lister holds no checkpoint, so its one listing is its whole proven chain.
     assert_eq!(num_requests, 1);
-    assert_eq!(asker.proven_tip(), lister.proven_tip());
+    assert_eq!(asker.proven_head(), lister.proven_head());
     assert_eq!(asker.storage.chain_proof(), lister.storage.chain_proof());
     for after_height in [0, 1, 3, 4] {
         assert_eq!(
@@ -2136,7 +2136,7 @@ fn a_peer_that_owes_an_answer_is_not_asked_again_and_its_late_answer_is_no_fault
     let actions = replied(&mut node, FIRST_PEER, ProvenRangesReply::Ranges(late));
     assert_eq!(actions, vec![]);
     assert_eq!(node.num_peers(), 1);
-    assert_eq!(node.proven_tip().end, hashes[1]);
+    assert_eq!(node.proven_head().end, hashes[1]);
     // The peer has answered: it is asked again, from the new end.
     assert_eq!(
         asked_on_tick(&mut node, NOW + 1_001),
@@ -2270,7 +2270,7 @@ fn a_peer_s_listing_is_written_once_its_proof_is_verified_and_nothing_is_asked_m
             output: at_3,
         }]
     );
-    assert_eq!(node.proven_tip().end, hashes[0]);
+    assert_eq!(node.proven_head().end, hashes[0]);
     assert_eq!(node.storage.chain_proof(), None);
     // While it waits it asks nobody, however long: the verdict is no peer's to give. And a
     // second listing is one it did not ask for.
@@ -2278,7 +2278,7 @@ fn a_peer_s_listing_is_written_once_its_proof_is_verified_and_nothing_is_asked_m
     assert_eq!(replied_unchecked(&mut node, FIRST_PEER, reply), vec![]);
 
     assert_eq!(node.proof_verified(check, true, NOW + 1_000), None);
-    assert_eq!(node.proven_tip().end, hashes[3]);
+    assert_eq!(node.proven_head().end, hashes[3]);
     assert_eq!(
         node.storage.chain_proof().map(|proof| proof.output),
         Some(at_3)
@@ -2303,7 +2303,7 @@ fn the_verdict_of_a_listing_whose_peer_left_writes_it_if_it_verifies_and_disconn
         // Nobody to disconnect, and nobody to ask for the next ranges.
         assert_eq!(node.drain_actions(), vec![], "verifies: {verifies}");
         let proven_end = if verifies { hashes[3] } else { hashes[0] };
-        assert_eq!(node.proven_tip().end, proven_end, "verifies: {verifies}");
+        assert_eq!(node.proven_head().end, proven_end, "verifies: {verifies}");
     }
 }
 
@@ -2315,7 +2315,7 @@ fn a_listing_the_chain_moved_under_while_its_proof_was_verified_is_not_written_a
     node.drain_actions();
     assert_eq!(node.proof_verified(check, true, NOW), None);
     assert_eq!(node.drain_actions(), vec![]);
-    assert_eq!(node.proven_tip().end, hashes[0]);
+    assert_eq!(node.proven_head().end, hashes[0]);
     assert_eq!(stored_range(&node, &hashes, 0), None);
     assert_eq!(node.storage.chain_proof(), None);
 
@@ -2325,7 +2325,7 @@ fn a_listing_the_chain_moved_under_while_its_proof_was_verified_is_not_written_a
     extend_by_one_range(&mut node, &hashes, 0, 1, 1, digests[0]);
     assert_eq!(node.proof_verified(check, true, NOW), None);
     assert_eq!(node.drain_actions(), vec![]);
-    assert_eq!(node.proven_tip().end, hashes[1]);
+    assert_eq!(node.proven_head().end, hashes[1]);
     assert_eq!(
         node.storage.chain_proof().map(|proof| proof.output),
         Some(digests[0])
@@ -2357,9 +2357,9 @@ fn a_caller_s_listing_gets_its_result_with_the_verdict() {
         node.proof_verified(checks[0], false, NOW),
         Some(Err(ExtendProvenChainError::ProofRejected))
     );
-    assert_eq!(node.proven_tip().end, hashes[0]);
+    assert_eq!(node.proven_head().end, hashes[0]);
     assert_eq!(node.proof_verified(checks[1], true, NOW), Some(Ok(())));
-    assert_eq!(node.proven_tip().end, hashes[1]);
+    assert_eq!(node.proven_head().end, hashes[1]);
     // The third was folded onto the proven chain as it was before the second was written.
     assert_eq!(
         node.proof_verified(checks[2], true, NOW),
@@ -2377,7 +2377,7 @@ fn a_caller_s_listing_gets_its_result_with_the_verdict() {
         node.proof_verified(check, true, NOW),
         Some(Err(ExtendProvenChainError::RangeNotOnChain { index: 0 }))
     );
-    assert_eq!(node.proven_tip().end, hashes[1]);
+    assert_eq!(node.proven_head().end, hashes[1]);
     assert_eq!(stored_range(&node, &hashes, 1), None);
     assert_eq!(disconnects(&node.drain_actions()), vec![]);
 }

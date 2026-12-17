@@ -292,16 +292,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         true
     }
 
-    /// Announces the tip once if it was never announced: for a tip reached by sync, once the
+    /// Announces the head once if it was never announced: for a head reached by sync, once the
     /// node is caught up (design §3.6).
-    pub(super) fn announce_tip_once(&mut self) {
-        let tip = self.chain.tip();
-        if tip.height == Height::GENESIS || self.announced.contains(&tip.hash) {
+    pub(super) fn announce_head_once(&mut self) {
+        let head = self.chain.head();
+        if head.height == Height::GENESIS || self.announced.contains(&head.hash) {
             return;
         }
-        self.announced.insert(tip.hash);
-        let block = self.relayed(tip.hash);
-        for peer in self.handshaken_peers(Some(tip.hash.0)) {
+        self.announced.insert(head.hash);
+        let block = self.relayed(head.hash);
+        for peer in self.handshaken_peers(Some(head.hash.0)) {
             self.send(peer, Message::BlockAnnounce(block.clone()));
         }
     }
@@ -394,7 +394,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     fn unknown_parent(&mut self, peer: PeerId, origin: BlockOrigin, now: u64) -> BlockOutcome {
         if origin == BlockOrigin::Announce {
             if self.interval_sync.is_some() {
-                // A sync started now would move the tip, where the interval starts, and the
+                // A sync started now would move the head, where the interval starts, and the
                 // interval would be discarded once fetched (design §8.5).
                 if let Some(state) = self.peers.get_mut(&peer) {
                     state.announced_during_interval = true;

@@ -34,7 +34,7 @@ use crate::recent::RecentSet;
 use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use crate::rules::ConsensusRules;
 use crate::storage::{
-    AccountRecord, BlockStatus, ChainTip, StateRow, Storage, StoredHeader, WriteOp,
+    AccountRecord, BlockStatus, ChainHead, StateRow, Storage, StoredHeader, WriteOp,
 };
 use crate::transaction::{
     Action as TxAction, ActionBody, Amount, Nonce, Transaction, have_positive_amounts,
@@ -65,12 +65,12 @@ pub use interval_sync::MAX_INTERVAL_BLOCKS;
 use interval_sync::{IntervalAttempts, IntervalSync};
 
 pub use fast_sync::{
-    ExtendProvenChainError, PROOF_REQUEST_TIMEOUT_SECS, PROVEN_RANGES_ASK_INTERVAL_SECS, ProvenTip,
+    ExtendProvenChainError, PROOF_REQUEST_TIMEOUT_SECS, PROVEN_RANGES_ASK_INTERVAL_SECS, ProvenHead,
 };
 use fast_sync::{Extension, ListingOrigin, ProvenRangesRequest, count_of};
 
-/// Heights below `tip - FIRST_SEEN_RETENTION` leave `first_seen_at_height` (design §5.2:
-/// "heights near the tip").
+/// Heights below `head - FIRST_SEEN_RETENTION` leave `first_seen_at_height` (design §5.2:
+/// "heights near the head").
 const FIRST_SEEN_RETENTION: u64 = 64;
 
 /// The block that includes a transaction on the current chain.
@@ -82,12 +82,12 @@ pub struct TxInclusion {
     pub position: u32,
 }
 
-/// An account's config as the node shows it at its tip ([`Node::account_config`]).
+/// An account's config as the node shows it at its head ([`Node::account_config`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ConfigAtTip {
+pub struct ConfigAtHead {
     /// `None` means the initial policy applies and the signing key derives the address.
     pub active: Option<AccountPolicy>,
-    /// Pending proposal and expected activation time in Unix seconds at this tip.
+    /// Pending proposal and expected activation time in Unix seconds at this head.
     pub pending: Option<(PendingPolicyChange, u64)>,
     /// Alerts this account has issued as a watcher.
     pub watcher: WatcherState,
@@ -168,7 +168,7 @@ pub enum Action {
     },
     /// The producer's template changed. `None` when block production stops.
     Template(Option<Template>),
-    TipChanged(ChainTip),
+    HeadChanged(ChainHead),
     /// Call [`Node::delayed_tx_requests_due`] with `batch` once `delay_millis` have passed.
     /// The node's clock counts whole seconds, so the transport keeps this time.
     DelayTxRequests {
@@ -205,7 +205,7 @@ pub struct NodeMetrics {
     /// template (`ACCOUNT_TX_DESIGN.md`, 4.5). One that only did not fit the block's gas is
     /// not counted: it stays in the pool.
     pub txs_dropped_in_template: u64,
-    /// Tip changes that disconnected at least one block.
+    /// Head changes that disconnected at least one block.
     pub reorgs: u64,
     /// Blocks that passed state validation and joined the current chain, a block again each
     /// time it joins.
@@ -266,7 +266,7 @@ impl NodeMetrics {
 }
 
 /// Why a transaction is in neither the pool nor the waiting cache (design §4.4 steps 4 and
-/// 5). Never a violation: the peer may be on another tip.
+/// 5). Never a violation: the peer may be on another head.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// The nonce is below the account's: used on this chain.
@@ -285,7 +285,7 @@ pub enum Refusal {
     ReplacementNotAllowed,
     /// A verified transaction that is not the pool's had no room left in `waiting`.
     WaitingFull,
-    /// Execution rejected the offer at the current tip. A different policy or balance
+    /// Execution rejected the offer at the current head. A different policy or balance
     /// can change the result. A priority above the network cap always fails.
     RuleNotMet(TxFailure),
 }
@@ -293,7 +293,7 @@ pub enum Refusal {
 /// Where a verified transaction ended up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placement {
-    /// Valid on the tip's state: a candidate for the next block.
+    /// Valid on the head's state: a candidate for the next block.
     Pool,
     /// Not in the pool, but may be valid in another block or on another branch.
     Waiting,
@@ -304,7 +304,7 @@ pub enum Placement {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CopySource {
     Offered,
-    /// A waiting entry taken for reconsideration on a tip change.
+    /// A waiting entry taken for reconsideration on a head change.
     Waiting,
     /// A held copy gives way to another offer on a rule refusal, without counting it.
     Held,
@@ -331,13 +331,13 @@ pub enum SubmitOutcome {
 enum NotAdmitted {
     /// No block can ever include it (step 2).
     NeverIncludable(TxFailure),
-    /// It fails a check on the tip's state or misses the replacement margin (step 4).
+    /// It fails a check on the head's state or misses the replacement margin (step 4).
     Refused(Refusal),
     /// Its authorization is not valid (step 5).
     InvalidSignature,
 }
 
-/// Why a candidate's block whose AuxPoW passed its check was not stored as the tip
+/// Why a candidate's block whose AuxPoW passed its check was not stored as the head
 /// (`Node::store_own_block`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NotStored {
@@ -353,8 +353,8 @@ enum NotStored {
 pub enum AuxProofRefusal {
     /// The node is syncing: it takes no proof until it produces again.
     Syncing,
-    /// The hash is of no candidate this producer holds on the current tip: it never made
-    /// one, forgot it at the cap, or dropped it when the tip changed.
+    /// The hash is of no candidate this producer holds on the current head: it never made
+    /// one, forgot it at the cap, or dropped it when the head changed.
     UnknownCandidate,
     /// The bytes are not one proof in the serialization pool software sends.
     Undecodable(SubmittedAuxPowError),
@@ -376,7 +376,7 @@ pub enum AuxProofRefusal {
 pub struct AddressCandidate {
     /// The hash of `header`: what a proof of work for the candidate commits to.
     pub block_hash: BlockHash,
-    /// The candidate's header: its parent is the tip, its reward address the caller's.
+    /// The candidate's header: its parent is the head, its reward address the caller's.
     pub header: BlockHeader,
     /// The height of the candidate's block.
     pub height: Height,
@@ -412,7 +412,7 @@ impl AddressCandidate {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CandidateRefusal {
     /// The node has no block to offer: it is not a producer, is syncing, or block production
-    /// is stopped, as while a block on the tip would be stamped further ahead of the clock
+    /// is stopped, as while a block on the head would be stamped further ahead of the clock
     /// than nodes accept.
     NoTemplate,
     /// The block reward and the priority fees of the template's transactions pass
@@ -489,7 +489,7 @@ struct ProducerState {
     /// stopped too.
     last_shared: Option<Arc<SharedTemplate>>,
     /// The last block worked out for a template, kept across a stop of block production: the
-    /// same tip, the same selection and the same timestamp need
+    /// same head, the same selection and the same timestamp need
     /// the same block, and it is not executed again (`ACCOUNT_TX_DESIGN.md`, 4.5). None of
     /// the state is kept.
     built_block: Option<BuiltBlock>,
@@ -497,7 +497,7 @@ struct ProducerState {
     last_rebuild: u64,
     /// The pool changed; rebuild at the next allowed time.
     dirty: bool,
-    /// The candidates made for reward addresses on the current tip ([`Node::candidate_for`]),
+    /// The candidates made for reward addresses on the current head ([`Node::candidate_for`]),
     /// each a header of a shared template this producer emitted on it.
     candidates: CandidateBook,
     /// Transactions that a later template dropped from the pool, as failing there, while a
@@ -552,7 +552,7 @@ pub struct Node<S, R> {
     invalid_signatures: RecentSet<(TxHash, AuthorizationDigest)>,
     /// Announced blocks not yet relayed to everyone (design §2.5 steps 6–7).
     relay: HashMap<BlockHash, Relay>,
-    /// Blocks announced to at least one peer, so that a tip reached by sync is announced once
+    /// Blocks announced to at least one peer, so that a head reached by sync is announced once
     /// the node is caught up (design §3.6) and never twice.
     announced: RecentSet<BlockHash>,
     in_flight: HashMap<TxHash, InFlightRequest>,
@@ -566,17 +566,17 @@ pub struct Node<S, R> {
     peers: HashMap<PeerId, Peer>,
     /// IP → `banned_at` (design §5.1, `bans`).
     bans: HashMap<IpAddr, u64>,
-    /// Transactions of blocks disconnected since the last tip change (design §5.2).
+    /// Transactions of blocks disconnected since the last head change (design §5.2).
     returning: Vec<TxHash>,
-    /// Accounts changed by blocks applied or reverted since the last tip change (design §5.2).
+    /// Accounts changed by blocks applied or reverted since the last head change (design §5.2).
     touched: BTreeSet<Address>,
-    /// Whether a block was undone since the last tip change: the gas of any pool transaction
+    /// Whether a block was undone since the last head change: the gas of any pool transaction
     /// may have risen, so the whole pool is checked again (design §5.3 E6).
-    undone_since_tip_change: bool,
+    undone_since_head_change: bool,
     producer: Option<ProducerState>,
     /// Startup fork choice sets this before `Node::new` returns. Each subsequent fork
-    /// choice preserves the best stored tip invariant (design §4.5 step 10).
-    tip_is_best_stored_block: bool,
+    /// choice preserves the best stored head invariant (design §4.5 step 10).
+    head_is_best_stored_block: bool,
     metrics: NodeMetrics,
     actions: Vec<Action>,
     /// For each peer, the index in `actions` of the last message queued to its control
@@ -587,11 +587,11 @@ pub struct Node<S, R> {
     /// given none, which accepts no proof.
     proof_verifier: Option<Arc<dyn ProofVerifier + Send + Sync>>,
     /// Where the node's proven chain ends (design §8.4).
-    proven_tip: ProvenTip,
-    /// How many times `proven_tip` was set since the node started. What the node derived of
+    proven_head: ProvenHead,
+    /// How many times `proven_head` was set since the node started. What the node derived of
     /// a listing while this had one value holds only while it still has it: the listing was
     /// folded onto the proven chain as it was then.
-    num_proven_tip_changes: u64,
+    num_proven_head_changes: u64,
     /// How many proofs the node asked to have verified since it started: the next one's name.
     num_proof_checks: u64,
     /// The listings over blocks the node holds whose proofs are being verified, each with
@@ -613,9 +613,9 @@ pub struct Node<S, R> {
     proven_ranges_unanswered: HashSet<PeerId>,
     /// The interval the node is syncing from proofs, if it is (design §8.5): one at a time.
     interval_sync: Option<IntervalSync>,
-    /// The syncs of an interval started at the tip, and the peers that declined one there
+    /// The syncs of an interval started at the head, and the peers that declined one there
     /// (design §8.5): the node syncs by signatures only once every peer with more work has
-    /// declined, or once it started `MAX_INTERVAL_SYNCS_PER_TIP` of them.
+    /// declined, or once it started `MAX_INTERVAL_SYNCS_PER_HEAD` of them.
     interval_attempts: IntervalAttempts,
     /// The range end up to which the node has replaced the signatures its proven chain covers
     /// since it started, and its height (design §8.7); genesis at a start.
@@ -637,20 +637,20 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             None => {
                 let genesis = config.genesis_header();
                 let chain = ChainIndex::new(genesis);
-                let tip = chain.tip();
+                let head = chain.head();
                 let mut ops = vec![
                     WriteOp::PutBlock {
-                        block_hash: tip.hash,
+                        block_hash: head.hash,
                         stored: StoredHeader {
                             header: genesis,
                             height: Height::GENESIS,
-                            total_work: tip.total_work,
+                            total_work: head.total_work,
                             status: BlockStatus::Stored,
                         },
                         aux_pow: None,
                         tx_list: vec![],
                     },
-                    WriteOp::ConnectTip { tip },
+                    WriteOp::ConnectHead { head },
                 ];
                 ops.extend(config.genesis_accounts.iter().map(|(address, balance)| {
                     WriteOp::PutStateRow(StateRow::Account(
@@ -679,7 +679,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .into_iter()
             .filter(|(_, banned_at)| config.ban_end(*banned_at) > now)
             .collect();
-        let proven_tip = ProvenTip::from_storage(&storage, &chain);
+        let proven_head = ProvenHead::from_storage(&storage, &chain);
         let genesis = (chain.genesis_hash(), Height::GENESIS);
         let mut node = Self {
             executor: Executor::new(config.account_cache_size),
@@ -706,15 +706,15 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             bans,
             returning: Vec::new(),
             touched: BTreeSet::new(),
-            undone_since_tip_change: false,
+            undone_since_head_change: false,
             producer,
-            tip_is_best_stored_block: false,
+            head_is_best_stored_block: false,
             metrics: NodeMetrics::default(),
             actions: Vec::new(),
             last_control_send: HashMap::new(),
             proof_verifier: None,
-            proven_tip,
-            num_proven_tip_changes: 0,
+            proven_head,
+            num_proven_head_changes: 0,
             num_proof_checks: 0,
             extensions_awaiting_verdict: HashMap::new(),
             proven_ranges_request: None,
@@ -800,17 +800,17 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    pub fn tip(&self) -> ChainTip {
-        self.chain.tip()
+    pub fn head(&self) -> ChainHead {
+        self.chain.head()
     }
 
-    /// The account's record at the tip (design §4.2, `view`).
+    /// The account's record at the head (design §4.2, `view`).
     pub fn account(&self, address: Address) -> AccountRecord {
         self.executor.view(&self.storage, address)
     }
 
-    /// Resolve the policy and any pending change at the canonical tip.
-    pub fn account_config(&self, address: Address) -> ConfigAtTip {
+    /// Resolve the policy and any pending change at the canonical head.
+    pub fn account_config(&self, address: Address) -> ConfigAtHead {
         let row = self.storage.account_config(address);
         let mut watchers = HashMap::new();
         if let Some(policy) = &row {
@@ -821,18 +821,18 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
         }
         let view = row.as_ref().map(|policy| {
-            policy.in_force(self.chain.tip_timestamp(), |id| watchers[&id].history())
+            policy.in_force(self.chain.head_timestamp(), |id| watchers[&id].history())
         });
-        ConfigAtTip {
+        ConfigAtHead {
             active: view.map(|v| v.active.clone()),
             pending: view.and_then(|v| v.pending.map(|(p, t)| (p.clone(), t))),
             watcher: self.storage.watcher(address),
         }
     }
 
-    /// Startup finishes fork choice before exposing the tip (design §5.3 E9).
-    pub const fn tip_is_best_stored_block(&self) -> bool {
-        self.tip_is_best_stored_block
+    /// Startup finishes fork choice before exposing the head (design §5.3 E9).
+    pub const fn head_is_best_stored_block(&self) -> bool {
+        self.head_is_best_stored_block
     }
 
     /// The transaction's inclusion on the current chain, if any.
@@ -849,7 +849,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             })
     }
 
-    /// Where the delayed transfer requested by `tx_hash` stands at the tip, from its entries in
+    /// Where the delayed transfer requested by `tx_hash` stands at the head, from its entries in
     /// the status index ([`transfer_status::delayed_status`]):
     /// `None` for a transaction that requested no delayed transfer on the current chain; else
     /// its state, waiting, released or dropped.
@@ -948,15 +948,15 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             peer,
             Peer::new(ip, direction, self.config.known_inventory_size),
         );
-        let tip = self.chain.tip();
+        let head = self.chain.head();
         self.send(
             peer,
             Message::Handshake(Handshake {
                 version: self.config.max_version,
                 network: self.config.network,
                 relay_txs: self.config.relay_txs,
-                tip: tip.hash,
-                work: tip.total_work,
+                head: head.hash,
+                work: head.total_work,
             }),
         );
     }
@@ -1107,9 +1107,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let state = self.peers.get_mut(&peer).expect("checked above");
         state.relay_txs = Some(handshake.relay_txs);
         state.version = Some(agreed);
-        state.claimed_tip = Some(handshake.tip);
+        state.claimed_head = Some(handshake.head);
         state.claimed_work = handshake.work;
-        if handshake.work > self.chain.tip().total_work {
+        if handshake.work > self.chain.head().total_work {
             self.start_sync_with(peer, now);
             // Mining stops while a sync is under way (design §3.7).
             self.rebuild_template(now, false);

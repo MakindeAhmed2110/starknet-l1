@@ -10,7 +10,7 @@ use starknet_pq_p2p::hash::TxHash;
 use tracing::error;
 
 use crate::decimal_u64::DecimalU64;
-use crate::method_results::TipRef;
+use crate::method_results::HeadRef;
 
 /// The account role whose authorization failed. Signature indices start at zero within each role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -83,8 +83,8 @@ pub enum ApiError {
     MarginNotMet { pool_tx_hash: Option<TxHash> },
     /// The competing action or delay has precedence under the pool replacement rules.
     ReplacementNotAllowed { pool_tx_hash: Option<TxHash> },
-    /// The requested tip no longer matches the current chain tip.
-    TipMoved { tip: TipRef },
+    /// The requested head no longer matches the current chain head.
+    HeadMoved { head: HeadRef },
     /// A payment names its own sender.
     SelfTransfer,
     /// Two consecutive entries name the same recipient.
@@ -125,7 +125,7 @@ impl ApiError {
             Self::WaitingFull => 25,
             Self::MarginNotMet { .. } => 26,
             Self::ReplacementNotAllowed { .. } => 27,
-            Self::TipMoved { .. } => 28,
+            Self::HeadMoved { .. } => 28,
             Self::SelfTransfer => 29,
             Self::DuplicateRecipient => 30,
             Self::InvalidRecipientOrder => 31,
@@ -161,7 +161,7 @@ impl ApiError {
             Self::WaitingFull => "WAITING_FULL",
             Self::MarginNotMet { .. } => "MARGIN_NOT_MET",
             Self::ReplacementNotAllowed { .. } => "REPLACEMENT_NOT_ALLOWED",
-            Self::TipMoved { .. } => "TIP_MOVED",
+            Self::HeadMoved { .. } => "HEAD_MOVED",
             Self::SelfTransfer => "SELF_TRANSFER",
             Self::DuplicateRecipient => "DUPLICATE_RECIPIENT",
             Self::InvalidRecipientOrder => "INVALID_RECIPIENT_ORDER",
@@ -212,7 +212,7 @@ impl ApiError {
             Self::MarginNotMet { pool_tx_hash } | Self::ReplacementNotAllowed { pool_tx_hash } => {
                 Some(json!({"pool_tx_hash":pool_tx_hash}))
             }
-            Self::TipMoved { tip } => Some(json!({"tip":tip})),
+            Self::HeadMoved { head } => Some(json!({"head":head})),
             Self::MalformedTransaction
             | Self::InvalidTripletIndex
             | Self::BalanceNotCovered

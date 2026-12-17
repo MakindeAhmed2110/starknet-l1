@@ -298,7 +298,7 @@ async fn a_producer_hands_out_a_candidate_and_stores_the_block_of_its_proof() {
     let next = client.create_aux_block(&pool_address).await.unwrap();
     assert_eq!(next.previous_block_hash, first.block_hash);
     assert_eq!(next.height.0, 2);
-    // The candidates of the old tip are gone with it.
+    // The candidates of the old head are gone with it.
     assert_eq!(
         client
             .submit_aux_block(&first.block_hash, &aux_pow_bytes)

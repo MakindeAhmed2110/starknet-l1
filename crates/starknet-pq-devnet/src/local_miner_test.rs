@@ -69,7 +69,7 @@ async fn a_local_miner_makes_a_producer_s_blocks_and_is_paid_for_them() {
     assert!(miner.mining_addr().ip().is_loopback());
 
     wait_for("the chain at the target height", || async {
-        let height = producer.handle().tip().await.unwrap().height;
+        let height = producer.handle().head().await.unwrap().height;
         let status = miner.status();
         (height < TARGET_HEIGHT || status.proofs_accepted < TARGET_HEIGHT.0)
             .then(|| format!("height {}, the miner: {status}", height.0))
@@ -84,14 +84,14 @@ async fn a_local_miner_makes_a_producer_s_blocks_and_is_paid_for_them() {
     let mining_addr = miner.mining_addr();
     miner.shutdown().await;
     assert!(TcpStream::connect(mining_addr).await.is_err());
-    let at_tip = producer
+    let at_head = producer
         .handle()
-        .account_at_tip(miner_address)
+        .account_at_head(miner_address)
         .await
         .unwrap();
     assert_eq!(
-        *at_tip.record.balance,
-        BLOCK_REWARD * u128::from(at_tip.tip.height.0)
+        *at_head.record.balance,
+        BLOCK_REWARD * u128::from(at_head.head.height.0)
     );
     let producer_s_own = producer.handle().account(reward_address(1)).await.unwrap();
     assert_eq!(*producer_s_own.balance, 0);
@@ -110,7 +110,7 @@ async fn a_local_miner_on_a_node_that_produces_nothing_is_given_no_work() {
     let status = miner.status();
     assert_eq!(status.hashes, 0, "{status}");
     assert_eq!(status.proofs_accepted, 0, "{status}");
-    assert_eq!(node.handle().tip().await.unwrap().height, Height::GENESIS);
+    assert_eq!(node.handle().head().await.unwrap().height, Height::GENESIS);
     miner.shutdown().await;
     node.shutdown().await;
 }

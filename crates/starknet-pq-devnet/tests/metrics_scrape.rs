@@ -155,10 +155,10 @@ async fn scrape_a_relay_at_genesis(printed: Printed) {
     assert_eq!(sample(exposition, "spq_difficulty_hashes"), "100001");
     assert_eq!(sample(exposition, "spq_chain_height"), "0");
     assert_eq!(
-        sample(exposition, "spq_chain_tip_timestamp_seconds"),
+        sample(exposition, "spq_chain_head_timestamp_seconds"),
         GENESIS_TIMESTAMP.to_string()
     );
-    assert_eq!(sample(exposition, "spq_chain_tip_gas_used"), "0");
+    assert_eq!(sample(exposition, "spq_chain_head_gas_used"), "0");
     assert_eq!(sample(exposition, "spq_chain_gas"), "0");
     assert_eq!(sample(exposition, "spq_peers"), "0");
     assert_eq!(sample(exposition, "spq_pool_txs"), "0");
@@ -201,11 +201,11 @@ async fn scrape_a_relay_at_genesis(printed: Printed) {
     );
     assert!(!exposition.contains("spq_storage_file_bytes"));
 
-    // Every scrape reads the figures again: the tip is the same one.
+    // Every scrape reads the figures again: the head is the same one.
     let again = exchange(metrics_addr, b"GET /metrics HTTP/1.0\r\n\r\n").await;
     assert_eq!(
-        sample(&again, "spq_chain_tip_hash_prefix"),
-        sample(exposition, "spq_chain_tip_hash_prefix")
+        sample(&again, "spq_chain_head_hash_prefix"),
+        sample(exposition, "spq_chain_head_hash_prefix")
     );
 
     let not_found = exchange(metrics_addr, b"GET / HTTP/1.1\r\n\r\n").await;
@@ -291,10 +291,10 @@ async fn a_process_built_on_the_devnet_adds_its_role_its_lines_and_its_task() {
         run_for: Some(Duration::from_secs(3)),
         ..relay_config()
     };
-    // The task reports the tip its handle reads, then holds `alive` until it is stopped.
+    // The task reports the head its handle reads, then holds `alive` until it is stopped.
     let alive = Arc::new(());
     let task_alive = Arc::clone(&alive);
-    let (tip_sender, tip_receiver) = tokio::sync::oneshot::channel();
+    let (head_sender, head_receiver) = tokio::sync::oneshot::channel();
     let extras = RunExtras {
         role: Some(Role::Prover),
         extra_metrics: Some(Arc::new(|| {
@@ -304,7 +304,7 @@ async fn a_process_built_on_the_devnet_adds_its_role_its_lines_and_its_task() {
         on_launch: Some(Box::new(move |handle| {
             tokio::spawn(async move {
                 let _held = task_alive;
-                let _ = tip_sender.send(handle.tip().await.unwrap().height.0);
+                let _ = head_sender.send(handle.head().await.unwrap().height.0);
                 std::future::pending::<TaskStopped>().await
             })
         })),
@@ -327,7 +327,7 @@ async fn a_process_built_on_the_devnet_adds_its_role_its_lines_and_its_task() {
         exposition.ends_with("spq_extra_total 7\n"),
         "added after the rest"
     );
-    assert_eq!(tip_receiver.await, Ok(0), "the task read the node's tip");
+    assert_eq!(head_receiver.await, Ok(0), "the task read the node's head");
     let started = Instant::now();
     while Arc::strong_count(&alive) > 1 {
         assert!(started.elapsed() < WAIT, "the task outlived the process");
@@ -407,7 +407,10 @@ async fn a_process_that_fails_after_its_launch_stops_its_task_and_its_node() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let handle = handle_receiver.await.expect("the node was launched");
-    assert!(handle.tip().await.is_err(), "the node outlived the process");
+    assert!(
+        handle.head().await.is_err(),
+        "the node outlived the process"
+    );
 }
 
 #[tokio::test]

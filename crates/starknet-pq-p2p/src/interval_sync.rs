@@ -2,7 +2,7 @@
 //! behind takes the blocks of a peer's next interval without the signatures of the
 //! transactions the proof covers. Part of [`Node`].
 //!
-//! The node asks a peer for the ranges after its tip, which is where its proven chain ends.
+//! The node asks a peer for the ranges after its head, which is where its proven chain ends.
 //! From the listing it then fetches, from the same peer, the headers up to the listing's end,
 //! each block's transaction hashes, the covered transactions as bodies and the others whole. All
 //! of it is held in memory. Once it is complete the node executes the blocks on a copy of its
@@ -42,7 +42,7 @@ use crate::proven_ranges_reply::{ProvenRangesReply, RangeListing};
 use crate::release_outcome::ReleaseListEntry;
 use crate::rules::ConsensusRules;
 use crate::storage::{
-    AccountPolicyState, AccountRecord, BlockStatus, ChainTip, DelayedTransfer, DelayedTransferKey,
+    AccountPolicyState, AccountRecord, BlockStatus, ChainHead, DelayedTransfer, DelayedTransferKey,
     StateRow, StateRowKey, StateStorage, Storage, StoredHeader, WatcherState, WriteOp,
 };
 use crate::transaction::{ActionBody, Transaction};
@@ -63,11 +63,11 @@ pub const MAX_INTERVAL_BLOCKS: usize = 16_384;
 /// which the next peer serves again from its start.
 pub(super) const INTERVAL_REPLY_TIMEOUT_SECS: u64 = 30;
 
-/// Most syncs of an interval the node starts at one tip, whatever ended them (design §8.5,
+/// Most syncs of an interval the node starts at one head, whatever ended them (design §8.5,
 /// "Another peer before signatures"). Past it the node syncs by signatures, so a peer that
 /// connects again and again, claiming more work, holds that sync back for at most this many
 /// syncs: about four minutes of replies that never come.
-pub(super) const MAX_INTERVAL_SYNCS_PER_TIP: usize = 8;
+pub(super) const MAX_INTERVAL_SYNCS_PER_HEAD: usize = 8;
 
 /// Most transaction hashes the node waits for at once, bodies and whole transactions each: 16
 /// requests' worth.
@@ -125,27 +125,27 @@ struct IntervalCheck {
     /// The executor that executed the blocks: its cache of account records is the state
     /// after the interval.
     executor: Executor,
-    /// [`Node::num_proven_tip_changes`] when the interval was derived.
-    num_proven_tip_changes: u64,
+    /// [`Node::num_proven_head_changes`] when the interval was derived.
+    num_proven_head_changes: u64,
 }
 
-/// The syncs of an interval started at one tip, and the peers that declined one there (design
-/// §8.5, "Another peer before signatures"). A tip that moves forgets them.
+/// The syncs of an interval started at one head, and the peers that declined one there (design
+/// §8.5, "Another peer before signatures"). A head that moves forgets them.
 pub(crate) struct IntervalAttempts {
-    /// The tip the syncs started at.
-    tip: BlockHash,
-    /// Syncs started at `tip`, whatever ended them: at most [`MAX_INTERVAL_SYNCS_PER_TIP`].
+    /// The head the syncs started at.
+    head: BlockHash,
+    /// Syncs started at `head`, whatever ended them: at most [`MAX_INTERVAL_SYNCS_PER_HEAD`].
     num_started: usize,
-    /// The peers that gave no interval starting at `tip`: each listed nothing, not in time, or
+    /// The peers that gave no interval starting at `head`: each listed nothing, not in time, or
     /// an interval the node does not take. At most `num_started` of them.
     declined: HashSet<PeerId>,
 }
 
 impl IntervalAttempts {
-    /// No sync started, at `tip`.
-    pub(crate) fn at(tip: BlockHash) -> Self {
+    /// No sync started, at `head`.
+    pub(crate) fn at(head: BlockHash) -> Self {
         Self {
-            tip,
+            head,
             num_started: 0,
             declined: HashSet::new(),
         }
@@ -156,10 +156,10 @@ impl IntervalAttempts {
         self.declined.remove(&peer);
     }
 
-    /// The attempts at `tip`: these, or none if they were made at another tip.
-    fn moved_to(&mut self, tip: BlockHash) -> &mut Self {
-        if self.tip != tip {
-            *self = Self::at(tip);
+    /// The attempts at `head`: these, or none if they were made at another head.
+    fn moved_to(&mut self, head: BlockHash) -> &mut Self {
+        if self.head != head {
+            *self = Self::at(head);
         }
         self
     }
@@ -168,7 +168,7 @@ impl IntervalAttempts {
 /// The interval a node is syncing from proofs.
 pub(crate) struct IntervalSync {
     pub(super) peer: PeerId,
-    /// The node's tip when it asked: the block the interval starts after.
+    /// The node's head when it asked: the block the interval starts after.
     after: BlockHash,
     stage: Stage,
     /// When the node stops waiting for what it asked last, in seconds since the Unix epoch.
@@ -319,9 +319,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Starts the sync from `peer`, whose chain holds more work than the node's, or which
     /// announced a block on headers the node does not hold while an interval synced (design
     /// §3, §8.5): of its next interval from proofs, if the node has a verifier and its proven
-    /// chain ends at its tip, and by signatures otherwise. A peer that declined an interval at
-    /// the tip waits while another peer may give one; once none may, or once
-    /// [`MAX_INTERVAL_SYNCS_PER_TIP`] syncs started at the tip, it is synced from by
+    /// chain ends at its head, and by signatures otherwise. A peer that declined an interval at
+    /// the head waits while another peer may give one; once none may, or once
+    /// [`MAX_INTERVAL_SYNCS_PER_HEAD`] syncs started at the head, it is synced from by
     /// signatures. While an interval is being synced no other sync starts: those peers are
     /// asked when it ends. And no interval starts while a sync by signatures is under way with
     /// any peer.
@@ -329,10 +329,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if self.interval_sync.is_some() {
             return;
         }
-        // An interval starts at the tip, which a sync by signatures under way would move.
+        // An interval starts at the head, which a sync by signatures under way would move.
         let syncs_by_signatures = self.peers.values().any(Peer::is_syncing);
         let may_sync_an_interval = self.proof_verifier.is_some()
-            && self.chain.tip().hash == self.proven_tip().end
+            && self.chain.head().hash == self.proven_head().end
             && !syncs_by_signatures
             && self.interval_syncs_left();
         if may_sync_an_interval && !self.declined_an_interval(peer) {
@@ -340,7 +340,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             // from it.
             self.start_interval_sync(peer, now);
         } else if may_sync_an_interval && self.another_peer_may_list(peer) {
-            // It gave no interval at this tip: it waits while another peer may give one.
+            // It gave no interval at this head: it waits while another peer may give one.
         } else {
             self.request_headers(peer, now);
             if let Some(state) = self.peers.get_mut(&peer) {
@@ -349,47 +349,48 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// Whether `peer` gave no interval starting at the tip ([`IntervalEnd::NotTaken`]).
+    /// Whether `peer` gave no interval starting at the head ([`IntervalEnd::NotTaken`]).
     fn declined_an_interval(&self, peer: PeerId) -> bool {
         let attempts = &self.interval_attempts;
-        attempts.tip == self.chain.tip().hash && attempts.declined.contains(&peer)
+        attempts.head == self.chain.head().hash && attempts.declined.contains(&peer)
     }
 
-    /// Whether the node may start another sync of an interval at the tip: fewer than
-    /// [`MAX_INTERVAL_SYNCS_PER_TIP`] started there.
+    /// Whether the node may start another sync of an interval at the head: fewer than
+    /// [`MAX_INTERVAL_SYNCS_PER_HEAD`] started there.
     fn interval_syncs_left(&self) -> bool {
         let attempts = &self.interval_attempts;
-        attempts.tip != self.chain.tip().hash || attempts.num_started < MAX_INTERVAL_SYNCS_PER_TIP
+        attempts.head != self.chain.head().hash
+            || attempts.num_started < MAX_INTERVAL_SYNCS_PER_HEAD
     }
 
-    /// Records that `peer` gave no interval starting at the tip, if the sync that just ended
-    /// started there. One that started at a tip a block has since moved off declined nothing
-    /// at the new tip, and is not recorded.
+    /// Records that `peer` gave no interval starting at the head, if the sync that just ended
+    /// started there. One that started at a head a block has since moved off declined nothing
+    /// at the new head, and is not recorded.
     fn decline_interval(&mut self, peer: PeerId) {
-        // `start_interval_sync` moved the attempts to the tip the sync started at, and nothing
+        // `start_interval_sync` moved the attempts to the head the sync started at, and nothing
         // moves them while it is under way.
-        if self.interval_attempts.tip == self.chain.tip().hash {
+        if self.interval_attempts.head == self.chain.head().hash {
             self.interval_attempts.declined.insert(peer);
         }
     }
 
     /// Whether a peer other than `peer` holds more work, or announced a block while an
-    /// interval synced, and has not declined an interval at the tip: one the node may still
+    /// interval synced, and has not declined an interval at the head: one the node may still
     /// sync an interval from before it syncs by signatures.
     fn another_peer_may_list(&self, peer: PeerId) -> bool {
-        let tip_work = self.chain.tip().total_work;
+        let head_work = self.chain.head().total_work;
         self.peers.iter().any(|(other, state)| {
             *other != peer
                 && state.is_handshaken()
-                && (state.claimed_work > tip_work || state.announced_during_interval)
+                && (state.claimed_work > head_work || state.announced_during_interval)
                 && !self.declined_an_interval(*other)
         })
     }
 
-    /// Asks `peer` for the ranges after the node's tip.
+    /// Asks `peer` for the ranges after the node's head.
     fn start_interval_sync(&mut self, peer: PeerId, now: u64) {
-        let after = self.chain.tip().hash;
-        // At most `MAX_INTERVAL_SYNCS_PER_TIP`, which `interval_syncs_left` checked.
+        let after = self.chain.head().hash;
+        // At most `MAX_INTERVAL_SYNCS_PER_HEAD`, which `interval_syncs_left` checked.
         self.interval_attempts.moved_to(after).num_started += 1;
         self.interval_sync = Some(IntervalSync {
             peer,
@@ -439,7 +440,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Ends a sync that did not commit its interval: the peer is disconnected for a fault,
-    /// and otherwise marked as having declined an interval at the tip. The syncs that waited
+    /// and otherwise marked as having declined an interval at the head. The syncs that waited
     /// for this one start: an interval from a peer that has not declined one, and by
     /// signatures once every peer has, the peers that declined with them (design §8.5 step 6).
     /// A peer that left while the node waited for the verdict is neither.
@@ -465,13 +466,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// block while an interval synced, and is not being synced from, in the order of the peer
     /// IDs: those whose sync waited for an interval.
     pub(crate) fn start_deferred_syncs(&mut self, now: u64) {
-        let tip_work = self.chain.tip().total_work;
+        let head_work = self.chain.head().total_work;
         let mut waiting: Vec<PeerId> = self
             .peers
             .iter()
             .filter(|(_, state)| {
                 state.is_handshaken()
-                    && (state.claimed_work > tip_work || state.announced_during_interval)
+                    && (state.claimed_work > head_work || state.announced_during_interval)
                     && !state.is_syncing()
             })
             .map(|(peer, _)| *peer)
@@ -609,7 +610,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 .get(&parent_hash)
                 .copied()
                 .or_else(|| self.block_view(parent_hash))
-                .expect("an interval block held, or the block the interval starts after, which the chain index keeps wherever the tip is");
+                .expect("an interval block held, or the block the interval starts after, which the chain index keeps wherever the head is");
             let views = &sync.views;
             let checked = self.check_header(header, aux_pow, &parent, &|hash| {
                 views.get(&hash).copied().or_else(|| self.block_view(hash))
@@ -946,9 +947,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 // The next interval, from the same peer, while it holds more work or announced
                 // a block meanwhile. Then the peers whose sync waited: if an interval started they wait on, and if the
                 // peer is synced from by signatures, or not at all, they are asked now.
-                let tip_work = self.chain.tip().total_work;
+                let head_work = self.chain.head().total_work;
                 if self.peers.get(&peer).is_some_and(|state| {
-                    state.claimed_work > tip_work || state.announced_during_interval
+                    state.claimed_work > head_work || state.announced_during_interval
                 }) {
                     self.start_sync_with(peer, now);
                 }
@@ -973,8 +974,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .as_ref()
             .expect("a complete interval has its listing");
         // The node's chain moved while the interval was fetched: it no longer starts at the
-        // tip.
-        if self.chain.tip().hash != sync.after || self.proven_tip().end != sync.after {
+        // head.
+        if self.chain.head().hash != sync.after || self.proven_head().end != sync.after {
             return Err(IntervalEnd::NotTaken);
         }
         let verifier = self
@@ -1137,7 +1138,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let (listed, output) =
             listed_size_and_output(verifier, listing, output, &derived_ranges).map_err(fault)?;
         let proof = listing.proof().clone();
-        let num_proven_tip_changes = self.num_proven_tip_changes();
+        let num_proven_head_changes = self.num_proven_head_changes();
         let check = self.ask_for_verdict(proof, output);
         sync.stage = Stage::Verdict;
         sync.check = Some(IntervalCheck {
@@ -1150,14 +1151,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             block_writes,
             block_releases,
             executor,
-            num_proven_tip_changes,
+            num_proven_head_changes,
         });
         Ok(())
     }
 
     /// Design §8.5 step 6, for an interval whose proof verified: in one write stores the
     /// blocks, their transactions, the state their execution reached with each block's undo
-    /// record, the records, the ranges and the proof. The node's tip is then the interval's
+    /// record, the records, the ranges and the proof. The node's head is then the interval's
     /// end. If the node's chain or proven chain moved since the interval was executed,
     /// nothing is written.
     fn commit_interval(&mut self, sync: IntervalSync, now: u64) -> Result<(), IntervalEnd> {
@@ -1171,16 +1172,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             block_writes,
             block_releases,
             executor,
-            num_proven_tip_changes,
+            num_proven_head_changes,
             ..
         } = sync
             .check
             .expect("an interval whose proof was verified was derived");
         // The node's chain moved while the proof was verified: the interval no longer starts
-        // at the tip, or was folded onto a proven chain that changed since.
-        if self.chain.tip().hash != sync.after
-            || self.proven_tip().end != sync.after
-            || self.num_proven_tip_changes() != num_proven_tip_changes
+        // at the head, or was folded onto a proven chain that changed since.
+        if self.chain.head().hash != sync.after
+            || self.proven_head().end != sync.after
+            || self.num_proven_head_changes() != num_proven_head_changes
         {
             return Err(IntervalEnd::NotTaken);
         }
@@ -1262,8 +1263,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 _ => None,
             }));
             ops.extend(writes);
-            ops.push(WriteOp::ConnectTip {
-                tip: ChainTip {
+            ops.push(WriteOp::ConnectHead {
+                head: ChainHead {
                     hash: block.block_hash,
                     height: block.stored.height,
                     total_work: block.stored.total_work,
@@ -1277,7 +1278,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
             num_txs += block.tx_list.len();
         }
-        let (proven_writes, proven_tip) =
+        let (proven_writes, proven_head) =
             self.proven_chain_writes(derived_ranges, listed, chain_proof);
         ops.extend(proven_writes);
         self.storage.write(ops);
@@ -1291,10 +1292,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // records is the node's from here.
         self.executor = executor;
         self.touched.extend(touched);
-        self.set_proven_tip(proven_tip);
+        self.set_proven_head(proven_head);
         self.metrics.blocks_connected += count_of(sync.blocks.len());
         self.metrics.txs_connected += count_of(num_txs);
-        self.tip_changed(true, now);
+        self.head_changed(true, now);
         Ok(())
     }
 }

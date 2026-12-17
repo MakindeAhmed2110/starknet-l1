@@ -18,7 +18,7 @@ use starknet_pq_p2p::hash::{Address, BlockHash};
 use starknet_pq_p2p::node::Node;
 use starknet_pq_p2p::producer::Template;
 use starknet_pq_p2p::rules::ConsensusRules;
-use starknet_pq_p2p::storage::{ChainTip, MemoryStorage, Storage};
+use starknet_pq_p2p::storage::{ChainHead, MemoryStorage, Storage};
 use starknet_pq_p2p::units::Height;
 use tokio::sync::Mutex;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
@@ -61,12 +61,12 @@ impl RunningProducer {
         let num_peers = self.handle.num_peers().await?;
         let pool_size = self.handle.pool_size().await?;
         let metrics = self.handle.metrics().await?;
-        let proven_tip = self.handle.proven_tip().await?;
+        let proven_head = self.handle.proven_head().await?;
         let chain_watch = self.chain_watch.lock().await;
-        let tip = chain_watch.tip();
+        let head = chain_watch.head();
         Ok(Status {
             height: chain_watch.height(),
-            tip: tip.hash,
+            head: head.hash,
             num_peers,
             pool_size,
             own_in_chain: self
@@ -76,7 +76,7 @@ impl RunningProducer {
             max_reorg_depth: chain_watch.max_reorg_depth(),
             blocks_with_txs: chain_watch.blocks_with_txs(),
             txs_pooled: metrics.txs_pooled,
-            proven_height: proven_tip.end_height,
+            proven_height: proven_head.end_height,
         })
     }
 
@@ -105,7 +105,7 @@ impl RunningProducer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Status {
     pub height: Height,
-    pub tip: BlockHash,
+    pub head: BlockHash,
     pub num_peers: usize,
     /// Transactions in the pool, waiting for a block.
     pub pool_size: usize,
@@ -123,13 +123,13 @@ pub struct Status {
 
 impl fmt::Display for Status {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let tip = self.tip.to_string();
+        let head = self.head.to_string();
         write!(
             formatter,
-            "h={} tip={} peers={} pool={} in-chain={} reorgs={} (max depth {}) \
+            "h={} head={} peers={} pool={} in-chain={} reorgs={} (max depth {}) \
              blocks-with-txs={} txs-pooled={} proven={}",
             self.height,
-            &tip[..12],
+            &head[..12],
             self.num_peers,
             self.pool_size,
             self.own_in_chain,
@@ -194,7 +194,7 @@ where
 
 /// Starts the service on `run.listen` with a producer of `config` on `storage`, dials
 /// `run.peers`, and starts the chain watch. A `storage` that already holds a chain is continued
-/// from its tip and state. The node has `proof_verifier` from the start; with `None` it
+/// from its head and state. The node has `proof_verifier` from the start; with `None` it
 /// verifies no proofs and syncs by signatures (design §8.5).
 ///
 /// # Errors
@@ -221,13 +221,13 @@ where
     }
     // Read before the service starts: where the storage left the chain, nothing synced yet.
     // The watch starts on that chain, so the status is right before the first new block.
-    let start_tip = node.tip();
-    let stored_chain = (0..=start_tip.height.0)
+    let start_head = node.head();
+    let stored_chain = (0..=start_head.height.0)
         .map(|height| {
             let chain = node.chain();
             let hash = chain
                 .main_chain_at(Height(height))
-                .expect("the main chain has a block at every height up to the tip");
+                .expect("the main chain has a block at every height up to the head");
             let header = chain
                 .get(hash)
                 .expect("a main-chain block is stored")
@@ -261,8 +261,8 @@ where
             target: "producer::runner",
             %listen,
             network = network.0,
-            height = start_tip.height.0,
-            tip = %short(start_tip.hash),
+            height = start_head.height.0,
+            head = %short(start_head.hash),
             reward_address = %short_address(reward_address),
             "block producer started"
         ),
@@ -270,8 +270,8 @@ where
             target: "producer::runner",
             %listen,
             network = network.0,
-            height = start_tip.height.0,
-            tip = %short(start_tip.hash),
+            height = start_head.height.0,
+            head = %short(start_head.hash),
             "started without producing blocks"
         ),
     }
@@ -324,7 +324,7 @@ fn spawn_peer_resolver(handle: NodeHandle, names: Vec<String>) -> JoinHandle<()>
     })
 }
 
-/// The first 12 hex digits of a hash or an address, as the status line shows a tip.
+/// The first 12 hex digits of a hash or an address, as the status line shows a head.
 fn short(hash: impl fmt::Display) -> String {
     let mut text = hash.to_string();
     text.truncate(12);
@@ -337,10 +337,10 @@ fn short_address(address: Address) -> String {
     format!("{}..{}", &text[..6], &text[text.len() - 6..])
 }
 
-/// Logs the producer's events and keeps the chain watch on its tip.
+/// Logs the producer's events and keeps the chain watch on its head.
 ///
-/// One line per tip the producer settles on: a burst of tip changes (a sync, a reorg of
-/// several blocks) is waited out and logged as one line that counts the blocks. The tip the
+/// One line per head the producer settles on: a burst of head changes (a sync, a reorg of
+/// several blocks) is waited out and logged as one line that counts the blocks. The head the
 /// producer started at is in the start line and not logged again: the watch is already on it.
 fn spawn_event_log(
     handle: NodeHandle,
@@ -351,7 +351,7 @@ fn spawn_event_log(
     tokio::spawn(async move {
         // Whether the producer had a template to announce at the last template event.
         let mut producing = true;
-        // An event taken out of the channel while skipping through a burst of tip changes.
+        // An event taken out of the channel while skipping through a burst of head changes.
         let mut taken = None;
         loop {
             let event = match taken.take() {
@@ -359,12 +359,12 @@ fn spawn_event_log(
                 None => events.recv().await,
             };
             match event {
-                Ok(NodeEvent::TipChanged(mut tip)) => {
+                Ok(NodeEvent::HeadChanged(mut head)) => {
                     let mut template = None;
                     loop {
                         match events.try_recv() {
-                            Ok(NodeEvent::TipChanged(newer)) => tip = newer,
-                            // Every tip change comes with a template; only the last counts.
+                            Ok(NodeEvent::HeadChanged(newer)) => head = newer,
+                            // Every head change comes with a template; only the last counts.
                             Ok(NodeEvent::Template(newer)) => template = Some(newer),
                             Ok(other) => {
                                 taken = Some(Ok(other));
@@ -377,7 +377,7 @@ fn spawn_event_log(
                             Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                         }
                     }
-                    log_tip(&handle, &chain_watch, reward_address, tip).await;
+                    log_head(&handle, &chain_watch, reward_address, head).await;
                     if let Some(template) = template {
                         log_template(template.as_ref(), &mut producing);
                     }
@@ -406,22 +406,22 @@ fn spawn_event_log(
     })
 }
 
-/// Moves the chain watch to `tip` and logs what the move did: whose block the tip is and how
+/// Moves the chain watch to `head` and logs what the move did: whose block the head is and how
 /// many transactions it has, and for a reorg how many blocks left the chain.
 #[expect(
     clippy::await_holding_invalid_type,
-    reason = "a tip move reads headers between its steps, and two moves must not interleave"
+    reason = "a head move reads headers between its steps, and two moves must not interleave"
 )]
-async fn log_tip(
+async fn log_head(
     handle: &NodeHandle,
     chain_watch: &Mutex<ChainWatch>,
     reward_address: Option<Address>,
-    tip: ChainTip,
+    head: ChainHead,
 ) {
     let switch = chain_watch
         .lock()
         .await
-        .tip_changed(tip, |block_hash| {
+        .head_changed(head, |block_hash| {
             let handle = handle.clone();
             async move { handle.header(block_hash).await.unwrap_or(None) }
         })
@@ -429,7 +429,7 @@ async fn log_tip(
     let switch = match switch {
         Ok(switch) => switch,
         Err(error) => {
-            warn!(target: "producer::chain", %error, "tip not followed");
+            warn!(target: "producer::chain", %error, "head not followed");
             return;
         }
     };
@@ -437,23 +437,23 @@ async fn log_tip(
         return;
     }
     let txs = handle
-        .num_block_txs(tip.hash)
+        .num_block_txs(head.hash)
         .await
         .unwrap_or(None)
         .unwrap_or(0);
-    let producer = match handle.header(tip.hash).await.unwrap_or(None) {
+    let producer = match handle.header(head.hash).await.unwrap_or(None) {
         Some(stored) if Some(stored.header.reward_address) == reward_address => "own".to_string(),
         Some(stored) => short_address(stored.header.reward_address),
         None => "unknown".to_string(),
     };
-    let (height, tip, added) = (switch.height.0, short(tip.hash), switch.added);
+    let (height, head, added) = (switch.height.0, short(head.hash), switch.added);
     if switch.dropped > 0 {
         info!(
             target: "producer::chain",
-            height, %tip, dropped = switch.dropped, added, txs, %producer, "reorg"
+            height, %head, dropped = switch.dropped, added, txs, %producer, "reorg"
         );
     } else {
-        info!(target: "producer::chain", height, %tip, added, txs, %producer, "new tip");
+        info!(target: "producer::chain", height, %head, added, txs, %producer, "new head");
     }
 }
 

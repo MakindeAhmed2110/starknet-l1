@@ -122,9 +122,9 @@ where
 /// The blocks of the node's chain that hold transactions, in chain order, each with its
 /// height and the entries of its transactions.
 async fn blocks_with_txs(handle: &NodeHandle) -> Vec<(BlockHash, Height, Vec<AuthorizationEntry>)> {
-    let tip = handle.tip().await.unwrap();
+    let head = handle.head().await.unwrap();
     let mut blocks = Vec::new();
-    for height in 1..=tip.height.0 {
+    for height in 1..=head.height.0 {
         let block_hash = handle.main_chain_at(Height(height)).await.unwrap().unwrap();
         let transactions = handle
             .block_transactions(block_hash)
@@ -153,16 +153,16 @@ async fn blocks_with_txs(handle: &NodeHandle) -> Vec<(BlockHash, Height, Vec<Aut
     blocks
 }
 
-/// Waits until `node` holds the tip of `producer`, whose pool is empty, with a block above
+/// Waits until `node` holds the head of `producer`, whose pool is empty, with a block above
 /// the last one that holds transactions: the transactions so far are fixed and deep enough
 /// to prove. Returns the last block with transactions.
 async fn settled(what: &str, node: &NodeHandle, producer: &NodeHandle) -> (BlockHash, Height) {
     wait_for(what, || async {
-        let tip = node.tip().await.unwrap();
+        let head = node.head().await.unwrap();
         let last = blocks_with_txs(node).await.last().map(|block| block.0);
         producer.pool_size().await.unwrap() == 0
-            && tip.hash == producer.tip().await.unwrap().hash
-            && last.is_some_and(|last| last != tip.hash)
+            && head.hash == producer.head().await.unwrap().hash
+            && last.is_some_and(|last| last != head.hash)
     })
     .await;
     let (block_hash, height, _) = blocks_with_txs(node)
@@ -226,7 +226,7 @@ async fn a_prover_resumes_from_the_chain_proof_it_kept_at_the_range_end_before_a
         async move {
             assert!(!prover.is_finished(), "the prover loop stopped");
             assert!(!worker.is_finished(), "the proving worker stopped");
-            handle.proven_tip().await.unwrap().end == end
+            handle.proven_head().await.unwrap().end == end
         }
     };
 
@@ -240,17 +240,17 @@ async fn a_prover_resumes_from_the_chain_proof_it_kept_at_the_range_end_before_a
         settled("the first stretch to settle", &handle, first.handle()).await;
     wait_for("the first stretch to be proven", || proven_to(fork_end)).await;
 
-    // The first producer stops with every node on its tip: from here the other two stand
+    // The first producer stops with every node on its head: from here the other two stand
     // apart, each knowing the first stretch and nothing of the other.
     first_miner.shutdown().await;
-    wait_for("every node on the first stretch's tip", || async {
-        let tip = first.handle().tip().await.unwrap().hash;
-        on_a.handle().tip().await.unwrap().hash == tip
-            && on_b.handle().tip().await.unwrap().hash == tip
-            && handle.tip().await.unwrap().hash == tip
+    wait_for("every node on the first stretch's head", || async {
+        let head = first.handle().head().await.unwrap().hash;
+        on_a.handle().head().await.unwrap().hash == head
+            && on_b.handle().head().await.unwrap().hash == head
+            && handle.head().await.unwrap().hash == head
     })
     .await;
-    let fork_height = first.handle().tip().await.unwrap().height;
+    let fork_height = first.handle().head().await.unwrap().height;
     assert!(fork_height > fork_end_height);
     first.shutdown().await;
 
@@ -272,8 +272,8 @@ async fn a_prover_resumes_from_the_chain_proof_it_kept_at_the_range_end_before_a
     // Branch B grows longer, unseen by the prover's node.
     let b_miner = miner_of(&on_b, 3).await;
     wait_for("branch B to be longer than branch A", || async {
-        let a_height = handle.tip().await.unwrap().height;
-        on_b.handle().tip().await.unwrap().height.0 >= a_height.0 + LEAD
+        let a_height = handle.head().await.unwrap().height;
+        on_b.handle().head().await.unwrap().height.0 >= a_height.0 + LEAD
     })
     .await;
 
@@ -282,8 +282,8 @@ async fn a_prover_resumes_from_the_chain_proof_it_kept_at_the_range_end_before_a
     let watching = {
         let (handle, lowest_proven_end) = (handle.clone(), Arc::clone(&lowest_proven_end));
         tokio::spawn(async move {
-            while let Ok(proven_tip) = handle.proven_tip().await {
-                lowest_proven_end.fetch_min(proven_tip.end_height.0, Ordering::Relaxed);
+            while let Ok(proven_head) = handle.proven_head().await {
+                lowest_proven_end.fetch_min(proven_head.end_height.0, Ordering::Relaxed);
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })

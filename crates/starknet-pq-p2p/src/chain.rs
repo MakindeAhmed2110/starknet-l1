@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use crate::block::BlockHeader;
 use crate::hash::BlockHash;
-use crate::storage::{BlockStatus, ChainTip, Storage, StoredHeader};
+use crate::storage::{BlockStatus, ChainHead, Storage, StoredHeader};
 use crate::units::Height;
 
 /// Dense entries at the start of a locator before the step starts doubling (design §3.2).
@@ -15,9 +15,9 @@ pub const LOCATOR_DENSE_ENTRIES: usize = 10;
 /// How the current chain changes when the node moves to another block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reorg {
-    /// Blocks leaving the chain, newest first; empty when the new block extends the tip.
+    /// Blocks leaving the chain, newest first; empty when the new block extends the head.
     pub disconnect: Vec<BlockHash>,
-    /// Blocks joining the chain, oldest first; empty when the target is an ancestor of the tip.
+    /// Blocks joining the chain, oldest first; empty when the target is an ancestor of the head.
     pub connect: Vec<BlockHash>,
 }
 
@@ -27,7 +27,7 @@ pub struct ChainIndex {
     blocks: HashMap<BlockHash, StoredHeader>,
     /// `main_chain[height]`, genesis first.
     main_chain: Vec<BlockHash>,
-    tip: ChainTip,
+    head: ChainHead,
 }
 
 impl ChainIndex {
@@ -44,7 +44,7 @@ impl ChainIndex {
         Self {
             blocks: HashMap::from([(hash, stored)]),
             main_chain: vec![hash],
-            tip: ChainTip {
+            head: ChainHead {
                 hash,
                 height: Height::GENESIS,
                 total_work,
@@ -52,18 +52,18 @@ impl ChainIndex {
         }
     }
 
-    /// Rebuilds from the tables (design §5.3 E9). `None` if the storage has no tip yet.
+    /// Rebuilds from the tables (design §5.3 E9). `None` if the storage has no head yet.
     pub fn from_storage(store: &impl Storage) -> Option<Self> {
-        let tip = store.tip()?;
+        let head = store.head()?;
         let blocks: HashMap<BlockHash, StoredHeader> = store.headers().into_iter().collect();
-        let mut main_chain = Vec::with_capacity(usize::try_from(tip.height.0).unwrap_or(0) + 1);
-        for height in 0..=tip.height.0 {
+        let mut main_chain = Vec::with_capacity(usize::try_from(head.height.0).unwrap_or(0) + 1);
+        for height in 0..=head.height.0 {
             main_chain.push(store.main_chain_at(Height(height))?);
         }
         Some(Self {
             blocks,
             main_chain,
-            tip,
+            head,
         })
     }
 
@@ -71,26 +71,26 @@ impl ChainIndex {
         self.main_chain[0]
     }
 
-    pub const fn tip(&self) -> ChainTip {
-        self.tip
+    pub const fn head(&self) -> ChainHead {
+        self.head
     }
 
-    /// The tip's timestamp, in seconds since the Unix epoch: the time admission judges a
+    /// The head's timestamp, in seconds since the Unix epoch: the time admission judges a
     /// transaction at.
-    pub(crate) fn tip_timestamp(&self) -> u64 {
-        self.get(self.tip().hash)
-            .expect("tip is stored")
+    pub(crate) fn head_timestamp(&self) -> u64 {
+        self.get(self.head().hash)
+            .expect("head is stored")
             .header
             .timestamp
     }
 
-    /// The timestamp of a block this node would build on the tip at `now`, both in seconds
-    /// since the Unix epoch: `now`, or one second after the tip's where the tip is stamped at
+    /// The timestamp of a block this node would build on the head at `now`, both in seconds
+    /// since the Unix epoch: `now`, or one second after the head's where the head is stamped at
     /// `now` or ahead of it, since every header is stamped after its parent.
     pub(crate) fn next_block_timestamp(&self, now: u64) -> u64 {
-        // One second after a tip stamped `MAX_BLOCK_TIMESTAMP` is past what a block may be
-        // stamped: execution refuses it, so nothing is built on that tip.
-        now.max(self.tip_timestamp().checked_add(1).expect(
+        // One second after a head stamped `MAX_BLOCK_TIMESTAMP` is past what a block may be
+        // stamped: execution refuses it, so nothing is built on that head.
+        now.max(self.head_timestamp().checked_add(1).expect(
             "a stored header's timestamp is at most MAX_BLOCK_TIMESTAMP, which is below u64::MAX",
         ))
     }
@@ -173,24 +173,24 @@ impl ChainIndex {
     }
 
     /// Whether `block_hash` is a stored block, not marked invalid, with strictly more total
-    /// work than the tip (design §4.5 step 10: a tie stays).
-    pub fn beats_tip(&self, block_hash: BlockHash) -> bool {
+    /// work than the head (design §4.5 step 10: a tie stays).
+    pub fn beats_head(&self, block_hash: BlockHash) -> bool {
         self.blocks.get(&block_hash).is_some_and(|stored| {
-            stored.status != BlockStatus::StateInvalid && stored.total_work > self.tip.total_work
+            stored.status != BlockStatus::StateInvalid && stored.total_work > self.head.total_work
         })
     }
 
     /// The stored block with the most total work on a chain with no invalid block (design
     /// §4.5 step 10). It looks at every stored block, so fork choice calls it only at
     /// startup. Among equals: `prefer` if it is one of them, else the
-    /// tip if it is one of them, else the lowest hash. `prefer` is the block the node stood
-    /// on when fork choice began: a switch that failed part of the way has moved the tip, and
+    /// head if it is one of them, else the lowest hash. `prefer` is the block the node stood
+    /// on when fork choice began: a switch that failed part of the way has moved the head, and
     /// only strictly more work keeps the node off the block it stood on.
     pub fn best_block(&self, prefer: Option<BlockHash>) -> BlockHash {
         let rank = |hash: BlockHash| {
             if Some(hash) == prefer {
                 0u8
-            } else if hash == self.tip.hash {
+            } else if hash == self.head.hash {
                 1
             } else {
                 2
@@ -206,15 +206,15 @@ impl ChainIndex {
                     .then_with(|| rank(*hash_a).cmp(&rank(*hash_b)))
                     .then_with(|| hash_a.cmp(hash_b))
             })
-            .map_or(self.tip.hash, |(hash, _)| hash)
+            .map_or(self.head.hash, |(hash, _)| hash)
     }
 
-    /// The block locator of design §3.2: the tip and the 9 blocks below it, then a doubling
+    /// The block locator of design §3.2: the head and the 9 blocks below it, then a doubling
     /// walk, then genesis.
     pub fn locator(&self) -> Vec<BlockHash> {
         let mut locator = Vec::new();
         let mut step = 1u64;
-        let mut height = self.tip.height.0;
+        let mut height = self.head.height.0;
         while height > 0 {
             locator
                 .push(self.main_chain[usize::try_from(height).expect("height fits a usize index")]);
@@ -276,10 +276,10 @@ impl ChainIndex {
         blocks
     }
 
-    /// The path from the tip to `target`: the current-chain blocks to disconnect and the
-    /// blocks to connect. `None` if `target` is the tip or unknown.
+    /// The path from the head to `target`: the current-chain blocks to disconnect and the
+    /// blocks to connect. `None` if `target` is the head or unknown.
     pub fn path_to(&self, target: BlockHash) -> Option<Reorg> {
-        if target == self.tip.hash {
+        if target == self.head.hash {
             return None;
         }
         self.blocks.get(&target)?;
@@ -304,31 +304,31 @@ impl ChainIndex {
         })
     }
 
-    /// Makes `block_hash`, a stored child of the tip, the new tip (design §5.3 E4).
+    /// Makes `block_hash`, a stored child of the head, the new head (design §5.3 E4).
     pub fn connect(&mut self, block_hash: BlockHash) {
         let stored = self.blocks[&block_hash];
         assert_eq!(
-            stored.header.parent_hash, self.tip.hash,
-            "connect: not a child of the tip"
+            stored.header.parent_hash, self.head.hash,
+            "connect: not a child of the head"
         );
         self.main_chain.push(block_hash);
-        self.tip = ChainTip {
+        self.head = ChainHead {
             hash: block_hash,
             height: stored.height,
             total_work: stored.total_work,
         };
     }
 
-    /// Removes the tip from the current chain, returning it (design §5.3 E5). Genesis stays.
-    pub fn disconnect_tip(&mut self) -> BlockHash {
+    /// Removes the head from the current chain, returning it (design §5.3 E5). Genesis stays.
+    pub fn disconnect_head(&mut self) -> BlockHash {
         assert!(
             self.main_chain.len() > 1,
-            "disconnect_tip: genesis cannot leave the chain"
+            "disconnect_head: genesis cannot leave the chain"
         );
         let removed = self.main_chain.pop().expect("checked above");
         let parent = *self.main_chain.last().expect("genesis remains");
         let stored = self.blocks[&parent];
-        self.tip = ChainTip {
+        self.head = ChainHead {
             hash: parent,
             height: stored.height,
             total_work: stored.total_work,

@@ -36,7 +36,7 @@ function accountJson(alert: unknown = null) {
     threshold_as_guardian: 1, threshold_as_watcher: 1 as number | null, watchers: [], guardian: null,
   };
   return {
-    tip: { hash: "0x" + "22".repeat(32), height: "119" },
+    head: { hash: "0x" + "22".repeat(32), height: "119" },
     exists: true,
     balance: "1000000000",
     nonce: "4",
@@ -71,7 +71,7 @@ function node(account: unknown, error?: { code: number; message: string; data?: 
         ? error === undefined
           ? { jsonrpc: "2.0", id: call.id, result: { hash: signed.hash, status: "pool" } }
           : { jsonrpc: "2.0", id: call.id, error }
-        : call.method === "spq_getTip"
+        : call.method === "spq_getHead"
           ? { jsonrpc: "2.0", id: call.id, result: { hash: "0x" + "22".repeat(32), height: "119", timestamp: "2000", next_base_price: "1" } }
           : { jsonrpc: "2.0", id: call.id, result: account },
     );
@@ -190,7 +190,7 @@ describe("AlertSheet", () => {
     const signAction = vi.fn().mockResolvedValue(signed);
     const props = sheetProps({ previewAction, signAction }, accountJson({ level: 3, level_set_at: "1000" }));
     const api = props.api;
-    vi.spyOn(api, "tip").mockResolvedValue({ hash: TOWER, height: 50, timestamp: 8200, nextBasePrice: "1" });
+    vi.spyOn(api, "head").mockResolvedValue({ hash: TOWER, height: 50, timestamp: 8200, nextBasePrice: "1" });
     render(<AlertSheet {...props} timestamp={8200} />);
     fireEvent.click(screen.getByLabelText("Clear alert"));
     fireEvent.click(screen.getByRole("button", { name: "Review" }));

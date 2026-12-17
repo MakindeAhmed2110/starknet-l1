@@ -110,8 +110,8 @@ JSON object with `method`, positional `params` and `id`; its `jsonrpc` member ma
   part over its cap. The node stores and
   relays the proof in one encoding of that layout, with the hash of the parent header there
   and the coinbase without its witness. `true` when the block joins the chain, as the
-  new tip; `false` when the proof fails its check, or passes and the block does not join the
-  chain (the node logs why). A candidate extends the tip: once the tip changes its hash is unknown. Errors: -10 while
+  new head; `false` when the proof fails its check, or passes and the block does not join the
+  chain (the node logs why). A candidate extends the head: once the head changes its hash is unknown. Errors: -10 while
   the node is syncing, -8 for a hash that is not 64 hex digits or is of no candidate the node
   holds, -22 for a proof that is not hex, is longer than 32,768 bytes or does not decode.
 
@@ -163,18 +163,18 @@ The default 4 MiB response limit also covers the entire batch. If several
 response is too large (`-32008`), request fewer optional fields.
 
 `GET /health` answers 200
-while no header sync or block download from a peer is under way and the tip is the best block
+while no header sync or block download from a peer is under way and the head is the best block
 the node stores, and 503 otherwise, for a load balancer. Startup runs fork choice on the stored
-blocks before serving requests, even without peers. A node alone at its best tip answers 200.
+blocks before serving requests, even without peers. A node alone at its best head answers 200.
 The running node reports `"status"` as `"ok"` or `"syncing"`, alongside
-`"tip_height"`, a decimal string like every height of this port, and `"peers"`. A node that is shutting down answers 503 with `{"status":"stopped"}`
+`"head_height"`, a decimal string like every height of this port, and `"peers"`. A node that is shutting down answers 503 with `{"status":"stopped"}`
 alone. The API is not authenticated, and it answers a browser's CORS preflight for any
 origin, so a web page can call it: give it a public address only behind a load balancer that
 ends TLS and limits clients.
 
 ```
 curl -s -H 'Content-Type: application/json' http://127.0.0.1:9545/v0 \
-    -d '{"jsonrpc":"2.0","id":1,"method":"spq_getTip"}'
+    -d '{"jsonrpc":"2.0","id":1,"method":"spq_getHead"}'
 ```
 
 Hashes and addresses are `0x` and 64 lowercase hex digits, and byte strings are `0x` and
@@ -184,17 +184,17 @@ are 128 bits, and heights, times, counts of seconds, nonces, gas and the network
 64 bits. An integer of 32 bits or fewer is a JSON number: a version, a level, a threshold, a
 delay tag, a scheme ID, a position or an index. A parameter takes the form a result gives, so
 a height in `block_id` is a decimal string.
-`spq_getTip` answers the tip itself. `spq_getAccount` and `spq_getTransactionStatus` name the
-tip they were made at, and take an optional `at`, a block hash: they fail with `TIP_MOVED` if
-the tip is another block. `spq_getNetwork` and `spq_getBlock` name no tip and take no `at`.
+`spq_getHead` answers the head itself. `spq_getAccount` and `spq_getTransactionStatus` name the
+head they were made at, and take an optional `at`, a block hash: they fail with `HEAD_MOVED` if
+the head is another block. `spq_getNetwork` and `spq_getBlock` name no head and take no `at`.
 
 | Method | Parameters | Result |
 |---|---|---|
 | `spq_getNetwork` | none | `api_version`, `network_id`, `genesis_hash`, `schemes`, `tx_versions`, `block_interval_seconds`, `max_future_timestamp_seconds`, `funded_accounts`, `node_commit` and `delay_params` |
-| `spq_getTip` | none | `hash`, `height`, `timestamp`, `next_base_price` |
-| `spq_getAccount` | `address`, optional `at` | `tip`, `address`, `exists`, `balance`, `nonce`, `config` and `alert` |
+| `spq_getHead` | none | `hash`, `height`, `timestamp`, `next_base_price` |
+| `spq_getAccount` | `address`, optional `at` | `head`, `address`, `exists`, `balance`, `nonce`, `config` and `alert` |
 | `spq_submitTransaction` | `transaction`: the canonical encoding, as hex | `hash`, and `status`: `pool`, `waiting` or `included` |
-| `spq_getTransactionStatus` | `hash`, `at` | `tip` and `inclusion`. A transaction outside the current chain returns `inclusion: null` and no other fields besides `tip`. An inclusion gives `hash`, `height`, zero-based `position` and `depth`. The separate `delayed` field is null unless this transaction requested a delayed transfer. Otherwise it gives `release_at`, `outcome`, `reason` and `release_block` as described below. |
+| `spq_getTransactionStatus` | `hash`, `at` | `head` and `inclusion`. A transaction outside the current chain returns `inclusion: null` and no other fields besides `head`. An inclusion gives `hash`, `height`, zero-based `position` and `depth`. The separate `delayed` field is null unless this transaction requested a delayed transfer. Otherwise it gives `release_at`, `outcome`, `reason` and `release_block` as described below. |
 | `spq_getBlock` | `block_id`, a string (hash, height in decimal or `"latest"`), optional `bodies`, `releases` and `raw` flags | `hash`, `height`, `parent_hash`, `timestamp`, `gas_used`, `base_price`, `reward_address`, `difficulty_target` (compact target as eight hex digits prefixed with `0x`), `tx_list_commitment`, `release_commitment` and `tx_entries`. An unknown block returns `null`. |
 
 **Network.** `schemes` and `tx_versions` give enabled IDs in ascending order.
@@ -216,7 +216,7 @@ and `public_key`. Initial keys are null. A triplet contains `guardian_required`,
 
 A pending change blocks outgoing transfers. It has `triplet_index`, `proposed_config`,
 `requested_at`, `own_due_at` and `expected_activation_at`. The last field
-includes eligible watcher raises known at this tip. Once active, the proposal
+includes eligible watcher raises known at this head. Once active, the proposal
 appears in `in_force` and `pending_change` is null. The account's own `alert` is
 null or contains `level` and `level_set_at`.
 
@@ -289,7 +289,7 @@ should check for inclusion after a submission returns an internal error.
 | 25 | `WAITING_FULL` |  |
 | 26 | `MARGIN_NOT_MET` | `pool_tx_hash` |
 | 27 | `REPLACEMENT_NOT_ALLOWED` | `pool_tx_hash` |
-| 28 | `TIP_MOVED` | `tip` |
+| 28 | `HEAD_MOVED` | `head` |
 | 29 | `SELF_TRANSFER` |  |
 | 30 | `DUPLICATE_RECIPIENT` |  |
 | 31 | `INVALID_RECIPIENT_ORDER` |  |
@@ -316,7 +316,7 @@ For delayed transfers, `release_at` is the last scheduled time in Unix seconds. 
 `outcome`, `reason` and `release_block` are null. After processing, `outcome` is `accepted`
 for payment or `rejected` with reason `canceled` or `insufficient_funds`. Only a rejected
 transfer has a non-null reason. The final `release_block` contains `hash`, `height` and
-`depth`. Both depths count from the named block through the same tip, inclusive.
+`depth`. Both depths count from the named block through the same head, inclusive.
 
 To reconstruct `release_commitment`, use the ordered `releases` array. Each leaf payload
 is the original 32-byte `tx_hash` followed by one byte, `0x00` for `accepted` or `0x01`
@@ -390,7 +390,7 @@ the range runs from `F` to the last funded account.
 
 ## Reading the logs
 
-Each process prints a status line every few seconds (`h=… tip=… peers=… pool=…`, and `proven=…`, the
+Each process prints a status line every few seconds (`h=… head=… peers=… pool=…`, and `proven=…`, the
 height where its proven chain ends; for the transaction simulator also `sent`, `confirmed`,
 `pending`, and `waiting`, `released`, `dropped` for the payments of accounts whose transfers wait)
 and logs these events; a miner, which is no node, prints the status line of "A miner on a producer's
@@ -399,7 +399,7 @@ mining RPC" above:
 | Line | Meaning |
 |---|---|
 | `block producer started … height=H` | the process is up; `H` > 0 means it continued from its data directory |
-| `new tip height=H added=N txs=T producer=…` | the chain grew by `N` blocks (more than 1 after a sync); `producer=own` for its own block |
+| `new head height=H added=N txs=T producer=…` | the chain grew by `N` blocks (more than 1 after a sync); `producer=own` for its own block |
 | `reorg … dropped=D added=N` | `D` blocks left the chain for a branch with more work |
 | `block production paused: no template` / `block production resumed` | the producer is catching up, then announcing candidates again |
 | `peer connected` / `peer disconnected … peers=N` | a connection opened or closed, with the count after it |
@@ -422,9 +422,9 @@ The others are gauges.
 |---|---|
 | `spq_info{network, scheme, role}` | always 1; `scheme` is the names of the network's schemes joined by commas; `role` is `producer`, `relay`, `tx-simulator`, `prover` or `miner`. A miner's has `role` alone: it runs no node and knows no network id or scheme |
 | `spq_process_start_time_seconds` | when the process started |
-| `spq_difficulty_hashes`, `spq_block_interval_target_seconds` | expected hashes per block at the tip's target; the network's block interval, which the difficulty adjustment holds and the timeouts are multiples of |
-| `spq_chain_height`, `spq_chain_tip_hash_prefix` | the tip: its height, and the first six bytes of its hash as a number, equal on processes with the same tip |
-| `spq_chain_tip_timestamp_seconds`, `spq_chain_tip_base_price`, `spq_chain_tip_gas_used` | the tip's header |
+| `spq_difficulty_hashes`, `spq_block_interval_target_seconds` | expected hashes per block at the head's target; the network's block interval, which the difficulty adjustment holds and the timeouts are multiples of |
+| `spq_chain_height`, `spq_chain_head_hash_prefix` | the head: its height, and the first six bytes of its hash as a number, equal on processes with the same head |
+| `spq_chain_head_timestamp_seconds`, `spq_chain_head_base_price`, `spq_chain_head_gas_used` | the head's header |
 | `spq_chain_gas`, `spq_chain_blocks_with_txs`, `spq_chain_own_blocks` | the main chain above genesis: its gas, its blocks with transactions, its blocks that pay this producer's reward address (those a miner mined for another address are not among them) |
 | `spq_chain_reorgs_total`, `spq_chain_blocks_dropped_total`, `spq_chain_reorg_max_depth` | reorgs, the blocks they took out of the chain, and the deepest one |
 | `spq_proven_height` | the height of the last block of the node's proven chain (design section 8.4), 0 while it has none: a chain proof the node verified attests which keys signed the transactions of the blocks up to it, and nothing of their headers, state or execution |

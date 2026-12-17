@@ -89,7 +89,7 @@ fn test_signed_row_requires_the_guardian_under_its_current_policy() {
     );
     let both = payment.by_both(&guardian);
     assert_eq!(
-        world.outcome_at_tip(START, &both).unwrap().release_time,
+        world.outcome_at_head(START, &both).unwrap().release_time,
         Some(START + 2 * HOUR)
     );
     world
@@ -629,7 +629,7 @@ fn generated_tx(generated: &GeneratedAction, nonce: u64, seeds: &mut std::ops::R
     }
 }
 
-/// The transactions of `actions` that a block stamped `now` on the tip of `world` holds:
+/// The transactions of `actions` that a block stamped `now` on the head of `world` holds:
 /// each is kept if it is valid after the ones kept before it.
 fn valid_txs(
     world: &World,

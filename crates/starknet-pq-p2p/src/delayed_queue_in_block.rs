@@ -1,5 +1,5 @@
 //! The queue of delayed transfers as a block sees it while it executes
-//! (`docs/agents/ACCOUNT_TX_DESIGN.md`, 2.2): the tip's queue, with the rows the block has put
+//! (`docs/agents/ACCOUNT_TX_DESIGN.md`, 2.2): the head's queue, with the rows the block has put
 //! in it and deleted from it so far.
 //!
 //! The other state tables are read by key alone. The queue is also read in key order, so its
@@ -66,7 +66,7 @@ pub(crate) struct DelayedQueueInBlock {
 }
 
 impl DelayedQueueInBlock {
-    /// The tip's queue, with nothing written.
+    /// The head's queue, with nothing written.
     pub(crate) fn new() -> Self {
         Self {
             rows: TableInBlock::new(),
@@ -77,7 +77,7 @@ impl DelayedQueueInBlock {
 
     /// The first row of the queue at or after `from`, with its key, as the block sees the
     /// queue now: the row of the least key that is not below `from`. `None` when the queue
-    /// holds no row there. `storage` holds the tip's state.
+    /// holds no row there. `storage` holds the head's state.
     ///
     /// A reader that walks the queue passes the successor of the key it read last
     /// ([`DelayedTransferKey::successor`]): the read then steps over the rows the block
@@ -93,14 +93,14 @@ impl DelayedQueueInBlock {
             let delayed_transfer = self.rows.written(key)?.as_ref()?;
             Some((*key, delayed_transfer.clone()))
         });
-        // The first row of the tip's queue that the block has not written: a row it wrote
+        // The first row of the head's queue that the block has not written: a row it wrote
         // reads as the block wrote it, above.
         let mut next_from = Some(from);
-        let first_at_tip = loop {
-            let Some(from_at_tip) = next_from else {
+        let first_at_head = loop {
+            let Some(from_at_head) = next_from else {
                 break None;
             };
-            match storage.first_delayed_transfer(from_at_tip) {
+            match storage.first_delayed_transfer(from_at_head) {
                 None => break None,
                 Some((key, _)) if self.rows.written(&key).is_some() => {
                     next_from = key.successor();
@@ -108,13 +108,13 @@ impl DelayedQueueInBlock {
                 Some(row) => break Some(row),
             }
         };
-        match (first_written, first_at_tip) {
-            (Some(written), Some(at_tip)) => Some(if written.0 < at_tip.0 {
+        match (first_written, first_at_head) {
+            (Some(written), Some(at_head)) => Some(if written.0 < at_head.0 {
                 written
             } else {
-                at_tip
+                at_head
             }),
-            (written, at_tip) => written.or(at_tip),
+            (written, at_head) => written.or(at_head),
         }
     }
 
@@ -144,7 +144,7 @@ impl DelayedQueueInBlock {
             release_time,
             sequence_number,
         };
-        if self.rows.read(key, || row_at_tip(storage, key)).is_some() {
+        if self.rows.read(key, || row_at_head(storage, key)).is_some() {
             return Err(DelayedQueueError::KeyInUse(key));
         }
         self.next_sequence_number
@@ -152,7 +152,7 @@ impl DelayedQueueInBlock {
                 storage.next_delayed_sequence_number()
             });
         self.rows
-            .write(key, Some(delayed_transfer), || row_at_tip(storage, key));
+            .write(key, Some(delayed_transfer), || row_at_head(storage, key));
         self.written_keys.insert(key);
         Ok(key)
     }
@@ -163,10 +163,10 @@ impl DelayedQueueInBlock {
         key: DelayedTransferKey,
         storage: &impl StateStorage,
     ) -> Result<(), DelayedQueueError> {
-        if self.rows.read(key, || row_at_tip(storage, key)).is_none() {
+        if self.rows.read(key, || row_at_head(storage, key)).is_none() {
             return Err(DelayedQueueError::NoRow(key));
         }
-        self.rows.write(key, None, || row_at_tip(storage, key));
+        self.rows.write(key, None, || row_at_head(storage, key));
         self.written_keys.insert(key);
         Ok(())
     }
@@ -185,22 +185,22 @@ impl DelayedQueueInBlock {
     }
 
     /// Every row the block wrote, once however many times it wrote it, and the counter if it
-    /// moved: each as it is now, and as it was at the tip.
+    /// moved: each as it is now, and as it was at the head.
     pub(crate) fn into_written(self) -> impl Iterator<Item = (StateRow, StateRow)> {
         let rows =
             self.rows
                 .into_written()
-                .map(|(key, delayed_transfer, delayed_transfer_at_tip)| {
+                .map(|(key, delayed_transfer, delayed_transfer_at_head)| {
                     (
                         StateRow::DelayedTransfer(key, delayed_transfer),
-                        StateRow::DelayedTransfer(key, delayed_transfer_at_tip),
+                        StateRow::DelayedTransfer(key, delayed_transfer_at_head),
                     )
                 });
         let next_sequence_number = self.next_sequence_number.into_written().map(
-            |((), next_sequence_number, next_sequence_number_at_tip)| {
+            |((), next_sequence_number, next_sequence_number_at_head)| {
                 (
                     StateRow::DelayedSequence(next_sequence_number),
-                    StateRow::DelayedSequence(next_sequence_number_at_tip),
+                    StateRow::DelayedSequence(next_sequence_number_at_head),
                 )
             },
         );
@@ -208,8 +208,8 @@ impl DelayedQueueInBlock {
     }
 }
 
-/// The row of the tip's queue under `key`, `None` when it holds none there.
-fn row_at_tip(storage: &impl StateStorage, key: DelayedTransferKey) -> Option<DelayedTransfer> {
+/// The row of the head's queue under `key`, `None` when it holds none there.
+fn row_at_head(storage: &impl StateStorage, key: DelayedTransferKey) -> Option<DelayedTransfer> {
     storage
         .first_delayed_transfer(key)
         .filter(|(found_key, _)| *found_key == key)

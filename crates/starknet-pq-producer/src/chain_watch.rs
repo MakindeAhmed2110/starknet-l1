@@ -1,4 +1,4 @@
-//! The producer's main chain as seen from its tip changes: which blocks each switch dropped and
+//! The producer's main chain as seen from its head changes: which blocks each switch dropped and
 //! added, how deep the reorgs went, and whose blocks survived. These are the propagation
 //! figures the design wants from a test network (design §7.1).
 
@@ -9,7 +9,7 @@ use std::collections::hash_map::Entry;
 use starknet_pq_metrics::histogram::Histogram;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::{Address, BlockHash};
-use starknet_pq_p2p::storage::{ChainTip, StoredHeader};
+use starknet_pq_p2p::storage::{ChainHead, StoredHeader};
 use starknet_pq_p2p::units::{GasAmount, Height};
 
 /// What the watch keeps per main-chain block.
@@ -29,16 +29,16 @@ pub const BLOCK_INTERVAL_BOUNDS_MS: &[u64] = &[
     300_000, 600_000,
 ];
 
-/// What one tip change did to the main chain.
+/// What one head change did to the main chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TipSwitch {
+pub struct HeadSwitch {
     pub height: Height,
     /// Blocks of the old main chain no longer on it; zero for a plain extension.
     pub dropped: u64,
     pub added: u64,
 }
 
-/// The tip's ancestry could not be walked back to the known chain.
+/// The head's ancestry could not be walked back to the known chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChainWatchError {
     /// The producer has no stored header for this block.
@@ -121,25 +121,25 @@ impl ChainWatch {
         }
     }
 
-    /// Walks from `tip` back to the first block already on the watched chain, through
+    /// Walks from `head` back to the first block already on the watched chain, through
     /// `header` (the producer's validated headers), and replaces everything above it.
-    /// `tip.height` is the height of `tip.hash`, as in the producer's own tip record. The work
+    /// `head.height` is the height of `head.hash`, as in the producer's own head record. The work
     /// is in proportion to the blocks that leave and join, not to the length of the chain.
     ///
     /// # Errors
     ///
     /// A block on the way has no validated header, or the walk ended at another genesis.
-    pub async fn tip_changed<Fut>(
+    pub async fn head_changed<Fut>(
         &mut self,
-        tip: ChainTip,
+        head: ChainHead,
         header: impl Fn(BlockHash) -> Fut,
-    ) -> Result<TipSwitch, ChainWatchError>
+    ) -> Result<HeadSwitch, ChainWatchError>
     where
         Fut: Future<Output = Option<StoredHeader>>,
     {
         let mut new_blocks = Vec::new();
-        let mut current = tip.hash;
-        let mut current_height = tip.height;
+        let mut current = head.hash;
+        let mut current_height = head.height;
         let fork_height = loop {
             if let Some(height) = self.index_at(current, current_height) {
                 break height;
@@ -174,7 +174,7 @@ impl ChainWatch {
             // The genesis timestamp is a constant of the network, not when mining began: the
             // gap to the first block says nothing about the block interval.
             if self.height() > Height::GENESIS {
-                let parent_timestamp = self.tip().timestamp;
+                let parent_timestamp = self.head().timestamp;
                 let interval_secs = block.timestamp.saturating_sub(parent_timestamp);
                 self.block_intervals
                     .observe_ms(interval_secs.saturating_mul(1_000));
@@ -187,7 +187,7 @@ impl ChainWatch {
             self.max_reorg_depth = self.max_reorg_depth.max(dropped);
             self.blocks_dropped += dropped;
         }
-        Ok(TipSwitch {
+        Ok(HeadSwitch {
             height: self.height(),
             dropped,
             added: u64::try_from(added).expect("a chain length fits in a u64"),
@@ -241,7 +241,7 @@ impl ChainWatch {
         Height(u64::try_from(self.main_chain.len() - 1).expect("a chain length fits in a u64"))
     }
 
-    pub fn tip(&self) -> ChainBlock {
+    pub fn head(&self) -> ChainBlock {
         *self
             .main_chain
             .last()

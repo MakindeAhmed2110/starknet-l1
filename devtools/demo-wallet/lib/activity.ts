@@ -21,7 +21,7 @@ export type ActivityItem =
       besideMyTransfer: boolean;
     }
   | { kind: "elsewhere"; at: number; change: BalanceChange }
-  /** A change from a block that replaced the tip block at the same height: shown as it is. */
+  /** A change from a block that replaced the head block at the same height: shown as it is. */
   | { kind: "replaced"; at: number; change: BalanceChange };
 
 /**
@@ -40,7 +40,7 @@ export type ActivityItem =
  *   height the wallet read for it, took them, and what else it paid in shows beside them. Until
  *   that height is read, what the change paid in is netted against the release.
  * - A change that moved the nonce back, as undoing a block does, is none of these.
- * - A change from a block that replaced the tip block at the same height shows as such, with no
+ * - A change from a block that replaced the head block at the same height shows as such, with no
  *   reading of what it holds: balances alone cannot tell what the old block and the new one each
  *   held, so the wallet does not guess.
  */
@@ -146,7 +146,7 @@ function myTransfersFrom(
 
 /**
  * Whether `change` holds block `height`: the blocks after the read before it, up to its own
- * height. A change from a replaced tip block holds none, since what it holds is not known.
+ * height. A change from a replaced head block holds none, since what it holds is not known.
  */
 function holdsBlock(change: BalanceChange, height: number): boolean {
   return change.heightBefore < height && height <= change.height;

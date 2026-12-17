@@ -34,8 +34,8 @@ const faucetState: AccountState = {
   exists: true,
   balance: "1000000000000000",
   nonce: 4,
-  tipHeight: 10,
-  tipHash: "0x" + "22".repeat(32),
+  headHeight: 10,
+  headHash: "0x" + "22".repeat(32),
   config: { inForce: parsePolicy(FAUCET_POLICY), pendingChange: undefined },
 };
 
@@ -71,10 +71,10 @@ function fakeNodeFetch(submitResponse: () => Response): typeof fetch {
       jsonrpc: "2.0",
       id: call.id,
       result:
-        call.method === "spq_getTip"
+        call.method === "spq_getHead"
           ? { hash: "0x" + "22".repeat(32), height: "10", timestamp: "1764750000", next_base_price: "1" }
           : {
-              tip: { hash: faucetState.tipHash, height: String(faucetState.tipHeight) },
+              head: { hash: faucetState.headHash, height: String(faucetState.headHeight) },
               exists: true,
               balance: faucetState.balance,
               nonce: String(faucetState.nonce),

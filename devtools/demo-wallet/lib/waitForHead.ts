@@ -1,10 +1,10 @@
 /**
- * Waits until the chain's tip is no longer `previousHash`, polling `readTip` every `pollMs`, and
+ * Waits until the chain's head is no longer `previousHash`, polling `readHead` every `pollMs`, and
  * fails once `timeoutMs` has passed: a wait on the chain always has a deadline. `sleep` and
  * `now` are the clock; tests pass their own.
  */
-export async function waitForNewTip(
-  readTip: () => Promise<{ hash: string }>,
+export async function waitForNewHead(
+  readHead: () => Promise<{ hash: string }>,
   previousHash: string,
   timeoutMs: number,
   pollMs = 2_000,
@@ -13,8 +13,8 @@ export async function waitForNewTip(
 ): Promise<void> {
   const deadline = now() + timeoutMs;
   for (;;) {
-    const tip = await readTip();
-    if (tip.hash !== previousHash) {
+    const head = await readHead();
+    if (head.hash !== previousHash) {
       return;
     }
     if (now() >= deadline) {

@@ -35,8 +35,8 @@ const polled: AccountState = {
   exists: true,
   balance: "1000000000",
   nonce: 1,
-  tipHeight: 118,
-  tipHash: "0x" + "21".repeat(32),
+  headHeight: 118,
+  headHash: "0x" + "21".repeat(32),
   config: { inForce: parsePolicy(SINGLE_KEY_POLICY), pendingChange: undefined },
 };
 
@@ -78,7 +78,7 @@ function node(
     }[];
     const answers = calls.map((call) => {
       if (call.method === "spq_getTransactionStatus") {
-        return { jsonrpc: "2.0", id: call.id, result: { tip: { hash: "0x" + "22".repeat(32), height: "119" }, inclusion: null } };
+        return { jsonrpc: "2.0", id: call.id, result: { head: { hash: "0x" + "22".repeat(32), height: "119" }, inclusion: null } };
       }
       if (call.method === "spq_submitTransaction") {
         submit.submitted?.push(String(call.params?.transaction));
@@ -91,10 +91,10 @@ function node(
         id: call.id,
         result:
           call.params?.address === me.address
-            ? { tip: { hash: "0x" + "22".repeat(32), height: "119" }, exists: true, balance: "999893903", nonce: "2", config: SINGLE_KEY_CONFIG }
+            ? { head: { hash: "0x" + "22".repeat(32), height: "119" }, exists: true, balance: "999893903", nonce: "2", config: SINGLE_KEY_CONFIG }
             : newAccounts.has(String(call.params?.address))
-              ? { tip: { hash: "0x" + "22".repeat(32), height: "119" }, exists: false, balance: "0", nonce: "0", config: SINGLE_KEY_CONFIG }
-              : { tip: { hash: "0x" + "22".repeat(32), height: "119" }, exists: true, balance: "5", nonce: "0", config: SINGLE_KEY_CONFIG },
+              ? { head: { hash: "0x" + "22".repeat(32), height: "119" }, exists: false, balance: "0", nonce: "0", config: SINGLE_KEY_CONFIG }
+              : { head: { hash: "0x" + "22".repeat(32), height: "119" }, exists: true, balance: "5", nonce: "0", config: SINGLE_KEY_CONFIG },
       };
     });
     return new Response(JSON.stringify(answers), { status: 200 });
@@ -450,7 +450,7 @@ describe("SendSheet with the checks off", () => {
       true,
       { ...polled, nonce: 2 },
       me,
-      { nonce: 2, status: { kind: "absent", tipHash: "0xaa" } },
+      { nonce: 2, status: { kind: "absent", headHash: "0xaa" } },
     );
 
     fireEvent.click(screen.getByLabelText(/Replace without outbidding/));
@@ -476,7 +476,7 @@ describe("SendSheet with the checks off", () => {
       true,
       { ...polled, nonce: 2 },
       me,
-      { nonce: 2, status: { kind: "absent", tipHash: "0xaa" } },
+      { nonce: 2, status: { kind: "absent", headHash: "0xaa" } },
     );
 
     fireEvent.click(screen.getByLabelText(/Replace without outbidding/));
@@ -546,7 +546,7 @@ describe("SendSheet on an account with a guardian", () => {
     pending_change: null,
     transfers_blocked: false,
   });
-  const tip = { hash: "0x" + "22".repeat(32), height: "119" };
+  const head = { hash: "0x" + "22".repeat(32), height: "119" };
 
   /** A node where the guarded account waits 10 min. */
   function guardedNode(submit: { error?: { code: number; message: string; data?: unknown } } = {}) {
@@ -554,7 +554,7 @@ describe("SendSheet on an account with a guardian", () => {
       const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params?: { address?: string } }[];
       const answers = calls.map((call) => {
         if (call.method === "spq_getTransactionStatus") {
-          return { jsonrpc: "2.0", id: call.id, result: { tip, inclusion: null } };
+          return { jsonrpc: "2.0", id: call.id, result: { head, inclusion: null } };
         }
         if (call.method === "spq_submitTransaction") {
           return submit.error === undefined
@@ -564,10 +564,10 @@ describe("SendSheet on an account with a guardian", () => {
         const address = call.params?.address;
         const result =
           address === guarded.address
-            ? { tip, exists: true, balance: "1000000", nonce: "4", config: configOf(policy("0x" + "aa".repeat(32), 1, guardianAddress)) }
+            ? { head, exists: true, balance: "1000000", nonce: "4", config: configOf(policy("0x" + "aa".repeat(32), 1, guardianAddress)) }
             : address === guardianAddress
-              ? { tip, exists: true, balance: "5", nonce: "9", config: configOf(policy("0x" + "cc".repeat(32), 0, null)) }
-              : { tip, exists: true, balance: "5", nonce: "0", config: SINGLE_KEY_CONFIG };
+              ? { head, exists: true, balance: "5", nonce: "9", config: configOf(policy("0x" + "cc".repeat(32), 0, null)) }
+              : { head, exists: true, balance: "5", nonce: "0", config: SINGLE_KEY_CONFIG };
         return { jsonrpc: "2.0", id: call.id, result };
       });
       return new Response(JSON.stringify(answers), { status: 200 });
@@ -616,7 +616,7 @@ describe("SendSheet on an account with a guardian", () => {
 
 describe("SendSheet on an account that follows a watchtower", () => {
   const TOWER = "0x" + "0b".repeat(32);
-  const tip = { hash: "0x" + "22".repeat(32), height: "119" };
+  const head = { hash: "0x" + "22".repeat(32), height: "119" };
   function followerNode(alert: unknown, delay = 0) {
     const followerInForce = {
       keys: [{ slots: [{ scheme_type: 2, public_key: me.address }] }],
@@ -631,7 +631,7 @@ describe("SendSheet on an account that follows a watchtower", () => {
         const result =
           address === me.address
             ? {
-                tip,
+                head,
                 exists: true,
                 balance: "1000000",
                 nonce: "2",
@@ -644,8 +644,8 @@ describe("SendSheet on an account that follows a watchtower", () => {
                 },
               }
             : address === TOWER
-              ? { tip, exists: true, balance: "5", nonce: "3", config: SINGLE_KEY_CONFIG, alert }
-              : { tip, exists: true, balance: "5", nonce: "0", config: SINGLE_KEY_CONFIG };
+              ? { head, exists: true, balance: "5", nonce: "3", config: SINGLE_KEY_CONFIG, alert }
+              : { head, exists: true, balance: "5", nonce: "0", config: SINGLE_KEY_CONFIG };
         return { jsonrpc: "2.0", id: call.id, result };
       });
       return new Response(JSON.stringify(answers), { status: 200 });

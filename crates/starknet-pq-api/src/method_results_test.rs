@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use starknet_pq_net::service::MissingReleaseList;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::{BlockHash, Digest};
-use starknet_pq_p2p::node::{ConfigAtTip, TxInclusion};
+use starknet_pq_p2p::node::{ConfigAtHead, TxInclusion};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
 use starknet_pq_p2p::transaction::{Action, ActionBody, Amount, Nonce, Transfer, Transfers};
@@ -33,8 +33,8 @@ fn hex_of(byte: u8) -> String {
     format!("0x{}", format!("{byte:02x}").repeat(32))
 }
 
-fn tip(height: u64) -> ChainTip {
-    ChainTip {
+fn head(height: u64) -> ChainHead {
+    ChainHead {
         hash: BlockHash(Digest([0xaa; 32])),
         height: Height(height),
         total_work: Work::from(1),
@@ -60,33 +60,33 @@ fn header() -> BlockHeader {
 
 #[test]
 fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
-    let account = AccountAtTip {
-        tip: tip(7),
+    let account = AccountAtHead {
+        head: head(7),
         record: AccountRecord {
             balance: Amount(u128::MAX),
             nonce: Nonce(u64::MAX),
         },
-        config: ConfigAtTip::default(),
+        config: ConfigAtHead::default(),
     };
     assert_eq!(
         serde_json::to_value(AccountResult::new(Address(Digest([4; 32])), &account)).unwrap(),
         json!({
-            "tip": {"hash": hex_of(0xaa), "height": "7"},
+            "head": {"hash": hex_of(0xaa), "height": "7"},
             "address": hex_of(4),
             "exists": true,
             "balance": "340282366920938463463374607431768211455",
             "nonce": "18446744073709551615",
-            "config": ConfigResult::from(&ConfigAtTip::default()),
+            "config": ConfigResult::from(&ConfigAtHead::default()),
             "alert": null,
         })
     );
-    let tip_result = TipResult::from(TipWithHeader {
-        tip: tip(7),
+    let head_result = HeadResult::from(HeadWithHeader {
+        head: head(7),
         header: header(),
         next_base_price: GasPrice(u128::MAX),
     });
     assert_eq!(
-        serde_json::to_value(tip_result).unwrap(),
+        serde_json::to_value(head_result).unwrap(),
         json!({
             "hash": hex_of(0xaa),
             "height": "7",
@@ -98,10 +98,10 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
 
 #[test]
 fn an_address_without_a_record_does_not_exist() {
-    let account = AccountAtTip {
-        tip: tip(0),
+    let account = AccountAtHead {
+        head: head(0),
         record: AccountRecord::default(),
-        config: ConfigAtTip::default(),
+        config: ConfigAtHead::default(),
     };
     let result = serde_json::to_value(AccountResult::new(Address::default(), &account)).unwrap();
     assert_eq!(result["exists"], json!(false));
@@ -109,7 +109,7 @@ fn an_address_without_a_record_does_not_exist() {
     assert_eq!(result["nonce"], json!("0"));
     assert_eq!(result.get("pool_tx_hash"), None);
     // A record with a nonce and no balance exists: the account spent all it had.
-    let spent = AccountAtTip {
+    let spent = AccountAtHead {
         record: AccountRecord {
             nonce: Nonce(1),
             ..AccountRecord::default()
@@ -121,12 +121,12 @@ fn an_address_without_a_record_does_not_exist() {
 
 #[test]
 fn test_an_account_shows_its_current_alert_until_cleared() {
-    let mut account = AccountAtTip {
-        tip: tip(4),
+    let mut account = AccountAtHead {
+        head: head(4),
         record: AccountRecord::default(),
-        config: ConfigAtTip::default(),
+        config: ConfigAtHead::default(),
     };
-    let alert = |account: &AccountAtTip| {
+    let alert = |account: &AccountAtHead| {
         serde_json::to_value(AccountResult::new(Address::default(), account)).unwrap()["alert"]
             .clone()
     };
@@ -153,12 +153,12 @@ fn test_an_account_shows_its_current_alert_until_cleared() {
 
 #[test]
 fn test_an_account_shows_full_active_keys() {
-    let config = ConfigAtTip {
+    let config = ConfigAtHead {
         active: Some(AccountPolicy::single_key(block_key(0xc1))),
-        ..ConfigAtTip::default()
+        ..ConfigAtHead::default()
     };
-    let account = AccountAtTip {
-        tip: tip(3),
+    let account = AccountAtHead {
+        head: head(3),
         record: AccountRecord {
             nonce: Nonce(1),
             ..AccountRecord::default()
@@ -176,28 +176,30 @@ fn test_an_account_shows_full_active_keys() {
 #[test]
 fn invalid_block_depth_is_an_internal_error() {
     let hash = BlockHash(Digest([6; 32]));
-    for (height, head) in [(11, 10), (0, u64::MAX)] {
+    for (height, head_height) in [(11, 10), (0, u64::MAX)] {
         assert_eq!(
-            ConfirmedBlock::new(hash, Height(height), tip(head)),
+            ConfirmedBlock::new(hash, Height(height), head(head_height)),
             Err(ApiError::Internal {
-                reason: format!("invalid depth for block at height {height} with tip at {head}"),
+                reason: format!(
+                    "invalid depth for block at height {height} with head at {head_height}"
+                ),
             })
         );
     }
 }
 
 #[test]
-fn status_reports_only_canonical_inclusion_at_the_observed_tip() {
+fn status_reports_only_canonical_inclusion_at_the_observed_head() {
     let status = |inclusion| {
         let status = TxStatus {
-            tip: tip(10),
+            head: head(10),
             inclusion,
             delayed: Ok(None),
         };
         serde_json::to_value(TxStatusResult::new(TxHash(Digest([5; 32])), status).unwrap()).unwrap()
     };
-    let tip_ref = json!({"hash": hex_of(0xaa), "height": "10"});
-    assert_eq!(status(None), json!({"tip": tip_ref, "inclusion": null}));
+    let head_ref = json!({"hash": hex_of(0xaa), "height": "10"});
+    assert_eq!(status(None), json!({"head": head_ref, "inclusion": null}));
     for (height, depth) in [(10, "1"), (7, "4")] {
         assert_eq!(
             status(Some(TxInclusion {
@@ -206,7 +208,7 @@ fn status_reports_only_canonical_inclusion_at_the_observed_tip() {
                 position: 2,
             })),
             json!({
-                "tip": tip_ref,
+                "head": head_ref,
                 "inclusion": {"hash": hex_of(6), "height": height.to_string(), "position": 2, "depth": depth},
                 "delayed": null,
             })
@@ -218,7 +220,7 @@ fn status_reports_only_canonical_inclusion_at_the_observed_tip() {
 fn test_an_included_transfer_that_waits_shows_where_it_stands() {
     let delayed = |state| {
         let status = TxStatus {
-            tip: tip(10),
+            head: head(10),
             inclusion: Some(TxInclusion {
                 block_hash: BlockHash(Digest([6; 32])),
                 height: Height(7),
@@ -277,7 +279,7 @@ fn test_an_included_transfer_that_waits_shows_where_it_stands() {
 #[test]
 fn test_a_status_index_that_breaks_its_rules_is_a_broken_state() {
     let status = TxStatus {
-        tip: tip(10),
+        head: head(10),
         inclusion: Some(TxInclusion {
             block_hash: BlockHash(Digest([6; 32])),
             height: Height(7),
@@ -1144,15 +1146,15 @@ fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
             block_release_gas_limit: GasAmount(u64::MAX),
         },
     };
-    let tip_result = TipResult::from(TipWithHeader {
-        tip: tip(7),
+    let head_result = HeadResult::from(HeadWithHeader {
+        head: head(7),
         header: header(),
         next_base_price: GasPrice(1),
     });
-    let mut account = AccountAtTip {
-        tip: tip(7),
+    let mut account = AccountAtHead {
+        head: head(7),
         record: AccountRecord::default(),
-        config: ConfigAtTip::default(),
+        config: ConfigAtHead::default(),
     };
     account
         .config
@@ -1178,7 +1180,7 @@ fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
         expected_activation_at: DecimalU64(3),
     };
     let status = TxStatus {
-        tip: tip(10),
+        head: head(10),
         inclusion: Some(TxInclusion {
             block_hash: BlockHash(Digest([6; 32])),
             height: Height(7),
@@ -1213,7 +1215,9 @@ fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
         ApiError::AlertLoweringTooEarly {
             lowering_allowed_at: 8_000,
         },
-        ApiError::TipMoved { tip: tip(7).into() },
+        ApiError::HeadMoved {
+            head: head(7).into(),
+        },
         ApiError::InvalidSignature {
             role: Role::Owner,
             signature_index: 1,
@@ -1226,7 +1230,7 @@ fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
     ];
     let mut results = vec![
         serde_json::to_value(network).unwrap(),
-        serde_json::to_value(tip_result).unwrap(),
+        serde_json::to_value(head_result).unwrap(),
         serde_json::to_value(AccountResult::new(Address::default(), &account)).unwrap(),
         serde_json::to_value(pending_change).unwrap(),
         serde_json::to_value(TxStatusResult::new(TxHash(Digest([5; 32])), status).unwrap())

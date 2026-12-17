@@ -155,9 +155,9 @@ impl DevnetProducer {
         let handle = self.handle();
         let node = handle.metrics().await?;
         let waiting_size = handle.waiting_size().await?;
-        // The header of the status's tip, which the chain may have left since.
-        let tip_header = handle
-            .header(status.producer.tip)
+        // The header of the status's head, which the chain may have left since.
+        let head_header = handle
+            .header(status.producer.head)
             .await?
             .map(|stored| stored.header);
         let storage_file_bytes = self
@@ -176,7 +176,7 @@ impl DevnetProducer {
             waiting_size,
             blocks_dropped: chain_watch.blocks_dropped(),
             chain_gas: chain_watch.gas_used(),
-            tip_header,
+            head_header,
             block_intervals: chain_watch.block_intervals().clone(),
             messages: handle.message_stats(),
             proof_checks: handle.proof_check_counts(),
@@ -454,11 +454,11 @@ fn open_storage(
     let mut storage = RedbStorage::open(&path)
         .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?;
     let genesis_hash = node_config.genesis_header().hash();
-    match storage.tip() {
-        Some(tip) => info!(
+    match storage.head() {
+        Some(head) => info!(
             target: "devnet::storage",
             path = %path.display(),
-            height = tip.height.0,
+            height = head.height.0,
             "continuing from the stored chain"
         ),
         None => info!(target: "devnet::storage", path = %path.display(), "new storage"),

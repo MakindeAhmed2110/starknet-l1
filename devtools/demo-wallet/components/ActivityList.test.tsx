@@ -52,8 +52,8 @@ function renderList(items: ActivityItem[], incoming: IncomingLookup, onOpenBlock
   render(
     <ActivityList
       items={items}
-      sender={{ nonce: 2, tipHash: "0xaa" }}
-      tipHeight={127}
+      sender={{ nonce: 2, headHash: "0xaa" }}
+      headHeight={127}
       now={now}
       incoming={() => incoming}
       onOpenBlock={onOpenBlock}
@@ -163,7 +163,7 @@ describe("ActivityList", () => {
   });
 
   it("shows a send whose nonce went to another transaction as Replaced, struck through", () => {
-    const replaced = sent({ status: { kind: "absent", tipHash: "0xaa" } });
+    const replaced = sent({ status: { kind: "absent", headHash: "0xaa" } });
     renderList([{ kind: "sent", at: replaced.sentAt, entry: replaced }], []);
     const row = screen.getByRole("listitem");
     expect(within(row).getByText("Replaced")).toBeDefined();
@@ -219,13 +219,13 @@ describe("ActivityList", () => {
     expect(within(row).getByRole("button", { name: "Copy recipient 3 address" })).toBeDefined();
   });
 
-  it("shows no depth for a block above the tip, as after a devnet restart to a shorter chain", () => {
+  it("shows no depth for a block above the head, as after a devnet restart to a shorter chain", () => {
     const included = sent({ status: { kind: "included", blockHash: "0xff", height: 119, position: 2, depth: 1 } });
     render(
       <ActivityList
         items={[{ kind: "sent", at: included.sentAt, entry: included }]}
-        sender={{ nonce: 2, tipHash: "0xaa" }}
-        tipHeight={40}
+        sender={{ nonce: 2, headHash: "0xaa" }}
+        headHeight={40}
         now={now}
         incoming={() => []}
         onOpenBlock={vi.fn()}
@@ -241,7 +241,7 @@ describe("ActivityList", () => {
       hash: "0x" + "01".repeat(32),
       answer: { kind: "refused", reason: "the pool is full (POOL_FULL)", code: "POOL_FULL" },
     });
-    const pending = sent({ kind: "mint", hash: "0x" + "02".repeat(32), status: { kind: "absent", tipHash: "0xaa" } });
+    const pending = sent({ kind: "mint", hash: "0x" + "02".repeat(32), status: { kind: "absent", headHash: "0xaa" } });
     renderList(
       [
         { kind: "minted", at: refused.sentAt, entry: refused },

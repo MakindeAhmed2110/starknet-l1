@@ -1,5 +1,5 @@
 //! What the methods take, by name. A parameter the method does not know is refused, so a
-//! misspelled `at` cannot silently read the tip.
+//! misspelled `at` cannot silently read the head.
 
 use serde::Deserialize;
 use serde::de::{Deserializer, Error as _};
@@ -14,7 +14,7 @@ use crate::hex_param::{DigestParam, HEX_PREFIX, digest_from_hex};
 #[serde(deny_unknown_fields)]
 pub struct AccountParams {
     pub address: DigestParam,
-    /// The block the read must be at: the read fails unless it is the tip.
+    /// The block the read must be at: the read fails unless it is the head.
     #[serde(default)]
     pub at: Option<DigestParam>,
 }
@@ -32,17 +32,17 @@ pub struct SubmitParams {
 #[serde(deny_unknown_fields)]
 pub struct StatusParams {
     pub hash: DigestParam,
-    /// The block the read must be at: the read fails unless it is the tip.
+    /// The block the read must be at: the read fails unless it is the head.
     #[serde(default)]
     pub at: Option<DigestParam>,
 }
 
-/// The word that names the tip as a `block_id`.
+/// The word that names the head as a `block_id`.
 pub const LATEST: &str = "latest";
 
 /// A `block_id`, always a string: a block's hash as `0x` and 64 lowercase hex digits; a height
 /// on the current chain as the API writes one, in decimal digits alone, with no sign and no
-/// leading zero, at most `u64::MAX`; or `"latest"` for the tip.
+/// leading zero, at most `u64::MAX`; or `"latest"` for the head.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockId(pub BlockSelector);
 
@@ -56,7 +56,7 @@ impl<'de> Deserialize<'de> for BlockId {
             return Err(D::Error::custom(NOT_A_BLOCK_ID));
         };
         if text == LATEST {
-            return Ok(Self(BlockSelector::Tip));
+            return Ok(Self(BlockSelector::Head));
         }
         if text.starts_with(HEX_PREFIX) {
             return digest_from_hex(&text)

@@ -2,27 +2,27 @@ use starknet_pq_p2p::units::Height;
 
 use super::*;
 
-fn state(tip_height: u64, synced: bool, num_peers: usize) -> SyncState {
+fn state(head_height: u64, synced: bool, num_peers: usize) -> SyncState {
     SyncState {
-        tip_height: Height(tip_height),
+        head_height: Height(head_height),
         synced,
-        tip_is_best_stored_block: true,
+        head_is_best_stored_block: true,
         num_peers,
     }
 }
 
 #[test]
-fn a_node_is_healthy_exactly_while_no_sync_is_under_way_and_its_tip_is_its_best_block() {
+fn a_node_is_healthy_exactly_while_no_sync_is_under_way_and_its_head_is_its_best_block() {
     assert!(is_healthy(&state(10, true, 3)));
     assert!(!is_healthy(&state(10, false, 3)));
     // Neither the height nor the number of peers changes it: a node alone at its genesis
     // knows of nothing to catch up with.
     assert!(is_healthy(&state(0, true, 0)));
     assert!(!is_healthy(&state(u64::MAX, false, 0)));
-    // A tip behind local storage is unhealthy regardless of peer sync.
+    // A head behind local storage is unhealthy regardless of peer sync.
     for synced in [true, false] {
         let behind_its_storage = SyncState {
-            tip_is_best_stored_block: false,
+            head_is_best_stored_block: false,
             ..state(10, synced, 3)
         };
         assert!(!is_healthy(&behind_its_storage));
@@ -30,27 +30,27 @@ fn a_node_is_healthy_exactly_while_no_sync_is_under_way_and_its_tip_is_its_best_
 }
 
 #[test]
-fn the_health_body_names_the_tip_height_the_peers_and_why_a_node_is_not_healthy() {
+fn the_health_body_names_the_head_height_the_peers_and_why_a_node_is_not_healthy() {
     assert_eq!(
         serde_json::to_value(HealthBody::new(&state(8, true, 3))).unwrap(),
-        serde_json::json!({"status": "ok", "tip_height": "8", "peers": 3})
+        serde_json::json!({"status": "ok", "head_height": "8", "peers": 3})
     );
     assert_eq!(
         serde_json::to_value(HealthBody::new(&state(1, false, 2))).unwrap(),
-        serde_json::json!({"status": "syncing", "tip_height": "1", "peers": 2})
+        serde_json::json!({"status": "syncing", "head_height": "1", "peers": 2})
     );
-    // No sync runs, and the tip is behind a block the node stores.
-    let tip_behind = SyncState {
-        tip_is_best_stored_block: false,
+    // No sync runs, and the head is behind a block the node stores.
+    let head_behind = SyncState {
+        head_is_best_stored_block: false,
         ..state(5, true, 0)
     };
     assert_eq!(
-        serde_json::to_value(HealthBody::new(&tip_behind)).unwrap(),
-        serde_json::json!({"status": "tip_behind", "tip_height": "5", "peers": 0})
+        serde_json::to_value(HealthBody::new(&head_behind)).unwrap(),
+        serde_json::json!({"status": "head_behind", "head_height": "5", "peers": 0})
     );
     // Both at once: a sync is named first.
     let both = SyncState {
-        tip_is_best_stored_block: false,
+        head_is_best_stored_block: false,
         ..state(5, false, 1)
     };
     assert_eq!(HealthBody::new(&both).status, "syncing");
@@ -59,15 +59,15 @@ fn the_health_body_names_the_tip_height_the_peers_and_why_a_node_is_not_healthy(
 #[test]
 fn the_status_is_ok_exactly_when_the_node_is_healthy() {
     for synced in [true, false] {
-        for tip_is_best_stored_block in [true, false] {
+        for head_is_best_stored_block in [true, false] {
             let state = SyncState {
-                tip_is_best_stored_block,
+                head_is_best_stored_block,
                 ..state(3, synced, 1)
             };
             assert_eq!(
                 HealthBody::new(&state).status == STATUS_OK,
                 is_healthy(&state),
-                "synced={synced} tip_is_best_stored_block={tip_is_best_stored_block}"
+                "synced={synced} head_is_best_stored_block={head_is_best_stored_block}"
             );
         }
     }

@@ -16,7 +16,7 @@ use starknet_pq_p2p::authorization_record::{AuthorizationRecord, SignerKeys};
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::{Address, BlockHash};
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
-use starknet_pq_p2p::storage::{BlockStatus, BlockUndo, ChainTip, StateRow, StoredHeader};
+use starknet_pq_p2p::storage::{BlockStatus, BlockUndo, ChainHead, StateRow, StoredHeader};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::Height;
 use starknet_pq_pow::work::Work;
@@ -72,15 +72,15 @@ const fn encode_status(status: BlockStatus) -> u8 {
     }
 }
 
-pub fn encode_chain_tip(tip: &ChainTip) -> Vec<u8> {
-    let mut out = tip.hash.encode();
-    tip.height.encode_to(&mut out);
-    tip.total_work.encode_to(&mut out);
+pub fn encode_chain_head(head: &ChainHead) -> Vec<u8> {
+    let mut out = head.hash.encode();
+    head.height.encode_to(&mut out);
+    head.total_work.encode_to(&mut out);
     out
 }
 
-pub fn decode_chain_tip(reader: &mut Reader<'_>) -> Result<ChainTip, DecodeError> {
-    Ok(ChainTip {
+pub fn decode_chain_head(reader: &mut Reader<'_>) -> Result<ChainHead, DecodeError> {
+    Ok(ChainHead {
         hash: BlockHash::decode_from(reader)?,
         height: Height::decode_from(reader)?,
         total_work: Work::decode_from(reader)?,

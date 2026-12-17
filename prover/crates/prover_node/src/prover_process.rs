@@ -25,7 +25,7 @@ pub struct ProveConfig {
     pub workers_listen: SocketAddr,
     /// Closed ranges that wait for their proofs at once.
     pub max_ranges_in_flight: usize,
-    /// Blocks back from the tip for which the prover keeps chain proofs to resume from after
+    /// Blocks back from the head for which the prover keeps chain proofs to resume from after
     /// a reorg.
     pub reorg_depth: u64,
     /// The prover's node. Its `proof_format` must be `format`: the node verifies the

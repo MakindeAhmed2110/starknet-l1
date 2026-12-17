@@ -48,7 +48,7 @@ describe("balanceChange", () => {
 });
 
 describe("withSnapshot", () => {
-  it("keeps unchanged tips as bounded baselines and discards changes above the shared tip", () => {
+  it("keeps unchanged heads as bounded baselines and discards changes above the shared head", () => {
     const first = { balance: "100", nonce: 0, height: 1, hash: "0x01" };
     let history = withSnapshot(undefined, first, 1);
     for (let height = 2; height < 100; height++) {
@@ -82,7 +82,7 @@ describe("withSnapshot", () => {
     expect(partial.changes).toEqual([]);
     expect(partial.incompleteThrough).toBe(12);
     const fresh = withSnapshot(partial, winner, 4);
-    // A matching new tip cannot replace the still-unverified older baseline.
+    // A matching new head cannot replace the still-unverified older baseline.
     const stillPartial = rewindBalance(fresh, new Map([[12, winner.hash]]), 12);
     expect(stillPartial.incompleteThrough).toBe(12);
     const retry = rewindBalance(stillPartial, new Map([[9, shared.hash], [12, winner.hash]]), 12);
@@ -94,14 +94,14 @@ describe("withSnapshot", () => {
     const recovered = recoverBalance(later, linked, 7);
     expect(recovered.changes.map((change) => change.delta)).toEqual(["5", "20", "10"]);
     expect(recovered.changes[0]?.seenAt).toBe(6);
-    // An account read can already be at 13 while the tip poll still names 12.
+    // An account read can already be at 13 while the head poll still names 12.
     linked.delete(13);
     expect(recoverBalance(later, linked, 7)).toEqual(recovered);
     linked.set(13, "0xff");
     expect(recoverBalance(later, linked, 7)).toBe(later);
   });
 
-  it("applies a read of the same or a newer tip, with its change", () => {
+  it("applies a read of the same or a newer head, with its change", () => {
     const first = withSnapshot(undefined, { balance: "100", nonce: 0, height: 10, hash: "0x10" }, 1);
     expect(first).toEqual({ last: { balance: "100", nonce: 0, height: 10, hash: "0x10" }, changes: [] });
     const second = withSnapshot(first, { balance: "150", nonce: 0, height: 12, hash: "0x12" }, 2);
@@ -109,7 +109,7 @@ describe("withSnapshot", () => {
     expect(second?.changes.map((change) => [change.height, change.delta])).toEqual([[12, "50"]]);
   });
 
-  it("takes a read at a lower tip as the account now is, and records no change", () => {
+  it("takes a read at a lower head as the account now is, and records no change", () => {
     // A devnet that started over, or a reorganization to a shorter chain.
     const before = withSnapshot(
       withSnapshot(undefined, { balance: "100", nonce: 0, height: 11, hash: "0x11" }, 1),

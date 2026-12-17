@@ -2,7 +2,7 @@
 //! CORS headers that let a web page of any origin call the API.
 //!
 //! - `POST /v0`: JSON-RPC, passed on to the methods.
-//! - `GET /health`: 200 while no sync from a peer is under way and the tip is the best block
+//! - `GET /health`: 200 while no sync from a peer is under way and the head is the best block
 //!   the node stores, 503 otherwise, and 503 from a node that is shutting down.
 //! - `OPTIONS` on either: the answer to a browser's CORS preflight.
 //!
@@ -35,30 +35,30 @@ const ANY_ORIGIN: HeaderValue = HeaderValue::from_static("*");
 const JSON: HeaderValue = HeaderValue::from_static("application/json; charset=utf-8");
 
 /// Whether a node in `state` is healthy: no header sync or block download from a peer is under
-/// way, which is what a producer waits for before it produces, and the tip is the best block
+/// way, which is what a producer waits for before it produces, and the head is the best block
 /// the node stores. Startup finishes fork choice before serving requests, even without peers.
 pub const fn is_healthy(state: &SyncState) -> bool {
-    state.synced && state.tip_is_best_stored_block
+    state.synced && state.head_is_best_stored_block
 }
 
 /// The health check's status when the node is healthy.
 pub const STATUS_OK: &str = "ok";
 /// Its status while a header sync or a block download from a peer is under way.
 pub const STATUS_SYNCING: &str = "syncing";
-/// Its status while no sync runs and the tip is behind a block the node stores.
-pub const STATUS_TIP_BEHIND: &str = "tip_behind";
+/// Its status while no sync runs and the head is behind a block the node stores.
+pub const STATUS_HEAD_BEHIND: &str = "head_behind";
 
 /// The whole body of a 503 from a node whose service has stopped, as it shuts down: there is
-/// no tip or peer count left to read.
+/// no head or peer count left to read.
 pub const STOPPED_BODY: &str = "{\"status\":\"stopped\"}";
 
 /// The body of the health check's answer from a running node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct HealthBody {
-    /// [`STATUS_OK`] with a 200; with a 503, [`STATUS_SYNCING`] or [`STATUS_TIP_BEHIND`]. A
+    /// [`STATUS_OK`] with a 200; with a 503, [`STATUS_SYNCING`] or [`STATUS_HEAD_BEHIND`]. A
     /// sync is named first: a node in both states is syncing.
     pub status: &'static str,
-    pub tip_height: Height,
+    pub head_height: Height,
     pub peers: usize,
 }
 
@@ -68,14 +68,14 @@ impl HealthBody {
     pub const fn new(state: &SyncState) -> Self {
         let status = if !state.synced {
             STATUS_SYNCING
-        } else if !state.tip_is_best_stored_block {
-            STATUS_TIP_BEHIND
+        } else if !state.head_is_best_stored_block {
+            STATUS_HEAD_BEHIND
         } else {
             STATUS_OK
         };
         Self {
             status,
-            tip_height: state.tip_height,
+            head_height: state.head_height,
             peers: state.num_peers,
         }
     }

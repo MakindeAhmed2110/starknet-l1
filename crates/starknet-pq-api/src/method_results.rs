@@ -6,10 +6,12 @@ use ledger_core::{
     TransactionVersion, Transfer,
 };
 use serde::Serialize;
-use starknet_pq_net::service::{AccountAtTip, BlockContents, BlockParts, TipWithHeader, TxStatus};
+use starknet_pq_net::service::{
+    AccountAtHead, BlockContents, BlockParts, HeadWithHeader, TxStatus,
+};
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::release_outcome::{FinalRelease, ReleaseOutcome, outcomes_of};
-use starknet_pq_p2p::storage::{AccountRecord, BlockBody, ChainTip};
+use starknet_pq_p2p::storage::{AccountRecord, BlockBody, ChainHead};
 use starknet_pq_p2p::transaction::ActionBody;
 use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus, DropReason, TransferEffect};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
@@ -23,40 +25,40 @@ use crate::config_result::{ConfigResult, KeyResult, PolicyResult};
 use crate::decimal_u64::DecimalU64;
 use crate::hex_param::to_hex;
 
-/// The tip a read was made at.
+/// The head a read was made at.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct TipRef {
+pub struct HeadRef {
     pub hash: BlockHash,
     pub height: Height,
 }
 
-impl From<ChainTip> for TipRef {
-    fn from(tip: ChainTip) -> Self {
+impl From<ChainHead> for HeadRef {
+    fn from(head: ChainHead) -> Self {
         Self {
-            hash: tip.hash,
-            height: tip.height,
+            hash: head.hash,
+            height: head.height,
         }
     }
 }
 
-/// The result of `spq_getTip`.
+/// The result of `spq_getHead`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct TipResult {
+pub struct HeadResult {
     pub hash: BlockHash,
     pub height: Height,
-    /// The tip block's timestamp, in seconds since the Unix epoch.
+    /// The head block's timestamp, in seconds since the Unix epoch.
     pub timestamp: DecimalU64,
     /// The base price the next block will carry, per unit of gas.
     pub next_base_price: GasPrice,
 }
 
-impl From<TipWithHeader> for TipResult {
-    fn from(tip: TipWithHeader) -> Self {
+impl From<HeadWithHeader> for HeadResult {
+    fn from(head: HeadWithHeader) -> Self {
         Self {
-            hash: tip.tip.hash,
-            height: tip.tip.height,
-            timestamp: DecimalU64(tip.header.timestamp),
-            next_base_price: tip.next_base_price,
+            hash: head.head.hash,
+            height: head.head.height,
+            timestamp: DecimalU64(head.header.timestamp),
+            next_base_price: head.next_base_price,
         }
     }
 }
@@ -64,23 +66,23 @@ impl From<TipWithHeader> for TipResult {
 /// The result of `spq_getAccount`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AccountResult {
-    pub tip: TipRef,
+    pub head: HeadRef,
     pub address: Address,
     /// Whether the state holds a record for the address. Without one the balance and the
     /// nonce are zero.
     pub exists: bool,
     pub balance: Amount,
     pub nonce: Nonce,
-    /// The config at the tip, initially the single key whose hash is the address.
+    /// The config at the head, initially the single key whose hash is the address.
     pub config: ConfigResult,
     /// The active alert. Absent before the first raise or after an explicit clear.
     pub alert: Option<AlertResult>,
 }
 
 impl AccountResult {
-    pub fn new(address: Address, account: &AccountAtTip) -> Self {
+    pub fn new(address: Address, account: &AccountAtHead) -> Self {
         Self {
-            tip: account.tip.into(),
+            head: account.head.into(),
             address,
             exists: account.record != AccountRecord::default(),
             balance: account.record.balance,
@@ -132,10 +134,10 @@ impl SubmitResult {
     }
 }
 
-/// A canonical transaction lookup at one tip. Only included transactions have a delayed field.
+/// A canonical transaction lookup at one head. Only included transactions have a delayed field.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TxStatusResult {
-    pub tip: TipRef,
+    pub head: HeadRef,
     pub inclusion: Option<InclusionResult>,
     /// Null when the included transaction did not request a delayed transfer.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -147,7 +149,7 @@ impl TxStatusResult {
     ///
     /// Returns an internal error for inconsistent canonical status history.
     pub fn new(tx_hash: TxHash, status: TxStatus) -> Result<Self, ApiError> {
-        let tip = status.tip;
+        let head = status.head;
         let delayed = status.delayed.map_err(|error| ApiError::Internal {
             reason: format!(
                 "the delayed transfer of {}: {error}",
@@ -156,20 +158,20 @@ impl TxStatusResult {
         })?;
         let Some(entry) = status.inclusion else {
             return Ok(Self {
-                tip: tip.into(),
+                head: head.into(),
                 inclusion: None,
                 delayed: None,
             });
         };
         Ok(Self {
-            tip: tip.into(),
+            head: head.into(),
             inclusion: Some(InclusionResult {
-                block: ConfirmedBlock::new(entry.block_hash, entry.height, tip)?,
+                block: ConfirmedBlock::new(entry.block_hash, entry.height, head)?,
                 position: entry.position,
             }),
             delayed: Some(
                 delayed
-                    .map(|value| DelayedResult::new(value, tip))
+                    .map(|value| DelayedResult::new(value, head))
                     .transpose()?,
             ),
         })
@@ -184,7 +186,7 @@ pub struct InclusionResult {
     pub position: u32,
 }
 
-/// Depth counts both the named block and the tip.
+/// Depth counts both the named block and the head.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ConfirmedBlock {
     pub hash: BlockHash,
@@ -193,16 +195,16 @@ pub struct ConfirmedBlock {
 }
 
 impl ConfirmedBlock {
-    fn new(hash: BlockHash, height: Height, tip: ChainTip) -> Result<Self, ApiError> {
-        let depth = tip
+    fn new(hash: BlockHash, height: Height, head: ChainHead) -> Result<Self, ApiError> {
+        let depth = head
             .height
             .0
             .checked_sub(height.0)
             .and_then(|distance| distance.checked_add(1))
             .ok_or_else(|| ApiError::Internal {
                 reason: format!(
-                    "invalid depth for block at height {} with tip at {}",
-                    height.0, tip.height.0
+                    "invalid depth for block at height {} with head at {}",
+                    height.0, head.height.0
                 ),
             })?;
         Ok(Self {
@@ -213,7 +215,7 @@ impl ConfirmedBlock {
     }
 }
 
-/// The last scheduled time in Unix seconds and any final outcome at this tip.
+/// The last scheduled time in Unix seconds and any final outcome at this head.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DelayedResult {
     pub release_at: DecimalU64,
@@ -226,13 +228,13 @@ pub struct DelayedResult {
 }
 
 impl DelayedResult {
-    fn new(status: DelayedStatus, tip: ChainTip) -> Result<Self, ApiError> {
+    fn new(status: DelayedStatus, head: ChainHead) -> Result<Self, ApiError> {
         let (outcome, reason, release_block) = match status.state {
             DelayedState::Waiting => (None, None, None),
             DelayedState::Released { block_hash, height } => (
                 Some(ReleaseOutcomeName::Accepted),
                 None,
-                Some(ConfirmedBlock::new(block_hash, height, tip)?),
+                Some(ConfirmedBlock::new(block_hash, height, head)?),
             ),
             DelayedState::Dropped {
                 reason,
@@ -241,7 +243,7 @@ impl DelayedResult {
             } => (
                 Some(ReleaseOutcomeName::Rejected),
                 Some(reason.into()),
-                Some(ConfirmedBlock::new(block_hash, height, tip)?),
+                Some(ConfirmedBlock::new(block_hash, height, head)?),
             ),
         };
         Ok(Self {

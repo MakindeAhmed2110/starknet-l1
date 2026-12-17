@@ -2,7 +2,7 @@
 //! the mining calls of each and the transaction simulator. Each producer in turn is killed with
 //! SIGKILL while the rest keep running and is started again on its data directory: it comes back at
 //! the height it had stored, the others reach it again on the address it had, its miner on the
-//! mining port it had, all processes converge on one tip, and the transaction simulator's payments
+//! mining port it had, all processes converge on one head, and the transaction simulator's payments
 //! keep being included.
 //!
 //! The processes are observed through what they print: the `listening on` and `mining calls
@@ -26,7 +26,7 @@ use tempfile::TempDir;
 
 const WAIT: Duration = Duration::from_secs(180);
 /// Expected hashes per block: about a block a second for the one unoptimized miner, slow
-/// enough for processes that print their status once a second to be seen on the same tip.
+/// enough for processes that print their status once a second to be seen on the same head.
 const DIFFICULTY: &str = "500000";
 
 /// What a process printed last.
@@ -35,7 +35,7 @@ struct Printed {
     listen: Option<SocketAddr>,
     /// Where a producer serves the mining calls.
     mining: Option<SocketAddr>,
-    /// Height and short tip of the last status line.
+    /// Height and short head of the last status line.
     status: Option<(u64, String)>,
     /// `confirmed` of the transaction simulator's figures on the last status line.
     confirmed: Option<u64>,
@@ -199,8 +199,8 @@ fn read_stdout_line(line: &str, printed: &mut Printed) {
         printed.listen = addr.parse().ok();
     } else if let Some(addr) = line.strip_prefix("mining calls on ") {
         printed.mining = addr.parse().ok();
-    } else if let (Some(height), Some(tip)) = (field(line, "h"), field(line, "tip")) {
-        printed.status = height.parse().ok().map(|height| (height, tip.to_string()));
+    } else if let (Some(height), Some(head)) = (field(line, "h"), field(line, "head")) {
+        printed.status = height.parse().ok().map(|height| (height, head.to_string()));
         printed.confirmed = field(line, "confirmed").and_then(|confirmed| confirmed.parse().ok());
     }
 }
@@ -217,8 +217,8 @@ fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-/// Waits until every process printed the same height and tip, at `min_height` or above.
-fn wait_for_one_tip(what: &str, processes: &[&Process], min_height: u64) -> u64 {
+/// Waits until every process printed the same height and head, at `min_height` or above.
+fn wait_for_one_head(what: &str, processes: &[&Process], min_height: u64) -> u64 {
     wait_for(what, || {
         let first = processes[0].printed().status?;
         let same = processes
@@ -295,7 +295,7 @@ fn killed_producers_come_back_from_disk_and_the_network_converges() {
         ],
     );
     assert_eq!(first.started_at_height(), 0);
-    wait_for_one_tip("the first blocks", &[&first, &second, &tx_simulator], 3);
+    wait_for_one_head("the first blocks", &[&first, &second, &tx_simulator], 3);
     wait_for("the first payments in blocks", || {
         (tx_simulator.confirmed() >= 3).then_some(())
     });
@@ -320,7 +320,7 @@ fn killed_producers_come_back_from_disk_and_the_network_converges() {
         started_at >= killed_at && started_at > 0,
         "started at {started_at}, was killed at {killed_at}"
     );
-    let height = wait_for_one_tip(
+    let height = wait_for_one_head(
         "the restarted second producer catching up",
         &[&first, &second, &tx_simulator],
         first.height() + 2,
@@ -341,7 +341,7 @@ fn killed_producers_come_back_from_disk_and_the_network_converges() {
         started_at >= killed_at,
         "started at {started_at}, was killed at {killed_at}"
     );
-    wait_for_one_tip(
+    wait_for_one_head(
         "the restarted first producer catching up",
         &[&first, &second, &tx_simulator],
         second.height() + 2,

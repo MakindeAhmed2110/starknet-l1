@@ -18,7 +18,7 @@ fn a_block_id_is_a_hash_a_height_in_decimal_or_the_word_latest() {
         parse(json!("18446744073709551615")).unwrap(),
         BlockSelector::Height(Height(u64::MAX))
     );
-    assert_eq!(parse(json!("latest")).unwrap(), BlockSelector::Tip);
+    assert_eq!(parse(json!("latest")).unwrap(), BlockSelector::Head);
     assert_eq!(
         parse(json!(hex_of(9))).unwrap(),
         BlockSelector::Hash(BlockHash(Digest([9; 32])))
@@ -76,7 +76,7 @@ fn parameters_are_read_by_name_and_unknown_names_are_refused() {
     assert_eq!(account.at.map(|at| at.0), Some(Digest([2; 32])));
     let unpinned: AccountParams = serde_json::from_value(json!({"address": hex_of(1)})).unwrap();
     assert_eq!(unpinned.at, None);
-    // A misspelled `at` must not read the tip unpinned.
+    // A misspelled `at` must not read the head unpinned.
     assert!(
         serde_json::from_value::<AccountParams>(json!({"address": hex_of(1), "At": hex_of(2)}))
             .is_err()

@@ -45,7 +45,7 @@ function policyJson(guardian: string | null, delay: number) {
 /** An account as the node writes it, at timestamp 1,050, with `pending` the change it requested last. */
 function accountJson(guardian: string | null, delay: number, pending: unknown = null) {
   return {
-    tip: { hash: "0x" + "22".repeat(32), height: "119" },
+    head: { hash: "0x" + "22".repeat(32), height: "119" },
     exists: true,
     balance: "1000000000",
     nonce: "4",
@@ -76,11 +76,11 @@ function node(account: unknown, error?: { code: number; message: string; data?: 
   return (async (_url: string | URL | Request, init?: RequestInit) => {
     const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params?: { address?: string } }[];
     const answers = calls.map((call) => {
-      if (call.method === "spq_getTip") {
+      if (call.method === "spq_getHead") {
         return { jsonrpc: "2.0", id: call.id, result: { hash: ME, height: "119", timestamp: "1050", next_base_price: "1" } };
       }
       if (call.method === "spq_getTransactionStatus") {
-        return { jsonrpc: "2.0", id: call.id, result: { tip: { hash: "0x" + "22".repeat(32), height: "119" }, inclusion: null } };
+        return { jsonrpc: "2.0", id: call.id, result: { head: { hash: "0x" + "22".repeat(32), height: "119" }, inclusion: null } };
       }
       if (call.method === "spq_submitTransaction") {
         return error === undefined

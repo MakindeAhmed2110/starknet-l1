@@ -1,4 +1,4 @@
-//! The transaction pool (design §5.2): the transactions that are valid on the tip's state, at
+//! The transaction pool (design §5.2): the transactions that are valid on the head's state, at
 //! most one per sender, which are the only candidates for the block the node builds.
 //!
 //! The pool holds metadata; the transactions themselves are in the `txs` table. Whether a
@@ -8,7 +8,7 @@
 //!
 //! The order is by the priority fee per unit of gas a transaction would pay in the next block,
 //! which is what the producer earns by including it. It depends on the next block's base price,
-//! so the node gives the pool that price whenever the tip changes ([`TxPool::set_base_price`]).
+//! so the node gives the pool that price whenever the head changes ([`TxPool::set_base_price`]).
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -23,7 +23,7 @@ use crate::units::PeerId;
 pub struct PoolEntry {
     pub sender: Address,
     pub nonce: Nonce,
-    /// Estimated gas at the tip when last placed. The producer checks actual gas
+    /// Estimated gas at the head when last placed. The producer checks actual gas
     /// after releases and earlier transactions in the candidate block.
     pub gas: GasAmount,
     /// The most the transaction pays per unit of gas: it fits a block iff
@@ -36,14 +36,14 @@ pub struct PoolEntry {
     /// Seconds since the Unix epoch.
     pub first_seen: u64,
     pub announced_by: BTreeSet<PeerId>,
-    /// Last comparison of this pooled transaction at a tip. Only filled on competition.
+    /// Last comparison of this pooled transaction at a head. Only filled on competition.
     pub(crate) checked_bid: Option<CheckedBid>,
 }
 
 /// An incumbent can become invalid while still pooled, for example at policy activation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CheckedBid {
-    pub tip: BlockHash,
+    pub head: BlockHash,
     /// A stale incumbent yields to any valid offer.
     pub bid: Option<ReplacementBid>,
 }
@@ -133,7 +133,7 @@ impl TxPool {
             .checked_bid = Some(checked);
     }
 
-    /// Records the transaction's gas at the tip's state.
+    /// Records the transaction's gas at the head's state.
     pub fn set_gas(&mut self, tx_hash: TxHash, gas: GasAmount) {
         if let Some(entry) = self.entries.get_mut(&tx_hash) {
             entry.gas = gas;

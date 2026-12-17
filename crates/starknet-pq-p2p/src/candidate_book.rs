@@ -111,7 +111,7 @@ impl std::error::Error for CandidateCapOutOfRange {}
 /// The longest refresh time a producer takes (*policy*): an hour.
 pub const MAX_CANDIDATE_REFRESH_SECS: u64 = 3_600;
 
-/// The refresh time of a reward address's candidate, in seconds: while a tip stands, the
+/// The refresh time of a reward address's candidate, in seconds: while a head stands, the
 /// address gets a new candidate only once this long has passed since its latest was made, and
 /// only if the template's transactions changed. From one to [`MAX_CANDIDATE_REFRESH_SECS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -270,7 +270,7 @@ impl CandidateBook {
             .collect()
     }
 
-    /// Forgets every candidate, as a tip change does.
+    /// Forgets every candidate, as a head change does.
     pub fn clear(&mut self) {
         self.by_hash.clear();
         self.oldest_first.clear();

@@ -182,7 +182,7 @@ async fn a_miner_on_the_mining_port_mines_blocks_a_second_node_accepts_and_is_pa
         printed.text()
     );
     assert_eq!(
-        second_node.handle().tip().await.unwrap().height,
+        second_node.handle().head().await.unwrap().height,
         Height::GENESIS,
         "a block was made with no miner"
     );
@@ -205,7 +205,7 @@ async fn a_miner_on_the_mining_port_mines_blocks_a_second_node_accepts_and_is_pa
     wait_for(
         "the second node's chain at the target height on the miner's accepted proofs",
         || async {
-            let height = second_node.handle().tip().await.unwrap().height;
+            let height = second_node.handle().head().await.unwrap().height;
             (height < TARGET_HEIGHT || miner.status().proofs_accepted < TARGET_HEIGHT.0).then(
                 || {
                     format!(
@@ -230,17 +230,17 @@ async fn a_miner_on_the_mining_port_mines_blocks_a_second_node_accepts_and_is_pa
     drop(miner);
 
     // The miner's address holds the reward of every block of the second node's chain. The
-    // balance and the tip it belongs to are read together, so no wait is needed.
-    let at_tip = second_node
+    // balance and the head it belongs to are read together, so no wait is needed.
+    let at_head = second_node
         .handle()
-        .account_at_tip(miner_address)
+        .account_at_head(miner_address)
         .await
         .unwrap();
     assert_eq!(
-        *at_tip.record.balance,
-        BLOCK_REWARD * u128::from(at_tip.tip.height.0),
+        *at_head.record.balance,
+        BLOCK_REWARD * u128::from(at_head.head.height.0),
         "the miner's balance at height {}",
-        at_tip.tip.height.0
+        at_head.head.height.0
     );
     // And the producer's own address holds nothing: its blocks pay who asked for them.
     assert_eq!(
@@ -253,10 +253,10 @@ async fn a_miner_on_the_mining_port_mines_blocks_a_second_node_accepts_and_is_pa
         0
     );
 
-    // The second node's chain, from its tip down to genesis: every block pays the miner and
+    // The second node's chain, from its head down to genesis: every block pays the miner and
     // carries an AuxPoW with the work of the block's target.
-    let tip = second_node.handle().tip().await.unwrap();
-    let mut block_hash = tip.hash;
+    let head = second_node.handle().head().await.unwrap();
+    let mut block_hash = head.hash;
     let mut num_blocks = 0u64;
     loop {
         let stored = second_node
@@ -285,8 +285,8 @@ async fn a_miner_on_the_mining_port_mines_blocks_a_second_node_accepts_and_is_pa
         num_blocks += 1;
         block_hash = stored.header.parent_hash;
     }
-    assert_eq!(num_blocks, tip.height.0);
-    assert!(tip.height >= TARGET_HEIGHT);
+    assert_eq!(num_blocks, head.height.0);
+    assert!(head.height >= TARGET_HEIGHT);
 
     second_node.shutdown().await;
     assert!(

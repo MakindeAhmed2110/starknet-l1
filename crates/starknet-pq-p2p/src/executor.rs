@@ -1,5 +1,5 @@
-//! The executor (design §4.2): the account state after the current tip, and the two operations
-//! that move it with the tip.
+//! The executor (design §4.2): the account state after the current head, and the two operations
+//! that move it with the head.
 //!
 //! The state lives in the tables `accounts`, `account_configs`, `delayed_transfers` and
 //! `delayed_meta`; the executor keeps a cache of account records in front of the first, and
@@ -9,9 +9,9 @@
 //! phase, checks the rules of each transaction in order and the Gas rule on the block, and
 //! either changes the state or reports the block invalid and leaves the state untouched. It
 //! also returns the block's undo record: every state row the block wrote, as it
-//! was before the block. [`Executor::revert`] undoes the tip block from that record, which the
+//! was before the block. [`Executor::revert`] undoes the head block from that record, which the
 //! caller reads from node storage. Both return the writes, which the node puts in the same
-//! storage write as the tip move.
+//! storage write as the head move.
 //!
 //! Gas is a function of a transaction's body and of the state it executes against (design
 //! §4.1): a transfer to an address with no record creates the record and pays for it. A record
@@ -113,7 +113,7 @@ impl<'a> SignedBody<'a> {
     }
 }
 
-/// The account state after the tip, as a cache over the `accounts` table.
+/// The account state after the head, as a cache over the `accounts` table.
 #[derive(Debug)]
 pub struct Executor {
     cache: HashMap<Address, AccountRecord>,
@@ -129,7 +129,7 @@ impl Executor {
         }
     }
 
-    /// The account's record at the tip.
+    /// The account's record at the head.
     pub fn view(&self, storage: &impl StateStorage, address: Address) -> AccountRecord {
         self.cache
             .get(&address)
@@ -137,7 +137,7 @@ impl Executor {
             .unwrap_or_else(|| storage.account(address))
     }
 
-    /// Applies the block after the tip: the release phase ([`crate::release_phase`]) on the
+    /// Applies the block after the head: the release phase ([`crate::release_phase`]) on the
     /// state the parent left, then
     /// `transactions` in order, each with the keys that signed it, then the producer's income.
     /// The header's `release_commitment` must be the commitment to the final outcomes of the phase.
@@ -206,7 +206,7 @@ impl Executor {
         })
     }
 
-    /// The block a producer builds after the tip from `selection`, stamped `now`, in seconds
+    /// The block a producer builds after the head from `selection`, stamped `now`, in seconds
     /// since the Unix epoch, at `base_price`: which of the selection it holds, and what
     /// [`Self::apply_kinds`] requires of its header. The release phase runs, then the
     /// selection in order, once, each transaction against the state the phase and the ones
@@ -218,7 +218,7 @@ impl Executor {
     /// # Errors
     ///
     /// [`StateFailure::Release`] when the release phase finds the state breaking one of its
-    /// rules: no block on this tip at this time is valid.
+    /// rules: no block on this head at this time is valid.
     pub fn block_fields(
         &self,
         storage: &impl StateStorage,
@@ -276,7 +276,7 @@ impl Executor {
         })
     }
 
-    /// The rows the release phase of a block after the tip stamped `now`, in seconds since
+    /// The rows the release phase of a block after the head stamped `now`, in seconds since
     /// the Unix epoch, would examine, in order: each with its hash and local effect. The
     /// final outcomes are what the block's `release_commitment` commits to. Nothing is written.
     ///
@@ -294,13 +294,13 @@ impl Executor {
             .map_err(|failure| StateFailure::Release { failure })
     }
 
-    /// Checks one transaction of the account design against the state at the tip, as
+    /// Checks one transaction of the account design against the state at the head, as
     /// admission does (design §4.4 step 4): every rule of [`crate::tx_execution`], with the
     /// most the transaction can pay in place of its fee, in a block that would be stamped
     /// `now`, in seconds since the Unix epoch. No release phase runs first: the check is
-    /// against the tip's state as it is. Returns what it would take: its gas at the tip's
+    /// against the head's state as it is. Returns what it would take: its gas at the head's
     /// state, and whether it would wait. Nothing is written.
-    pub fn check_kind_at_tip(
+    pub fn check_kind_at_head(
         &self,
         storage: &impl StateStorage,
         params: &ExecutionParams,
@@ -308,12 +308,12 @@ impl Executor {
         transaction: SignedBody<'_>,
     ) -> Result<TxOutcome, TxFailure> {
         let body = transaction.body;
-        self.check_action_at_tip(storage, params, now, body, transaction.signers)
+        self.check_action_at_head(storage, params, now, body, transaction.signers)
     }
 
-    /// [`Self::check_kind_at_tip`] of the action with `body`, signed by `signers`: for a
+    /// [`Self::check_kind_at_head`] of the action with `body`, signed by `signers`: for a
     /// caller that holds the body inside a transaction, which borrows it and copies nothing.
-    pub fn check_action_at_tip(
+    pub fn check_action_at_head(
         &self,
         storage: &impl StateStorage,
         params: &ExecutionParams,
@@ -341,7 +341,7 @@ impl Executor {
         ops
     }
 
-    /// Reverts the tip block, whose header is `header`, from `undo`, its undo record: every
+    /// Reverts the head block, whose header is `header`, from `undo`, its undo record: every
     /// row the block wrote is written back as it was before the block, which deletes a row
     /// that was absent. The state is then the one after the parent. The returned writes hold
     /// the state rows and then delete the undo record, the keys that signed the block's

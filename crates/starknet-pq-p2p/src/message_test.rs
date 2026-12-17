@@ -12,7 +12,7 @@ fn sample_handshake() -> Handshake {
         version: ProtocolVersion::V1,
         network: NetworkId(7),
         relay_txs: true,
-        tip: BlockHash::from([3; 32]),
+        head: BlockHash::from([3; 32]),
         work: Work::from(1234),
     }
 }

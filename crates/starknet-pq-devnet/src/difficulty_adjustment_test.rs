@@ -21,7 +21,7 @@ const START: u64 = 1_000_000;
 struct Chain {
     adjustment: DifficultyAdjustment,
     headers: HashMap<BlockHash, StoredHeader>,
-    tip: StoredHeader,
+    head: StoredHeader,
 }
 
 impl Chain {
@@ -48,7 +48,7 @@ impl Chain {
         Self {
             adjustment,
             headers,
-            tip: genesis,
+            head: genesis,
         }
     }
 
@@ -56,7 +56,7 @@ impl Chain {
     /// does not hold.
     fn next_target_if_known(&self) -> Option<CompactTarget> {
         self.adjustment
-            .next_target(&self.tip, &|hash| self.headers.get(&hash).copied())
+            .next_target(&self.head, &|hash| self.headers.get(&hash).copied())
     }
 
     /// The target the rule gives the next block of a chain that holds all its headers.
@@ -70,19 +70,19 @@ impl Chain {
     fn mine(&mut self, timestamp: u64) -> CompactTarget {
         let target = self.next_target();
         let header = BlockHeader {
-            parent_hash: self.tip.header.hash(),
-            height: self.tip.height.plus(1),
+            parent_hash: self.head.header.hash(),
+            height: self.head.height.plus(1),
             timestamp,
             difficulty_target: target,
-            ..self.tip.header
+            ..self.head.header
         };
-        self.tip = StoredHeader {
+        self.head = StoredHeader {
             header,
-            height: self.tip.height.plus(1),
-            total_work: self.tip.total_work,
+            height: self.head.height.plus(1),
+            total_work: self.head.total_work,
             status: BlockStatus::Stored,
         };
-        self.headers.insert(header.hash(), self.tip);
+        self.headers.insert(header.hash(), self.head);
         target
     }
 
@@ -96,7 +96,7 @@ impl Chain {
     ) -> Vec<CompactTarget> {
         let mut timestamp = first_timestamp;
         let mut targets = Vec::new();
-        while self.tip.height.0 < height {
+        while self.head.height.0 < height {
             targets.push(self.mine(timestamp));
             timestamp += interval_secs;
         }
@@ -405,7 +405,7 @@ fn simulate(
             let target = chain.next_target();
             // The target changes between periods only.
             assert_eq!(*period_target.get_or_insert(target), target);
-            let height = chain.tip.height.0 + 1;
+            let height = chain.head.height.0 + 1;
             now += -random.unit().ln() * difficulty_of(target) / hash_rate(height);
             // A header's timestamp is in whole seconds.
             chain.mine(now.to_u64().unwrap());

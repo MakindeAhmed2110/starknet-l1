@@ -8,8 +8,8 @@
 //! The tables are authoritative and every in-memory map of the node is a cache of them: the
 //! node rebuilds its maps from a [`Storage`] at start (design §5.3 E9). The writes of one event
 //! go in a single [`Storage::write`] call, which an implementation applies atomically; the
-//! state rows a block changes are written in the same call as the tip move, so the execution
-//! state always matches the tip. Reads are infallible: an implementation whose medium fails has
+//! state rows a block changes are written in the same call as the head move, so the execution
+//! state always matches the head. Reads are infallible: an implementation whose medium fails has
 //! no recovery path and must abort the process, as Bitcoin Core does.
 //!
 //! [`MemoryStorage`] is the implementation here, for tests and for runs that keep nothing; the
@@ -86,9 +86,9 @@ pub struct StoredHeader {
     pub status: BlockStatus,
 }
 
-/// The current chain's tip: table `chain_meta` (design §5.1).
+/// The current chain's head: table `chain_meta` (design §5.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ChainTip {
+pub struct ChainHead {
     pub hash: BlockHash,
     pub height: Height,
     pub total_work: Work,
@@ -216,15 +216,15 @@ pub enum WriteOp {
         block_hash: BlockHash,
         status: BlockStatus,
     },
-    /// The tip advances by one block: `main_chain[tip.height] = tip.hash` and `chain_meta.tip =
-    /// tip`, as one op so the two can never be written apart (design §5.3 E4).
-    ConnectTip {
-        tip: ChainTip,
+    /// The head advances by one block: `main_chain[head.height] = head.hash` and `chain_meta.head =
+    /// head`, as one op so the two can never be written apart (design §5.3 E4).
+    ConnectHead {
+        head: ChainHead,
     },
-    /// The tip retreats by one block: `main_chain[new_tip.height + 1]` is deleted and
-    /// `chain_meta.tip = new_tip` (design §5.3 E5).
-    DisconnectTip {
-        new_tip: ChainTip,
+    /// The head retreats by one block: `main_chain[new_head.height + 1]` is deleted and
+    /// `chain_meta.head = new_head` (design §5.3 E5).
+    DisconnectHead {
+        new_head: ChainHead,
     },
     /// Writes the state row, or deletes it when its value is the absent one
     /// ([`StateRow::is_absent`]).
@@ -319,7 +319,7 @@ pub enum WriteOp {
 /// The reads of the execution state: what the rules read when a block is applied. The
 /// executor is given this trait and no other, so it cannot read node storage.
 pub trait StateStorage {
-    /// The account's record after the tip; the empty record for an address with no row.
+    /// The account's record after the head; the empty record for an address with no row.
     fn account(&self, address: Address) -> AccountRecord;
 
     /// The stored policy with its scheme-tagged public keys, the cancellation count and
@@ -493,7 +493,7 @@ pub trait Storage: StateStorage {
     fn main_chain_at(&self, height: Height) -> Option<BlockHash>;
 
     /// `None` before the first start wrote genesis.
-    fn tip(&self) -> Option<ChainTip>;
+    fn head(&self) -> Option<ChainHead>;
 
     /// The undo record of a block of the current chain; `None` for any other block.
     fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo>;
@@ -553,7 +553,7 @@ pub struct MemoryStorage {
     block_txs: HashMap<BlockHash, Vec<TxListEntry>>,
     tx_blocks: HashMap<TxHash, HashSet<(BlockHash, u32)>>,
     main_chain: BTreeMap<Height, BlockHash>,
-    tip: Option<ChainTip>,
+    head: Option<ChainHead>,
     accounts: HashMap<Address, AccountRecord>,
     account_configs: HashMap<Address, AccountPolicyState>,
     watchers: HashMap<Address, WatcherState>,
@@ -707,13 +707,13 @@ impl Storage for MemoryStorage {
                         stored.status = status;
                     }
                 }
-                WriteOp::ConnectTip { tip } => {
-                    self.main_chain.insert(tip.height, tip.hash);
-                    self.tip = Some(tip);
+                WriteOp::ConnectHead { head } => {
+                    self.main_chain.insert(head.height, head.hash);
+                    self.head = Some(head);
                 }
-                WriteOp::DisconnectTip { new_tip } => {
-                    self.main_chain.remove(&(new_tip.height + 1));
-                    self.tip = Some(new_tip);
+                WriteOp::DisconnectHead { new_head } => {
+                    self.main_chain.remove(&(new_head.height + 1));
+                    self.head = Some(new_head);
                 }
                 WriteOp::PutStateRow(row) => {
                     let absent = row.is_absent();
@@ -890,8 +890,8 @@ impl Storage for MemoryStorage {
         self.main_chain.get(&height).copied()
     }
 
-    fn tip(&self) -> Option<ChainTip> {
-        self.tip
+    fn head(&self) -> Option<ChainHead> {
+        self.head
     }
 
     fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo> {

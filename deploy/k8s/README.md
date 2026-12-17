@@ -53,11 +53,11 @@ producers. Inside the cluster it is `http://api:9545/v0`. From a laptop:
 ```
 kubectl port-forward -n <namespace> svc/api 9545
 curl -s -H 'Content-Type: application/json' http://127.0.0.1:9545/v0 \
-    -d '{"jsonrpc":"2.0","id":1,"method":"spq_getTip","params":{}}'
+    -d '{"jsonrpc":"2.0","id":1,"method":"spq_getHead","params":{}}'
 ```
 
 The pod is ready only while `GET /health` answers 200, which it does once the node has synced
-and its tip is the best block it stores, so the Service sends nothing to a node that is behind.
+and its head is the best block it stores, so the Service sends nothing to a node that is behind.
 `kubectl port-forward` to the Service picks a pod without asking whether it is ready.
 
 **People's accounts.** The transaction simulator pod signs for the funded accounts, and a
@@ -78,7 +78,7 @@ API itself is served on HTTPS only. Whoever reaches the address can call the API
 With a Let's Encrypt issuer over HTTP-01, expect the load balancer's address and the
 certificate within about ten minutes of the apply, and the load balancer to serve the
 certificate a few minutes after that; until then it serves a temporary self-signed one. Once
-it does, from outside, `GET /health` answers 200, a call to `/v0` returns the tip, plain HTTP
+it does, from outside, `GET /health` answers 200, a call to `/v0` returns the head, plain HTTP
 answers 308, and a browser's preflight 204.
 
 ## Deploy
@@ -316,7 +316,7 @@ kubectl logs -n <namespace> -f api-0
 ```
 
 Each pod prints a status line every 30 seconds and logs the events listed in
-[`docs/DEVNET.md`](../../docs/DEVNET.md#reading-the-logs). The network is healthy when every node shows the same `h=` and `tip=`
+[`docs/DEVNET.md`](../../docs/DEVNET.md#reading-the-logs). The network is healthy when every node shows the same `h=` and `head=`
 within a block or two, the miner's `proofs accepted` grows with the height ("The miner"), and
 the transaction simulator's `confirmed` follows `sent`.
 
@@ -343,10 +343,10 @@ restart, which `rate()` and `increase()` allow for.
 overview:
 
 - seven numbers: the chain height, the time since the last block, whether the nodes agree on the
-  tip, the processes reporting, the transaction simulator's payments waiting, and the faults and the
+  head, the processes reporting, the transaction simulator's payments waiting, and the faults and the
   container restarts of the last hour;
 - three charts: the block interval against its target, payments sent against payments
-  included, and the tip's height;
+  included, and the head's height;
 - a table with one row per scraped pod: height, peers, pool, CPU, memory, database size,
   time up and, for a miner, hashes per second.
 
@@ -390,7 +390,7 @@ them with it:
 - "Payments waiting" turns yellow at 423, three blocks of `TXS_PER_BLOCK`
   141. One slow block alone leaves more than a block's worth waiting.
 
-A threshold on a whole number sits half a step before it (`1.5` for red at 2 tips, `7.5` for red
+A threshold on a whole number sits half a step before it (`1.5` for red at 2 heads, `7.5` for red
 below 8 processes: three producers, the transaction simulator, the API node and three miners,
 `422.5`): the API's reference says in one place that a value equal to the threshold crosses it and
 in another that it must be beyond it.
@@ -398,7 +398,7 @@ in another that it must be beyond it.
 The numbers set `outputFullDuration`, without which the console shows a value minutes old
 over a 15-minute range.
 
-"Distinct tips" is the lowest count of the last two minutes
+"Distinct heads" is the lowest count of the last two minutes
 (`min_over_time(count(...)[2m:15s])`). The pods are scraped a few seconds apart, so the count
 itself is 2 for a moment around every block.
 
@@ -446,9 +446,9 @@ Queries a dashboard starts from, with `pod` as the label that tells the processe
 
 | Question | Query |
 |---|---|
-| Do the pods agree on the tip? (1 = yes) | `count(count_values("tip", spq_chain_tip_hash_prefix))` |
+| Do the pods agree on the head? (1 = yes) | `count(count_values("head", spq_chain_head_hash_prefix))` |
 | How far apart are they? | `max(spq_chain_height) - min(spq_chain_height)` |
-| Seconds since the last block | `time() - max(spq_chain_tip_timestamp_seconds)` |
+| Seconds since the last block | `time() - max(spq_chain_head_timestamp_seconds)` |
 | Blocks per minute | `max(delta(spq_chain_height[5m])) / 5` |
 | Gas per block, mean | `delta(spq_chain_gas[10m]) / (delta(spq_chain_height[10m]) > 0)` |
 | Transactions per block, mean | `(increase(spq_chain_txs_connected_total[10m]) - increase(spq_chain_txs_disconnected_total[10m])) / ((increase(spq_chain_blocks_connected_total[10m]) - increase(spq_chain_blocks_disconnected_total[10m])) > 0)` |
@@ -541,7 +541,7 @@ payments, so a range of such blocks is fewer. A change needs only a restart of t
 **What to expect** under the standard format. A worker's process peaks near 93 GiB, so each
 worker needs a machine of 32 vCPUs and 128 GB to itself (an e2-standard-32 or an n2-standard-32,
 116.5 GiB allocatable; not a 32-vCPU machine of 64 GB or less). The cluster figures below, how far
-the proofs trail the tip and how many workers the transaction simulator kept busy, were measured over an hour
+the proofs trail the head and how many workers the transaction simulator kept busy, were measured over an hour
 with 5 workers on n2-standard-32 spot machines (Intel at 2.8 GHz) at 22 signatures a leaf, before
 the leaf grew to 99: measure them again. The workers the shipped load needs are computed from the
 times of `authorization_proof_cost`.
@@ -554,8 +554,8 @@ times of `authorization_proof_cost`.
   proof onto the chain proof is one fold, about 24 seconds there. At 22 a leaf on the n2 workers,
   a worker spent 0.94 seconds per signature over 5,135 signatures in 30 ranges, and a fold onto
   the chain proof took 10.8 to 12.8 seconds.
-- **How far the proofs trail the tip.** A block is taken once 6 are above it, and a range is
-  whole blocks proven by one worker. With 60-second blocks the proven chain trailed the tip by 7
+- **How far the proofs trail the head.** A block is taken once 6 are above it, and a range is
+  whole blocks proven by one worker. With 60-second blocks the proven chain trailed the head by 7
   to 16 blocks, 10 at the median: a block was proven about 10 minutes after it arrived, and 14
   at most.
 - **How many workers.** The seconds of a worker that the ranges of a minute take / 60, and one
@@ -585,7 +585,7 @@ kubectl scale -n <namespace> deployment syncer --replicas=0
 
 A node at genesis asks a peer for its proven ranges, fetches the blocks they cover with the
 bodies of their transactions in place of the signatures, executes them in memory, verifies the
-one proof and only then writes them, in one write: the log shows a `new tip` line whose
+one proof and only then writes them, in one write: the log shows a `new head` line whose
 `added=` is the number of blocks. The rest of the chain, past the peers' last proof, it syncs by
 signatures. Applying `prover/` again scales `syncer` back to 0.
 
@@ -595,7 +595,7 @@ derivation before the node listens:
 
 | Chain | | From proofs | By signatures |
 |---|---|---|---|
-| Height 72 to 76, about 6,000 transactions | Time to the tip | 2.6 to 3.0 s, of which 1.5 to 1.7 s for blocks 1 to 61 from one proof | 6.5 to 6.7 s |
+| Height 72 to 76, about 6,000 transactions | Time to the head | 2.6 to 3.0 s, of which 1.5 to 1.7 s for blocks 1 to 61 from one proof | 6.5 to 6.7 s |
 | | Signatures verified | 824 to 924 | 6,027 to 6,067 |
 | | Bytes received | 8.8 to 9.6 MB | 49.2 to 49.4 MB |
 | | Peak memory | 514 MB | 143 to 153 MB |

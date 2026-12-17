@@ -117,8 +117,8 @@ fn aux_pow_of(stored: &StoredHeader) -> AuxPow {
         .aux_pow(0)
 }
 
-fn tip_of(block_hash: BlockHash, stored: &StoredHeader) -> ChainTip {
-    ChainTip {
+fn head_of(block_hash: BlockHash, stored: &StoredHeader) -> ChainHead {
+    ChainHead {
         hash: block_hash,
         height: stored.height,
         total_work: stored.total_work,
@@ -160,8 +160,8 @@ fn writes() -> Vec<Vec<WriteOp>> {
                 aux_pow: None,
                 tx_list: vec![],
             },
-            WriteOp::ConnectTip {
-                tip: tip_of(genesis_hash, &genesis),
+            WriteOp::ConnectHead {
+                head: head_of(genesis_hash, &genesis),
             },
             WriteOp::PutStateRow(StateRow::Account(address_a, account(1_000, 0))),
             WriteOp::PutStateRow(StateRow::Account(address_b, account(2_000, 0))),
@@ -231,8 +231,8 @@ fn writes() -> Vec<Vec<WriteOp>> {
             },
         ],
         vec![
-            WriteOp::ConnectTip {
-                tip: tip_of(first_hash, &first),
+            WriteOp::ConnectHead {
+                head: head_of(first_hash, &first),
             },
             WriteOp::DeletePoolMember { tx_hash: hash_a },
             WriteOp::DeletePoolMember { tx_hash: hash_b },
@@ -323,8 +323,8 @@ fn writes() -> Vec<Vec<WriteOp>> {
                 aux_pow: Some(Box::new(aux_pow_of(&second))),
                 tx_list: vec![],
             },
-            WriteOp::ConnectTip {
-                tip: tip_of(second_hash, &second),
+            WriteOp::ConnectHead {
+                head: head_of(second_hash, &second),
             },
             WriteOp::PutBlockUndo {
                 block_hash: second_hash,
@@ -345,8 +345,8 @@ fn writes() -> Vec<Vec<WriteOp>> {
             },
         ],
         vec![
-            WriteOp::DisconnectTip {
-                new_tip: tip_of(first_hash, &first),
+            WriteOp::DisconnectHead {
+                new_head: head_of(first_hash, &first),
             },
             WriteOp::DeleteBlockUndo {
                 block_hash: second_hash,
@@ -462,7 +462,7 @@ struct Contents {
     /// The entries of the status index of each transaction of the script.
     transfer_status: Vec<Vec<(BlockHash, TransferStatusEntry)>>,
     main_chain: Vec<Option<BlockHash>>,
-    tip: Option<ChainTip>,
+    head: Option<ChainHead>,
     accounts: Vec<AccountRecord>,
     /// The config row of each account the script uses, `None` for one that set no policy.
     account_configs: Vec<Option<AccountPolicyState>>,
@@ -580,7 +580,7 @@ fn contents(storage: &impl Storage) -> Contents {
         main_chain: (0..4)
             .map(|height| storage.main_chain_at(Height(height)))
             .collect(),
-        tip: storage.tip(),
+        head: storage.head(),
         accounts: known_txs
             .iter()
             .map(|transaction| storage.account(transaction.body.sender))
@@ -873,7 +873,7 @@ fn every_write_reads_back_as_from_the_memory_storage() {
     }
     // The script ends with something in every table.
     let end = contents(&on_disk);
-    assert_eq!(end.tip.unwrap().height, Height(1));
+    assert_eq!(end.head.unwrap().height, Height(1));
     assert_eq!(end.main_chain.iter().flatten().count(), 2);
     assert_eq!(end.blocks.len(), 4);
     assert_eq!(end.bans.len(), 2);
@@ -1524,7 +1524,7 @@ proptest::proptest! {
         let mut block_hashes: Vec<BlockHash> = Vec::new();
         let mut parent_hash = BlockHash::default();
         for block in &blocks {
-            let bytes_at_tip = accounts_table_bytes(&on_disk);
+            let bytes_at_head = accounts_table_bytes(&on_disk);
             let txs = generated_txs(&executor, &on_disk, block);
             let signed: Vec<SignedBody<'_>> = txs
                 .iter()
@@ -1579,7 +1579,7 @@ proptest::proptest! {
             );
             // The generated chain queues no transfer, so no release phase examines a row.
             proptest::prop_assert_eq!(on_disk.block_releases(header.hash()), Some(Vec::new()));
-            applied.push((header, bytes_at_tip));
+            applied.push((header, bytes_at_head));
             parent_hash = header.hash();
         }
         while let Some((header, bytes_before_block)) = applied.pop() {
