@@ -59,7 +59,7 @@ async fn test_the_loop_follows_its_delayed_transfers_in_one_round_trip_a_refresh
     follow_releases(&node, &wallet).await.unwrap();
     assert_eq!(ends(&wallet), (2, 0, 0));
 
-    // The first is released in `END_BLOCK`. A config change canceled the second, which no
+    // The first is released in `END_BLOCK`. A policy change canceled the second, which no
     // block has dropped yet: it still waits.
     let released = DelayedState::Released {
         block_hash: END_BLOCK,
@@ -103,7 +103,7 @@ async fn test_a_refresh_carries_a_pending_change_through_to_the_hold() {
     // stamped 1_010 includes it, and the node's head shows it pending until 1_012.
     let mut wallet = Wallet::new(vec![delayed_account(), single_key_account(2)], CONFIG);
     wallet.observe(0, record(1), 1_000);
-    wallet.observe_config(0, observed(delayed_account().policy().clone()));
+    wallet.observe_policy_state(0, observed(delayed_account().policy().clone()));
 
     let cancel = Order::Cancel {
         price: GasPrice(3),
@@ -126,9 +126,9 @@ async fn test_a_refresh_carries_a_pending_change_through_to_the_hold() {
         Delay::Zero,
     )
     .unwrap();
-    node.configs.insert(
+    node.policy_states.insert(
         address,
-        ConfigAtHead {
+        PolicyStateAtHead {
             pending: Some((pending, 1610)),
             ..observed(policy.clone())
         },
@@ -139,18 +139,18 @@ async fn test_a_refresh_carries_a_pending_change_through_to_the_hold() {
         lock(&wallet).prepare(0, payment()).err(),
         Some(OrderError::ChangePending)
     );
-    // The other account, which the node holds no config of, is not held.
+    // The other account, which the node holds no policy of, is not held.
     assert!(lock(&wallet).may_send(1));
-    // The account's row then gives no config in force: the wallet keeps the config it saw, and
+    // The account's row then gives no policy in force: the wallet keeps the policy it saw, and
     // the hold with it.
-    node.configs.insert(address, observed(policy));
+    node.policy_states.insert(address, observed(policy));
     refresh(&node, &wallet, &mut None).await.unwrap();
     assert!(lock(&wallet).may_send(0));
     assert!(lock(&wallet).prepare(0, payment()).is_ok());
 }
 
 #[tokio::test]
-async fn test_a_refresh_takes_in_the_config_in_force_the_node_shows() {
+async fn test_a_refresh_takes_in_the_policy_in_force_the_node_shows() {
     // Account 0 guards account 1, which its guardian recovers to the key of seed 7.
     let guardian = single_key_account(1);
     let key = SigningKey::slh_blake2s_128s(&[3; 48]);
@@ -173,10 +173,10 @@ async fn test_a_refresh_takes_in_the_config_in_force_the_node_shows() {
     };
 
     // The recovery is in force at the node's head: the recovery key signs.
-    node.configs.insert(address, observed(recovered));
+    node.policy_states.insert(address, observed(recovered));
     refresh(&node, &wallet, &mut None).await.unwrap();
     assert_eq!(owner_of_payment(&wallet), Some(recovery_key_hash));
-    node.configs.remove(&address);
+    node.policy_states.remove(&address);
     refresh(&node, &wallet, &mut None).await.unwrap();
     assert_eq!(owner_of_payment(&wallet), Some(key_hash));
 }
@@ -296,10 +296,10 @@ const END_BLOCK: BlockHash = BlockHash(Digest([0xe1; 32]));
 struct ScriptedNode {
     /// The record of every account, whatever its address.
     record: AccountRecord,
-    /// The config in force of each account at the node's head, with its pending change while
+    /// The policy in force of each account at the node's head, with its pending change while
     /// that change is not due, or the error of a row that gives none; an account not here has
-    /// its initial config.
-    configs: HashMap<Address, ConfigAtHead>,
+    /// its initial policy.
+    policy_states: HashMap<Address, PolicyStateAtHead>,
     /// What the node's status index says of each transfer, or the error of an index that
     /// breaks its rules; a transfer not here is one whose request the current chain does not
     /// hold.
@@ -316,7 +316,11 @@ impl NodeReads for ScriptedNode {
     async fn account(&self, address: Address) -> Result<AccountReading, ServiceStopped> {
         Ok(AccountReading {
             record: self.record.clone(),
-            config_in_force: self.configs.get(&address).cloned().unwrap_or_default(),
+            policy_state: self
+                .policy_states
+                .get(&address)
+                .cloned()
+                .unwrap_or_default(),
         })
     }
 
@@ -337,7 +341,7 @@ impl NodeReads for ScriptedNode {
 /// Returns it with the hashes of the two transfers.
 fn wallet_with_two_delayed_transfers() -> (SharedWallet, [TxHash; 2]) {
     let mut wallet = Wallet::new(vec![delayed_account()], CONFIG);
-    wallet.observe_config(0, observed(delayed_account().policy().clone()));
+    wallet.observe_policy_state(0, observed(delayed_account().policy().clone()));
     let mut transfers = [TxHash::default(); 2];
     for (nonce, transfer) in (0u64..).zip(&mut transfers) {
         wallet.observe(0, record(nonce), 1_000);
@@ -351,10 +355,10 @@ fn wallet_with_two_delayed_transfers() -> (SharedWallet, [TxHash; 2]) {
 }
 
 /// The account of key 1 whose transfers and owner's changes wait 2 seconds.
-fn observed(policy: AccountPolicy) -> ConfigAtHead {
-    ConfigAtHead {
+fn observed(policy: AccountPolicy) -> PolicyStateAtHead {
+    PolicyStateAtHead {
         active: Some(policy),
-        ..ConfigAtHead::default()
+        ..PolicyStateAtHead::default()
     }
 }
 

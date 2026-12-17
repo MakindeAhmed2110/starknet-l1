@@ -38,7 +38,7 @@ const TICK_INTERVAL: Duration = Duration::from_millis(20);
 fn delay_params() -> DelayParams {
     DelayParams::new(
         TipCaps {
-            max_config_change_tip: GasPrice(1_000),
+            max_policy_change_tip: GasPrice(1_000),
             max_alert_tip: GasPrice(1_000),
         },
         BLOCK_GAS_LIMIT,

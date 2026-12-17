@@ -1,4 +1,4 @@
-//! One authorization choice for a transfer or a change of configuration (account design, part 1).
+//! One authorization choice for a transfer or a change of policy (account design, part 1).
 
 use core::fmt;
 

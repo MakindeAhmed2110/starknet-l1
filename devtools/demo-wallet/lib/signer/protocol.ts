@@ -36,7 +36,7 @@ export type ActionKindRequest =
       allowZeroAmounts?: boolean;
       allowSelfTransfer?: boolean;
     }
-  | { kind: "changeConfig"; tripletIndex: number; proposedConfig: PolicyView }
+  | { kind: "changePolicy"; tripletIndex: number; proposedPolicy: PolicyView }
   /** Sets the sender's alert level, 0 or 3 to 9: what a watchtower sends. */
   | { kind: "alert"; level: number };
 
@@ -60,7 +60,7 @@ export interface ActionRequest {
 
 /** What an action's gas depends on beyond its body (the signer crate's `PreviewContext`). */
 export interface PreviewContext {
-  /** The sender's config in force; defaults to the initial policy for the signing account. */
+  /** The sender's policy in force; defaults to the initial policy for the signing account. */
   policy?: PolicyView;
   /** The recipients with no account record yet: each costs gas to create. */
   newRecipients?: string[];
@@ -166,7 +166,7 @@ export interface Triplet {
 export interface PolicyView {
   keys: { slots: KeySlot[] }[];
   transferTriplets: Triplet[];
-  changeConfigTriplets: Triplet[];
+  changePolicyTriplets: Triplet[];
   guardian: string | null;
   watchers: string[];
   thresholdAsGuardian: number | null;
@@ -183,9 +183,9 @@ export interface TransactionView {
   priority: string;
   /** Who signs: `owner`, `both` (the owner and the guardian) or `guardian`. */
   tripletIndex: number | null;
-  action: "transfer" | "change_config" | "alert";
+  action: "transfer" | "change_policy" | "alert";
   transfers: { recipient: string; amount: string }[];
-  proposedConfig: PolicyView | null;
+  proposedPolicy: PolicyView | null;
   /** Delay tag for an alert. Zero clears it and tags 3 through 9 set a positive level. */
   alertLevel: number | null;
   /** The body's metadata, 32 bytes as `0x` hex; null for none. */

@@ -21,7 +21,7 @@ pub struct TransactionView {
     pub action: &'static str,
     pub triplet_index: Option<u8>,
     pub transfers: Vec<TransferView>,
-    pub proposed_config: Option<PolicyView>,
+    pub proposed_policy: Option<PolicyView>,
     /// Alert delay tag, with zero to clear. Absent for other actions.
     pub alert_level: Option<u8>,
     pub metadata: Option<String>,
@@ -47,7 +47,7 @@ pub struct TransferView {
 pub struct PolicyView {
     pub keys: Vec<LogicalKeyView>,
     pub transfer_triplets: Vec<TripletView>,
-    pub change_config_triplets: Vec<TripletView>,
+    pub change_policy_triplets: Vec<TripletView>,
     pub guardian: Option<String>,
     pub watchers: Vec<String>,
     pub threshold_as_guardian: Option<u8>,
@@ -100,7 +100,7 @@ pub fn view_transaction(raw: &[u8], network: NetworkId) -> Result<TransactionVie
     let hash = tx.tx_hash(network);
     let body = &tx.body;
     let auth = &tx.authorization;
-    let (action, triplet_index, transfers, proposed_config, alert_level) = match &body.payload {
+    let (action, triplet_index, transfers, proposed_policy, alert_level) = match &body.payload {
         Action::Transfer(index, items) => (
             "transfer",
             Some(index.get()),
@@ -115,8 +115,8 @@ pub fn view_transaction(raw: &[u8], network: NetworkId) -> Result<TransactionVie
             None,
             None,
         ),
-        Action::ChangeConfig(index, proposal) => (
-            "change_config",
+        Action::ChangePolicy(index, proposal) => (
+            "change_policy",
             Some(index.get()),
             Vec::new(),
             Some(policy_view(proposal)),
@@ -134,7 +134,7 @@ pub fn view_transaction(raw: &[u8], network: NetworkId) -> Result<TransactionVie
         action,
         triplet_index,
         transfers,
-        proposed_config,
+        proposed_policy,
         alert_level,
         metadata: body.metadata.as_ref().map(|data| to_hex(data.as_bytes())),
         sender_signers: auth.sender().iter().map(signer_view).collect(),
@@ -176,7 +176,7 @@ pub fn policy_view(policy: &AccountPolicy) -> PolicyView {
             })
             .collect(),
         transfer_triplets: rows(active.transfer_triplets()),
-        change_config_triplets: rows(active.change_config_triplets()),
+        change_policy_triplets: rows(active.change_policy_triplets()),
         guardian: active.guardian().map(|id| to_hex(id.as_bytes())),
         watchers: active
             .watchers()

@@ -25,7 +25,7 @@ from transaction_vectors import (
     HOUR,
     SCHEME_TAGS,
     body,
-    change_config,
+    change_policy,
     encode_body,
     ledger_hash,
     list_of,
@@ -154,7 +154,7 @@ def signed_transactions(directory):
 
     recovered_policy = policy(
         keys=[[key_slot(second_owner)]],
-        change_config_triplets=[triplet(False, 1, 0), triplet(True, 0, DAY)],
+        change_policy_triplets=[triplet(False, 1, 0), triplet(True, 0, DAY)],
         guardian=to_hex(guardian_key.address()),
     )
     return [
@@ -171,7 +171,7 @@ def signed_transactions(directory):
         (
             "policy_change_signed_by_the_guardian_alone",
             "1",
-            body(change_config(1, recovered_policy), sender=sender),
+            body(change_policy(1, recovered_policy), sender=sender),
             [],
             [guardian_key],
         ),

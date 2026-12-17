@@ -339,7 +339,7 @@ pub(crate) mod test_support {
     pub(crate) fn delay_params() -> DelayParams {
         DelayParams::new(
             TipCaps {
-                max_config_change_tip: GasPrice(1_000),
+                max_policy_change_tip: GasPrice(1_000),
                 max_alert_tip: GasPrice(1_000),
             },
             BLOCK_GAS_LIMIT,

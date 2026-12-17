@@ -73,7 +73,7 @@ export function AlertSheet(props: AlertSheetProps) {
   const params = props.delayParams;
   const active = props.myAccount.alert;
   const choices = (each: number) => brokenAlertRule(each, "0", {
-    threshold: props.myAccount.config.inForce.thresholdAsWatcher, alert: active, now: props.timestamp, params,
+    threshold: props.myAccount.policyState.inForce.thresholdAsWatcher, alert: active, now: props.timestamp, params,
   });
   const [level, setLevel] = useState<number | undefined>(() =>
     ALERT_LEVELS.find((each) => each > (active?.level ?? 0)) ?? (choices(0) ? undefined : 0),
@@ -93,7 +93,7 @@ export function AlertSheet(props: AlertSheetProps) {
       const hasPending = props.submission?.nonce === read.nonce;
       const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
       if (pendingError !== undefined) return fail(pendingError);
-      const context: AlertContext = { threshold: read.config.inForce.thresholdAsWatcher, alert: read.alert, now, params };
+      const context: AlertContext = { threshold: read.policyState.inForce.thresholdAsWatcher, alert: read.alert, now, params };
       const built: AlertDraft = { nonce: read.nonce, priority: "1", level };
       const broken = brokenAlertRule(built.level, built.priority, context);
       if (broken !== undefined) {
@@ -106,8 +106,8 @@ export function AlertSheet(props: AlertSheetProps) {
       const draft = applyAlertFault(fault, built, read.nonce, nowActive, params);
       const request = withSender(props.me, actionOf(draft, props.networkId, props.nextBasePrice));
       const preview = await props.signer.previewAction(props.me.key, request, {
-        // A key that signs for an account not its own prices by that account's config.
-        ...(props.me.sender === undefined ? {} : { policy: withOwnerKey(read.config.inForce, props.me.keySlot) }),
+        // A key that signs for an account not its own prices by that account's policy.
+        ...(props.me.sender === undefined ? {} : { policy: withOwnerKey(read.policyState.inForce, props.me.keySlot) }),
         basePrice: props.nextBasePrice,
         balance: read.balance,
       });
@@ -168,7 +168,7 @@ export function AlertSheet(props: AlertSheetProps) {
             <h2 id="alert-title">Alert</h2>
             <div className="step">Step 1 of 2</div>
             <p>
-              Followers can use your alert to delay transfers and configuration changes. The alert stays active
+              Followers can use your alert to delay transfers and policy changes. The alert stays active
               until you lower or clear it.
             </p>
             <AlertNote alert={active} />

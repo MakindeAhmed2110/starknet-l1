@@ -8,7 +8,7 @@ protocol. Part 5 records the implementation checks.
 
 ### Triplet encoding
 
-The node uses `ledger_core::AccountPolicy`. Each transfer or configuration change
+The node uses `ledger_core::AccountPolicy`. Each transfer or policy change
 selects one row of the corresponding list in the policy in force at execution.
 The signed index fixes the guardian requirement, owner count and base delay.
 
@@ -30,7 +30,7 @@ signature. Every threshold must fit the account's own key count.
 | 5, 6, 7 | 1, 2, 4 days |
 | 8, 9, 10, 11 | 1, 2, 4, 8 weeks |
 
-Transfers permit tags 0 through 8. Configuration changes permit all twelve.
+Transfers permit tags 0 through 8. Policy changes permit all twelve.
 `WatcherAlert` accepts tags 3 through 9 for positive durations and 0 to clear.
 Unknown tags fail decoding. All deadlines use exact Unix seconds.
 
@@ -118,7 +118,7 @@ by its value.
 |---|---|
 | Logical keys | 1–12 in increasing order of first slot. No public key and scheme pair may occur twice, even in later slots. |
 | Transfer triplets | 1–6 in configured order, each delay at most one week. |
-| ChangeConfig triplets | 1–6 in configured order, with any valid delay. |
+| ChangePolicy triplets | 1–6 in configured order, with any valid delay. |
 | Guardian | Optional address. Required if any triplet calls for a guardian. |
 | Watchers | Up to six distinct addresses in increasing order. |
 | Threshold as guardian | Optional one-byte count from 1 through 6. Absence disables this role. |
@@ -132,7 +132,7 @@ Before installing the proposal, check the sender and network separately.
 A sender can watch itself but cannot be its own guardian. Each logical
 key needs an enabled slot, including keys beyond the signing threshold.
 
-Only an absent configuration gives the initial policy. It has one
+Only an account with no stored policy row uses the initial policy. It has one
 owner-only, zero-delay row for transfers and one for changes, no guardian
 and no watchers.
 It can guard another account with one signature. It cannot issue alerts.
@@ -149,7 +149,7 @@ The next byte selects the payload.
 | Tag | Payload |
 |---|---|
 | 0 | Transfer triplet index, then a one-byte count and up to 16 recipient and amount pairs. |
-| 1 | ChangeConfig triplet index, then the complete proposed account policy. |
+| 1 | ChangePolicy triplet index, then the complete proposed account policy. |
 | 2 | Alert level as a delay tag. Zero clears the alert. |
 
 Each index occupies one byte from 0 through 5. A decoded index can still
@@ -170,7 +170,7 @@ followed by the encoded body under `SNPQ/TX/ACTION/v0`. Both roles sign the
 same transaction hash. The block entry commits the ordered public keys for both roles.
 Neither signature list contributes to it. The network ID takes no space on the wire.
 
-A full configuration change with metadata has a 1,181-byte body.
+A full policy change with metadata has a 1,181-byte body.
 The two signature lists carry up to 12 sender and 6 guardian entries.
 With a one-byte count per list and up to 17,121 bytes per authorization,
 the largest signed transaction is 309,361 bytes. Its hex encoding fits
@@ -229,7 +229,7 @@ leaves the pending proposal intact.
 
 The library's `AccountPolicyState` encodes a full policy, a little-endian u64
 cancellation count and an optional pending change. Until the first
-configuration request, no row is needed, regardless of the nonce.
+policy request, no row is needed, regardless of the nonce.
 The first change is immediate and sets the count to one. Each later
 accepted request increments it, even for an identical policy.
 
@@ -241,13 +241,13 @@ and a valid positive alert level.
 
 A read replays raises from the stored policy's watchers. At the resulting
 deadline it returns the proposed policy with no pending change. Only the
-next accepted configuration request rewrites the row.
+next accepted policy request rewrites the row.
 
 ### Policy execution
 
 In `ledger_core`, `prepare_action` checks the verified signer lists against
 the sender and any required guardian at the same block position. It returns
-the new watcher row or policy row for an accepted alert or configuration
+the new watcher row or policy row for an accepted alert or policy
 request. A pending policy blocks outgoing transfers until activation.
 
 A policy may name any watcher address. To issue alerts, the watcher must
@@ -305,8 +305,8 @@ A one-recipient transfer is 16 bytes of key and 130 of row.
   and at each reschedule. Transfers that share a release time leave in the order they got it.
 - **A transfer enters by its key and leaves at the head.** Nothing reads or removes a row in the middle.
   There is no index from a transaction's hash or from an account to its rows.
-- **Cancelling writes nothing to the queue.** An account's config row holds a cancel count, a `u64` that
-  grows by one each time the account starts a config change (3.5). A queue row carries the count it was
+- **Cancelling writes nothing to the queue.** An account's policy row holds a cancel count, a `u64` that
+  grows by one each time the account starts a policy change (3.5). A queue row carries the count it was
   requested under. A block that reads a row whose count is not the account's deletes it; the row is **dead**
   from the cancel until then.
 - **Funds are not reserved.** A transfer's amounts stay in the sender's balance until its release, and a
@@ -346,7 +346,7 @@ B-tree: `O(log n)` pages, 4 levels at 10 million rows and 5 at 100 million.
 | Insertion | `O(log n)` | 1 row; the counter once a block |
 | Release phase of a block that examines `k` rows | `O(k log n)`: a read and a deletion for each row, on the pages at the head, and an insertion for each of the `s` reschedules | `k` deletions, next to each other; `s` rows at later keys; for each release, the sender's record and its recipients' |
 | Reschedule of one, at the head | `O(log n)` | 1 deletion, 1 row |
-| Cancel of all an account's transfers | `O(1)` | None on the queue; the account's config row |
+| Cancel of all an account's transfers | `O(1)` | None on the queue; the account's policy row |
 | Memory beside the storage engine's cache; restart | `O(1)` | |
 | Undo record of a block of `r` requests that examines `k` rows | `O(r + k)` queue rows: the key of each row written, the whole of each row deleted; and the account records a release changes | |
 
@@ -359,7 +359,7 @@ sender and recipients. Cancellation skips the watcher reads.
 Measured on redb on disk with a benchmark harness that is not in this repository. The load is blocks of
 about 1,000 releases and 1,000 insertions, each with its undo record and a synced commit, on a virtual
 machine with 4 virtual CPUs and 16 GB of memory. The harness writes redb directly, and the rest of a
-release (config reads, credits) is in no number.
+release (policy reads, credits) is in no number.
 
 | Release times spread across the queue (the worst case) | 17.28 million rows | 100 million rows |
 |---|---|---|
@@ -392,21 +392,21 @@ release (config reads, credits) is in no number.
 
 ---
 
-## Part 3. The config change
+## Part 3. The policy change
 
-### 3.1 The config
+### 3.1 The policy
 
-Every ChangeConfig carries the [complete proposal](#complete-account-policy).
+Every ChangePolicy carries the [complete proposal](#complete-account-policy).
 An omitted role threshold disables that role. To keep the current behavior,
 copy every field, including the order of slots and triplets.
 
 ### 3.2 One pending slot
 
-`account_configs` holds the sender's [policy state](#policy-storage).
+`account_policy_states` holds the sender's [policy state](#policy-storage).
 A pending change occupies one slot until activation or replacement. A reader
 can resolve this slot at any block position without walking the transfer queue.
 
-### 3.3 A config change, step by step
+### 3.3 A policy change, step by step
 
 1. Check the proposed policy, sender, enabled schemes, fee and nonce.
 2. Authorize the signed index against the active change list. If the selected
@@ -432,7 +432,7 @@ until the release phase examines its cancellation count. A pending change
 also blocks new outgoing transfers until activation. It leaves incoming
 payments, alerts and eligible replacements available.
 
-### 3.6 The config in force
+### 3.6 The policy in force
 
 Use the proposal from its deadline inclusive. Compute the deadline from the
 original request timestamp and [watcher history](#watcher-history). A raise
@@ -464,7 +464,7 @@ A block's execution starts with it, before the block's first transaction, on the
 1. Read the first row of the queue. If there is none, or its release time is above `now`, the phase ends.
 2. If the row's weight (4.2) is above `budget`, the phase ends. Otherwise subtract it.
 3. Read the sender's stored policy. An initial account always pays immediately,
-   so a missing row fails the block with `BrokenInvariant::DelayedTransferSenderHasNoConfig`.
+   so a missing row fails the block with `BrokenInvariant::DelayedTransferSenderHasNoPolicy`.
    If the cancellation counts differ, remove the queue row and record **dropped, canceled**.
    Continue at step 1 without loading watchers.
 4. Resolve the policy in force and read its longest current watcher duration.
@@ -479,7 +479,7 @@ A block's execution starts with it, before the block's first transaction, on the
    outcome **released**. Go to 1.
 
 - The phase is a function of the parent's state and the block's timestamp. Nothing in the block's body is
-  for it. It runs before the transactions, so an alert or a config change in a block acts on the releases of
+  for it. It runs before the transactions, so an alert or a policy change in a block acts on the releases of
   the next block on.
 - What is ready and not reached stays as it is and is first in the next block.
 
@@ -589,15 +589,15 @@ block through the same head, inclusive.
   contributes an entry keyed by transaction hash and block hash. A request stores tag 0 and its
   initial release time as a little-endian `u64`. An examination stores tag 1 and the local
   release effect. Read these entries in chain order to recover the last scheduled time and
-  any final outcome. This lookup reads neither the queue nor the sender's configuration.
-- **Cancellation.** A config change immediately prevents payment. The outcome stays null
+  any final outcome. This lookup reads neither the queue nor the sender's policy.
+- **Cancellation.** A policy change immediately prevents payment. The outcome stays null
   until a release block records `dropped` with reason `canceled`. Disconnecting that
-  block clears the outcome, reason and release block. If the config change remains on
+  block clears the outcome, reason and release block. If the policy change remains on
   the chain, the transfer still cannot pay.
 - No Merkle path is served. A client that does not trust its node computes one from the block's `releases`.
 
-**`spq_getAccount`** returns `config.in_force` and
-`config.pending_change` even for an unused address. Initial keys are null.
+**`spq_getAccount`** returns `policy_state.in_force` and
+`policy_state.pending_change` even for an unused address. Initial keys are null.
 A pending change reports its triplet index, full proposal, request timestamp,
 base deadline (`own_due_at`) and deadline including known watcher raises
 (`expected_activation_at`). Once active it disappears from the pending slot.
@@ -611,8 +611,8 @@ Compare two valid requests with the same sender and nonce. Recheck the pooled
 request at the same head and timestamp before comparing. A stale request
 does not compete. Check the incoming request's own priority cap at admission.
 
-`ReplacementBid` gives ChangeConfig precedence over Alert and Alert over
-Transfer. Between transfers or between configuration changes a shorter
+`ReplacementBid` gives ChangePolicy precedence over Alert and Alert over
+Transfer. Between transfers or between policy changes a shorter
 base delay wins regardless of fees. Watcher holds never affect this order.
 A lower-ranked action or longer delay loses. The 300-second spacing rule
 applies only to changes already included on chain.
@@ -677,13 +677,13 @@ role, unused signatures and a slot the protocol would skip. Changing the
 guardian's own policy can change which keys the guardian must supply.
 ### 5.4 Queue and execution checks
 
-- Property: applying a block and undoing it leaves the state as it was, with a queue, reschedules and config
+- Property: applying a block and undoing it leaves the state as it was, with a queue, reschedules and policy
   changes in the generated blocks, and with timestamps on both sides of a time a change is due.
 - Property: a block changes the total supply by the reward minus the burned fees; releases move amounts and
   create or destroy none.
 - Property: the release phase of any state and timestamp never exceeds its budget and never releases a row
   whose time is above the timestamp or whose count is stale.
-- Property: once the config a change gives is in force, it stays in force at every later block until
+- Property: once the policy a change gives is in force, it stays in force at every later block until
   another change replaces it, across alert raises, decreases and clears.
 - Check releases a second before the deadline and at the deadline on the same parent state.
   A change of timestamp alone can change the release commitment.
@@ -700,12 +700,12 @@ guardian's own policy can change which keys the guardian must supply.
 - A repeated policy raises the cancellation count and blocks new transfers for
   its wait. A queued transfer it cancels is dropped at its next examination.
 - Check the boundaries in 3.4 and 3.8.
-- A broken invariant, on a state seeded to break it: a queue row whose sender has no config row gives the
+- A broken invariant, on a state seeded to break it: a queue row whose sender has no policy row gives the
   typed error and writes nothing.
 - Check alerts at request and release, including raises that extend an existing
   deadline. Check an unchanged level, an early decrease, a clear at the first
   eligible second and a disabled watcher. A reschedule preserves the request time.
-- A priority fee at the cap accepted, and one above it refused, for a config change and for an alert.
+- A priority fee at the cap accepted, and one above it refused, for a policy change and for an alert.
 - Check exact roots for the empty list, one payment and an odd number of final outcomes.
   A reschedule alone gives the empty root. A proof fails for another hash, outcome or header.
 - The flow on a running devnet (`scripts/verify-devnet.sh`): a delayed transfer that is
@@ -738,7 +738,7 @@ and [watcher history](#watcher-history).
 
 - Every action pays its fee from the sender's balance, in the block that includes it. A transfer that waits
   pays everything then, the weight of its release included (4.2); only its amounts move at the release.
-- **`MAX_CONFIG_CHANGE_TIP` and `MAX_ALERT_TIP` cap the priority fee per unit of gas.** A config change or an
+- **`MAX_POLICY_CHANGE_TIP` and `MAX_ALERT_TIP` cap the priority fee per unit of gas.** A policy change or an
   alert whose priority fee is above its cap is invalid. It is not lowered to the cap: what a transaction
   signs is what it pays.
 - The tip goes to the producer, as any tip.

@@ -159,7 +159,7 @@ impl DelayedTransfer {
     }
 
     /// The sender's cancel count when the transfer was requested. The row is dead once the
-    /// sender's count is another: a config change of the sender canceled it since.
+    /// sender's count is another: a policy change of the sender canceled it since.
     pub const fn cancel_count(&self) -> u64 {
         self.cancel_count
     }

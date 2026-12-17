@@ -25,7 +25,7 @@ const guarded: ActiveAccount = {
   key: { kind: "funded", network: 1, schemes: [scheme], index: 5 },
   guardian: { address: GUARDIAN, label: "Account 0", key: guardianKey },
 };
-const PARAMS: DelayParams = { maxConfigChangeTip: "10", maxAlertTip: "10" };
+const PARAMS: DelayParams = { maxPolicyChangeTip: "10", maxAlertTip: "10" };
 const newKey: KeyInfo = {
   address: "0x" + "cc".repeat(32),
   publicKey: NEW_PUBLIC_KEY,
@@ -44,11 +44,11 @@ function accountJson(recovery: boolean) {
     exists: true,
     balance: "1000000000",
     nonce: "4",
-    config: {
+    policy_state: {
       in_force: {
         keys: [{ slots: [{ scheme_type: 2, public_key: ME }] }],
         transfer_triplets: [{ guardian_required: true, owner_threshold: 1, delay: 1 }],
-        change_config_triplets: recovery ? [owner, { guardian_required: true, owner_threshold: 0, delay: 1 }] : [owner],
+        change_policy_triplets: recovery ? [owner, { guardian_required: true, owner_threshold: 0, delay: 1 }] : [owner],
         threshold_as_guardian: 1, threshold_as_watcher: null, watchers: [],
         guardian: GUARDIAN,
       },
@@ -148,12 +148,12 @@ describe("RecoverSheet", () => {
       signingMode: "guardian",
       sender: ME,
       action: {
-        kind: "changeConfig",
+        kind: "changePolicy",
         tripletIndex: 1,
-        proposedConfig: {
+        proposedPolicy: {
           keys: [{ slots: [{ schemeType: 2, publicKey: NEW_PUBLIC_KEY }] }],
           transferTriplets: [{ guardianRequired: true, ownerThreshold: 1, delay: 1 }],
-          changeConfigTriplets: [
+          changePolicyTriplets: [
             { guardianRequired: false, ownerThreshold: 1, delay: 1 },
             { guardianRequired: true, ownerThreshold: 0, delay: 1 },
           ],
@@ -202,7 +202,7 @@ describe("RecoverSheet", () => {
     const { previewAction } = renderSheet(false);
     expect(screen.getByText(/No change rule of this account lets the guardian sign alone/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    expect(await screen.findByText("No change rule of this account lets the guardian sign alone: Config adds one.")).toBeTruthy();
+    expect(await screen.findByText("No change rule of this account lets the guardian sign alone: Policy adds one.")).toBeTruthy();
     expect(previewAction).not.toHaveBeenCalled();
   });
 
@@ -213,8 +213,8 @@ describe("RecoverSheet", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     // Once as the warning, once as what the node is expected to answer.
-    expect(await screen.findAllByText("No change rule of this account lets the guardian sign alone: Config adds one.")).toHaveLength(2);
-    expect(previewAction.mock.calls[0]![1].action).toMatchObject({ kind: "changeConfig", tripletIndex: 0 });
+    expect(await screen.findAllByText("No change rule of this account lets the guardian sign alone: Policy adds one.")).toHaveLength(2);
+    expect(previewAction.mock.calls[0]![1].action).toMatchObject({ kind: "changePolicy", tripletIndex: 0 });
     fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
     expect(onSent.mock.calls[0]![0].answer).toMatchObject({ kind: "refused", code: "SIGNATURE_COUNT_MISMATCH" });

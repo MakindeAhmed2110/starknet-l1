@@ -210,7 +210,7 @@ proptest! {
 fn test_a_transaction_is_covered_with_the_keys_that_signed_it_when_its_scheme_is_proven() {
     let transaction = transaction(1, 3, 1, 2, 10);
     // The bits are the caller's, found where the block executed: a later transaction under a
-    // config whose third key signed.
+    // policy whose third key signed.
     let record = record_of(&transaction, signer_keys(0b100, 0), |scheme| {
         scheme == TEST_SCHEME
     });

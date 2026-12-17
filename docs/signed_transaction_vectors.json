@@ -98,7 +98,7 @@
         "price": "2000000000",
         "priority": "1000000000",
         "action": {
-          "change_config": {
+          "change_policy": {
             "triplet_index": 1,
             "policy": {
               "keys": [
@@ -116,7 +116,7 @@
                   "delay_seconds": 0
                 }
               ],
-              "change_config_triplets": [
+              "change_policy_triplets": [
                 {
                   "guardian_required": false,
                   "owner_threshold": 1,

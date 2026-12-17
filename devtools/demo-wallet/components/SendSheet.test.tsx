@@ -21,14 +21,14 @@ const me: ActiveAccount = {
   key: { kind: "seed", scheme, seed: "0x" + "09".repeat(48) },
 };
 const recipient = "0x" + "bb".repeat(32);
-/** The config every account starts with, as `spq_getAccount` gives it: one key, no guardian and no delay. */
+/** The policy every account starts with, as `spq_getAccount` gives it: one key, no guardian and no delay. */
 const SINGLE_KEY_POLICY = {
   keys: null,
   transfer_triplets: [{ guardian_required: false, owner_threshold: 1, delay: 0 }],
-  change_config_triplets: [{ guardian_required: false, owner_threshold: 1, delay: 0 }],
+  change_policy_triplets: [{ guardian_required: false, owner_threshold: 1, delay: 0 }],
   threshold_as_guardian: 1, threshold_as_watcher: null, watchers: [], guardian: null,
 };
-const SINGLE_KEY_CONFIG = { in_force: SINGLE_KEY_POLICY, pending_change: null };
+const SINGLE_KEY_POLICY_STATE = { in_force: SINGLE_KEY_POLICY, pending_change: null };
 /** The account as the last poll read it: before its transfer at nonce 1 reached a block. */
 const polled: AccountState = {
   address: me.address,
@@ -37,7 +37,7 @@ const polled: AccountState = {
   nonce: 1,
   headHeight: 118,
   headHash: "0x" + "21".repeat(32),
-  config: { inForce: parsePolicy(SINGLE_KEY_POLICY), pendingChange: undefined },
+  policyState: { inForce: parsePolicy(SINGLE_KEY_POLICY), pendingChange: undefined },
 };
 
 /** One transfer to an account that has a record, from an account past its first transaction. */
@@ -91,10 +91,10 @@ function node(
         id: call.id,
         result:
           call.params?.address === me.address
-            ? { head: { hash: "0x" + "22".repeat(32), height: "119" }, exists: true, balance: "999893903", nonce: "2", config: SINGLE_KEY_CONFIG }
+            ? { head: { hash: "0x" + "22".repeat(32), height: "119" }, exists: true, balance: "999893903", nonce: "2", policy_state: SINGLE_KEY_POLICY_STATE }
             : newAccounts.has(String(call.params?.address))
-              ? { head: { hash: "0x" + "22".repeat(32), height: "119" }, exists: false, balance: "0", nonce: "0", config: SINGLE_KEY_CONFIG }
-              : { head: { hash: "0x" + "22".repeat(32), height: "119" }, exists: true, balance: "5", nonce: "0", config: SINGLE_KEY_CONFIG },
+              ? { head: { hash: "0x" + "22".repeat(32), height: "119" }, exists: false, balance: "0", nonce: "0", policy_state: SINGLE_KEY_POLICY_STATE }
+              : { head: { hash: "0x" + "22".repeat(32), height: "119" }, exists: true, balance: "5", nonce: "0", policy_state: SINGLE_KEY_POLICY_STATE },
       };
     });
     return new Response(JSON.stringify(answers), { status: 200 });
@@ -553,10 +553,10 @@ describe("SendSheet on an account with a guardian", () => {
   const policy = (publicKey: string, delay: number, guardian: string | null) => ({
     keys: [{ slots: [{ scheme_type: 2, public_key: publicKey }] }],
     transfer_triplets: [{ guardian_required: guardian !== null, owner_threshold: 1, delay }],
-    change_config_triplets: [{ guardian_required: false, owner_threshold: 1, delay }],
+    change_policy_triplets: [{ guardian_required: false, owner_threshold: 1, delay }],
     threshold_as_guardian: 1, threshold_as_watcher: null, watchers: [], guardian,
   });
-  const configOf = (inForce: object) => ({
+  const policyStateOf = (inForce: object) => ({
     timestamp: 1,
     stored: inForce,
     in_force: inForce,
@@ -581,10 +581,10 @@ describe("SendSheet on an account with a guardian", () => {
         const address = call.params?.address;
         const result =
           address === guarded.address
-            ? { head, exists: true, balance: "1000000", nonce: "4", config: configOf(policy("0x" + "aa".repeat(32), 1, guardianAddress)) }
+            ? { head, exists: true, balance: "1000000", nonce: "4", policy_state: policyStateOf(policy("0x" + "aa".repeat(32), 1, guardianAddress)) }
             : address === guardianAddress
-              ? { head, exists: true, balance: "5", nonce: "9", config: configOf(policy("0x" + "cc".repeat(32), 0, null)) }
-              : { head, exists: true, balance: "5", nonce: "0", config: SINGLE_KEY_CONFIG };
+              ? { head, exists: true, balance: "5", nonce: "9", policy_state: policyStateOf(policy("0x" + "cc".repeat(32), 0, null)) }
+              : { head, exists: true, balance: "5", nonce: "0", policy_state: SINGLE_KEY_POLICY_STATE };
         return { jsonrpc: "2.0", id: call.id, result };
       });
       return new Response(JSON.stringify(answers), { status: 200 });
@@ -638,7 +638,7 @@ describe("SendSheet on an account that follows a watchtower", () => {
     const followerInForce = {
       keys: [{ slots: [{ scheme_type: 2, public_key: me.address }] }],
       transfer_triplets: [{ guardian_required: false, owner_threshold: 1, delay }],
-      change_config_triplets: [{ guardian_required: false, owner_threshold: 1, delay: 0 }],
+      change_policy_triplets: [{ guardian_required: false, owner_threshold: 1, delay: 0 }],
       threshold_as_guardian: 1, threshold_as_watcher: null, watchers: [TOWER], guardian: null,
     };
     return (async (_url: string | URL | Request, init?: RequestInit) => {
@@ -652,7 +652,7 @@ describe("SendSheet on an account that follows a watchtower", () => {
                 exists: true,
                 balance: "1000000",
                 nonce: "2",
-                config: {
+                policy_state: {
                   timestamp: 1_050,
                   stored: followerInForce,
                   in_force: followerInForce,
@@ -661,8 +661,8 @@ describe("SendSheet on an account that follows a watchtower", () => {
                 },
               }
             : address === TOWER
-              ? { head, exists: true, balance: "5", nonce: "3", config: SINGLE_KEY_CONFIG, alert }
-              : { head, exists: true, balance: "5", nonce: "0", config: SINGLE_KEY_CONFIG };
+              ? { head, exists: true, balance: "5", nonce: "3", policy_state: SINGLE_KEY_POLICY_STATE, alert }
+              : { head, exists: true, balance: "5", nonce: "0", policy_state: SINGLE_KEY_POLICY_STATE };
         return { jsonrpc: "2.0", id: call.id, result };
       });
       return new Response(JSON.stringify(answers), { status: 200 });

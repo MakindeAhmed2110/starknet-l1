@@ -230,10 +230,10 @@ fn bytes_of_hex(field: &Value) -> Vec<u8> {
     from_hex(field.as_str().unwrap(), ActionBody::MAX_ENCODED_BYTES).unwrap()
 }
 
-fn initial_config() -> Value {
+fn initial_policy_state() -> Value {
     let initial = json!([{"guardian_required": false, "owner_threshold": 1, "delay": 0}]);
     json!({
-        "in_force": {"keys": null, "transfer_triplets": initial,"change_config_triplets": initial,
+        "in_force": {"keys": null, "transfer_triplets": initial,"change_policy_triplets": initial,
             "guardian": null, "watchers": [], "threshold_as_guardian": 1, "threshold_as_watcher": null},
         "pending_change": null,
     })
@@ -347,7 +347,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "funded_accounts": "8",
             "node_commit": NODE_COMMIT.filter(|commit| !commit.is_empty()),
             "delay_params": {
-                "max_config_change_tip": "1000",
+                "max_policy_change_tip": "1000",
                 "max_alert_tip": "1000",
                 "block_release_gas_limit": BLOCK_GAS_LIMIT.0.to_string(),
             },
@@ -372,7 +372,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": true,
             "balance": FUNDED_BALANCE.to_string(),
             "nonce": "0",
-            "config": initial_config(),
+            "policy_state": initial_policy_state(),
             "alert": null,
         })
     );
@@ -384,7 +384,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": false,
             "balance": "0",
             "nonce": "0",
-            "config": initial_config(),
+            "policy_state": initial_policy_state(),
             "alert": null,
         })
     );
@@ -697,7 +697,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": true,
             "balance": (FUNDED_BALANCE - AMOUNT - fee).to_string(),
             "nonce": "1",
-            "config": initial_config(),
+            "policy_state": initial_policy_state(),
             "alert": null,
         })
     );
@@ -709,7 +709,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": true,
             "balance": AMOUNT.to_string(),
             "nonce": "0",
-            "config": initial_config(),
+            "policy_state": initial_policy_state(),
             "alert": null,
         })
     );
@@ -978,7 +978,7 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
     };
     let setup = make(
         0,
-        Action::ChangeConfig(TripletIndex::new(0).unwrap(), policy),
+        Action::ChangePolicy(TripletIndex::new(0).unwrap(), policy),
     );
     let setup_hash = hex(setup.tx_hash(PARAMS.network).as_bytes());
     assert_eq!(submit(api, &setup).await["result"]["hash"], setup_hash);
@@ -992,7 +992,7 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
             json!({"address":hex(sender.as_bytes())}),
         )
         .await;
-        (account["config"]["in_force"]["threshold_as_watcher"] == 1).then_some(())
+        (account["policy_state"]["in_force"]["threshold_as_watcher"] == 1).then_some(())
     })
     .await;
     let alert = make(1, Action::Alert(Delay::TwoHours));
@@ -1051,12 +1051,12 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
         DELAYED_PAYER,
         ActionBody {
             sender: api_node.accounts.address(DELAYED_PAYER),
-            payload: Action::ChangeConfig(TripletIndex::new(0).unwrap(), policy.clone()),
+            payload: Action::ChangePolicy(TripletIndex::new(0).unwrap(), policy.clone()),
             ..transfer_body(&api_node, 0, Address::default(), AMOUNT)
         },
     );
     let setup_hash = hex(setup.tx_hash(PARAMS.network).as_bytes());
-    // Exercise the default public listener with a signed config change. Pad the JSON
+    // Exercise the default public listener with a signed policy change. Pad the JSON
     // with whitespace to reach the exact transport cap without changing signed bytes.
     let request = json!({
         "jsonrpc": "2.0", "id": 1, "method": "spq_submitTransaction",
@@ -1079,7 +1079,7 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
             json!({"address": hex(api_node.accounts.address(DELAYED_PAYER).as_bytes())}),
         )
         .await;
-        (account["config"]["in_force"]["guardian"]
+        (account["policy_state"]["in_force"]["guardian"]
             == hex(api_node.accounts.address(GUARDIAN).as_bytes()))
         .then_some(())
     })

@@ -196,7 +196,7 @@
         "price": "2000000000",
         "priority": "1000000000",
         "action": {
-          "change_config": {
+          "change_policy": {
             "triplet_index": 0,
             "policy": {
               "keys": [
@@ -214,7 +214,7 @@
                   "delay_seconds": 0
                 }
               ],
-              "change_config_triplets": [
+              "change_policy_triplets": [
                 {
                   "guardian_required": false,
                   "owner_threshold": 1,
@@ -243,7 +243,7 @@
         "price": "2000000000",
         "priority": "1000000000",
         "action": {
-          "change_config": {
+          "change_policy": {
             "triplet_index": 2,
             "policy": {
               "keys": [
@@ -286,7 +286,7 @@
                   "delay_seconds": 600
                 }
               ],
-              "change_config_triplets": [
+              "change_policy_triplets": [
                 {
                   "guardian_required": true,
                   "owner_threshold": 2,
@@ -328,7 +328,7 @@
         "price": "2000000000",
         "priority": "1000000000",
         "action": {
-          "change_config": {
+          "change_policy": {
             "triplet_index": 5,
             "policy": {
               "keys": [
@@ -485,7 +485,7 @@
                   "delay_seconds": 86400
                 }
               ],
-              "change_config_triplets": [
+              "change_policy_triplets": [
                 {
                   "guardian_required": false,
                   "owner_threshold": 1,
@@ -610,7 +610,7 @@
       "why": "a triplet index is at most 5"
     },
     {
-      "name": "change_config_triplet_index_6",
+      "name": "change_policy_triplet_index_6",
       "encoding": "0x01aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa07000000000000000094357700000000000000000000000000ca9a3b000000000000000000000000010601010201010101010101010101010101010101010101010101010101010101010101010100010001000100000001010000",
       "why": "a triplet index is at most 5"
     },
@@ -675,7 +675,7 @@
       "why": "an action has at most 6 triplets"
     },
     {
-      "name": "seven_change_config_triplets",
+      "name": "seven_change_policy_triplets",
       "encoding": "0x01aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa07000000000000000094357700000000000000000000000000ca9a3b000000000000000000000000010001010201010101010101010101010101010101010101010101010101010101010101010100010007000100000101000102000103000104000105000106000001010000",
       "why": "an action has at most 6 triplets"
     },

@@ -36,11 +36,11 @@ fn test_funded_accounts_use_the_devnet_rows() {
         (5, Delay::TenMinutes),
     ] {
         let account = WalletAccount::funded(1, index, &[SLH_BLAKE2S]);
-        let config = PolicyRef::Stored(account.policy());
-        assert_eq!(config.transfer_triplets()[0].delay(), delay);
-        assert_eq!(config.change_config_triplets()[0].delay(), delay);
+        let policy = PolicyRef::Stored(account.policy());
+        assert_eq!(policy.transfer_triplets()[0].delay(), delay);
+        assert_eq!(policy.change_policy_triplets()[0].delay(), delay);
         assert_eq!(
-            config.change_config_triplets().len(),
+            policy.change_policy_triplets().len(),
             if index == 5 { 2 } else { 1 }
         );
     }

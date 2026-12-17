@@ -200,7 +200,7 @@ impl Encode for PendingPolicyChange {
 
 /// Look up the original rule even when the proposal changes the list.
 fn change_delay(active: PolicyRef<'_>, index: TripletIndex) -> Result<Delay, PolicyChangeError> {
-    let rows = active.change_config_triplets();
+    let rows = active.change_policy_triplets();
     rows.get(usize::from(index.get()))
         .map(|row| row.delay())
         .ok_or(PolicyChangeError::MissingTriplet {

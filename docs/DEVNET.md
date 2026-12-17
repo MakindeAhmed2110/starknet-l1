@@ -206,7 +206,7 @@ the head is another block. `spq_getNetwork` and `spq_getBlock` name no head and 
 |---|---|---|
 | `spq_getNetwork` | none | `api_version`, `network_id`, `genesis_hash`, `schemes`, `tx_versions`, `block_interval_seconds`, `max_future_timestamp_seconds`, `funded_accounts`, `node_commit` and `delay_params` |
 | `spq_getHead` | none | `hash`, `height`, `timestamp`, `next_base_price` |
-| `spq_getAccount` | `address`, optional `at` | `head`, `address`, `exists`, `balance`, `nonce`, `config` and `alert` |
+| `spq_getAccount` | `address`, optional `at` | `head`, `address`, `exists`, `balance`, `nonce`, `policy_state` and `alert` |
 | `spq_submitTransaction` | `transaction`: the canonical encoding, as hex | `hash`, and `status`: `pool`, `waiting` or `included` |
 | `spq_getTransactionStatus` | `hash`, `at` | `head` and `inclusion`. A transaction outside the current chain returns `inclusion: null` and no other fields besides `head`. An inclusion gives `hash`, `height`, zero-based `position` and `depth`. The separate `delayed` field is null unless this transaction requested a delayed transfer. Otherwise it gives `release_at`, `outcome`, `reason` and `release_block` as described below. |
 | `spq_getBlock` | `block_id`, a string (hash, height in decimal or `"latest"`), optional `bodies`, `releases` and `raw` flags | `hash`, `height`, `parent_hash`, `timestamp`, `gas_used`, `base_price`, `reward_address`, `difficulty_target` (compact target as eight hex digits prefixed with `0x`), `tx_list_commitment`, `release_commitment` and `tx_entries`. An unknown block returns `null`. |
@@ -216,19 +216,19 @@ Version 1 is supported. The scheme IDs are 1 for SHA2-128s, 2 for BLAKE2s-128s,
 3 for BLAKE2s-128f and 4 for SHA2-128f. With `k` schemes, index `i` of scheme
 position `j` is funded when `i * k + j < funded_accounts`. `node_commit` is
 null unless built with `SPQ_NODE_COMMIT`. `delay_params` gives the priority
-caps `max_config_change_tip` and `max_alert_tip` and the `block_release_gas_limit`.
+caps `max_policy_change_tip` and `max_alert_tip` and the `block_release_gas_limit`.
 Triplet `delay` and alert `level` use the same [delay tags](agents/ACCOUNT_TX_DESIGN.md#triplet-encoding).
 For example, tag 8 means one week. Alert transactions accept 3 through 9 or 0 to
 clear. A cleared alert appears as `null` on the account.
 
-**Account.** The `config` object always includes `in_force` and
+**Account.** The `policy_state` object always includes `in_force` and
 `pending_change`. The active policy contains `keys`, `transfer_triplets`,
-`change_config_triplets`, `guardian`, `watchers`, `threshold_as_guardian` and
+`change_policy_triplets`, `guardian`, `watchers`, `threshold_as_guardian` and
 `threshold_as_watcher`. Each logical key has ordered `slots` with `scheme_type`
 and `public_key`. Initial keys are null. A triplet contains `guardian_required`,
 `owner_threshold` and `delay`. A null role threshold disables that role.
 
-A pending change blocks outgoing transfers. It has `triplet_index`, `proposed_config`,
+A pending change blocks outgoing transfers. It has `triplet_index`, `proposed_policy`,
 `requested_at`, `own_due_at` and `expected_activation_at`. The last field
 includes eligible watcher raises known at this head. Once active, the proposal
 appears in `in_force` and `pending_change` is null. The account's own `alert` is
@@ -244,7 +244,7 @@ flag is independent.
 
 - `bodies` adds `body` per entry. It includes `version`, `sender`, `nonce`, `price`,
   `priority`, nullable `metadata` and `action`. A `transfer` adds `triplet_index`
-  and `transfers`. A `change_config` adds `triplet_index` and `proposed_config`.
+  and `transfers`. A `change_policy` adds `triplet_index` and `proposed_policy`.
   An `alert` adds `level`. An unavailable body is `null`.
   For a known transfer on the canonical chain, `effect` appears beside `body`.
   It is `paid` for immediate payment or `delayed` for a queued transfer, even
@@ -269,7 +269,7 @@ and leaves the original pool and waiting entries in place.
 A transaction refusal carries a code, a symbolic message and any details in the table below.
 An invalid transaction parameter, including malformed or oversized hex, gives `-32602`
 (`Invalid params`) without `data`. Decoding valid hex can identify a duplicate
-signer (3), incorrect signature order (4) or an invalid account configuration (18).
+signer (3), incorrect signature order (4) or an invalid account policy (18).
 Other decoding failures give code 1 without `data`.
 Internal failures, including shutdowns and inconsistent node
 state, give `-32603` (`Internal error`) without `data`. The node logs the cause. A wallet
@@ -293,7 +293,7 @@ should check for inclusion after a submission returns an internal error.
 | 14 | `ARITHMETIC_OVERFLOW` |  |
 | 16 | `ZERO_TRANSFER_AMOUNT` |  |
 | 17 | `TRANSFER_BLOCKED` |  |
-| 18 | `INVALID_ACCOUNT_CONFIG` |  |
+| 18 | `INVALID_ACCOUNT_POLICY` |  |
 | 19 | `CHANGE_DELAY_LONGER_THAN_PENDING` |  |
 | 20 | `CHANGE_REPLACEMENT_TOO_EARLY` | `replacement_allowed_at` |
 | 21 | `INVALID_ALERT_LEVEL` |  |
@@ -344,7 +344,7 @@ The local `block_releases` row keeps every examined hash and its effect so a dis
 can undo status changes. Each entry takes 33 bytes, or 41 with a rescheduled deadline.
 The queue holds the sender and cancel count while a transfer waits. The
 `transfer_status` request uses nine bytes for the tag and initial deadline.
-A config change prevents payment immediately. The delayed outcome stays
+A policy change prevents payment immediately. The delayed outcome stays
 `null` until a release block records the cancellation. Then `outcome` is
 `dropped`, `reason` is `canceled` and `release_block` identifies that block.
 
@@ -455,7 +455,7 @@ The others are gauges.
 | `spq_blocks_invalid_total{validation}` | blocks that failed `stateless` or `state` validation |
 | `spq_chain_blocks_connected_total`, `spq_chain_blocks_disconnected_total` | blocks that joined the chain, a block again each time it joins, and blocks reverted off it |
 | `spq_chain_txs_connected_total`, `spq_chain_txs_disconnected_total` | the transactions of those blocks; their difference is what the chain gained |
-| `spq_releases_total{effect}` | delayed transfers the release phases of those blocks examined, by what they did with each: `released`, `rescheduled` (a watcher alert moved it later), `dropped_canceled` (a config change of the sender canceled it) or `dropped_insufficient_funds` |
+| `spq_releases_total{effect}` | delayed transfers the release phases of those blocks examined, by what they did with each: `released`, `rescheduled` (a watcher alert moved it later), `dropped_canceled` (a policy change of the sender canceled it) or `dropped_insufficient_funds` |
 | `spq_block_interval_seconds` | histogram: the time between the timestamps of a block that joined the chain and of its parent, to the second; the first block after genesis is not measured |
 | `spq_messages_total{message, direction}`, `spq_message_bytes_total{message, direction}` | protocol messages `received` and `sent`, and the bytes they took on the wire, by kind of message (`Txs`, `BlockAnnounce`, …) |
 | `spq_message_handling_seconds_total{message}` | time the node took to handle the messages it received, by kind: for `Txs` it is mostly signature verification, for `BlockAnnounce` and `BlockTxHashes` validation and execution |
@@ -472,7 +472,7 @@ The others are gauges.
 | `spq_tx_simulator_accounts`, `spq_tx_simulator_balance` | (tx-simulator) its accounts and the sum of their balances |
 | `spq_tx_simulator_txs_sent_total`, `spq_tx_simulator_txs_confirmed`, `spq_tx_simulator_txs_pending` | (tx-simulator) payments sent, included now, and waiting for a block |
 | `spq_tx_simulator_rebroadcasts_total`, `spq_tx_simulator_txs_reverted_total` | (tx-simulator) announcements repeated; confirmed payments a reorg took out |
-| `spq_tx_simulator_transfers_waiting`, `spq_tx_simulator_transfers_released`, `spq_tx_simulator_transfers_dropped` | (tx-simulator) payments of accounts with a transfer delay that the chain includes: those no block has released or dropped yet (a config change's cancel included, until a release phase drops it), those released, and those dropped, as the node's status index tells (a reorg can lower the last two) |
+| `spq_tx_simulator_transfers_waiting`, `spq_tx_simulator_transfers_released`, `spq_tx_simulator_transfers_dropped` | (tx-simulator) payments of accounts with a transfer delay that the chain includes: those no block has released or dropped yet (a policy change's cancel included, until a release phase drops it), those released, and those dropped, as the node's status index tells (a reorg can lower the last two) |
 | `spq_tx_simulator_payment_interval_seconds`, `spq_tx_simulator_payment_gas` | (tx-simulator) the time between two payments and the gas of each from an account that pays in its block (one from an account whose transfers wait pays its guardian's signature and the weight of its release on top): the block interval over the first is the payments per block it paces, and that times the second about the gas per block. That is `TXS_PER_BLOCK` up to the interval's rounding down to the millisecond and its floor of 10 ms: 141 a minute paces 141.18, 1024 per 10 seconds 1000 |
 | `spq_tx_simulator_inclusion_seconds` | (tx-simulator) histogram: from sending a payment to first seeing it included, to the second and no finer than the transaction simulator reads its accounts |
 | `spq_tx_simulator_signing_seconds` | (tx-simulator) histogram: time to sign a payment |

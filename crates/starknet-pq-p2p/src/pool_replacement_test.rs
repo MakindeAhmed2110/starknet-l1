@@ -3,15 +3,15 @@ use ledger_core::{Delay, GasPrice, TipCaps};
 use crate::pool_replacement::{PoolAction, ReplacementBid, ReplacementRefusal};
 
 const CAPS: TipCaps = TipCaps {
-    max_config_change_tip: GasPrice(110),
+    max_policy_change_tip: GasPrice(110),
     max_alert_tip: GasPrice(11),
 };
 
 #[test]
 fn test_higher_action_rank_or_shorter_base_delay_wins_without_a_fee_increase() {
     let ordered = [
-        PoolAction::ChangeConfig(Delay::SixHours),
-        PoolAction::ChangeConfig(Delay::OneDay),
+        PoolAction::ChangePolicy(Delay::SixHours),
+        PoolAction::ChangePolicy(Delay::OneDay),
         PoolAction::Alert,
         PoolAction::Transfer(Delay::Zero),
         PoolAction::Transfer(Delay::TwoHours),
@@ -32,7 +32,7 @@ fn test_higher_action_rank_or_shorter_base_delay_wins_without_a_fee_increase() {
 #[test]
 fn test_ties_need_both_bumps_and_the_priority_floor_must_be_attainable() {
     for action in [
-        PoolAction::ChangeConfig(Delay::OneDay),
+        PoolAction::ChangePolicy(Delay::OneDay),
         PoolAction::Alert,
         PoolAction::Transfer(Delay::OneDay),
     ] {
@@ -50,7 +50,7 @@ fn test_ties_need_both_bumps_and_the_priority_floor_must_be_attainable() {
             Err(ReplacementRefusal::NotAllowed)
         );
     }
-    let change = PoolAction::ChangeConfig(Delay::OneWeek);
+    let change = PoolAction::ChangePolicy(Delay::OneWeek);
     assert_eq!(
         bid(change, 220, 110).replaces(bid(change, 200, 100), 10, CAPS),
         Ok(())

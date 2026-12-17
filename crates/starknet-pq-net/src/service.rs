@@ -19,8 +19,8 @@ use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::message::{Channel, Message};
 use starknet_pq_p2p::node::{
-    Action, AddressCandidate, AuxProofRefusal, CandidateRefusal, ConfigAtHead,
-    ExtendProvenChainError, Node, NodeMetrics, ProvenHead, SubmitOutcome, TxInclusion,
+    Action, AddressCandidate, AuxProofRefusal, CandidateRefusal, ExtendProvenChainError, Node,
+    NodeMetrics, PolicyStateAtHead, ProvenHead, SubmitOutcome, TxInclusion,
 };
 use starknet_pq_p2p::peer::{Direction, PeerCounts};
 use starknet_pq_p2p::producer::Template;
@@ -111,13 +111,13 @@ pub enum NodeEvent {
     },
 }
 
-/// The record and configuration of an account at one head.
+/// The record and policy state of an account at one head.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountAtHead {
     pub head: ChainHead,
     pub record: AccountRecord,
     /// Policy and watcher state in force at the head, including any pending change.
-    pub config: ConfigAtHead,
+    pub policy_state: PolicyStateAtHead,
 }
 
 /// The head with its header, and the base price of the block after it, read in one turn of the
@@ -468,7 +468,7 @@ impl NodeHandle {
         self.ask(|reply| Command::Account(address, reply)).await
     }
 
-    /// The account's record and configuration at one head.
+    /// The account's record and policy state at one head.
     pub async fn account_at_head(&self, address: Address) -> Result<AccountAtHead, ServiceStopped> {
         self.ask(|reply| Command::AccountAtHead(address, reply))
             .await
@@ -562,7 +562,7 @@ impl NodeHandle {
     }
 
     /// The keys that signed each transaction of a block of the current chain, in block order,
-    /// as bits under the configs in force at the transaction's point in the block (design
+    /// as bits under the policies in force at the transaction's point in the block (design
     /// §8.2): what a prover makes the block's records of. `None` for a block that is not on
     /// the current chain.
     pub async fn block_signer_keys(
@@ -957,7 +957,7 @@ where
         AccountAtHead {
             head: self.node.head(),
             record: self.node.account(address),
-            config: self.node.account_config(address),
+            policy_state: self.node.account_policy_state(address),
         }
     }
 

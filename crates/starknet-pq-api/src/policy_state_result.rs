@@ -2,34 +2,34 @@
 
 use ledger_core::{Address, PolicyRef, PublicKey, Triplet, due};
 use serde::Serialize;
-use starknet_pq_p2p::node::ConfigAtHead;
+use starknet_pq_p2p::node::PolicyStateAtHead;
 
 use crate::decimal_u64::DecimalU64;
 use crate::hex_param::to_hex;
 
-/// Configuration of an account at the requested head.
+/// Policy state of an account at the requested head.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ConfigResult {
+pub struct PolicyStateResult {
     /// Policy applied at the head.
     pub in_force: PolicyResult,
     /// Proposed replacement, if a change is pending.
     pub pending_change: Option<PendingChangeResult>,
 }
 
-impl From<&ConfigAtHead> for ConfigResult {
-    fn from(config: &ConfigAtHead) -> Self {
-        let active = config
+impl From<&PolicyStateAtHead> for PolicyStateResult {
+    fn from(policy_state: &PolicyStateAtHead) -> Self {
+        let active = policy_state
             .active
             .as_ref()
             .map_or(PolicyRef::Initial, PolicyRef::Stored);
         Self {
             in_force: active.into(),
-            pending_change: config.pending.as_ref().map(|(change, deadline)| {
+            pending_change: policy_state.pending.as_ref().map(|(change, deadline)| {
                 let index = change.triplet_index().get();
-                let base = active.change_config_triplets()[usize::from(index)].delay();
+                let base = active.change_policy_triplets()[usize::from(index)].delay();
                 PendingChangeResult {
                     triplet_index: index,
-                    proposed_config: PolicyRef::Stored(change.proposal()).into(),
+                    proposed_policy: PolicyRef::Stored(change.proposal()).into(),
                     requested_at: DecimalU64(change.requested_at()),
                     own_due_at: DecimalU64(due(change.requested_at(), base.seconds())),
                     expected_activation_at: DecimalU64(*deadline),
@@ -45,7 +45,7 @@ pub struct PendingChangeResult {
     /// Zero-based change row in the active policy.
     pub triplet_index: u8,
     /// Complete replacement policy.
-    pub proposed_config: PolicyResult,
+    pub proposed_policy: PolicyResult,
     /// Inclusion time in Unix seconds.
     pub requested_at: DecimalU64,
     /// Base deadline in Unix seconds before watcher delays.
@@ -54,15 +54,15 @@ pub struct PendingChangeResult {
     pub expected_activation_at: DecimalU64,
 }
 
-/// The initial or configured rules for this account.
+/// The initial or changed policy for this account.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PolicyResult {
     /// Logical keys in canonical order. `null` means the initial signing key derives the address.
     pub keys: Option<Vec<LogicalKeyResult>>,
     /// Rules indexed by the signed transfer triplet index.
     pub transfer_triplets: Vec<TripletResult>,
-    /// Rules indexed by the signed configuration change triplet index.
-    pub change_config_triplets: Vec<TripletResult>,
+    /// Rules indexed by the signed policy change triplet index.
+    pub change_policy_triplets: Vec<TripletResult>,
     /// Address of the account that can co-sign, if any.
     pub guardian: Option<Address>,
     /// Ordered addresses whose alerts can delay this account's actions.
@@ -92,8 +92,8 @@ impl From<PolicyRef<'_>> for PolicyResult {
                 .iter()
                 .map(TripletResult::from)
                 .collect(),
-            change_config_triplets: policy
-                .change_config_triplets()
+            change_policy_triplets: policy
+                .change_policy_triplets()
                 .iter()
                 .map(TripletResult::from)
                 .collect(),
@@ -152,5 +152,5 @@ impl From<&PublicKey> for KeyResult {
 }
 
 #[cfg(test)]
-#[path = "config_result_test.rs"]
-mod config_result_test;
+#[path = "policy_state_result_test.rs"]
+mod policy_state_result_test;

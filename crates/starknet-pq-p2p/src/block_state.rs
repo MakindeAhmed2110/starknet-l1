@@ -101,7 +101,7 @@ pub(crate) struct BlockState<'a, S> {
     executor: &'a Executor,
     storage: &'a S,
     accounts: TableInBlock<Address, AccountRecord>,
-    account_configs: TableInBlock<Address, Option<AccountPolicyState>>,
+    account_policy_states: TableInBlock<Address, Option<AccountPolicyState>>,
     watchers: TableInBlock<Address, WatcherState>,
     delayed_queue: DelayedQueueInBlock,
 }
@@ -113,7 +113,7 @@ impl<'a, S: StateStorage> BlockState<'a, S> {
             executor,
             storage,
             accounts: TableInBlock::new(),
-            account_configs: TableInBlock::new(),
+            account_policy_states: TableInBlock::new(),
             watchers: TableInBlock::new(),
             delayed_queue: DelayedQueueInBlock::new(),
         }
@@ -139,23 +139,24 @@ impl<'a, S: StateStorage> BlockState<'a, S> {
         self.account(address) != AccountRecord::default()
     }
 
-    /// The config row of the account at `address`, as the block sees it now; `None` for an
+    /// The policy row of the account at `address`, as the block sees it now; `None` for an
     /// account that set no policy.
-    pub(crate) fn account_config(&mut self, address: Address) -> Option<AccountPolicyState> {
+    pub(crate) fn account_policy_state(&mut self, address: Address) -> Option<AccountPolicyState> {
         let storage = self.storage;
-        self.account_configs
-            .read(address, || storage.account_config(address))
+        self.account_policy_states
+            .read(address, || storage.account_policy_state(address))
     }
 
-    /// Writes the config row of the account at `address`; `None` deletes it.
-    pub(crate) fn set_account_config(
+    /// Writes the policy row of the account at `address`; `None` deletes it.
+    pub(crate) fn set_account_policy_state(
         &mut self,
         address: Address,
-        config: Option<AccountPolicyState>,
+        policy_state: Option<AccountPolicyState>,
     ) {
         let storage = self.storage;
-        self.account_configs
-            .write(address, config, || storage.account_config(address));
+        self.account_policy_states.write(address, policy_state, || {
+            storage.account_policy_state(address)
+        });
     }
 
     pub(crate) fn watcher(&mut self, address: Address) -> WatcherState {
@@ -171,7 +172,7 @@ impl<'a, S: StateStorage> BlockState<'a, S> {
     /// Marks the point [`Self::rollback`] returns to, in every table: before a transaction.
     pub(crate) fn checkpoint(&mut self) {
         self.accounts.checkpoint();
-        self.account_configs.checkpoint();
+        self.account_policy_states.checkpoint();
         self.watchers.checkpoint();
         self.delayed_queue.checkpoint();
     }
@@ -180,7 +181,7 @@ impl<'a, S: StateStorage> BlockState<'a, S> {
     /// transaction that failed had written before it failed.
     pub(crate) fn rollback(&mut self) {
         self.accounts.rollback();
-        self.account_configs.rollback();
+        self.account_policy_states.rollback();
         self.watchers.rollback();
         self.delayed_queue.rollback();
     }
@@ -198,17 +199,16 @@ impl<'a, S: StateStorage> BlockState<'a, S> {
                     StateRow::Account(address, record_at_head),
                 )
             });
-        let account_configs =
-            self.account_configs
-                .into_written()
-                .map(|(address, config, config_at_head)| {
-                    (
-                        StateRow::AccountConfig(address, config),
-                        StateRow::AccountConfig(address, config_at_head),
-                    )
-                });
+        let account_policy_states = self.account_policy_states.into_written().map(
+            |(address, policy_state, policy_state_at_head)| {
+                (
+                    StateRow::AccountPolicyState(address, policy_state),
+                    StateRow::AccountPolicyState(address, policy_state_at_head),
+                )
+            },
+        );
         let (rows, mut rows_at_head): (Vec<StateRow>, Vec<StateRow>) = accounts
-            .chain(account_configs)
+            .chain(account_policy_states)
             .chain(
                 self.watchers
                     .into_written()

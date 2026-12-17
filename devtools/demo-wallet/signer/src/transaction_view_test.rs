@@ -96,7 +96,7 @@ fn later_payment_view(raw: &[u8], hash: String) -> TransactionView {
             recipient: to_hex(&[5; 32]),
             amount: "1200000".to_owned(),
         }],
-        proposed_config: None,
+        proposed_policy: None,
         alert_level: None,
         metadata: None,
         sender_signers: vec![owner_view()],
@@ -165,7 +165,7 @@ fn test_names_an_alert_and_its_level() {
     assert_eq!(result.action, "alert");
     assert_eq!(result.alert_level, Some(3));
     assert_eq!(result.triplet_index, None);
-    assert_eq!(result.proposed_config, None);
+    assert_eq!(result.proposed_policy, None);
     assert!(result.transfers.is_empty());
 }
 
@@ -173,13 +173,13 @@ fn test_names_an_alert_and_its_level() {
 fn test_displays_a_policy_change_in_full() {
     let policy = WalletAccount::funded(45, 5, &[SCHEME]).policy().clone();
     let (raw, _) = signed_body(ActionBody {
-        payload: Action::ChangeConfig(TripletIndex::new(1).unwrap(), policy.clone()),
+        payload: Action::ChangePolicy(TripletIndex::new(1).unwrap(), policy.clone()),
         ..payment_body(7)
     });
     let result = view_transaction(&raw, NETWORK).unwrap();
-    assert_eq!(result.action, "change_config");
+    assert_eq!(result.action, "change_policy");
     assert_eq!(result.triplet_index, Some(1));
-    assert_eq!(result.proposed_config, Some(policy_view(&policy)));
+    assert_eq!(result.proposed_policy, Some(policy_view(&policy)));
     assert_eq!(result.alert_level, None);
     assert!(result.transfers.is_empty());
 }

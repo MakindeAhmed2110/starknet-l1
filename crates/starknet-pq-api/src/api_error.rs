@@ -16,7 +16,7 @@ use crate::method_results::HeadRef;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
-    /// The sender approving a transfer or configuration change.
+    /// The sender approving a transfer or policy change.
     Owner,
     /// The account named by the sender to co-sign or recover it.
     Guardian,
@@ -63,8 +63,8 @@ pub enum ApiError {
     ZeroTransferAmount,
     /// A pending change prevents outgoing transfers.
     TransferBlocked,
-    /// The proposed account policy violates a configuration rule.
-    InvalidAccountConfig,
+    /// The proposed account policy violates a policy rule.
+    InvalidAccountPolicy,
     /// The proposed change has a longer base delay than the pending change.
     ChangeDelayLongerThanPending,
     /// An equal-delay replacement must wait until the given Unix second.
@@ -117,7 +117,7 @@ impl ApiError {
             Self::ArithmeticOverflow => 14,
             Self::ZeroTransferAmount => 16,
             Self::TransferBlocked => 17,
-            Self::InvalidAccountConfig => 18,
+            Self::InvalidAccountPolicy => 18,
             Self::ChangeDelayLongerThanPending => 19,
             Self::ChangeReplacementTooEarly { .. } => 20,
             Self::InvalidAlertLevel => 21,
@@ -154,7 +154,7 @@ impl ApiError {
             Self::ArithmeticOverflow => "ARITHMETIC_OVERFLOW",
             Self::ZeroTransferAmount => "ZERO_TRANSFER_AMOUNT",
             Self::TransferBlocked => "TRANSFER_BLOCKED",
-            Self::InvalidAccountConfig => "INVALID_ACCOUNT_CONFIG",
+            Self::InvalidAccountPolicy => "INVALID_ACCOUNT_POLICY",
             Self::ChangeDelayLongerThanPending => "CHANGE_DELAY_LONGER_THAN_PENDING",
             Self::ChangeReplacementTooEarly { .. } => "CHANGE_REPLACEMENT_TOO_EARLY",
             Self::InvalidAlertLevel => "INVALID_ALERT_LEVEL",
@@ -228,7 +228,7 @@ impl ApiError {
             | Self::InvalidRecipientOrder
             | Self::PriorityAbovePrice
             | Self::TransferBlocked
-            | Self::InvalidAccountConfig
+            | Self::InvalidAccountPolicy
             | Self::ChangeDelayLongerThanPending
             | Self::InvalidAlertLevel
             | Self::AlertLevelUnchanged

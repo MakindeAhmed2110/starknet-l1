@@ -25,7 +25,7 @@ pub type Signers = RoleLists<PublicKey>;
 /// The keys that signed a transaction that executed, both ways of naming them.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ResolvedSigners {
-    /// The keys as bits under the configs in force at the transaction's point in its block:
+    /// The keys as bits under the policies in force at the transaction's point in its block:
     /// the account's for the owner's, its guardian's for the custodian's.
     pub signer_keys: SignerKeys,
     /// Hashes of the same keys in each role's canonical signing order.
@@ -168,7 +168,7 @@ pub(crate) fn execute_tx(
     execute_signed_tx(state, params, pricing, now, body, signers).map(|(outcome, _)| outcome)
 }
 
-/// [`execute_tx`], which also returns the keys that signed, as the configs in force at the
+/// [`execute_tx`], which also returns the keys that signed, as the policies in force at the
 /// transaction's point name them.
 pub(crate) fn execute_signed_tx(
     state: &mut BlockState<'_, impl StateStorage>,
@@ -215,7 +215,7 @@ fn execute_action(
             found: *body.nonce,
         });
     }
-    let row = state.account_config(body.sender);
+    let row = state.account_policy_state(body.sender);
     let mut watchers = HashMap::new();
     if let Some(policy) = &row {
         load_watchers(state, policy, &mut watchers);
@@ -229,7 +229,9 @@ fn execute_action(
     let active = row.as_ref().map_or(PolicyRef::Initial, |policy| {
         PolicyRef::Stored(policy.in_force(now, |id| watchers[&id].history()).active)
     });
-    let guardian = active.guardian().and_then(|id| state.account_config(id));
+    let guardian = active
+        .guardian()
+        .and_then(|id| state.account_policy_state(id));
     if let Some(policy) = &guardian {
         load_watchers(state, policy, &mut watchers);
     }
@@ -258,7 +260,7 @@ fn execute_action(
     };
     let caps = params.delay_params.tip_caps();
     let cap = match body.payload {
-        Action::ChangeConfig(..) => Some(caps.max_config_change_tip),
+        Action::ChangePolicy(..) => Some(caps.max_policy_change_tip),
         Action::Alert(_) => Some(caps.max_alert_tip),
         Action::Transfer(..) => None,
     };
@@ -298,7 +300,7 @@ fn execute_action(
             delayed = Some((*release_time, request));
             effect
         }
-        (Action::ChangeConfig(_, policy), PreparedAction::ChangeConfig(_)) => {
+        (Action::ChangePolicy(_, policy), PreparedAction::ChangePolicy(_)) => {
             GasEffect::writes(policy)
         }
         (Action::Alert(_), PreparedAction::Alert(_)) => GasEffect::NOTHING,
@@ -323,8 +325,8 @@ fn execute_action(
                 .push_delayed_transfer(time, request)
                 .map_err(BrokenInvariant::DelayedQueue)?;
         }
-        PreparedAction::ChangeConfig(policy) => {
-            state.set_account_config(body.sender, Some(*policy))
+        PreparedAction::ChangePolicy(policy) => {
+            state.set_account_policy_state(body.sender, Some(*policy))
         }
         PreparedAction::Alert(watcher) => state.set_watcher(body.sender, watcher),
     }

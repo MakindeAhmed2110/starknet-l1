@@ -44,19 +44,19 @@ const endpoint = "https://node.test/v0";
 const row = { guardian_required: false, owner_threshold: 1, delay: 0 };
 const slot = { scheme_type: 2, public_key: hash };
 const policy = {
-  keys: [{ slots: [slot] }], transfer_triplets: [row], change_config_triplets: [row],
+  keys: [{ slots: [slot] }], transfer_triplets: [row], change_policy_triplets: [row],
   guardian: null, watchers: [], threshold_as_guardian: 1, threshold_as_watcher: null,
 };
-const config = { in_force: policy, pending_change: null };
+const policy_state = { in_force: policy, pending_change: null };
 /** An account as `spq_getAccount` gives it, with `fields` in place of its own. */
 function accountAnswer(fields: Record<string, unknown> = {}): Record<string, unknown> {
-  return { head: { hash, height: "1234" }, exists: true, balance: "10", nonce: "1", config, alert: null, ...fields };
+  return { head: { hash, height: "1234" }, exists: true, balance: "10", nonce: "1", policy_state, alert: null, ...fields };
 }
 /** That account as the wallet reads it at `address`. */
 function accountRead(address: string) {
   return {
     address, exists: true, balance: "10", nonce: 1, headHeight: 1234, headHash: hash,
-    config: { inForce: parsePolicy(policy), pendingChange: undefined }, alert: undefined,
+    policyState: { inForce: parsePolicy(policy), pendingChange: undefined }, alert: undefined,
   };
 }
 /** A network as `spq_getNetwork` gives it. */
@@ -70,7 +70,7 @@ const network = {
   max_future_timestamp_seconds: "60",
   funded_accounts: "512",
   node_commit: "1697780",
-  delay_params: { max_alert_tip: "10", max_config_change_tip: "1" },
+  delay_params: { max_alert_tip: "10", max_policy_change_tip: "1" },
 };
 
 describe("parsers, on the shapes docs/DEVNET.md lists", () => {
@@ -85,7 +85,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       maxFutureTimestampSeconds: 60,
       fundedAccounts: 512,
       nodeCommit: "1697780",
-      delayParams: { maxAlertTip: "10", maxConfigChangeTip: "1" },
+      delayParams: { maxAlertTip: "10", maxPolicyChangeTip: "1" },
     });
     const offDevnet = parseNetwork({ ...network, funded_accounts: null, node_commit: null });
     expect(offDevnet.fundedAccounts).toBeUndefined();
@@ -151,7 +151,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     expect(parseNetwork({ ...network, funded_accounts: null }).fundedAccounts).toBeUndefined();
   });
 
-  it("refuse an account without its head or its config", () => {
+  it("refuse an account without its head or its policy", () => {
     expect(() => parseAccount("0x01", accountAnswer({ head: undefined }))).toThrow("the node's account head is not an object");
     expect(() => parseAccount("0x01", accountAnswer({ head: { hash } }))).toThrow(
       "the node's head height is not a whole number in decimal",
@@ -161,8 +161,8 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     );
     expect(() => parseAccount("0x01", accountAnswer({ head: { height: "1234" } }))).toThrow("the node's head hash is not 0x hex");
     for (const absent of [undefined, null]) {
-      expect(() => parseAccount("0x01", accountAnswer({ config: absent }))).toThrow(
-        "the node's account configuration is not an object",
+      expect(() => parseAccount("0x01", accountAnswer({ policy_state: absent }))).toThrow(
+        "the node's account policy is not an object",
       );
     }
   });
@@ -259,28 +259,28 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
   });
 
   it("reads a full pending proposal, its index and both deadlines", () => {
-    const pending = { triplet_index: 0, proposed_config: policy, requested_at: "100", own_due_at: "700", expected_activation_at: "7300" };
-    const account = accountAnswer({ config: { in_force: policy, pending_change: pending } });
-    expect(parseAccount(hash, account).config).toEqual({
+    const pending = { triplet_index: 0, proposed_policy: policy, requested_at: "100", own_due_at: "700", expected_activation_at: "7300" };
+    const account = accountAnswer({ policy_state: { in_force: policy, pending_change: pending } });
+    expect(parseAccount(hash, account).policyState).toEqual({
       inForce: parsePolicy(policy),
-      pendingChange: { tripletIndex: 0, proposedConfig: parsePolicy(policy), requestedAt: 100, ownDueAt: 700, expectedActivationAt: 7300 },
+      pendingChange: { tripletIndex: 0, proposedPolicy: parsePolicy(policy), requestedAt: 100, ownDueAt: 700, expectedActivationAt: 7300 },
     });
-    expect(() => parseAccount(hash, accountAnswer({ config: { in_force: policy, pending_change: { ...pending, proposed_config: { ...policy, keys: null } } } }))).toThrow("missing proposed keys");
+    expect(() => parseAccount(hash, accountAnswer({ policy_state: { in_force: policy, pending_change: { ...pending, proposed_policy: { ...policy, keys: null } } } }))).toThrow("missing proposed keys");
   });
 
   it("reads the two tip caps together", () => {
-    for (const delay_params of [[], { max_alert_tip: "1" }, { max_config_change_tip: "1" }]) {
+    for (const delay_params of [[], { max_alert_tip: "1" }, { max_policy_change_tip: "1" }]) {
       expect(() => parseNetwork({ ...network, delay_params })).toThrow(NodeApiError);
     }
-    expect(parseNetwork({ ...network, delay_params: { max_alert_tip: "2", max_config_change_tip: "3" } }).delayParams)
-      .toEqual({ maxAlertTip: "2", maxConfigChangeTip: "3" });
+    expect(parseNetwork({ ...network, delay_params: { max_alert_tip: "2", max_policy_change_tip: "3" } }).delayParams)
+      .toEqual({ maxAlertTip: "2", maxPolicyChangeTip: "3" });
   });
 
   it("bounds each policy list, scheme slot and mandatory threshold", () => {
     for (const fields of [
       { keys: Array(MAX_KEYS + 1).fill(policy.keys[0]) }, { watchers: Array(MAX_WATCHERS + 1).fill(hash) },
       { keys: [{ slots: [slot, slot, slot] }] }, { keys: [{ slots: [] }] }, { transfer_triplets: Array(7).fill(row) },
-      { change_config_triplets: [] }, { guardian: hash + "00" }, { threshold_as_guardian: 0 },
+      { change_policy_triplets: [] }, { guardian: hash + "00" }, { threshold_as_guardian: 0 },
       { threshold_as_watcher: 2 }, { transfer_triplets: [{ ...row, delay: 9 }] },
     ]) expect(() => parsePolicy({ ...policy, ...fields })).toThrow(NodeApiError);
   });
@@ -675,9 +675,9 @@ describe("parseBlockTx", () => {
     expect(() => parseBlockTx(entry({ ...PAYMENT, metadata: 7 }))).toThrow("the node's metadata is not 0x hex");
   });
 
-  it("reads an alert and a config proposal without transfers", () => {
+  it("reads an alert and a policy proposal without transfers", () => {
     const { transfers, ...base } = PAYMENT;
-    for (const action of ["alert", "change_config"]) {
+    for (const action of ["alert", "change_policy"]) {
       expect(parseBlockTx(entry({ ...base, action }))).toMatchObject({ action, transfers: [] });
     }
   });

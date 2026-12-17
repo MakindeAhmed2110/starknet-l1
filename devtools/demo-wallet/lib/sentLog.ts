@@ -17,7 +17,7 @@ export interface SentTransaction {
   /**
    * A transaction from the person's account, paying up to 16 recipients; a mint: one
    * transfer from the faucet to them; a guardian setup, the owner-signed change at nonce 0 that
-   * installs the account's guardian and delays; another change of the account's config; or a
+   * installs the account's guardian and delays; another change of the account's policy; or a
    * watchtower's alert. The last three pay no one.
    */
   kind: "transfer" | "mint" | "setup" | "change" | "alert";
@@ -30,7 +30,7 @@ export interface SentTransaction {
   nonce: number;
   /**
    * Its transfers in strictly increasing address order, one per recipient.
-   * None for a guardian setup, a config change or an alert.
+   * None for a guardian setup, a policy change or an alert.
    */
   transfers: SentTransfer[];
   /** The sum of the transfers' amounts, a decimal string. */
@@ -52,7 +52,7 @@ export interface SentTransaction {
   fault?: string | undefined;
   /** The signer's preview of a delay. Once included, the receipt determines when amounts move. */
   waits?: boolean;
-  /** What a config change sets, one line per field, as the wallet described it when it was sent. */
+  /** What a policy change sets, one line per field, as the wallet described it when it was sent. */
   change?: string[];
   /** The level an alert raises the watchtower's alert to. */
   alertLevel?: number;
@@ -239,7 +239,7 @@ export function sentState(sent: SentTransaction, sender?: Pick<AccountState, "no
             where: `${where}, releases at ${utcTime(delayed.releaseAt)}`,
             note: `The fee is paid. This transfer is eligible for release at ${utcTime(
               delayed.releaseAt,
-            )}. A config change before release cancels it.`,
+            )}. A policy change before release cancels it.`,
           };
         case "released":
           return {
@@ -256,7 +256,7 @@ export function sentState(sent: SentTransaction, sender?: Pick<AccountState, "no
             note:
               delayed.reason === "insufficient_funds"
                 ? "At its release the balance did not cover the amounts, so the transfers were dropped. The fee was paid; the amounts never left."
-                : "A config change canceled this transfer. Only the fee was charged.",
+                : "A policy change canceled this transfer. Only the fee was charged.",
           };
       }
     }

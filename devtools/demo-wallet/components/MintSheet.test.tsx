@@ -22,11 +22,11 @@ const me: ActiveAccount = {
   key: { kind: "seed", scheme, seed: "0x" + "09".repeat(48) },
 };
 const faucetKey: KeyInfo = { address: faucetAddress, publicKey: "0x00", keySlot: { schemeType: 2, publicKey: "0x" + "ab".repeat(32) }, scheme, guardian: null, setup: null, loadMs: 0 };
-/** The faucet's config, as `spq_getAccount` gives it: one key, no guardian and no delay. */
+/** The faucet's policy, as `spq_getAccount` gives it: one key, no guardian and no delay. */
 const FAUCET_POLICY = {
   keys: null,
   transfer_triplets: [{ guardian_required: false, owner_threshold: 1, delay: 0 }],
-  change_config_triplets: [{ guardian_required: false, owner_threshold: 1, delay: 0 }],
+  change_policy_triplets: [{ guardian_required: false, owner_threshold: 1, delay: 0 }],
   threshold_as_guardian: 1, threshold_as_watcher: null, watchers: [], guardian: null,
 };
 const faucetState: AccountState = {
@@ -36,7 +36,7 @@ const faucetState: AccountState = {
   nonce: 4,
   headHeight: 10,
   headHash: "0x" + "22".repeat(32),
-  config: { inForce: parsePolicy(FAUCET_POLICY), pendingChange: undefined },
+  policyState: { inForce: parsePolicy(FAUCET_POLICY), pendingChange: undefined },
 };
 
 const preview: TransferPreview = {
@@ -78,7 +78,7 @@ function fakeNodeFetch(submitResponse: () => Response): typeof fetch {
               exists: true,
               balance: faucetState.balance,
               nonce: String(faucetState.nonce),
-              config: { in_force: FAUCET_POLICY, pending_change: null },
+              policy_state: { in_force: FAUCET_POLICY, pending_change: null },
             },
     }));
     return new Response(JSON.stringify(answers), { status: 200 });

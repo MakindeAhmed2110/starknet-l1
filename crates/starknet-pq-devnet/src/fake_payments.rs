@@ -1,6 +1,6 @@
 //! Fabricated payments for a development network's transaction simulator: small amounts
 //! between the accounts the devnet's genesis funds ([`crate::chain_params`]), and for the
-//! accounts whose transfers wait long, config changes that cancel their payments and overdrafts
+//! accounts whose transfers wait long, policy changes that cancel their payments and overdrafts
 //! that can fail at release, and for the account with recovery on, one recovery by its
 //! guardian. They exercise relay, signature verification, the pool, templates, the executor
 //! and its release phase.
@@ -23,7 +23,7 @@ use starknet_pq_wallet::wallet::{Order, Payment};
 use starknet_pq_wallet::wallet_loop::OrderSource;
 
 use crate::chain_params::{
-    FUNDED_BALANCE, FundedAccounts, MAX_CONFIG_CHANGE_TIP, RECOVERED_ACCOUNT_INDEX, account_index,
+    FUNDED_BALANCE, FundedAccounts, MAX_POLICY_CHANGE_TIP, RECOVERED_ACCOUNT_INDEX, account_index,
     has_long_delay,
 };
 
@@ -33,7 +33,7 @@ pub const MAX_FAKE_AMOUNT: u64 = 100;
 pub const MAX_FAKE_PRIORITY: u64 = 20;
 // A change, a recovery included, takes the priority of the payment it stands in place of, so
 // the cap of a change holds every priority drawn.
-const _: () = assert!(MAX_FAKE_PRIORITY as u128 <= MAX_CONFIG_CHANGE_TIP.0);
+const _: () = assert!(MAX_FAKE_PRIORITY as u128 <= MAX_POLICY_CHANGE_TIP.0);
 /// A millionth of a funded balance. At the default price this far exceeds the fees on a
 /// payment, so paying it leaves the following overdraft short unless another payment
 /// covers the difference. At higher prices the unused fee budget can cover it too.
@@ -167,7 +167,7 @@ impl FakePayments {
     /// ([`has_long_delay`]) runs a cycle of four nonces:
     ///
     /// 1. the payment;
-    /// 2. a config change that changes nothing, which cancels that payment while it waits
+    /// 2. a policy change that changes nothing, which cancels that payment while it waits
     ///    ([`Order::Cancel`]);
     /// 3. the payment, of [`OVERDRAWN_AMOUNT`];
     /// 4. an overdraft ([`Order::Overdraw`]), which spends that payment's amount while it

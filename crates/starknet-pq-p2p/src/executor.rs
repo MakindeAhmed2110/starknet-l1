@@ -1,7 +1,7 @@
 //! The executor (design §4.2): the account state after the current head, and the two operations
 //! that move it with the head.
 //!
-//! The state lives in the tables `accounts`, `account_configs`, `delayed_transfers` and
+//! The state lives in the tables `accounts`, `account_policy_states`, `delayed_transfers` and
 //! `delayed_meta`; the executor keeps a cache of account records in front of the first, and
 //! reads the others from the storage. It reads the execution state alone, through
 //! [`StateStorage`]: executing a block needs the state and the block, and nothing of node
@@ -146,7 +146,7 @@ impl Executor {
     /// verified, or proven, before. On success the state is the one after the block, and the
     /// returned writes hold every state row the block wrote, then its undo record, the same
     /// rows as they were before the block, in key order, then the keys that signed each
-    /// transaction, as bits under the configs in force at its point, the block's list of
+    /// transaction, as bits under the policies in force at its point, the block's list of
     /// releases, and its entries in the status index: one for each transfer it requested that
     /// waits, and one for each row its release phase examined. On failure the state is
     /// unchanged.
@@ -391,7 +391,7 @@ impl Executor {
                         }
                         // The cache holds account records alone: a row of another state
                         // table is read from the storage each time.
-                        StateRow::AccountConfig(..)
+                        StateRow::AccountPolicyState(..)
                         | StateRow::Watcher(..)
                         | StateRow::DelayedTransfer(..)
                         | StateRow::DelayedSequence(_) => {}

@@ -255,10 +255,10 @@ impl<S: StateStorage> StateStorage for IntervalState<'_, S> {
         }
     }
 
-    fn account_config(&self, address: Address) -> Option<AccountPolicyState> {
-        match self.rows.get(&StateRowKey::AccountConfig(address)) {
-            Some(StateRow::AccountConfig(_, config)) => config.clone(),
-            _ => self.base.account_config(address),
+    fn account_policy_state(&self, address: Address) -> Option<AccountPolicyState> {
+        match self.rows.get(&StateRowKey::AccountPolicyState(address)) {
+            Some(StateRow::AccountPolicyState(_, policy_state)) => policy_state.clone(),
+            _ => self.base.account_policy_state(address),
         }
     }
 
@@ -987,7 +987,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .map_err(|_| IntervalEnd::NotTaken)?;
         // Design §8.5 step 4: the blocks, executed in memory. Each transaction executes under
         // the keys its block's list names, which the header commits to; a covered record must
-        // name the same keys, as bits under the configs in force at its point, which depend on
+        // name the same keys, as bits under the policies in force at its point, which depend on
         // the state before it. So the blocks are executed before the proof is asked for, and
         // the state they reach is kept until the verdict. The bodies move to what is kept: the
         // wait for the verdict has no deadline, and holds them once.

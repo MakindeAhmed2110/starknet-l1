@@ -32,7 +32,7 @@ use crate::network_info::NetworkInfo;
 pub const GET_NETWORK: &str = "spq_getNetwork";
 /// The head and the next block's base price.
 pub const GET_HEAD: &str = "spq_getHead";
-/// An account's record and configuration at one head.
+/// An account's record and policy state at one head.
 pub const GET_ACCOUNT: &str = "spq_getAccount";
 /// Hands the node a transaction.
 pub const SUBMIT_TRANSACTION: &str = "spq_submitTransaction";
@@ -283,16 +283,16 @@ fn rule_error(action: PolicyAction, failure: TxFailure) -> ApiError {
         TxFailure::Body(ActionBodyError::DuplicateRecipient) => ApiError::DuplicateRecipient,
         TxFailure::Body(ActionBodyError::InvalidRecipientOrder) => ApiError::InvalidRecipientOrder,
         TxFailure::Body(ActionBodyError::InvalidAlertLevel) => ApiError::InvalidAlertLevel,
-        TxFailure::Body(ActionBodyError::InvalidPolicy(_)) => ApiError::InvalidAccountConfig,
+        TxFailure::Body(ActionBodyError::InvalidPolicy(_)) => ApiError::InvalidAccountPolicy,
         TxFailure::PriorityFeeAboveCap { priority, cap } => {
             ApiError::PriorityAboveCap { priority, cap }
         }
         TxFailure::Preparation(PreparationError::Signers(error)) => signer_error(action, error),
         TxFailure::Preparation(PreparationError::PendingChange) => ApiError::TransferBlocked,
-        TxFailure::Preparation(PreparationError::ChangeConfig(
+        TxFailure::Preparation(PreparationError::ChangePolicy(
             PolicyChangeError::LongerDelay { .. },
         )) => ApiError::ChangeDelayLongerThanPending,
-        TxFailure::Preparation(PreparationError::ChangeConfig(PolicyChangeError::TooEarly {
+        TxFailure::Preparation(PreparationError::ChangePolicy(PolicyChangeError::TooEarly {
             allowed_at,
         })) => ApiError::ChangeReplacementTooEarly {
             replacement_allowed_at: allowed_at,
@@ -308,7 +308,7 @@ fn rule_error(action: PolicyAction, failure: TxFailure) -> ApiError {
         TxFailure::Overflow
         | TxFailure::Preparation(
             PreparationError::AmountOverflow
-            | PreparationError::ChangeConfig(PolicyChangeError::CancelCountOverflow),
+            | PreparationError::ChangePolicy(PolicyChangeError::CancelCountOverflow),
         ) => ApiError::ArithmeticOverflow,
         TxFailure::Balance => ApiError::InsufficientFunds,
         TxFailure::Preparation(_)
@@ -339,7 +339,7 @@ async fn submit_transaction(
             DecodeError::Invalid {
                 type_name: "AccountPolicy" | "LogicalKey" | "Triplet",
                 ..
-            } => ApiError::InvalidAccountConfig,
+            } => ApiError::InvalidAccountPolicy,
             _ => ApiError::MalformedTransaction,
         }
     })?;

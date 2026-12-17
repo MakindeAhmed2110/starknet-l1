@@ -551,7 +551,7 @@ fn test_a_queue_row_whose_sender_has_no_config_row_fails_the_block() {
     ]);
     let rows_before = world.storage.state_rows();
     let failure = StateFailure::Release {
-        failure: BrokenInvariant::DelayedTransferSenderHasNoConfig { tx_hash }.into(),
+        failure: BrokenInvariant::DelayedTransferSenderHasNoPolicy { tx_hash }.into(),
     };
     assert_eq!(world.apply(START, &[]), Err(failure));
     assert_eq!(world.storage.state_rows(), rows_before);
@@ -641,7 +641,7 @@ proptest! {
         let mut rows=vec![StateRow::Watcher(tower(1).address,watcher)];
         for (index, sender) in senders.iter().enumerate() {
             rows.push(StateRow::Account(sender.address, record(balances[index], 1)));
-            rows.push(StateRow::AccountConfig(
+            rows.push(StateRow::AccountPolicyState(
                 sender.address,
                 Some(configured(sender.policy.clone())),
             ));

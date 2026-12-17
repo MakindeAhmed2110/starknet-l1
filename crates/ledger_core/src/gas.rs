@@ -182,7 +182,7 @@ impl GasEffect {
         })
     }
 
-    /// A config change: the effect of writing a pending change that gives `policy` when
+    /// A policy change: the effect of writing a pending change that gives `policy` when
     /// it is in force.
     pub fn writes(policy: &AccountPolicy) -> Self {
         Self::writes_bytes(policy.encoded_len())
@@ -270,7 +270,7 @@ fn base_gas(num_signatures: u16, num_body_bytes: u16) -> u64 {
 pub fn action_least_gas(action: &ActionBody) -> GasAmount {
     let effect = match &action.payload {
         Action::Transfer(_, transfers) => GasEffect::pays(transfers, |_| true),
-        Action::ChangeConfig(_, policy) => GasEffect::writes(policy),
+        Action::ChangePolicy(_, policy) => GasEffect::writes(policy),
         Action::Alert(_) => GasEffect::NOTHING,
     };
     action_gas(action, NumRequiredSignatures(1), effect)
@@ -281,7 +281,7 @@ pub fn action_least_gas(action: &ActionBody) -> GasAmount {
 pub fn action_max_gas(body: &ActionBody, num_signatures: NumRequiredSignatures) -> GasAmount {
     let effect = match &body.payload {
         Action::Transfer(_, transfers) => GasEffect::delays_every_new_recipient(transfers),
-        Action::ChangeConfig(_, policy) => GasEffect::writes(policy),
+        Action::ChangePolicy(_, policy) => GasEffect::writes(policy),
         Action::Alert(_) => GasEffect::NOTHING,
     };
     action_gas(body, num_signatures, effect)
@@ -294,7 +294,7 @@ pub fn action_max_cost(body: &ActionBody, gas: GasAmount) -> Option<Amount> {
     let fees = max_fee(gas, body.price)?;
     match &body.payload {
         Action::Transfer(_, transfers) => total_amount(transfers.as_slice())?.checked_add(fees),
-        Action::ChangeConfig(..) | Action::Alert(_) => Some(fees),
+        Action::ChangePolicy(..) | Action::Alert(_) => Some(fees),
     }
 }
 

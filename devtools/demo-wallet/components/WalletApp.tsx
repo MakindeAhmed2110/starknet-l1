@@ -73,7 +73,7 @@ import { ChainPanel, StatusStrip } from "./ChainPanel";
 import { CopyChip, CopyFull } from "./Copy";
 import { Icon } from "./Icons";
 import { AlertNote, AlertSheet } from "./AlertSheet";
-import { ConfigSheet, PendingNote } from "./ConfigSheet";
+import { PolicySheet, PendingNote } from "./PolicySheet";
 import { RecoverSheet } from "./RecoverSheet";
 import { MintSheet } from "./MintSheet";
 import { SendSheet } from "./SendSheet";
@@ -144,23 +144,23 @@ export function WalletApp() {
   // What the last import of accounts did, or why it did nothing.
   const [castNote, setCastNote] = useState<string>();
   const [tracked, setTracked] = useState<Record<string, Tracked>>({});
-  // The config in force, as last read, of each account this browser holds a replacement key for. It
+  // The policy in force, as last read, of each account this browser holds a replacement key for. It
   // goes through its text, so a read that changes nothing chooses no key anew.
-  const replacedConfigsText = JSON.stringify(
+  const replacedPoliciesText = JSON.stringify(
     [...new Set(usableReplacementKeys(replacementKeys).map((each) => each.address))].flatMap((address) => {
-      const inForce = tracked[address]?.account?.config.inForce;
+      const inForce = tracked[address]?.account?.policyState.inForce;
       return inForce === undefined ? [] : [[address, inForce]];
     }),
   );
-  const replacedConfigs = useMemo(
-    () => new Map<string, ActivePolicy>(JSON.parse(replacedConfigsText)),
-    [replacedConfigsText],
+  const replacedPolicies = useMemo(
+    () => new Map<string, ActivePolicy>(JSON.parse(replacedPoliciesText)),
+    [replacedPoliciesText],
   );
   const [sent, setSent] = useState<SentTransaction[]>([]);
-  const [sheet, setSheet] = useState<"send" | "receive" | "mint" | "config" | "alert" | "recover">();
+  const [sheet, setSheet] = useState<"send" | "receive" | "mint" | "policy" | "alert" | "recover">();
   // The alerts of the watchtowers the active account follows, by address, as last read.
   const [followedAlerts, setFollowedAlerts] = useState<ReadonlyMap<string, AccountAlert | undefined>>(new Map());
-  // The funded accounts of the people's range that the config sheet and the dashboard's pending
+  // The funded accounts of the people's range that the policy sheet and the dashboard's pending
   // change name, the watchtowers among them, by address; derived once the signer, the network
   // and the people's range are known, whether or not the sheet is open.
   const [fundedLabels, setFundedLabels] = useState<ReadonlyMap<string, string>>(new Map());
@@ -366,10 +366,10 @@ export function WalletApp() {
                 : { address: info.guardian, label: shortAddress(info.guardian), key: undefined };
           }
         }
-        // After a recovery or a key rotation in force, the key the account's config names signs for
+        // After a recovery or a key rotation in force, the key the account's policy names signs for
         // it in place of the key its address comes from; until then, and when none of these keys is
         // named, that key does.
-        const policy = replacedConfigs.get(next.address);
+        const policy = replacedPolicies.get(next.address);
         const candidates = usableReplacementKeys(replacementKeys).filter((each) => each.address === next.address);
         if (policy !== undefined && candidates.length > 0 && !namesKey(withOwnerKey(policy, next.keySlot), next.keySlot)) {
           const loaded = [];
@@ -394,7 +394,7 @@ export function WalletApp() {
     return () => {
       cancelled = true;
     };
-  }, [signer, network, choice, ownAccounts, people, storeKey, replacementKeys, replacedConfigs]);
+  }, [signer, network, choice, ownAccounts, people, storeKey, replacementKeys, replacedPolicies]);
 
   // The block the chain panel shows: none above the head, which a devnet restart can bring below
   // a height picked before it; the panel then follows the head.
@@ -697,7 +697,7 @@ export function WalletApp() {
       const { active: current, watched: watchList, sent: log, tracked: trackedNow } = latest.current;
       // The watchtowers the account follows, for their alerts: as of the last read of it.
       const followed =
-        current === undefined ? [] : (trackedNow[current.address]?.account?.config.inForce.watchers ?? []);
+        current === undefined ? [] : (trackedNow[current.address]?.account?.policyState.inForce.watchers ?? []);
       const addresses = [...new Set([current?.address, ...watchList.map((entry) => entry.address)])].filter(
         (address): address is string => address !== undefined,
       );
@@ -711,11 +711,11 @@ export function WalletApp() {
         hashes.length > 0 ? api.statuses(hashes) : Promise.resolve(new Map<string, TxStatus>()),
       ]);
       const seenAt = Date.now();
-      // The watchtowers the account follows as just read, which a config change may have changed
+      // The watchtowers the account follows as just read, which a policy change may have changed
       // since the last read: those not read with it are read now, not a poll later.
       const readNow = current === undefined ? undefined : accounts.get(current.address);
       const followedNow =
-        readNow === undefined || readNow instanceof Error ? followed : readNow.config.inForce.watchers;
+        readNow === undefined || readNow instanceof Error ? followed : readNow.policyState.inForce.watchers;
       const unread = followedNow.filter((address) => !accounts.has(address));
       const towers = unread.length > 0 ? await api.accounts(unread) : new Map<string, AccountState | Error>();
       // A fork detected during this read already queued a fresh read against the new branch.
@@ -859,10 +859,10 @@ export function WalletApp() {
   const myTracked = active === undefined ? undefined : tracked[active.address];
   const myAccount = myTracked?.account;
   const [settingUp, setSettingUp] = useState(false);
-  const setup = myAccount?.nonce === 0 && myAccount.config.inForce.guardian === null ? active?.setup : undefined;
-  const current = active && myAccount?.config.inForce.guardian === null ? { ...active, guardian: undefined } : active;
+  const setup = myAccount?.nonce === 0 && myAccount.policyState.inForce.guardian === null ? active?.setup : undefined;
+  const current = active && myAccount?.policyState.inForce.guardian === null ? { ...active, guardian: undefined } : active;
 
-  const myWatchtower = myAccount?.config.inForce.thresholdAsWatcher != null;
+  const myWatchtower = myAccount?.policyState.inForce.thresholdAsWatcher != null;
   const submitted = sent.find(
     (entry) => entry.kind !== "mint" && entry.from === active?.address && isOpen(entry) && entry.status?.kind !== "included" &&
       (myAccount === undefined || entry.nonce === myAccount.nonce),
@@ -875,8 +875,8 @@ export function WalletApp() {
     setAppError(undefined);
     try {
       const [account, head] = await Promise.all([api.account(active.address), api.head()]);
-      if (account.nonce !== 0 || account.config.inForce.guardian !== null) {
-        throw new Error("The account changed. Check its current configuration.");
+      if (account.nonce !== 0 || account.policyState.inForce.guardian !== null) {
+        throw new Error("The account changed. Check its current policy.");
       }
       const request = {
         network: network.networkId,
@@ -884,7 +884,7 @@ export function WalletApp() {
         price: offeredPrice(head.nextBasePrice),
         priority: "1",
         signingMode: "owner",
-        action: { kind: "changeConfig", tripletIndex: 0, proposedConfig: setup },
+        action: { kind: "changePolicy", tripletIndex: 0, proposedPolicy: setup },
       } as const;
       const preview = await signer.previewAction(active.key, request, {
         balance: account.balance,
@@ -1167,8 +1167,8 @@ export function WalletApp() {
                     )}
                   </span>
                 </div>
-                {myAccount?.config.pendingChange !== undefined && (
-                  <PendingNote pending={myAccount.config.pendingChange} labelOf={labelOf} />
+                {myAccount?.policyState.pendingChange !== undefined && (
+                  <PendingNote pending={myAccount.policyState.pendingChange} labelOf={labelOf} />
                 )}
                 {myWatchtower && myAccount !== undefined && (
                   <AlertNote alert={myAccount.alert} />
@@ -1176,7 +1176,7 @@ export function WalletApp() {
                 {myAccount !== undefined && (
                   <FollowedAlertsNote
                     alerts={followedAlerts}
-                    followed={myAccount.config.inForce.watchers}
+                    followed={myAccount.policyState.inForce.watchers}
                     labelOf={labelOf}
                   />
                 )}
@@ -1225,7 +1225,7 @@ export function WalletApp() {
                   </button>
                   <button
                     className="btn"
-                    onClick={() => setSheet("config")}
+                    onClick={() => setSheet("policy")}
                     // While the guardian setup waits, its change takes nonce 0: another change there would
                     // spend it and leave the account without the guardian the wallet co-signs with.
                     disabled={
@@ -1235,13 +1235,13 @@ export function WalletApp() {
                       network === undefined
                     }
                   >
-                    Config
+                    Policy
                   </button>
                   {active?.guardian?.key !== undefined && (
                     <button
                       className="btn"
                       onClick={() => setSheet("recover")}
-                      // As Config: a change while the guardian setup waits would spend its nonce.
+                      // As Policy: a change while the guardian setup waits would spend its nonce.
                       disabled={!ready || setup !== undefined || myAccount === undefined || network === undefined}
                     >
                       Recover
@@ -1385,14 +1385,14 @@ export function WalletApp() {
         />
       )}
 
-      {sheet === "config" &&
+      {sheet === "policy" &&
         !setup &&
         active !== undefined &&
         myAccount !== undefined &&
         head !== undefined &&
         signer !== undefined &&
         network !== undefined && (
-          <ConfigSheet
+          <PolicySheet
             watcherChoices={[...fundedLabels.keys()]}
             timestamp={head.timestamp}
             // Another account starts a sheet of its own, so a review never signs as an account it did not show.
@@ -1711,7 +1711,7 @@ function FollowedAlertsNote(props: {
       {active
         .map(({ address, alert }) => props.labelOf(address) + " · " + levelText(alert.level))
         .join(". ")}
-      . Transfers and configuration changes wait at least {formatDuration(longest)} from their request.
+      . Transfers and policy changes wait at least {formatDuration(longest)} from their request.
     </p>
   );
 }

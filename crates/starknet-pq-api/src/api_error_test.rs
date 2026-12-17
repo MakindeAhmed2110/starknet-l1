@@ -135,9 +135,9 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
         ),
         (ApiError::TransferBlocked, 17, "TRANSFER_BLOCKED", None),
         (
-            ApiError::InvalidAccountConfig,
+            ApiError::InvalidAccountPolicy,
             18,
-            "INVALID_ACCOUNT_CONFIG",
+            "INVALID_ACCOUNT_POLICY",
             None,
         ),
         (
@@ -210,7 +210,7 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
         ),
         (
             ApiError::Internal {
-                reason: "a config row".to_owned(),
+                reason: "a policy row".to_owned(),
             },
             -32603,
             "Internal error",

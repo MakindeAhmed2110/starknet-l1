@@ -29,7 +29,7 @@ fn key(seed: u8) -> SigningKey {
 fn configured_wallet(accounts: Vec<WalletAccount>, config: WalletConfig) -> Wallet {
     let mut wallet = Wallet::new(accounts, config);
     for entry in &mut wallet.accounts {
-        entry.config_in_force = configured_in_force(entry.account.policy.clone());
+        entry.policy_state = configured_in_force(entry.account.policy.clone());
     }
     wallet
 }
@@ -370,9 +370,9 @@ fn test_setup_uses_the_initial_key_and_the_guardian_can_cosign_at_nonce_zero() {
     assert_eq!(body.sender, key(3).address());
     assert_eq!(body.nonce, Nonce(0));
     assert_roles(&tx, Some(3), None);
-    assert_eq!(body.payload, Action::ChangeConfig(first(), target.clone()));
+    assert_eq!(body.payload, Action::ChangePolicy(first(), target.clone()));
     wallet.observe(1, record(FUNDS, 1), 1_001);
-    wallet.observe_config(1, after_one_change(target, None));
+    wallet.observe_policy_state(1, after_one_change(target, None));
     assert_eq!(
         wallet.prepare(1, setup).err(),
         Some(OrderError::AlreadyUsed)
@@ -380,7 +380,7 @@ fn test_setup_uses_the_initial_key_and_the_guardian_can_cosign_at_nonce_zero() {
     assert!(wallet.may_send(1));
     assert_roles(&signed(&wallet, 1, payment(100)), Some(3), Some(1));
     wallet.observe(1, record(FUNDS, 0), 1_002);
-    wallet.observe_config(1, ConfigAtHead::default());
+    wallet.observe_policy_state(1, PolicyStateAtHead::default());
     assert_eq!(wallet.due_rebroadcasts(2_000), vec![(1, tx)]);
     wallet.forget(1, Nonce(0));
     assert_eq!(
@@ -759,7 +759,7 @@ fn test_a_delayed_transfer_dropped_either_way_is_dropped() {
 fn test_a_canceled_transfer_awaits_its_release_until_a_block_drops_it() {
     let (mut wallet, _) = wallet_with_a_delayed_transfer();
     let max_cost = max_cost_of(&wallet, 0, payment(100));
-    // A config change canceled it, and no block has dropped it yet: a reorg that takes out
+    // A policy change canceled it, and no block has dropped it yet: a reorg that takes out
     // the change can still pay it, so it waits and its 100 stay promised.
     assert_eq!(
         wallet.observe_release(0, Nonce(0), status_of(DelayedState::Waiting)),
@@ -1034,7 +1034,7 @@ fn test_a_cancel_is_a_change_that_changes_nothing_signed_by_the_owner_alone() {
     wallet.observe(1, record(FUNDS, 4), 1_000);
     let tx = wallet.send(1, CANCEL, 1_000).unwrap();
     let body = body_of(&tx);
-    assert_eq!(body.payload, Action::ChangeConfig(first(), guarded));
+    assert_eq!(body.payload, Action::ChangePolicy(first(), guarded));
     // The guardian does not sign it, though it co-signs the account's transfers.
     assert_eq!(
         (body.sender, body.nonce, body.price, body.priority),
@@ -1073,15 +1073,15 @@ fn test_cancel_never_uses_a_guardian_row() {
         .unwrap()
     };
     let owner_second = policy(vec![guardian_only, Triplet::INITIAL]);
-    wallet.observe_config(1, configured_in_force(owner_second.clone()));
+    wallet.observe_policy_state(1, configured_in_force(owner_second.clone()));
     let tx = signed(&wallet, 1, CANCEL);
     assert_eq!(
         body_of(&tx).payload,
-        Action::ChangeConfig(TripletIndex::new(1).unwrap(), owner_second)
+        Action::ChangePolicy(TripletIndex::new(1).unwrap(), owner_second)
     );
     assert_roles(&tx, Some(3), None);
 
-    wallet.observe_config(1, configured_in_force(policy(vec![guardian_only])));
+    wallet.observe_policy_state(1, configured_in_force(policy(vec![guardian_only])));
     assert_eq!(
         wallet.prepare(1, CANCEL).err(),
         Some(OrderError::NoCancelRow)
@@ -1163,13 +1163,13 @@ fn signatures(guardian: bool) -> NumRequiredSignatures {
     ))
 }
 
-fn configured_in_force(policy: AccountPolicy) -> ConfigAtHead {
-    ConfigAtHead {
+fn configured_in_force(policy: AccountPolicy) -> PolicyStateAtHead {
+    PolicyStateAtHead {
         active: Some(policy),
-        ..ConfigAtHead::default()
+        ..PolicyStateAtHead::default()
     }
 }
-fn after_one_change(policy: AccountPolicy, requested: Option<u64>) -> ConfigAtHead {
+fn after_one_change(policy: AccountPolicy, requested: Option<u64>) -> PolicyStateAtHead {
     let pending = requested.map(|now| {
         let change = PendingPolicyChange::schedule(
             PolicyRef::Stored(&policy),
@@ -1183,7 +1183,7 @@ fn after_one_change(policy: AccountPolicy, requested: Option<u64>) -> ConfigAtHe
         let deadline = change.initial_deadline();
         (change, deadline)
     });
-    ConfigAtHead {
+    PolicyStateAtHead {
         pending,
         ..configured_in_force(policy)
     }
@@ -1204,7 +1204,7 @@ fn test_a_change_holds_its_account_while_the_node_shows_it_pending() {
     // A block stamped 1_005 includes it: the node shows it pending, due at 1_007.
     let cancel_pending = after_one_change(delayed_policy(), Some(1_005));
     wallet.observe(0, record(FUNDS - 10, 4), 1_005);
-    wallet.observe_config(0, cancel_pending.clone());
+    wallet.observe_policy_state(0, cancel_pending.clone());
     assert!(!wallet.may_send(0));
     for order in [Order::from(payment(1)), CANCEL, OVERDRAW] {
         assert_eq!(
@@ -1220,16 +1220,16 @@ fn test_a_change_holds_its_account_while_the_node_shows_it_pending() {
     // Observed again later, the node still shows it pending: the wallet holds the account as
     // long as the node does, and keeps no deadline of its own.
     wallet.observe(0, record(FUNDS - 10, 4), 1_020);
-    wallet.observe_config(0, cancel_pending);
+    wallet.observe_policy_state(0, cancel_pending);
     assert!(!wallet.may_send(0));
 
     // The node shows nothing pending: the account pays again.
-    wallet.observe_config(0, after_one_change(delayed_policy(), None));
+    wallet.observe_policy_state(0, after_one_change(delayed_policy(), None));
     assert!(wallet.may_send(0));
     assert!(wallet.prepare(0, payment(1)).is_ok());
     assert_eq!(
         OrderError::ChangePending.to_string(),
-        "the account's config change is not due"
+        "the account's policy change is not due"
     );
 }
 
@@ -1241,7 +1241,7 @@ fn test_a_change_the_node_shows_due_when_first_seen_holds_its_account_not_at_all
     wallet.observe(0, record(FUNDS, 3), 1_000);
     wallet.send(0, CANCEL, 1_000).unwrap();
     wallet.observe(0, record(FUNDS - 10, 4), 1_060);
-    wallet.observe_config(0, after_one_change(delayed_policy(), None));
+    wallet.observe_policy_state(0, after_one_change(delayed_policy(), None));
     assert!(wallet.may_send(0));
     assert!(wallet.prepare(0, payment(1)).is_ok());
 }
@@ -1252,7 +1252,7 @@ fn test_a_pending_change_the_wallet_did_not_send_holds_its_account() {
     // send: someone else signed it with the account's key.
     let mut wallet = recovery_wallet(CONFIG);
     let policy = recoverable_policy();
-    wallet.observe_config(1, after_one_change(policy.clone(), Some(1_000)));
+    wallet.observe_policy_state(1, after_one_change(policy.clone(), Some(1_000)));
     assert_eq!(wallet.stats().sent, 0);
     assert!(!wallet.may_send(1));
     for order in [Order::from(payment(1)), CANCEL, OVERDRAW, RECOVER] {
@@ -1264,7 +1264,7 @@ fn test_a_pending_change_the_wallet_did_not_send_holds_its_account() {
     assert!(wallet.may_send(0), "the guardian is not held");
 
     // Due at the node's head: nothing holds the account.
-    wallet.observe_config(1, after_one_change(policy, None));
+    wallet.observe_policy_state(1, after_one_change(policy, None));
     assert!(wallet.may_send(1));
     assert!(wallet.prepare(1, payment(1)).is_ok());
 }
@@ -1274,38 +1274,38 @@ fn test_a_reorg_back_to_a_pending_change_holds_its_account_again() {
     let mut wallet = configured_wallet(vec![delayed_account(1)], CONFIG);
     // The account's transactions before nonce 3 are not the wallet's.
     wallet.observe(0, record(FUNDS, 3), 1_000);
-    wallet.observe_config(0, configured_in_force(delayed_policy()));
+    wallet.observe_policy_state(0, configured_in_force(delayed_policy()));
     wallet.send(0, CANCEL, 1_000).unwrap();
     let pending_from = |requested_at| after_one_change(delayed_policy(), Some(requested_at));
     wallet.observe(0, record(FUNDS - 10, 4), 1_005);
-    wallet.observe_config(0, pending_from(1_005));
+    wallet.observe_policy_state(0, pending_from(1_005));
     assert!(!wallet.may_send(0));
-    wallet.observe_config(0, after_one_change(delayed_policy(), None));
+    wallet.observe_policy_state(0, after_one_change(delayed_policy(), None));
     assert!(wallet.may_send(0));
 
     // A reorg to a branch that holds the change's block too, whose head is stamped before the
     // change is due: the account's nonce is the same, and the change holds it again.
     wallet.observe(0, record(FUNDS - 10, 4), 1_006);
-    wallet.observe_config(0, pending_from(1_005));
+    wallet.observe_policy_state(0, pending_from(1_005));
     assert_eq!(
         wallet.prepare(0, payment(1)).err(),
         Some(OrderError::ChangePending)
     );
 
     // A reorg to a branch without the change's block: the account is back at nonce 3 under
-    // its previous config, and the change is its live transaction again.
+    // its previous policy, and the change is its live transaction again.
     wallet.observe(0, record(FUNDS, 3), 1_007);
-    wallet.observe_config(0, configured_in_force(delayed_policy()));
+    wallet.observe_policy_state(0, configured_in_force(delayed_policy()));
     assert_eq!(wallet.prepare(0, payment(1)).err(), Some(OrderError::Busy));
     // A block of that branch stamped 1_010 includes it: it holds the account until the node
     // shows it due.
     wallet.observe(0, record(FUNDS - 10, 4), 1_010);
-    wallet.observe_config(0, pending_from(1_010));
+    wallet.observe_policy_state(0, pending_from(1_010));
     assert_eq!(
         wallet.prepare(0, payment(1)).err(),
         Some(OrderError::ChangePending)
     );
-    wallet.observe_config(0, after_one_change(delayed_policy(), None));
+    wallet.observe_policy_state(0, after_one_change(delayed_policy(), None));
     assert!(wallet.may_send(0));
 }
 
@@ -1499,7 +1499,7 @@ fn test_a_recovery_is_signed_by_the_guardian_alone_and_paid_at_its_threshold_alo
             nonce: Nonce(4),
             price: GasPrice(3),
             priority: GasPrice(1),
-            payload: Action::ChangeConfig(TripletIndex::new(1).unwrap(), recovered_policy()),
+            payload: Action::ChangePolicy(TripletIndex::new(1).unwrap(), recovered_policy()),
             metadata: None,
         }
     );
@@ -1520,9 +1520,9 @@ fn test_a_recovery_is_refused_without_its_key_or_a_guardian() {
             Err(OrderError::NoRecoveryKey)
         );
     }
-    // With no stored config the account has its original key and no guardian.
+    // With no stored policy the account has its original key and no guardian.
     let mut wallet = recovery_wallet(CONFIG);
-    wallet.observe_config(1, ConfigAtHead::default());
+    wallet.observe_policy_state(1, PolicyStateAtHead::default());
     assert_eq!(wallet.send(1, RECOVER, 1_000), Err(OrderError::NoGuardian));
     assert!(wallet.is_idle(1));
     assert_eq!(wallet.stats().sent, 0);
@@ -1535,7 +1535,7 @@ fn test_a_recovery_is_refused_without_its_key_or_a_guardian() {
 #[test]
 fn test_a_recovery_holds_its_account_while_pending_then_its_key_signs_until_a_reorg() {
     // `keep_nonces` is 0: the wallet forgets the recovery as soon as it sees it included, and
-    // the node's config holds the account all the same.
+    // the node's policy holds the account all the same.
     let mut wallet = recovery_wallet(WalletConfig {
         keep_nonces: 0,
         ..CONFIG
@@ -1552,12 +1552,12 @@ fn test_a_recovery_holds_its_account_while_pending_then_its_key_signs_until_a_re
         Delay::Zero,
     )
     .unwrap();
-    let recovery_pending = ConfigAtHead {
+    let recovery_pending = PolicyStateAtHead {
         pending: Some((pending, 1003 + RECOVERY_DELAY)),
         ..configured_in_force(policy.clone())
     };
     wallet.observe(1, record(FUNDS - 10, 5), 1_003);
-    wallet.observe_config(1, recovery_pending.clone());
+    wallet.observe_policy_state(1, recovery_pending.clone());
     assert!(!wallet.may_send(1));
     for order in [Order::from(payment(1)), CANCEL, OVERDRAW, RECOVER] {
         assert_eq!(
@@ -1568,7 +1568,7 @@ fn test_a_recovery_holds_its_account_while_pending_then_its_key_signs_until_a_re
     assert!(wallet.may_send(0), "the guardian is not held");
 
     // Due, and in force at the node's head: the recovery key signs, the guardian co-signs.
-    wallet.observe_config(1, after_one_change(recovered_policy(), None));
+    wallet.observe_policy_state(1, after_one_change(recovered_policy(), None));
     assert!(wallet.may_send(1));
     assert_roles(
         &signed(&wallet, 1, payment(100)),
@@ -1580,26 +1580,26 @@ fn test_a_recovery_holds_its_account_while_pending_then_its_key_signs_until_a_re
     // A reorg to a branch that holds the recovery's block, whose head is stamped before it is
     // due: it is pending again, and holds the account again.
     wallet.observe(1, record(FUNDS - 10, 5), 1_009);
-    wallet.observe_config(1, recovery_pending);
+    wallet.observe_policy_state(1, recovery_pending);
     assert_eq!(
         wallet.prepare(1, payment(100)).err(),
         Some(OrderError::ChangePending)
     );
 
     // A reorg to a chain without the recovery's block: the account is back at nonce 4 under
-    // its previous config, nothing holds it, and its original key signs again.
+    // its previous policy, nothing holds it, and its original key signs again.
     wallet.observe(1, record(FUNDS, 4), 1_010);
-    wallet.observe_config(1, configured_in_force(policy));
+    wallet.observe_policy_state(1, configured_in_force(policy));
     assert!(wallet.may_send(1));
     assert_roles(&signed(&wallet, 1, payment(100)), Some(3), Some(1));
 }
 
 #[test]
-fn test_only_a_recovery_is_sent_when_no_key_of_the_wallet_signs_alone_under_the_config_in_force() {
+fn test_only_a_recovery_is_sent_when_no_key_of_the_wallet_signs_alone_under_the_policy_in_force() {
     let mut wallet = recovery_wallet(CONFIG);
     let guardian = Some(key(1).address());
     let foreign = policy(&[8], 1, guardian, true, Some(1));
-    wallet.observe_config(1, configured_in_force(foreign));
+    wallet.observe_policy_state(1, configured_in_force(foreign));
     for order in [Order::from(payment(100)), CANCEL, OVERDRAW] {
         assert_eq!(
             wallet.prepare(1, order).err(),
@@ -1608,7 +1608,7 @@ fn test_only_a_recovery_is_sent_when_no_key_of_the_wallet_signs_alone_under_the_
     }
     assert_roles(&signed(&wallet, 1, RECOVER), None, Some(1));
     let two = policy(&[3, RECOVERY_SEED], 2, guardian, true, Some(1));
-    wallet.observe_config(1, configured_in_force(two));
+    wallet.observe_policy_state(1, configured_in_force(two));
     for order in [Order::from(payment(100)), OVERDRAW] {
         assert_eq!(
             wallet.prepare(1, order).err(),
@@ -1622,7 +1622,7 @@ fn test_only_a_recovery_is_sent_when_no_key_of_the_wallet_signs_alone_under_the_
         Some(OrderError::RecoveryThresholdAboveOne)
     );
     assert_eq!(wallet.stats().sent, 0);
-    wallet.observe_config(1, ConfigAtHead::default());
+    wallet.observe_policy_state(1, PolicyStateAtHead::default());
     assert_roles(&signed(&wallet, 1, CANCEL), Some(3), None);
 }
 
@@ -1652,7 +1652,7 @@ fn execution_params() -> ExecutionParams {
         signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         delay_params: DelayParams::new(
             TipCaps {
-                max_config_change_tip: GasPrice(1000),
+                max_policy_change_tip: GasPrice(1000),
                 max_alert_tip: GasPrice(1000),
             },
             BLOCK_GAS_LIMIT,
@@ -1670,7 +1670,7 @@ fn test_the_node_takes_the_recovery_and_once_it_is_due_the_recovery_key_s_paymen
     storage.write(account_rows(owner, 4, active.clone()));
     let recovery = signed(&wallet, 1, RECOVER);
     assert_eq!(node_check(&storage, 1000, &recovery), Ok(()));
-    let Action::ChangeConfig(index, next) = recovery.body.payload else {
+    let Action::ChangePolicy(index, next) = recovery.body.payload else {
         panic!("expected recovery")
     };
     let row =
@@ -1679,7 +1679,7 @@ fn test_the_node_takes_the_recovery_and_once_it_is_due_the_recovery_key_s_paymen
     storage.write(account_rows(owner, 5, row));
     wallet.observe(1, record(FUNDS, 5), 1001);
     let old = signed(&wallet, 1, payment(100));
-    wallet.observe_config(1, after_one_change(next, None));
+    wallet.observe_policy_state(1, after_one_change(next, None));
     let new = signed(&wallet, 1, payment(100));
     let due = 1000 + RECOVERY_DELAY;
     assert_eq!(
@@ -1702,16 +1702,16 @@ fn test_an_alert_that_holds_a_change_past_its_own_due_time_holds_the_account() {
     assert_eq!(pending.initial_deadline(), 1600);
     *deadline = 1000 + Delay::OneDay.seconds();
     wallet.observe(1, record(FUNDS, 5), 1601);
-    wallet.observe_config(1, view);
+    wallet.observe_policy_state(1, view);
     assert_eq!(
         wallet.prepare(1, payment(100)).err(),
         Some(OrderError::ChangePending)
     );
-    wallet.observe_config(1, after_one_change(active, None));
+    wallet.observe_policy_state(1, after_one_change(active, None));
     assert!(wallet.may_send(1));
 }
 
-// The guardian and the recovery follow the config in force.
+// The guardian and the recovery follow the policy in force.
 
 /// The seed of the key a recovery of the guardian installs, in the tests whose guardian is
 /// recoverable too.
@@ -1743,11 +1743,11 @@ fn wallet_with_a_recoverable_guardian() -> Wallet {
     wallet
 }
 
-/// The rows of the account at `address` at `nonce` with `FUNDS`, under `config`.
-fn account_rows(address: Address, nonce: u64, config: AccountPolicyState) -> Vec<WriteOp> {
+/// The rows of the account at `address` at `nonce` with `FUNDS`, under `policy`.
+fn account_rows(address: Address, nonce: u64, policy_state: AccountPolicyState) -> Vec<WriteOp> {
     vec![
         WriteOp::PutStateRow(StateRow::Account(address, record(FUNDS, nonce))),
-        WriteOp::PutStateRow(StateRow::AccountConfig(address, Some(config))),
+        WriteOp::PutStateRow(StateRow::AccountPolicyState(address, Some(policy_state))),
     ]
 }
 
@@ -1760,14 +1760,14 @@ fn signer_error(error: SignerError) -> Result<(), TxFailure> {
 }
 
 #[test]
-fn test_a_guardian_of_the_wallet_co_signs_and_recovers_with_the_key_its_config_in_force_lists() {
+fn test_a_guardian_of_the_wallet_co_signs_and_recovers_with_the_key_its_policy_in_force_lists() {
     let mut wallet = wallet_with_a_recoverable_guardian();
     let stale = signed(&wallet, 2, payment(100));
     assert_roles(&stale, Some(3), Some(1));
     let recovered = recoverable_guardian_policy()
         .with_single_key(key(GUARDIAN_RECOVERY_SEED).public_key().clone())
         .unwrap();
-    wallet.observe_config(1, configured_in_force(recovered.clone()));
+    wallet.observe_policy_state(1, configured_in_force(recovered.clone()));
     let updated = signed(&wallet, 2, payment(100));
     assert_roles(&updated, Some(3), Some(GUARDIAN_RECOVERY_SEED));
     assert_roles(
@@ -1794,7 +1794,7 @@ fn test_a_guardian_of_the_wallet_co_signs_and_recovers_with_the_key_its_config_i
             OrderError::GuardianThresholdInForceAboveOne { threshold: 2 },
         ),
     ] {
-        wallet.observe_config(
+        wallet.observe_policy_state(
             1,
             configured_in_force(policy(&[1, 8], 1, None, false, threshold)),
         );
@@ -1802,12 +1802,12 @@ fn test_a_guardian_of_the_wallet_co_signs_and_recovers_with_the_key_its_config_i
             assert_eq!(wallet.prepare(2, order).err(), Some(expected));
         }
     }
-    wallet.observe_config(
+    wallet.observe_policy_state(
         1,
         configured_in_force(policy(&[1, 8], 2, None, false, Some(1))),
     );
     assert_roles(&signed(&wallet, 2, RECOVER), None, Some(1));
-    wallet.observe_config(1, configured_in_force(single_policy(9)));
+    wallet.observe_policy_state(1, configured_in_force(single_policy(9)));
     assert_eq!(
         wallet.prepare(2, payment(100)).err(),
         Some(OrderError::NoGuardianKeyInForce)
@@ -1815,11 +1815,11 @@ fn test_a_guardian_of_the_wallet_co_signs_and_recovers_with_the_key_its_config_i
 }
 
 #[test]
-fn test_a_recovery_under_a_config_in_force_with_a_recovery_delay_of_never_is_refused() {
+fn test_a_recovery_under_a_policy_in_force_with_a_recovery_delay_of_never_is_refused() {
     let mut wallet = recovery_wallet(CONFIG);
     let stale = signed(&wallet, 1, RECOVER);
     let never = guarded_policy(3, &account(1));
-    wallet.observe_config(1, configured_in_force(never.clone()));
+    wallet.observe_policy_state(1, configured_in_force(never.clone()));
     assert_eq!(wallet.send(1, RECOVER, 1000), Err(OrderError::RecoveryOff));
     assert!(wallet.is_idle(1));
     assert_eq!(wallet.stats().sent, 0);
@@ -1836,11 +1836,11 @@ fn test_a_recovery_under_a_config_in_force_with_a_recovery_delay_of_never_is_ref
 }
 
 #[test]
-fn test_a_config_in_force_naming_no_guardian_has_payments_signed_by_the_owner_alone() {
+fn test_a_policy_in_force_naming_no_guardian_has_payments_signed_by_the_owner_alone() {
     let mut wallet = recovery_wallet(CONFIG);
     let by_both = signed(&wallet, 1, payment(100));
     let current = single_policy(3);
-    wallet.observe_config(1, configured_in_force(current.clone()));
+    wallet.observe_policy_state(1, configured_in_force(current.clone()));
     let alone = signed(&wallet, 1, payment(100));
     assert_roles(&alone, Some(3), None);
     let cost =
@@ -1860,10 +1860,10 @@ fn test_a_config_in_force_naming_no_guardian_has_payments_signed_by_the_owner_al
 }
 
 #[test]
-fn test_a_config_in_force_naming_a_guardian_the_wallet_does_not_hold_refuses_what_it_signs() {
+fn test_a_policy_in_force_naming_a_guardian_the_wallet_does_not_hold_refuses_what_it_signs() {
     let mut wallet = recovery_wallet(CONFIG);
     let named = key(5).address();
-    wallet.observe_config(
+    wallet.observe_policy_state(
         1,
         configured_in_force(policy(&[3], 1, Some(named), true, Some(1))),
     );
@@ -1882,7 +1882,7 @@ fn test_a_config_in_force_naming_a_guardian_the_wallet_does_not_hold_refuses_wha
     assert_eq!(wallet.stats().sent, 0);
     let mut unguarded = self::wallet();
     unguarded.observe(1, record(FUNDS, 4), 1_000);
-    unguarded.observe_config(
+    unguarded.observe_policy_state(
         1,
         configured_in_force(policy(&[2], 1, Some(named), false, Some(1))),
     );
@@ -1893,13 +1893,13 @@ fn test_a_config_in_force_naming_a_guardian_the_wallet_does_not_hold_refuses_wha
 }
 
 #[test]
-fn test_a_config_in_force_naming_another_account_of_the_wallet_has_that_account_sign() {
+fn test_a_policy_in_force_naming_another_account_of_the_wallet_has_that_account_sign() {
     let mut wallet = wallet_with_a_recoverable_guardian();
     let changed = policy(&[3], 1, Some(wallet.address(0)), true, Some(1));
-    wallet.observe_config(2, configured_in_force(changed));
+    wallet.observe_policy_state(2, configured_in_force(changed));
     assert_roles(&signed(&wallet, 2, payment(100)), Some(3), Some(5));
     assert_roles(&signed(&wallet, 2, RECOVER), None, Some(5));
-    wallet.observe_config(0, configured_in_force(single_policy(9)));
+    wallet.observe_policy_state(0, configured_in_force(single_policy(9)));
     assert_eq!(
         wallet.prepare(2, payment(100)).err(),
         Some(OrderError::NoGuardianKeyInForce)

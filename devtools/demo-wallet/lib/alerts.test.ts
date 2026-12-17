@@ -6,7 +6,7 @@ import {
 } from "./alerts";
 import type { AccountAlert, DelayParams } from "./nodeApi";
 
-const PARAMS: DelayParams = { maxConfigChangeTip: "10", maxAlertTip: "10" };
+const PARAMS: DelayParams = { maxPolicyChangeTip: "10", maxAlertTip: "10" };
 const RAISED: AccountAlert = { level: 3, levelSetAt: 1_000 };
 
 function context(overrides: Partial<AlertContext> = {}): AlertContext {

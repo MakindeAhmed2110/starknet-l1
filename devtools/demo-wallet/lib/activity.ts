@@ -45,7 +45,7 @@ export type ActivityItem =
  *   held, so the wallet does not guess.
  */
 export function activityOf(address: string, sent: SentTransaction[], changes: BalanceChange[]): ActivityItem[] {
-  // A config change, guardian setup included, moves the nonce as a transfer does, and pays no one.
+  // A policy change, guardian setup included, moves the nonce as a transfer does, and pays no one.
   const mine = sent.filter((entry) => entry.kind !== "mint" && entry.from === address);
   const mints = sent.filter((entry) => entry.kind === "mint" && paysTo(entry, address));
   // An absent transaction cannot explain a nonce change on the current chain.

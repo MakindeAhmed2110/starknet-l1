@@ -32,7 +32,7 @@ use starknet_pq_p2p::hash::{Address, BlockHash, Digest};
 use starknet_pq_p2p::interval_size::IntervalSize;
 use starknet_pq_p2p::message::{Channel, Handshake, MAX_TX_HASHES_PER_REQUEST, Message, TxsReply};
 use starknet_pq_p2p::node::{
-    AuxProofRefusal, CandidateRefusal, ConfigAtHead, ExtendProvenChainError, Node, Placement,
+    AuxProofRefusal, CandidateRefusal, ExtendProvenChainError, Node, Placement, PolicyStateAtHead,
     ProvenHead, Refusal, SubmitOutcome,
 };
 use starknet_pq_p2p::pool::PoolLimits;
@@ -79,7 +79,7 @@ fn genesis_params() -> GenesisParams {
 fn delay_params() -> DelayParams {
     DelayParams::new(
         TipCaps {
-            max_config_change_tip: GasPrice(1_000),
+            max_policy_change_tip: GasPrice(1_000),
             max_alert_tip: GasPrice(1_000),
         },
         BLOCK_GAS_LIMIT,
@@ -604,7 +604,7 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
             balance: Amount(PAYER_FUNDS),
             ..AccountRecord::default()
         },
-        config: ConfigAtHead::default(),
+        policy_state: PolicyStateAtHead::default(),
     };
     assert_eq!(node.account_at_head(payer).await.unwrap(), funded);
     assert_eq!(

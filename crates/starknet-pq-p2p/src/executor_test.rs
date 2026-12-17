@@ -240,8 +240,8 @@ fn apply_moves_amounts_burns_the_base_fee_and_pays_the_producer_the_priority_fee
     let header = block(9, gas);
     let ops = apply(&mut executor, &storage, &header, &[tx]).unwrap();
     // Three account rows, the undo record, the keys that signed (the one key of the sender's
-    // initial config), and the list of releases: none, the queue is empty. The sender gets
-    // no config row.
+    // initial policy), and the list of releases: none, the queue is empty. The sender gets
+    // no policy row.
     assert_eq!(ops.len(), 6);
     assert_eq!(
         ops[5],
@@ -767,7 +767,7 @@ fn check_kind_at_head_names_each_outcome() {
     );
     storage.write(vec![
         WriteOp::PutStateRow(StateRow::Account(address(1), record(FUNDS, 4))),
-        WriteOp::PutStateRow(StateRow::AccountConfig(
+        WriteOp::PutStateRow(StateRow::AccountPolicyState(
             address(1),
             Some(configured(AccountPolicy::single_key(key(1)))),
         )),
@@ -848,7 +848,7 @@ fn rows_the_cache_does_not_hold_take_no_room_in_it() {
         BlockUndo {
             rows_before: vec![
                 StateRow::Account(address(2), record(500, 1)),
-                StateRow::AccountConfig(address(2), None),
+                StateRow::AccountPolicyState(address(2), None),
                 StateRow::DelayedTransfer(
                     DelayedTransferKey {
                         release_time: 4,
@@ -885,7 +885,7 @@ impl StateStorage for AccountsOnly {
     fn account(&self, address: Address) -> AccountRecord {
         self.0.get(&address).cloned().unwrap_or_default()
     }
-    fn account_config(&self, _address: Address) -> Option<AccountPolicyState> {
+    fn account_policy_state(&self, _address: Address) -> Option<AccountPolicyState> {
         None
     }
     fn watcher(&self, _address: Address) -> WatcherState {
@@ -1107,7 +1107,7 @@ fn total_balance(storage: &MemoryStorage) -> u128 {
             // No generated block writes these: the rules that do come with the
             // transactions that change a policy and those that delay a
             // transfer.
-            StateRow::AccountConfig(..)
+            StateRow::AccountPolicyState(..)
             | StateRow::DelayedTransfer(..)
             | StateRow::Watcher(..)
             | StateRow::DelayedSequence(_) => 0,
@@ -1138,10 +1138,10 @@ proptest::proptest! {
                 .zip(records)
                 .flat_map(|(index, record)| {
                     let address = generated_address(index);
-                    let config = configured(AccountPolicy::single_key(key(index)));
+                    let policy_state = configured(AccountPolicy::single_key(key(index)));
                     [
                         StateRow::Account(address, record),
-                        StateRow::AccountConfig(address, Some(config)),
+                        StateRow::AccountPolicyState(address, Some(policy_state)),
                     ]
                 })
                 .map(WriteOp::PutStateRow)
@@ -1267,15 +1267,15 @@ fn revert_writes_back_the_rows_of_every_state_table() {
         .unwrap(),
     )
     .unwrap();
-    let config = configured(policy(&[8], Delay::TwoHours, vec![]));
+    let policy_state = configured(policy(&[8], Delay::TwoHours, vec![]));
     // What a block that released one transfer and delayed another would leave behind: the
     // account as it was, its policy as it was, the policy of an account that set its
     // first (absent before), the transfer it released, the one it put in the queue (absent
     // before), and the queue's counter as it was.
     let mut rows_before = vec![
         StateRow::Account(address(1), record(FUNDS, 2)),
-        StateRow::AccountConfig(address(1), Some(config.clone())),
-        StateRow::AccountConfig(address(2), None),
+        StateRow::AccountPolicyState(address(1), Some(policy_state.clone())),
+        StateRow::AccountPolicyState(address(2), None),
         StateRow::DelayedTransfer(released_key, Some(queued.clone())),
         StateRow::DelayedTransfer(created_key, None),
         StateRow::DelayedSequence(4),
@@ -1314,8 +1314,11 @@ fn revert_writes_back_the_rows_of_every_state_table() {
     let mut storage = MemoryStorage::new();
     storage.write(vec![
         WriteOp::PutStateRow(StateRow::Account(address(1), record(1, 3))),
-        WriteOp::PutStateRow(StateRow::AccountConfig(address(1), None)),
-        WriteOp::PutStateRow(StateRow::AccountConfig(address(2), Some(config.clone()))),
+        WriteOp::PutStateRow(StateRow::AccountPolicyState(address(1), None)),
+        WriteOp::PutStateRow(StateRow::AccountPolicyState(
+            address(2),
+            Some(policy_state.clone()),
+        )),
         WriteOp::PutStateRow(StateRow::DelayedTransfer(created_key, Some(queued.clone()))),
         WriteOp::PutStateRow(StateRow::DelayedSequence(5)),
         WriteOp::PutTransferStatus {
@@ -1342,8 +1345,8 @@ fn revert_writes_back_the_rows_of_every_state_table() {
     assert_eq!(storage.transfer_status(delayed_hash), vec![]);
     assert_eq!(executor.view(&storage, address(1)), record(FUNDS, 2));
     assert_eq!(storage.account(address(1)), record(FUNDS, 2));
-    assert_eq!(storage.account_config(address(1)), Some(config));
-    assert_eq!(storage.account_config(address(2)), None);
+    assert_eq!(storage.account_policy_state(address(1)), Some(policy_state));
+    assert_eq!(storage.account_policy_state(address(2)), None);
     // The queue holds the released transfer again, and it alone.
     let least_key = DelayedTransferKey {
         release_time: 0,

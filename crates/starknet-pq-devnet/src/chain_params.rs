@@ -58,9 +58,9 @@ pub const GENESIS_TIMESTAMP: u64 = 1_762_000_000;
 /// must cover the clock disagreement between honest producers, which is not measured yet, and
 /// every delay measured in block timestamps must be well above it.
 pub const MAX_FUTURE_TIMESTAMP_SECS: u64 = 60;
-/// The most a config change names as its priority fee per unit of gas, in base units
-/// (`MAX_CONFIG_CHANGE_TIP`). A placeholder: the production value is open.
-pub const MAX_CONFIG_CHANGE_TIP: GasPrice = GasPrice(1_000);
+/// The most a policy change names as its priority fee per unit of gas, in base units
+/// (`MAX_POLICY_CHANGE_TIP`). A placeholder: the production value is open.
+pub const MAX_POLICY_CHANGE_TIP: GasPrice = GasPrice(1_000);
 /// The most an alert names as its priority fee per unit of gas, in base units
 /// (`MAX_ALERT_TIP`). A placeholder: the production value is open.
 pub const MAX_ALERT_TIP: GasPrice = GasPrice(1_000);
@@ -463,7 +463,7 @@ pub(crate) fn account_index(position: usize) -> u64 {
 pub fn delay_params() -> DelayParams {
     DelayParams::new(
         TipCaps {
-            max_config_change_tip: MAX_CONFIG_CHANGE_TIP,
+            max_policy_change_tip: MAX_POLICY_CHANGE_TIP,
             max_alert_tip: MAX_ALERT_TIP,
         },
         BLOCK_GAS_LIMIT,

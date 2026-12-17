@@ -129,7 +129,7 @@ pub enum ExtendProvenChainError {
     /// signature of it.
     NotCoveredWithoutSignature { tx_hash: TxHash },
     /// A covered record does not name `signer_keys`: the keys the block's transaction list
-    /// names for the transaction, as bits under the configs in force at its point in its
+    /// names for the transaction, as bits under the policies in force at its point in its
     /// block, as executing the block found them. The header commits to the list, so the
     /// record is not the block's (design §8.4).
     NotTheListedKeys {
@@ -1042,7 +1042,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 .ok_or(ExtendProvenChainError::RecordCount { index })?;
             records_left = rest;
             // A covered record names exactly the keys the block lists for the transaction, as
-            // executing the block found them under the configs in force at its point.
+            // executing the block found them under the policies in force at its point.
             let signer_keys = self.storage.block_signer_keys(block_hash).expect(
                 "a block of the current chain above genesis has the keys that signed its \
                  transactions, written when it connected",

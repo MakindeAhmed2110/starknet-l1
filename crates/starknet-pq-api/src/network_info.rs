@@ -37,17 +37,17 @@ pub struct NetworkInfo {
     pub funded_accounts: Option<DecimalU64>,
     /// The commit the node was built from; `None` (JSON `null`) when the build recorded none.
     pub node_commit: Option<&'static str>,
-    /// The parameters the rules of delays, alerts and config changes read.
+    /// The parameters the rules of delays, alerts and policy changes read.
     pub delay_params: DelayParamsInfo,
 }
 
-/// The parameters of a network's rules of delays, alerts and config changes
+/// The parameters of a network's rules of delays, alerts and policy changes
 /// (`ledger_core::DelayParams`), as `spq_getNetwork` gives them: what a wallet needs to build a
-/// config and an alert the network takes. Times are in seconds; amounts are decimal strings of
+/// policy and an alert the network takes. Times are in seconds; amounts are decimal strings of
 /// base units.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DelayParamsInfo {
-    pub max_config_change_tip: GasPrice,
+    pub max_policy_change_tip: GasPrice,
     /// The most an alert names as its priority fee per unit of gas, in base units. Inclusive.
     pub max_alert_tip: GasPrice,
     /// The most a block's release phase examines, in the weight of the delayed transfers it
@@ -60,7 +60,7 @@ impl DelayParamsInfo {
     pub fn new(params: &DelayParams) -> Self {
         let tip_caps = params.tip_caps();
         Self {
-            max_config_change_tip: tip_caps.max_config_change_tip,
+            max_policy_change_tip: tip_caps.max_policy_change_tip,
             max_alert_tip: tip_caps.max_alert_tip,
             block_release_gas_limit: params.block_release_gas_limit(),
         }

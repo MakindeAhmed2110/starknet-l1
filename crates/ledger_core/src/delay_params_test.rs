@@ -4,7 +4,7 @@ use super::*;
 use crate::gas::BLOCK_GAS_LIMIT;
 
 const TIP_CAPS: TipCaps = TipCaps {
-    max_config_change_tip: GasPrice(5),
+    max_policy_change_tip: GasPrice(5),
     max_alert_tip: GasPrice(9),
 };
 

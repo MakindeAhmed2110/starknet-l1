@@ -29,7 +29,7 @@ export interface OwnAccount {
 
 /**
  * A key this browser made to replace the keys of the account at `address`, by a recovery or by a
- * key rotation: once that change is in force, the account's config names this key, and it signs
+ * key rotation: once that change is in force, the account's policy names this key, and it signs
  * for the account. For devnet use only.
  */
 export interface ReplacementKey {

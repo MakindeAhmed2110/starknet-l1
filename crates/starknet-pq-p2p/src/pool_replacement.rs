@@ -14,7 +14,7 @@ pub enum PoolAction {
     /// Alert regardless of the proposed level.
     Alert,
     /// Change under its selected triplet.
-    ChangeConfig(Delay),
+    ChangePolicy(Delay),
 }
 
 impl PoolAction {
@@ -23,10 +23,10 @@ impl PoolAction {
     fn priority_against(self, old: Self) -> Ordering {
         match (self, old) {
             (Self::Transfer(new), Self::Transfer(old))
-            | (Self::ChangeConfig(new), Self::ChangeConfig(old)) => old.cmp(&new),
+            | (Self::ChangePolicy(new), Self::ChangePolicy(old)) => old.cmp(&new),
             (Self::Alert, Self::Alert) => Ordering::Equal,
-            (Self::ChangeConfig(_), _) | (Self::Alert, Self::Transfer(_)) => Ordering::Greater,
-            (Self::Transfer(_), _) | (Self::Alert, Self::ChangeConfig(_)) => Ordering::Less,
+            (Self::ChangePolicy(_), _) | (Self::Alert, Self::Transfer(_)) => Ordering::Greater,
+            (Self::Transfer(_), _) | (Self::Alert, Self::ChangePolicy(_)) => Ordering::Less,
         }
     }
 }
@@ -67,7 +67,7 @@ impl ReplacementBid {
         let cap = match self.action {
             PoolAction::Transfer(_) => GasPrice(u128::MAX),
             PoolAction::Alert => caps.max_alert_tip,
-            PoolAction::ChangeConfig(_) => caps.max_config_change_tip,
+            PoolAction::ChangePolicy(_) => caps.max_policy_change_tip,
         };
         let price = minimum_bump(old.price, bump_percent).ok_or(ReplacementRefusal::NotAllowed)?;
         let priority = minimum_bump(old.priority, bump_percent)

@@ -37,7 +37,7 @@ export function brokenAlertRule(level: number, priority: string, context: AlertC
     return { refusal: "INVALID_ALERT_LEVEL", text: "Select a permitted duration or clear the alert." };
   }
   if (context.threshold === null) {
-    return { refusal: "ROLE_DISABLED", text: "Enable alerts in the account configuration first." };
+    return { refusal: "ROLE_DISABLED", text: "Enable alerts in the account policy first." };
   }
   if (context.threshold !== 1) {
     return { refusal: "SIGNATURE_COUNT_MISMATCH", text: "This wallet signs with one watcher key." };

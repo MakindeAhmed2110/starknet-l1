@@ -4,16 +4,16 @@
  * the wait.
  */
 import { type Expectation, expectActionAnswer, refused } from "./faults";
-import { brokenReplacementRule } from "./configChange";
+import { brokenReplacementRule } from "./policyChange";
 import type { DelayParams, PendingChange } from "./nodeApi";
 import type { KeySlot, PolicyView, Triplet } from "./signer/protocol";
 
-/** Whether `row` lets the guardian alone change the config. */
+/** Whether `row` lets the guardian alone change the policy. */
 export const isRecoveryRow = (row: Triplet): boolean => row.guardianRequired && row.ownerThreshold === 0;
 
 /** The index of `policy`'s first change rule the guardian signs alone; `undefined` for none. */
 export function recoveryRowIndex(policy: PolicyView): number | undefined {
-  const index = policy.changeConfigTriplets.findIndex(isRecoveryRow);
+  const index = policy.changePolicyTriplets.findIndex(isRecoveryRow);
   return index < 0 ? undefined : index;
 }
 
@@ -24,10 +24,10 @@ export function recoveryRowIndex(policy: PolicyView): number | undefined {
 export function withRecoveryRow(policy: PolicyView, on: boolean, delay: number): PolicyView {
   const has = recoveryRowIndex(policy) !== undefined;
   if (on === has) return policy;
-  const changeConfigTriplets = on
-    ? [...policy.changeConfigTriplets, { guardianRequired: true, ownerThreshold: 0, delay }]
-    : policy.changeConfigTriplets.filter((row) => !isRecoveryRow(row));
-  return { ...policy, changeConfigTriplets };
+  const changePolicyTriplets = on
+    ? [...policy.changePolicyTriplets, { guardianRequired: true, ownerThreshold: 0, delay }]
+    : policy.changePolicyTriplets.filter((row) => !isRecoveryRow(row));
+  return { ...policy, changePolicyTriplets };
 }
 
 /** The line a change that replaces the account's keys shows for them. */
@@ -57,7 +57,7 @@ export function keyInForce<Candidate extends { keySlot: KeySlot }>(
 }
 
 export interface RecoveryContext {
-  /** The recovered account's config in force. */
+  /** The recovered account's policy in force. */
   policy: PolicyView;
   /** The account's nonce, as read. */
   nonce: number;
@@ -74,17 +74,17 @@ export function brokenRecoveryRule(
   priority: string,
   context: RecoveryContext,
 ): { refusal: string; text: string } | undefined {
-  const row = context.policy.changeConfigTriplets[tripletIndex];
+  const row = context.policy.changePolicyTriplets[tripletIndex];
   if (row === undefined) return { refusal: "INVALID_TRIPLET_INDEX", text: "This account has no such change rule." };
   if (!isRecoveryRow(row)) {
     return {
       refusal: "SIGNATURE_COUNT_MISMATCH",
-      text: "No change rule of this account lets the guardian sign alone: Config adds one.",
+      text: "No change rule of this account lets the guardian sign alone: Policy adds one.",
     };
   }
   const replacement = brokenReplacementRule(row, context.pending, context.now);
   if (replacement) return replacement;
-  if (BigInt(priority) > BigInt(context.params.maxConfigChangeTip)) {
+  if (BigInt(priority) > BigInt(context.params.maxPolicyChangeTip)) {
     return { refusal: "PRIORITY_ABOVE_CAP", text: "The priority exceeds the cap on changes." };
   }
   return undefined;

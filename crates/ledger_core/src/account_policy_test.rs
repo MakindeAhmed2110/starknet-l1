@@ -72,7 +72,7 @@ fn test_excessive_watcher_count_fails_before_reading_the_first_address() {
     let bytes = [
         policy.keys.encode(),
         policy.transfer_triplets.encode(),
-        policy.change_config_triplets.encode(),
+        policy.change_policy_triplets.encode(),
         vec![0, 7], // No guardian, seven watchers.
     ]
     .concat();
@@ -119,7 +119,7 @@ fn test_decode_checks_the_same_invariants_as_construction() {
         ),
         (
             AccountPolicy {
-                change_config_triplets: list(vec![owner(), owner()]),
+                change_policy_triplets: list(vec![owner(), owner()]),
                 ..policy()
             },
             PolicyError::RepeatedTriplet,
@@ -136,7 +136,7 @@ fn test_decode_checks_the_same_invariants_as_construction() {
         ),
         (
             AccountPolicy {
-                change_config_triplets: list(vec![Triplet::new(true, 0, Delay::OneDay).unwrap()]),
+                change_policy_triplets: list(vec![Triplet::new(true, 0, Delay::OneDay).unwrap()]),
                 ..policy()
             },
             PolicyError::MissingGuardian,
@@ -219,7 +219,7 @@ fn test_network_and_sender_checks_apply_to_the_complete_proposal() {
 fn test_initial_policy_has_no_watcher_authority_and_an_explicit_absence_disables_guardianship() {
     let initial = PolicyRef::Initial;
     assert_eq!(initial.transfer_triplets(), &[owner()]);
-    assert_eq!(initial.change_config_triplets(), &[owner()]);
+    assert_eq!(initial.change_policy_triplets(), &[owner()]);
     assert_eq!(initial.guardian(), None);
     assert!(initial.watchers().is_empty());
     assert_eq!(initial.threshold_as_guardian(), Some(1));

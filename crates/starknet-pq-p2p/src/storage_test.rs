@@ -414,22 +414,22 @@ fn test_a_blocks_copies_are_its_rows_signed_by_the_keys_its_list_names() {
 }
 
 #[test]
-fn account_configs_are_rows_of_their_own_table() {
+fn account_policy_states_are_rows_of_their_own_table() {
     let mut storage = MemoryStorage::new();
     // Named in address order, the order the rows of a table read back in.
     let mut addresses = [address(1), address(2)];
     addresses.sort();
     let [first, second] = addresses;
-    assert_eq!(storage.account_config(first), None);
+    assert_eq!(storage.account_policy_state(first), None);
     let record = |balance: u128, nonce: u64| AccountRecord {
         balance: Amount(balance),
         nonce: Nonce(nonce),
     };
 
     // A row without a pending change, and one with a count and a pending change.
-    let first_config = configured(policy(&[7], Delay::Zero, vec![]));
+    let first_policy_state = configured(policy(&[7], Delay::Zero, vec![]));
     let base = configured(policy(&[8], Delay::TenMinutes, vec![]));
-    let second_config = AccountPolicyState::request(
+    let second_policy_state = AccountPolicyState::request(
         Some(&base),
         policy(&[8], Delay::Zero, vec![]),
         first_row(),
@@ -438,48 +438,57 @@ fn account_configs_are_rows_of_their_own_table() {
     )
     .unwrap();
     let rows = [
-        StateRow::AccountConfig(second, Some(second_config.clone())),
-        StateRow::AccountConfig(first, Some(first_config.clone())),
+        StateRow::AccountPolicyState(second, Some(second_policy_state.clone())),
+        StateRow::AccountPolicyState(first, Some(first_policy_state.clone())),
         StateRow::Account(first, record(500, 1)),
     ];
     assert!(rows.iter().all(|row| !row.is_absent()));
     storage.write(rows.iter().cloned().map(WriteOp::PutStateRow).collect());
-    assert_eq!(storage.account_config(first), Some(first_config.clone()));
-    assert_eq!(storage.account_config(second), Some(second_config.clone()));
+    assert_eq!(
+        storage.account_policy_state(first),
+        Some(first_policy_state.clone())
+    );
+    assert_eq!(
+        storage.account_policy_state(second),
+        Some(second_policy_state.clone())
+    );
     // The tables are apart: a policy is no account record, and the account's record does
     // not stand in for a policy it never set.
     assert_eq!(storage.account(first), record(500, 1));
     assert_eq!(storage.account(second), AccountRecord::default());
     assert_eq!(storage.num_accounts(), 1);
-    assert_eq!(storage.account_config(address(3)), None);
+    assert_eq!(storage.account_policy_state(address(3)), None);
     // Rows read by table, then by key: the accounts before the policies.
     assert_eq!(
         storage.state_rows(),
         vec![
             StateRow::Account(first, record(500, 1)),
-            StateRow::AccountConfig(first, Some(first_config)),
-            StateRow::AccountConfig(second, Some(second_config.clone())),
+            StateRow::AccountPolicyState(first, Some(first_policy_state)),
+            StateRow::AccountPolicyState(second, Some(second_policy_state.clone())),
         ]
     );
 
     // A write replaces a row, and the absent value deletes it and nothing else.
     let replaced = configured(policy(&[9], Delay::TenMinutes, vec![]));
-    let absent = StateRow::AccountConfig(second, None);
+    let absent = StateRow::AccountPolicyState(second, None);
     assert!(absent.is_absent());
-    storage.write(vec![WriteOp::PutStateRow(StateRow::AccountConfig(
+    storage.write(vec![WriteOp::PutStateRow(StateRow::AccountPolicyState(
         first,
         Some(replaced.clone()),
     ))]);
-    assert_eq!(storage.account_config(first), Some(replaced.clone()));
-    assert_eq!(storage.account_config(second), Some(second_config));
+    assert_eq!(storage.account_policy_state(first), Some(replaced.clone()));
+    assert_eq!(
+        storage.account_policy_state(second),
+        Some(second_policy_state)
+    );
     for _ in 0..2 {
         storage.write(vec![WriteOp::PutStateRow(absent.clone())]);
-        assert_eq!(storage.account_config(second), None);
+        assert_eq!(storage.account_policy_state(second), None);
         assert_eq!(
             storage.state_rows(),
             vec![
                 StateRow::Account(first, record(500, 1)),
-                StateRow::AccountConfig(first, Some(replaced.clone())),
+                StateRow::AccountPolicyState(first, Some(replaced.clone())),
             ]
         );
     }
@@ -491,8 +500,8 @@ fn state_row_keys_order_by_table_then_by_key() {
     let keys = [
         StateRowKey::Account(Address::from(low)),
         StateRowKey::Account(Address::from(high)),
-        StateRowKey::AccountConfig(Address::from(low)),
-        StateRowKey::AccountConfig(Address::from(high)),
+        StateRowKey::AccountPolicyState(Address::from(low)),
+        StateRowKey::AccountPolicyState(Address::from(high)),
         // The queue's rows by release time, then by sequence number.
         StateRowKey::DelayedTransfer(queue_key(0, 0)),
         StateRowKey::DelayedTransfer(queue_key(0, u64::MAX)),
@@ -502,7 +511,7 @@ fn state_row_keys_order_by_table_then_by_key() {
     ];
     assert!(keys.windows(2).all(|pair| pair[0] < pair[1]), "{keys:?}");
     assert_eq!(
-        StateRow::AccountConfig(Address::from(low), None).key(),
+        StateRow::AccountPolicyState(Address::from(low), None).key(),
         keys[2]
     );
     assert_eq!(

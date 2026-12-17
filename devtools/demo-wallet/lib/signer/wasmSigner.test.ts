@@ -95,7 +95,7 @@ describe("the signer in WebAssembly", () => {
       tripletIndex: 0,
       action: "transfer",
       transfers: [{ recipient, amount: "250000" }],
-      proposedConfig: null,
+      proposedPolicy: null,
       alertLevel: null,
       metadata: null,
       senderSigners: [{
@@ -248,7 +248,7 @@ describe("the signer in WebAssembly", () => {
     for (const key of [even, odd, account0]) key.free();
   });
 
-  it("signs a config change, a recovery and an alert that decode back as such", () => {
+  it("signs a policy change, a recovery and an alert that decode back as such", () => {
     const owner = signer.WalletKey.funded(1n, 5, ["SLH-BLAKE2s-128s"]);
     const account0 = signer.WalletKey.funded(1n, 0, ["SLH-BLAKE2s-128s"]);
     const base = { network: 1, nonce: 2, price: "2", priority: "1", signingMode: "owner" };
@@ -256,13 +256,13 @@ describe("the signer in WebAssembly", () => {
       const signed = JSON.parse(key.signAction(JSON.stringify({ ...base, ...fields })));
       return JSON.parse(signer.decodeTransaction(signed.raw, 1n));
     };
-    const proposedConfig = JSON.parse(owner.setupChange());
-    const action = { kind: "changeConfig", tripletIndex: 0, proposedConfig };
+    const proposedPolicy = JSON.parse(owner.setupChange());
+    const action = { kind: "changePolicy", tripletIndex: 0, proposedPolicy };
     expect(read(owner, { action })).toMatchObject({
-      action: "change_config", tripletIndex: 0, proposedConfig, signaturesVerify: true,
+      action: "change_policy", tripletIndex: 0, proposedPolicy, signaturesVerify: true,
     });
     expect(read(account0, { signingMode: "guardian", sender: owner.address, action: { ...action, tripletIndex: 1 } })).toMatchObject({
-      action: "change_config", tripletIndex: 1, sender: owner.address, senderSigners: [],
+      action: "change_policy", tripletIndex: 1, sender: owner.address, senderSigners: [],
       guardianSigners: [{ publicKey: account0.publicKey }], signaturesVerify: true,
     });
     expect(read(account0, { action: { kind: "alert", level: 3 } })).toMatchObject({

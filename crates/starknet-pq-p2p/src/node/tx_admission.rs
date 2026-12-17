@@ -210,8 +210,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     fn replacement(&mut self, body: &ActionBody, id: TxHash) -> Result<Option<TxHash>, Refusal> {
         let head = self.chain.head().hash;
         let cached = self.pool.get(id).and_then(|entry| entry.checked_bid);
-        let config = self.account_config(body.sender);
-        let active = config
+        let policy_state = self.account_policy_state(body.sender);
+        let active = policy_state
             .active
             .as_ref()
             .map_or(PolicyRef::Initial, PolicyRef::Stored);
@@ -223,9 +223,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                         .get(usize::from(index.get()))?
                         .delay(),
                 ),
-                Action::ChangeConfig(index, _) => PoolAction::ChangeConfig(
+                Action::ChangePolicy(index, _) => PoolAction::ChangePolicy(
                     active
-                        .change_config_triplets()
+                        .change_policy_triplets()
                         .get(usize::from(index.get()))?
                         .delay(),
                 ),

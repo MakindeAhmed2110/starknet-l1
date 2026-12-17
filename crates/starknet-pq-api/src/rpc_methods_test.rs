@@ -50,7 +50,7 @@ fn every_other_refusal_maps_to_its_own_error() {
 
 #[test]
 fn test_rule_failures_report_the_matching_rpc_error() {
-    let change = |err| TxFailure::Preparation(PreparationError::ChangeConfig(err));
+    let change = |err| TxFailure::Preparation(PreparationError::ChangePolicy(err));
     let alert = |err| TxFailure::Preparation(PreparationError::Alert(err));
     for (failure, error) in [
         (

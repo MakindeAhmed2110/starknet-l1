@@ -6,7 +6,7 @@
 //! Nothing here verifies anything. Whether the keys a record names are enough is execution's
 //! check; whether they did sign is the proof's, on the entries.
 //!
-//! The bits of a record are read under the configs in force at the transaction's point in its
+//! The bits of a record are read under the policies in force at the transaction's point in its
 //! block: the account's for the owner's keys, its guardian's for the guardian's. Only
 //! execution has the state there. It maps the listed keys to logical positions
 //! and returns the key hashes ([`crate::tx_execution::ResolvedSigners`]). A node keeps the bits of every
@@ -73,9 +73,9 @@ impl KeyBits {
     }
 }
 
-/// The keys that signed one transaction of a block, as bits under the configs in force at
+/// The keys that signed one transaction of a block, as bits under the policies in force at
 /// the transaction's point in that block: what execution found there. The same transaction
-/// in another block may have other bits, since the configs in force may differ.
+/// in another block may have other bits, since the policies in force may differ.
 ///
 /// Encoded as two bytes, owner then guardian. Two empty masks mean the
 /// copy requires native verification. No authorized action has zero signers.
@@ -83,7 +83,7 @@ impl KeyBits {
 pub struct SignerKeys {
     /// Sender positions, empty when the selected row requires only the guardian.
     pub owner_keys: KeyBits,
-    /// The keys of the config in force of the account's guardian that signed; empty when the
+    /// The keys of the policy in force of the account's guardian that signed; empty when the
     /// guardian is not required.
     pub custody_keys: KeyBits,
 }
@@ -145,10 +145,10 @@ pub enum AuthorizationRecord {
     NotCovered,
     /// The proof covers every signature of the transaction.
     Covered {
-        /// The keys of the account's config in force that signed; empty for a recovery,
+        /// The keys of the account's policy in force that signed; empty for a recovery,
         /// which the guardian signs alone.
         owner_keys: KeyBits,
-        /// The keys of the config in force of the account's guardian that signed; empty
+        /// The keys of the policy in force of the account's guardian that signed; empty
         /// when the owner signs alone.
         custody_keys: KeyBits,
     },
@@ -287,7 +287,7 @@ impl RecordSigners {
 }
 
 /// A covered record whose bits are not those of the keys that signed its transaction, which
-/// are `signer_keys`: the keys the block's transaction list names, as bits under the configs
+/// are `signer_keys`: the keys the block's transaction list names, as bits under the policies
 /// in force at the transaction's point, as executing the block found them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NotTheSigners {
@@ -309,7 +309,7 @@ impl fmt::Display for NotTheSigners {
 impl std::error::Error for NotTheSigners {}
 
 /// The record of `transaction`, whose signatures the node verified, in a block where the
-/// keys that signed it are `signer_keys` under the configs in force at its point (design
+/// keys that signed it are `signer_keys` under the policies in force at its point (design
 /// §8.2): covered, with those bits, where `is_proven_scheme` says that a proof covers
 /// signatures of the scheme of each signature it carries, the owner's and the custodian's;
 /// not covered otherwise.
@@ -362,7 +362,7 @@ pub fn check_record(
 /// The entries a proof must cover for the transaction `tx_hash`, whose record is `record` and
 /// which `signers` signed (design §8.3): none for a record that is not covered, and for a
 /// covered one the transaction's hash with the hash of each of `signers`. The caller has
-/// `signers` be the keys the block's transaction list names, whose bits under the configs in
+/// `signers` be the keys the block's transaction list names, whose bits under the policies in
 /// force the record was checked against ([`check_record`]).
 pub fn covered_entries(
     tx_hash: TxHash,

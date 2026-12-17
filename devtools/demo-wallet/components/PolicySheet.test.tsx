@@ -8,7 +8,7 @@ import type { SentTransaction } from "@/lib/sentLog";
 import type { ActionPreview, SignedAction } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
 
-import { ConfigSheet, PendingNote } from "./ConfigSheet";
+import { PolicySheet, PendingNote } from "./PolicySheet";
 
 afterEach(cleanup);
 
@@ -27,7 +27,7 @@ const alone: ActiveAccount = {
 const guarded: ActiveAccount = { ...alone, guardian: { address: GUARDIAN, label: "Account 0", key: guardianKey } };
 
 const PARAMS: DelayParams = {
-  maxConfigChangeTip: "10",
+  maxPolicyChangeTip: "10",
   maxAlertTip: "10",
 };
 
@@ -36,7 +36,7 @@ function policyJson(guardian: string | null, delay: number) {
   return {
     keys: [{ slots: [{ scheme_type: 2, public_key: ME }] }],
     transfer_triplets: [{ guardian_required: guardian !== null, owner_threshold: 1, delay }],
-    change_config_triplets: [{ guardian_required: guardian !== null, owner_threshold: 1, delay }],
+    change_policy_triplets: [{ guardian_required: guardian !== null, owner_threshold: 1, delay }],
     threshold_as_guardian: 1, threshold_as_watcher: null, watchers: [],
     guardian,
   };
@@ -49,7 +49,7 @@ function accountJson(guardian: string | null, delay: number, pending: unknown = 
     exists: true,
     balance: "1000000000",
     nonce: "4",
-    config: {
+    policy_state: {
       in_force: policyJson(guardian, delay),
       pending_change: pending,
     },
@@ -127,12 +127,12 @@ function sheetProps(
 
 function renderSheet(...args: Parameters<typeof sheetProps>) {
   const props = sheetProps(...args);
-  render(<ConfigSheet {...props} />);
+  render(<PolicySheet {...props} />);
   return props.onSent;
 }
 
 const pending = {
-  proposed_config: policyJson(null, 1), requested_at: "1000", own_due_at: "1600",
+  proposed_policy: policyJson(null, 1), requested_at: "1000", own_due_at: "1600",
   triplet_index: 0, expected_activation_at: "8200",
 };
 
@@ -165,14 +165,16 @@ function rotatingSignerMock() {
 describe("PendingNote", () => {
   it("shows the activation estimate including watcher extensions", () => {
     const account = parseAccount(ME, accountJson(null, 1, pending));
-    render(<PendingNote pending={account.config?.pendingChange} labelOf={String} />);
+    render(<PendingNote pending={account.policyState?.pendingChange} labelOf={String} />);
     expect(screen.getByText(/Pending change/).textContent).toContain("02:16:40 UTC");
   });
 });
 
-describe("ConfigSheet", () => {
-  it("shows the actual rules and alert opt-in", () => {
+describe("PolicySheet", () => {
+  it("shows the actual rules, alert opt-in and what to send, in words", () => {
     renderSheet({}, alone, accountJson(null, 0));
+    expect(screen.getByLabelText("Change the policy")).toHaveProperty("checked", true);
+    expect(screen.getByLabelText("Cancel waiting transfers and keep the current policy")).toHaveProperty("checked", false);
     expect(screen.getByLabelText(/Allow this account/)).toHaveProperty("checked", false);
     expect(screen.getAllByText("1 owner · immediate")).toHaveLength(2);
   });
@@ -182,9 +184,9 @@ describe("ConfigSheet", () => {
     renderSheet(signer, guarded, accountJson(GUARDIAN, 1));
     fireEvent.click(screen.getByLabelText(/Let the guardian alone replace/));
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    await screen.findByText("Config 2 · Guardian · 10 min");
+    await screen.findByText("Policy 2 · Guardian · 10 min");
     expect(signer.previewAction.mock.calls[0]?.[1].action).toMatchObject({
-      proposedConfig: { changeConfigTriplets: [
+      proposedPolicy: { changePolicyTriplets: [
         { guardianRequired: true, ownerThreshold: 1, delay: 1 },
         { guardianRequired: true, ownerThreshold: 0, delay: 1 },
       ] },
@@ -194,21 +196,21 @@ describe("ConfigSheet", () => {
     expect(screen.getByLabelText(/Let the guardian alone replace/)).toHaveProperty("disabled", true);
   });
 
-  it("says a recovery rule added waits as the first config rule, and one already there keeps its own delay", () => {
+  it("says a recovery rule added waits as the first policy rule, and one already there keeps its own delay", () => {
     renderSheet({}, guarded, accountJson(GUARDIAN, 1));
-    expect(screen.getByText("A recovery rule added now waits as long as the first config rule.")).toBeTruthy();
+    expect(screen.getByText("A recovery rule added now waits as long as the first policy rule.")).toBeTruthy();
     cleanup();
     const withRecovery = accountJson(GUARDIAN, 1);
-    withRecovery.config.in_force.change_config_triplets.push({ guardian_required: true, owner_threshold: 0, delay: 2 });
+    withRecovery.policy_state.in_force.change_policy_triplets.push({ guardian_required: true, owner_threshold: 0, delay: 2 });
     renderSheet({}, guarded, withRecovery);
-    expect(screen.getByText("The recovery rule keeps its delay, 30 min, whatever the first config rule's.")).toBeTruthy();
+    expect(screen.getByText("The recovery rule keeps its delay, 30 min, whatever the first policy rule's.")).toBeTruthy();
     fireEvent.click(screen.getByLabelText(/Let the guardian alone replace/));
     expect(screen.getByText("This change removes the recovery rule.")).toBeTruthy();
     cleanup();
     const recoveryFirst = accountJson(GUARDIAN, 1);
-    recoveryFirst.config.in_force.change_config_triplets.unshift({ guardian_required: true, owner_threshold: 0, delay: 2 });
+    recoveryFirst.policy_state.in_force.change_policy_triplets.unshift({ guardian_required: true, owner_threshold: 0, delay: 2 });
     renderSheet({}, guarded, recoveryFirst);
-    expect(screen.getByText("The recovery rule is the first config rule: it waits the change delay set above.")).toBeTruthy();
+    expect(screen.getByText("The recovery rule is the first policy rule: it waits the change delay set above.")).toBeTruthy();
   });
 
   it("rotates the account's key to one made at Review, kept before it is sent", async () => {
@@ -219,14 +221,14 @@ describe("ConfigSheet", () => {
       keptAtSubmit = props.onKeepReplacementKey.mock.calls.length;
       return { kind: "accepted" as const, hash: signed.hash, where: "pool" as const };
     });
-    render(<ConfigSheet {...props} />);
+    render(<PolicySheet {...props} />);
     fireEvent.click(screen.getByLabelText(/Replace this account's key with a new one/));
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     expect(await screen.findByText("Keys · one new key, made in this browser")).toBeTruthy();
     const request = signer.previewAction.mock.calls[0]![1];
     expect(request.action).toMatchObject({
-      kind: "changeConfig", tripletIndex: 0,
-      proposedConfig: { keys: [{ slots: [{ schemeType: 2, publicKey: NEW_PUBLIC_KEY }] }] },
+      kind: "changePolicy", tripletIndex: 0,
+      proposedPolicy: { keys: [{ slots: [{ schemeType: 2, publicKey: NEW_PUBLIC_KEY }] }] },
     });
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
@@ -242,8 +244,8 @@ describe("ConfigSheet", () => {
 
   it("marks the new key refused when the node refuses the rotation, and says the wallet will not use it", async () => {
     const signer = rotatingSignerMock();
-    const props = sheetProps(signer, alone, accountJson(null, 0), { error: { code: 18, message: "INVALID_ACCOUNT_CONFIG" } });
-    render(<ConfigSheet {...props} />);
+    const props = sheetProps(signer, alone, accountJson(null, 0), { error: { code: 18, message: "INVALID_ACCOUNT_POLICY" } });
+    render(<PolicySheet {...props} />);
     fireEvent.click(screen.getByLabelText(/Replace this account's key with a new one/));
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
@@ -264,12 +266,12 @@ describe("ConfigSheet", () => {
   it("signs with the key the review was built for, though the account's key changes before Confirm", async () => {
     const signer = signerMock();
     const props = sheetProps(signer, alone, accountJson(null, 0));
-    const { rerender } = render(<ConfigSheet {...props} />);
+    const { rerender } = render(<PolicySheet {...props} />);
     cancelAndReview();
     const confirm = await screen.findByRole("button", { name: "Confirm" });
     // A recovery comes into force: the account now signs with its recovery key, naming itself the sender.
     const replacementKey = { kind: "seed" as const, scheme, seed: "0x" + "0e".repeat(48) };
-    rerender(<ConfigSheet {...props} me={{ ...alone, key: replacementKey, sender: ME }} />);
+    rerender(<PolicySheet {...props} me={{ ...alone, key: replacementKey, sender: ME }} />);
     fireEvent.click(confirm);
     await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
     expect(signer.signAction.mock.calls[0]?.[0]).toEqual(alone.key);
@@ -287,9 +289,9 @@ describe("ConfigSheet", () => {
     const request = signer.previewAction.mock.calls[0]?.[1];
     expect(request).toMatchObject({
       nonce: 4, signingMode: "owner",
-      action: { kind: "changeConfig", tripletIndex: 0, proposedConfig: {
+      action: { kind: "changePolicy", tripletIndex: 0, proposedPolicy: {
         keys: [{ slots: [alone.keySlot] }], watchers: [TOWER], thresholdAsWatcher: 1,
-        transferTriplets: [{ delay: 1 }], changeConfigTriplets: [{ delay: 0 }],
+        transferTriplets: [{ delay: 1 }], changePolicyTriplets: [{ delay: 0 }],
       } },
     });
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
@@ -300,10 +302,10 @@ describe("ConfigSheet", () => {
   it("signs the same request when the base price moves after review", async () => {
     const signer = signerMock();
     const props = sheetProps(signer, alone, accountJson(null, 0));
-    const { rerender } = render(<ConfigSheet {...props} />);
+    const { rerender } = render(<PolicySheet {...props} />);
     cancelAndReview();
     await screen.findByRole("button", { name: "Confirm" });
-    rerender(<ConfigSheet {...props} nextBasePrice="5" />);
+    rerender(<PolicySheet {...props} nextBasePrice="5" />);
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
     expect(signer.signAction.mock.calls[0]?.[1]).toBe(signer.previewAction.mock.calls[0]?.[1]);
@@ -313,16 +315,16 @@ describe("ConfigSheet", () => {
   it("caps the watcher selection at six", () => {
     const ids = Array.from({ length: 7 }, (_, i) => "0x" + String(i).repeat(64));
     const props = sheetProps({}, alone, accountJson(null, 0));
-    render(<ConfigSheet {...props} watcherChoices={ids} labelOf={String} />);
+    render(<PolicySheet {...props} watcherChoices={ids} labelOf={String} />);
     for (const id of ids.slice(0, 6)) fireEvent.click(screen.getByLabelText(id));
     expect(screen.getByLabelText(ids[6]!)).toHaveProperty("disabled", true);
   });
 
-  it("refreshes the form when the active configuration changes", () => {
+  it("refreshes the form when the active policy changes", () => {
     const props = sheetProps({}, alone, accountJson(null, 0));
-    const { rerender } = render(<ConfigSheet {...props} />);
+    const { rerender } = render(<PolicySheet {...props} />);
     fireEvent.change(screen.getByLabelText(/Transfer delay/), { target: { value: "3" } });
-    rerender(<ConfigSheet {...sheetProps({}, alone, accountJson(null, 2))} />);
+    rerender(<PolicySheet {...sheetProps({}, alone, accountJson(null, 2))} />);
     expect(screen.getByLabelText(/Transfer delay/)).toHaveProperty("value", "2");
   });
 
@@ -334,7 +336,7 @@ describe("ConfigSheet", () => {
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
     const call = signer.signAction.mock.calls[0]!;
     expect(call[1].signingMode).toBe("both");
-    expect(call[1].action).toMatchObject({ proposedConfig: signer.previewAction.mock.calls[0]?.[2].policy });
+    expect(call[1].action).toMatchObject({ proposedPolicy: signer.previewAction.mock.calls[0]?.[2].policy });
     expect(call[2]).toEqual(guardianKey);
   });
 
@@ -347,13 +349,13 @@ describe("ConfigSheet", () => {
   it("shows the expected refusal when sending a self guardian fault", async () => {
     const signer = signerMock();
     renderSheet(signer, alone, accountJson(null, 0), {
-      checksOff: true, error: { code: 18, message: "INVALID_ACCOUNT_CONFIG" },
+      checksOff: true, error: { code: 18, message: "INVALID_ACCOUNT_POLICY" },
     });
     fireEvent.click(screen.getByLabelText(/Names itself/));
     cancelAndReview();
     fireEvent.click(await screen.findByRole("button", { name: "Send unchecked" }));
     expect(await screen.findByText("As expected")).toBeTruthy();
-    expect(signer.signAction.mock.calls[0]?.[1].action).toMatchObject({ proposedConfig: { guardian: ME } });
+    expect(signer.signAction.mock.calls[0]?.[1].action).toMatchObject({ proposedPolicy: { guardian: ME } });
   });
 
   it("uses the pending index for a spacing fault with the guardian", async () => {

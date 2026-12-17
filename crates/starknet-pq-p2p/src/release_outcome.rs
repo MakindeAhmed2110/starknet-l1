@@ -27,7 +27,7 @@ pub enum ReleaseEffect {
     /// An active alert of one of the sender's watchtowers moved the row to `release_time`, the
     /// first block timestamp, in seconds, at which it may be released now.
     Rescheduled { release_time: u64 },
-    /// A config change of the sender canceled the transfer: the row was deleted and nothing
+    /// A policy change of the sender canceled the transfer: the row was deleted and nothing
     /// was paid.
     DroppedCanceled,
     /// The sender's balance did not cover the amounts: the row was deleted and nothing was

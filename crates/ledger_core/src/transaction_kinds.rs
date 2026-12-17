@@ -106,27 +106,27 @@ pub const MAX_ACTION_BODY_BYTES: usize = 1
     + 1
     + METADATA_BYTES;
 
-/// A transfer or configuration change signs exactly one row index. An alert has no index.
+/// A transfer or policy change signs exactly one row index. An alert has no index.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Pay the recipients in list order. The list may be empty.
     Transfer(TripletIndex, Transfers),
     /// Propose a complete replacement policy.
-    ChangeConfig(TripletIndex, AccountPolicy),
+    ChangePolicy(TripletIndex, AccountPolicy),
     /// Change the alert immediately. Zero clears it.
     Alert(Delay),
 }
 
 impl Action {
     const TRANSFER_TAG: u8 = 0;
-    const CHANGE_CONFIG_TAG: u8 = 1;
+    const CHANGE_POLICY_TAG: u8 = 1;
     const ALERT_TAG: u8 = 2;
 
     /// The action and exact triplet to authorize against the policy in force.
     pub const fn action(&self) -> PolicyAction {
         match self {
             Self::Transfer(index, _) => PolicyAction::Transfer(*index),
-            Self::ChangeConfig(index, _) => PolicyAction::ChangeConfig(*index),
+            Self::ChangePolicy(index, _) => PolicyAction::ChangePolicy(*index),
             Self::Alert(_) => PolicyAction::Alert,
         }
     }
@@ -140,8 +140,8 @@ impl Encode for Action {
                 index.encode_to(out);
                 transfers.encode_to(out);
             }
-            Self::ChangeConfig(index, policy) => {
-                out.push(Self::CHANGE_CONFIG_TAG);
+            Self::ChangePolicy(index, policy) => {
+                out.push(Self::CHANGE_POLICY_TAG);
                 index.encode_to(out);
                 policy.encode_to(out);
             }
@@ -160,7 +160,7 @@ impl Decode for Action {
                 TripletIndex::decode_from(reader)?,
                 Transfers::decode_named(reader, "Action.transfers")?,
             )),
-            Self::CHANGE_CONFIG_TAG => Ok(Self::ChangeConfig(
+            Self::CHANGE_POLICY_TAG => Ok(Self::ChangePolicy(
                 TripletIndex::decode_from(reader)?,
                 AccountPolicy::decode_from(reader)?,
             )),
@@ -201,7 +201,7 @@ impl ActionBody {
     pub fn encoded_len(&self) -> usize {
         let payload = match &self.payload {
             Action::Transfer(_, transfers) => 1 + 1 + transfers.len() * TRANSFER_BYTES,
-            Action::ChangeConfig(_, policy) => 1 + policy.encoded_len(),
+            Action::ChangePolicy(_, policy) => 1 + policy.encoded_len(),
             Action::Alert(_) => 1,
         };
         1 + DIGEST_LEN
@@ -217,7 +217,7 @@ impl ActionBody {
     /// then the action. A `priority` above `price` would pay what `price` does in every block.
     /// Smaller priorities can still tie: in a block of base price `base`, every one from
     /// `price - base` up pays what `price` does.
-    /// Only a configuration change consults `enabled`, the network's enabled signature
+    /// Only a policy change consults `enabled`, the network's enabled signature
     /// schemes. Transfers and alerts ignore it.
     ///
     /// # Errors
@@ -238,7 +238,7 @@ impl ActionBody {
             Action::Alert(level) if !level.is_alert_level() => {
                 Err(ActionBodyError::InvalidAlertLevel)
             }
-            Action::ChangeConfig(_, policy) => policy
+            Action::ChangePolicy(_, policy) => policy
                 .check_for_account(self.sender, enabled)
                 .map_err(ActionBodyError::InvalidPolicy),
             Action::Alert(_) => Ok(()),

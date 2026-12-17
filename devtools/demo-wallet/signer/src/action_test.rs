@@ -81,7 +81,7 @@ fn body(nonce: u64, transfers: &[(u8, &str)]) -> ActionBody {
     action_body(sender(), &request(nonce, transfers)).unwrap()
 }
 
-/// The sender uses its initial config and the recipients `new_recipients` have no record.
+/// The sender uses its initial policy and the recipients `new_recipients` have no record.
 fn context(new_recipients: &[Address], base_price: u128, balance: u128) -> PreviewContext {
     PreviewContext {
         policy: None,
@@ -733,15 +733,15 @@ fn test_signs_both_only_with_both_keys() {
 fn test_a_recovery_is_the_guardian_s_alone_for_the_account_it_names() {
     let guardian = slh_sha2_account();
     let guarded = address(0x33);
-    let proposed_config = policy_view(guardian.policy());
+    let proposed_policy = policy_view(guardian.policy());
     let recovery = |sender: Option<String>, nonce: u64| ActionRequest {
         sender,
         nonce,
         ..later_request(
             SigningMode::Guardian,
-            ActionKindRequest::ChangeConfig {
+            ActionKindRequest::ChangePolicy {
                 triplet_index: 1,
-                proposed_config: proposed_config.clone(),
+                proposed_policy: proposed_policy.clone(),
             },
         )
     };
@@ -776,7 +776,7 @@ fn test_a_recovery_is_the_guardian_s_alone_for_the_account_it_names() {
         preview_action(guardian.address(), &body, SigningMode::Guardian, ctx)
     };
     assert_eq!(preview(&recovery_context), Err(ActionError::NoSenderPolicy));
-    recovery_context.policy = Some(proposed_config);
+    recovery_context.policy = Some(proposed_policy);
     preview(&recovery_context).unwrap();
     let signed = sign_action(
         body,
@@ -817,23 +817,23 @@ fn test_refuses_more_new_recipients_than_a_body_pays_for_before_parsing_them() {
 
 #[test]
 fn test_prices_a_change_by_the_policy_it_leaves() {
-    let mut proposed_config = policy_view(slh_sha2_account().policy());
-    proposed_config.transfer_triplets[0].delay = Delay::TenMinutes.tag();
-    let proposal = |proposed_config| {
+    let mut proposed_policy = policy_view(slh_sha2_account().policy());
+    proposed_policy.transfer_triplets[0].delay = Delay::TenMinutes.tag();
+    let proposal = |proposed_policy| {
         action_body(
             sender(),
             &later_request(
                 SigningMode::Owner,
-                ActionKindRequest::ChangeConfig {
+                ActionKindRequest::ChangePolicy {
                     triplet_index: 0,
-                    proposed_config,
+                    proposed_policy,
                 },
             ),
         )
     };
-    let body = proposal(proposed_config.clone()).unwrap();
-    let Action::ChangeConfig(_, changed) = &body.payload else {
-        panic!("expected config replacement");
+    let body = proposal(proposed_policy.clone()).unwrap();
+    let Action::ChangePolicy(_, changed) = &body.payload else {
+        panic!("expected policy replacement");
     };
     let preview = preview_action(
         sender(),
@@ -850,9 +850,9 @@ fn test_prices_a_change_by_the_policy_it_leaves() {
             + 64 * u64::try_from(changed.encode().len()).unwrap()
     );
     assert_eq!(preview.total_amount, "0");
-    proposed_config.transfer_triplets[0].owner_threshold = 2;
+    proposed_policy.transfer_triplets[0].owner_threshold = 2;
     assert!(matches!(
-        proposal(proposed_config),
+        proposal(proposed_policy),
         Err(ActionError::Policy(_))
     ));
 }
@@ -928,7 +928,7 @@ fn test_a_transfer_waits_by_the_sender_s_transfer_delay_unless_the_page_says() {
         waits: Some(waits),
         ..context(&[], 1, 1_000_000)
     };
-    // The initial config has no transfer delay, and one in force of ten minutes makes it wait.
+    // The initial policy has no transfer delay, and one in force of ten minutes makes it wait.
     assert_eq!(preview(unsaid(None)), preview(said(false)));
     assert_eq!(preview(unsaid(Some(delayed))), preview(said(true)));
     // The page's word wins: an alert of a watchtower makes it wait at no delay.

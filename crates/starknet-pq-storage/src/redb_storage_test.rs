@@ -27,8 +27,8 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::generated_state_rows::{
-    GENERATED_KEY_PARTS, account_config, configured, generated_account_config, generated_queue_key,
-    generated_queued_transfer, generated_watcher, queue_key, queued_transfer,
+    GENERATED_KEY_PARTS, account_policy_state, configured, generated_account_policy_state,
+    generated_queue_key, generated_queued_transfer, generated_watcher, queue_key, queued_transfer,
 };
 
 /// A key of the test scheme's length that no seed gives: `sender` in every byte.
@@ -166,8 +166,14 @@ fn writes() -> Vec<Vec<WriteOp>> {
             WriteOp::PutStateRow(StateRow::Account(address_a, account(1_000, 0))),
             WriteOp::PutStateRow(StateRow::Account(address_b, account(2_000, 0))),
             // Both accounts set a policy.
-            WriteOp::PutStateRow(StateRow::AccountConfig(address_a, Some(account_config(1)))),
-            WriteOp::PutStateRow(StateRow::AccountConfig(address_b, Some(account_config(5)))),
+            WriteOp::PutStateRow(StateRow::AccountPolicyState(
+                address_a,
+                Some(account_policy_state(1)),
+            )),
+            WriteOp::PutStateRow(StateRow::AccountPolicyState(
+                address_b,
+                Some(account_policy_state(5)),
+            )),
             // Three transfers wait in the queue, written out of key order: two of one release
             // time, and one of a later time that took its sequence number before them.
             WriteOp::PutStateRow(StateRow::DelayedTransfer(
@@ -241,8 +247,11 @@ fn writes() -> Vec<Vec<WriteOp>> {
             WriteOp::PutStateRow(StateRow::Account(address_b, AccountRecord::default())),
             // The first account's policy changed; the second's is gone, as when the
             // block that set it is undone.
-            WriteOp::PutStateRow(StateRow::AccountConfig(address_a, Some(account_config(3)))),
-            WriteOp::PutStateRow(StateRow::AccountConfig(address_b, None)),
+            WriteOp::PutStateRow(StateRow::AccountPolicyState(
+                address_a,
+                Some(account_policy_state(3)),
+            )),
+            WriteOp::PutStateRow(StateRow::AccountPolicyState(address_b, None)),
             // The head of the queue left it, and a transfer that is released last joined.
             WriteOp::PutStateRow(StateRow::DelayedTransfer(queue_key(120, 1), None)),
             WriteOp::PutStateRow(StateRow::DelayedTransfer(
@@ -258,9 +267,9 @@ fn writes() -> Vec<Vec<WriteOp>> {
                         StateRow::Account(address_a, account(1_000, 0)),
                         StateRow::Account(address_b, account(2_000, 0)),
                         StateRow::Account(Address::from([0xcc; 32]), AccountRecord::default()),
-                        StateRow::AccountConfig(address_a, Some(account_config(1))),
-                        StateRow::AccountConfig(address_b, Some(account_config(5))),
-                        StateRow::AccountConfig(Address::from([0xcc; 32]), None),
+                        StateRow::AccountPolicyState(address_a, Some(account_policy_state(1))),
+                        StateRow::AccountPolicyState(address_b, Some(account_policy_state(5))),
+                        StateRow::AccountPolicyState(Address::from([0xcc; 32]), None),
                         StateRow::DelayedTransfer(queue_key(120, 1), Some(queued_transfer(2))),
                         StateRow::DelayedTransfer(queue_key(u64::MAX, 3), None),
                         StateRow::DelayedSequence(3),
@@ -464,8 +473,8 @@ struct Contents {
     main_chain: Vec<Option<BlockHash>>,
     head: Option<ChainHead>,
     accounts: Vec<AccountRecord>,
-    /// The config row of each account the script uses, `None` for one that set no policy.
-    account_configs: Vec<Option<AccountPolicyState>>,
+    /// The policy row of each account the script uses, `None` for one that set no policy.
+    account_policy_states: Vec<Option<AccountPolicyState>>,
     /// The queue of delayed transfers, from its head to its end.
     queued_transfers: Vec<(DelayedTransferKey, DelayedTransfer)>,
     next_delayed_sequence_number: u64,
@@ -585,9 +594,9 @@ fn contents(storage: &impl Storage) -> Contents {
             .iter()
             .map(|transaction| storage.account(transaction.body.sender))
             .collect(),
-        account_configs: known_txs
+        account_policy_states: known_txs
             .iter()
-            .map(|transaction| storage.account_config(transaction.body.sender))
+            .map(|transaction| storage.account_policy_state(transaction.body.sender))
             .collect(),
         queued_transfers: queue_rows(storage),
         next_delayed_sequence_number: storage.next_delayed_sequence_number(),
@@ -1193,9 +1202,12 @@ fn generated_state_row() -> impl proptest::strategy::Strategy<Value = StateRow> 
             .prop_map(|(index, record)| StateRow::Account(generated_address(index), record)),
         (
             0..NUM_GENERATED_ACCOUNTS,
-            proptest::option::weighted(0.75, generated_account_config())
+            proptest::option::weighted(0.75, generated_account_policy_state())
         )
-            .prop_map(|(index, config)| StateRow::AccountConfig(generated_address(index), config)),
+            .prop_map(|(index, policy_state)| StateRow::AccountPolicyState(
+                generated_address(index),
+                policy_state
+            )),
         (
             generated_queue_key(),
             proptest::option::weighted(0.75, generated_queued_transfer())
@@ -1262,7 +1274,7 @@ fn accounts_table_bytes(storage: &RedbStorage) -> TableBytes {
 /// The rows of the state tables, as key and value bytes, each table in its own order.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct StateTablesBytes {
-    /// Account records, configurations and watcher histories.
+    /// Account records, policy states and watcher histories.
     keyed_by_32_bytes: [TableBytes; 3],
     delayed_transfers: Vec<([u8; DELAYED_TRANSFER_KEY_BYTES], Vec<u8>)>,
     /// The rows of `delayed_meta`: the next sequence number, or none.
@@ -1275,7 +1287,7 @@ fn state_tables_bytes(storage: &RedbStorage) -> StateTablesBytes {
     StateTablesBytes {
         keyed_by_32_bytes: [
             table_bytes(storage, ACCOUNTS),
-            table_bytes(storage, ACCOUNT_CONFIGS),
+            table_bytes(storage, ACCOUNT_POLICY_STATES),
             table_bytes(storage, WATCHER_HISTORY),
         ],
         delayed_transfers: read
@@ -1310,7 +1322,7 @@ fn expected_state_tables_bytes(in_memory: &MemoryStorage) -> StateTablesBytes {
             StateRow::Account(address, record) => {
                 tables.keyed_by_32_bytes[0].push((*address.as_bytes(), encode_account(&record)));
             }
-            StateRow::AccountConfig(address, policy) => {
+            StateRow::AccountPolicyState(address, policy) => {
                 let policy = policy.expect("a row that is there is not absent");
                 tables.keyed_by_32_bytes[1].push((*address.as_bytes(), policy.encode()));
             }
@@ -1348,8 +1360,8 @@ fn assert_same_state_and_undo_records(
             "account {index}"
         );
         assert_eq!(
-            on_disk.account_config(address),
-            in_memory.account_config(address),
+            on_disk.account_policy_state(address),
+            in_memory.account_policy_state(address),
             "the policy of account {index}"
         );
         assert_eq!(
@@ -1490,7 +1502,7 @@ proptest::proptest! {
         let params=ExecutionParams{network:NetworkId(1),signature_schemes:SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         delay_params:DelayParams::new(
                 TipCaps {
-                    max_config_change_tip: GasPrice(1_000),
+                    max_policy_change_tip: GasPrice(1_000),
                     max_alert_tip: GasPrice(1_000),
                 },
                 BLOCK_GAS_LIMIT,
@@ -1506,11 +1518,11 @@ proptest::proptest! {
             .filter(|(_, funded)| *funded)
             .flat_map(|(index, _)| {
                 let address = generated_address(index);
-                let config =
+                let policy_state =
                     configured(AccountPolicy::single_key(public_key(index)));
                 [
                     StateRow::Account(address, account(1_000_000_000_000, u64::from(index) + 1)),
-                    StateRow::AccountConfig(address, Some(config)),
+                    StateRow::AccountPolicyState(address, Some(policy_state)),
                 ]
             })
             .map(WriteOp::PutStateRow)

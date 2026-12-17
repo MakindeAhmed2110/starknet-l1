@@ -1,4 +1,4 @@
-//! Account configs, delayed transfers and watcher histories for the storage tests.
+//! Account policies, delayed transfers and watcher histories for the storage tests.
 
 use ledger_core::transaction::{MAX_RECIPIENTS, Transfer, Transfers};
 use ledger_core::{
@@ -53,7 +53,7 @@ fn pending(current: AccountPolicy, proposal: AccountPolicy, now: u64) -> Account
     .unwrap()
 }
 
-pub(crate) fn account_config(seed: u8) -> AccountPolicyState {
+pub(crate) fn account_policy_state(seed: u8) -> AccountPolicyState {
     let stored = policy(
         vec![seed, seed.wrapping_add(1)],
         vec![Address::from([0xa1; 32])],
@@ -62,7 +62,7 @@ pub(crate) fn account_config(seed: u8) -> AccountPolicyState {
     pending(stored, policy(vec![seed], vec![], Delay::Zero), 1000)
 }
 
-pub(crate) fn generated_account_config() -> impl Strategy<Value = AccountPolicyState> {
+pub(crate) fn generated_account_policy_state() -> impl Strategy<Value = AccountPolicyState> {
     (
         proptest::collection::btree_set(any::<u8>(), 1..=12),
         proptest::collection::btree_set(any::<[u8; 32]>(), 0..=6),

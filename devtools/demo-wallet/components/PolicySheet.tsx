@@ -9,7 +9,7 @@ import { formatAmount, offeredPriceAtLeast } from "@/lib/amounts";
 import {
   CHANGE_FAULTS, type ChangeContext, type ChangeDraft, type ChangeFaultId, applyChangeFault,
   brokenChangeRule, changeFaultUnavailable, changeFrom, delayText, describeChange, describeRule, expectChangeAnswer, formOf,
-} from "@/lib/configChange";
+} from "@/lib/policyChange";
 import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
 import { type Expectation, pendingStop, tamperRaw } from "@/lib/faults";
 import { type AccountState, type DelayParams, MAX_WATCHERS, type NodeApi, withOwnerKey } from "@/lib/nodeApi";
@@ -20,7 +20,7 @@ import type { SignerClient } from "@/lib/signer/signerClient";
 import { FaultPicker } from "./FaultPicker";
 import { NodeAnswer } from "./NodeAnswer";
 
-interface ConfigSheetProps {
+interface PolicySheetProps {
   api: NodeApi;
   signer: SignerClient;
   networkId: number;
@@ -28,7 +28,7 @@ interface ConfigSheetProps {
   timestamp: number;
   watcherChoices: string[];
   delayParams: DelayParams;
-  /** The account whose config changes. */
+  /** The account whose policy changes. */
   me: ActiveAccount;
   /** The account as last read. */
   myAccount: AccountState;
@@ -52,7 +52,7 @@ type Mode = "change" | "cancel";
 interface Review {
   draft: ChangeDraft;
   lines: string[];
-  /** How long it waits, in seconds, under the config in force. */
+  /** How long it waits, in seconds, under the policy in force. */
   delaySeconds: number;
   /** The head's timestamp when it was reviewed: the earliest its block can be stamped. */
   now: number;
@@ -80,9 +80,9 @@ type Step =
   | { kind: "done"; sent: SentTransaction; expectation: Expectation | undefined };
 
 /** Re-submit the active policy to cancel transfers without editing any rule. */
-export function ConfigSheet(props: ConfigSheetProps) {
-  const config = props.myAccount.config;
-  const inForce = withOwnerKey(config.inForce, props.me.keySlot);
+export function PolicySheet(props: PolicySheetProps) {
+  const policyState = props.myAccount.policyState;
+  const inForce = withOwnerKey(policyState.inForce, props.me.keySlot);
   const [mode, setMode] = useState<Mode>("change");
   const [form, setForm] = useState(() => formOf(inForce));
   const [rotate, setRotate] = useState(false);
@@ -102,12 +102,12 @@ export function ConfigSheet(props: ConfigSheetProps) {
   const fields = form;
   const faultContext: ChangeContext = {
     address: props.me.address, nonce: props.myAccount.nonce, policy,
-    pending: config.pendingChange, now: props.timestamp, params: props.delayParams,
+    pending: policyState.pendingChange, now: props.timestamp, params: props.delayParams,
   };
   const watchers = [...new Set([...props.watcherChoices, ...policy.watchers])];
   // The first change rule takes the change delay the form sets: a recovery rule there takes it too.
-  const recoveryRow = policy.changeConfigTriplets.slice(1).find(isRecoveryRow);
-  const recoveryFirst = policy.changeConfigTriplets[0] !== undefined && isRecoveryRow(policy.changeConfigTriplets[0]);
+  const recoveryRow = policy.changePolicyTriplets.slice(1).find(isRecoveryRow);
+  const recoveryFirst = policy.changePolicyTriplets[0] !== undefined && isRecoveryRow(policy.changePolicyTriplets[0]);
 
   async function review() {
     const fail = (error: string) => setStep({ kind: "form", error, busy: false });
@@ -115,21 +115,21 @@ export function ConfigSheet(props: ConfigSheetProps) {
     const warnings: string[] = [];
     try {
       const [mine, { timestamp: now }] = await Promise.all([props.api.account(props.me.address), props.api.head()]);
-      const current = mine.config;
+      const current = mine.policyState;
       if (JSON.stringify(withOwnerKey(current.inForce, props.me.keySlot)) !== JSON.stringify(policy)) {
-        return fail("The configuration changed. Reopen Config to review the current rules.");
+        return fail("The policy changed. Reopen Policy to review the current rules.");
       }
       const hasPending = props.submission?.nonce === mine.nonce;
       const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
       if (pendingError !== undefined) return fail(pendingError);
       const edited = mode === "cancel" ? policy : changeFrom(policy, fields);
-      // A rotation's key is made at Review, so the preview signs over the config that names it.
+      // A rotation's key is made at Review, so the preview signs over the policy that names it.
       const newSeed = mode === "change" && rotate ? randomSeedHex(await props.signer.seedLength(props.scheme)) : undefined;
-      const proposedConfig = newSeed === undefined
+      const proposedPolicy = newSeed === undefined
         ? edited
         : withOneKey(edited, (await props.signer.loadKey({ kind: "seed", scheme: props.scheme, seed: newSeed })).keySlot);
-      if (mode === "change" && JSON.stringify(proposedConfig) === JSON.stringify(policy)) {
-        const text = "Nothing differs from the config in force. To cancel the waiting transfers, pick that instead.";
+      if (mode === "change" && JSON.stringify(proposedPolicy) === JSON.stringify(policy)) {
+        const text = "Nothing differs from the policy in force. To cancel the waiting transfers, pick that instead.";
         if (!props.checksOff) return fail(text);
         warnings.push(text);
       }
@@ -137,10 +137,10 @@ export function ConfigSheet(props: ConfigSheetProps) {
       const context: ChangeContext = { ...faultContext, now, pending, nonce: mine.nonce };
       const unavailable = changeFaultUnavailable(fault, context);
       if (unavailable) return fail(unavailable);
-      const row = policy.changeConfigTriplets[index]!;
+      const row = policy.changePolicyTriplets[index]!;
       const draft = applyChangeFault(fault, {
         nonce: mine.nonce, priority: "1", signingMode: row.guardianRequired ? "both" : "owner",
-        tripletIndex: index, proposedConfig,
+        tripletIndex: index, proposedPolicy,
       }, context);
       const broken = brokenChangeRule(draft, context);
       if (broken) {
@@ -160,8 +160,8 @@ export function ConfigSheet(props: ConfigSheetProps) {
         kind: "review",
         review: {
           draft,
-          lines: [...describeChange(draft.proposedConfig, props.labelOf), ...(newSeed === undefined ? [] : [NEW_KEY_LINE])],
-          delaySeconds: DELAY_SECONDS[policy.changeConfigTriplets[draft.tripletIndex]?.delay ?? 0]!,
+          lines: [...describeChange(draft.proposedPolicy, props.labelOf), ...(newSeed === undefined ? [] : [NEW_KEY_LINE])],
+          delaySeconds: DELAY_SECONDS[policy.changePolicyTriplets[draft.tripletIndex]?.delay ?? 0]!,
           now,
           replaces: pending !== undefined,
           preview,
@@ -227,44 +227,44 @@ export function ConfigSheet(props: ConfigSheetProps) {
     <Frame>
       {step.kind === "form" && (
         <>
-          <h2 id="config-title">Config</h2>
+          <h2 id="policy-title">Policy</h2>
           <div className="step">Step 1 of 2</div>
           <dl className="facts">
             <dt>Transfers</dt>
             <dd>{policy.transferTriplets.map(describeRule).join(", ")}</dd>
-            <dt>Config changes</dt>
-            <dd>{policy.changeConfigTriplets.map(describeRule).join(", ")}</dd>
+            <dt>Policy changes</dt>
+            <dd>{policy.changePolicyTriplets.map(describeRule).join(", ")}</dd>
             <dt>Guardian</dt>
             <dd>{policy.guardian === null ? "none" : props.labelOf(policy.guardian)}</dd>
             <dt>Watchtowers</dt>
             <dd>{policy.watchers.length === 0 ? "none" : policy.watchers.map(props.labelOf).join(", ")}</dd>
           </dl>
-          {config.pendingChange !== undefined && (
-            <PendingNote pending={config.pendingChange} labelOf={props.labelOf} />
+          {policyState.pendingChange !== undefined && (
+            <PendingNote pending={policyState.pendingChange} labelOf={props.labelOf} />
           )}
           <fieldset className="choice">
             <legend>What to send</legend>
             <label>
-              <input type="radio" name="config-mode" checked={mode === "change"} onChange={() => setMode("change")} />
-              Change the config
+              <input type="radio" name="policy-mode" checked={mode === "change"} onChange={() => setMode("change")} />
+              Change the policy
             </label>
             <label>
-              <input type="radio" name="config-mode" checked={mode === "cancel"} onChange={() => setMode("cancel")} />
-              Cancel waiting transfers and keep the current config
+              <input type="radio" name="policy-mode" checked={mode === "cancel"} onChange={() => setMode("cancel")} />
+              Cancel waiting transfers and keep the current policy
             </label>
           </fieldset>
           {mode === "change" && (
             <>
               <div className="field">
-                <label htmlFor="config-transfer-delay">Transfer delay (first rule)</label>
-                <select id="config-transfer-delay" value={form.transferDelay}
+                <label htmlFor="policy-transfer-delay">Transfer delay (first rule)</label>
+                <select id="policy-transfer-delay" value={form.transferDelay}
                   onChange={(e) => setForm({ ...form, transferDelay: Number(e.target.value) })}>
                   {DELAY_SECONDS.slice(0, 9).map((_, tag) => <option key={tag} value={tag}>{delayText(tag)}</option>)}
                 </select>
               </div>
               <div className="field">
-                <label htmlFor="config-change-delay">Config delay (first rule)</label>
-                <select id="config-change-delay" value={form.changeDelay}
+                <label htmlFor="policy-change-delay">Policy delay (first rule)</label>
+                <select id="policy-change-delay" value={form.changeDelay}
                   onChange={(e) => setForm({ ...form, changeDelay: Number(e.target.value) })}>
                   {DELAY_SECONDS.map((_, tag) => <option key={tag} value={tag}>{delayText(tag)}</option>)}
                 </select>
@@ -299,10 +299,10 @@ export function ConfigSheet(props: ConfigSheetProps) {
                     : !form.recovery && (recoveryFirst || recoveryRow !== undefined)
                       ? "This change removes the recovery rule."
                       : recoveryFirst
-                      ? "The recovery rule is the first config rule: it waits the change delay set above."
+                      ? "The recovery rule is the first policy rule: it waits the change delay set above."
                       : recoveryRow === undefined
-                      ? "A recovery rule added now waits as long as the first config rule."
-                      : `The recovery rule keeps its delay, ${delayText(recoveryRow.delay)}, whatever the first config rule's.`}
+                      ? "A recovery rule added now waits as long as the first policy rule."
+                      : `The recovery rule keeps its delay, ${delayText(recoveryRow.delay)}, whatever the first policy rule's.`}
                 </span>
               </fieldset>
               <fieldset className="choice">
@@ -321,12 +321,12 @@ export function ConfigSheet(props: ConfigSheetProps) {
               </fieldset>
             </>
           )}
-          {policy.changeConfigTriplets.length > 1 && (
+          {policy.changePolicyTriplets.length > 1 && (
             <fieldset className="choice">
               <legend>Authorize this change</legend>
-              {policy.changeConfigTriplets.map((row, i) => (
+              {policy.changePolicyTriplets.map((row, i) => (
                 <label key={i}>
-                  <input type="radio" name="config-rule" checked={index === i}
+                  <input type="radio" name="policy-rule" checked={index === i}
                     disabled={row.ownerThreshold !== 1} onChange={() => setIndex(i)} />
                   {describeRule(row)}
                 </label>
@@ -366,7 +366,7 @@ export function ConfigSheet(props: ConfigSheetProps) {
 
       {step.kind === "done" && (
         <>
-          <h2 id="config-title">{step.sent.answer.kind === "refused" ? "Not sent" : "Sent"}</h2>
+          <h2 id="policy-title">{step.sent.answer.kind === "refused" ? "Not sent" : "Sent"}</h2>
           <div className="step">
             Signed in {(step.sent.signingMs / 1000).toFixed(2)} s with {props.scheme}
           </div>
@@ -400,17 +400,17 @@ export function ConfigSheet(props: ConfigSheetProps) {
 
 function Frame(props: { children: React.ReactNode }) {
   return (
-    <div className="overlay" role="dialog" aria-modal="true" aria-labelledby="config-title">
+    <div className="overlay" role="dialog" aria-modal="true" aria-labelledby="policy-title">
       <div className="sheet">{props.children}</div>
     </div>
   );
 }
 
 /** The change the account requested last, as the node shows it. */
-export function PendingNote(props: { pending: NonNullable<AccountState["config"]>["pendingChange"]; labelOf: (address: string) => string }) {
+export function PendingNote(props: { pending: NonNullable<AccountState["policyState"]>["pendingChange"]; labelOf: (address: string) => string }) {
   const pending = props.pending;
   if (pending === undefined) return null;
-  const lines = describeChange(pending.proposedConfig, props.labelOf).join(". ");
+  const lines = describeChange(pending.proposedPolicy, props.labelOf).join(". ");
   return (
     <p className="note warn">
       Pending change · {lines}. Expected at {utcTime(pending.expectedActivationAt)}.
@@ -434,7 +434,7 @@ function ReviewStep(props: {
   const earliestDue = review.now + review.delaySeconds;
   return (
     <>
-      <h2 id="config-title">Review</h2>
+      <h2 id="policy-title">Review</h2>
       <div className="step">Step 2 of 2</div>
       <ul className="review-transfers">
         {review.lines.map((line) => (
@@ -515,7 +515,7 @@ function actionOf(draft: ChangeDraft, networkId: number, nextBasePrice: string):
     price: offeredPriceAtLeast(nextBasePrice, draft.priority),
     priority: draft.priority,
     signingMode: draft.signingMode,
-    action: { kind: "changeConfig", proposedConfig: draft.proposedConfig, tripletIndex: draft.tripletIndex },
+    action: { kind: "changePolicy", proposedPolicy: draft.proposedPolicy, tripletIndex: draft.tripletIndex },
   };
 }
 

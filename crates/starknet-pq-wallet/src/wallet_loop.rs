@@ -11,7 +11,7 @@ use ledger_core::{AccountRecord, Address, Nonce, TxHash};
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::hash::BlockHash;
-use starknet_pq_p2p::node::ConfigAtHead;
+use starknet_pq_p2p::node::PolicyStateAtHead;
 use starknet_pq_p2p::node::{Placement, SubmitOutcome};
 use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError};
 use starknet_pq_p2p::units::PeerId;
@@ -290,11 +290,11 @@ fn lock(wallet: &SharedWallet) -> std::sync::MutexGuard<'_, Wallet> {
     wallet.lock().expect("the wallet lock is never poisoned")
 }
 
-/// Reads the account records of `wallet` from `node`, each with its config in force, if its
+/// Reads the account records of `wallet` from `node`, each with its policy in force, if its
 /// head changed since `refreshed_at_head`, then follows the wallet's delayed transfers. A record
-/// and its config are read in one turn of the node, so a change the record shows included is
-/// in the config, pending while it is not due, and holds the account
-/// ([`Wallet::observe_config`]). The head's hash is read before the records: if the head moves
+/// and its policy are read in one turn of the node, so a change the record shows included is
+/// in the policy, pending while it is not due, and holds the account
+/// ([`Wallet::observe_policy_state`]). The head's hash is read before the records: if the head moves
 /// during the reads, the next round sees a different hash and refreshes the records again.
 async fn refresh(
     node: &impl NodeReads,
@@ -320,7 +320,7 @@ async fn refresh(
         let now = now_secs();
         for (account, reading) in readings.into_iter().enumerate() {
             wallet.observe(account, reading.record, now);
-            wallet.observe_config(account, reading.config_in_force);
+            wallet.observe_policy_state(account, reading.policy_state);
         }
     }
     follow_releases(node, wallet).await?;
@@ -331,18 +331,18 @@ async fn refresh(
 /// What the node's state says of an account at its head.
 pub(crate) struct AccountReading {
     pub record: AccountRecord,
-    /// The account's config in force at the head's timestamp, with its pending change while
+    /// The account's policy in force at the head's timestamp, with its pending change while
     /// that change is not due there.
-    pub config_in_force: ConfigAtHead,
+    pub policy_state: PolicyStateAtHead,
 }
 
-/// What the wallet reads from its node: the head and the accounts' records with their configs
+/// What the wallet reads from its node: the head and the accounts' records with their policies
 /// in force, and what became of its delayed transfers.
 pub(crate) trait NodeReads {
     /// The hash of the node's head ([`NodeHandle::head`]).
     async fn head_hash(&self) -> Result<BlockHash, ServiceStopped>;
 
-    /// The record of `address` at the node's head, with its config in force there, both read
+    /// The record of `address` at the node's head, with its policy in force there, both read
     /// in one turn of the node ([`NodeHandle::account_at_head`]).
     async fn account(&self, address: Address) -> Result<AccountReading, ServiceStopped>;
 
@@ -363,7 +363,7 @@ impl NodeReads for NodeHandle {
         let at_head = self.account_at_head(address).await?;
         Ok(AccountReading {
             record: at_head.record,
-            config_in_force: at_head.config,
+            policy_state: at_head.policy_state,
         })
     }
 

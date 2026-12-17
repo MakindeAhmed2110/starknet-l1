@@ -340,7 +340,7 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
   };
 }
 
-/** A config change or an alert this browser sent: it pays no one, and moves the account's nonce. */
+/** A policy change or an alert this browser sent: it pays no one, and moves the account's nonce. */
 function actionView(
   entry: SentTransaction,
   state: ReturnType<typeof sentState>,
@@ -357,18 +357,18 @@ function actionView(
       state.pill === "Refused"
         ? alert
           ? "Alert refused"
-          : "Config change refused"
+          : "Policy change refused"
         : void_
           ? alert
             ? "Alert not included"
-            : "Config change not included"
+            : "Policy change not included"
           : state.inFlight
             ? alert
               ? "Raising an alert"
-              : "Changing the config"
+              : "Changing the policy"
             : alert
               ? "Raised an alert"
-              : "Changed the config",
+              : "Changed the policy",
     party: undefined,
     more: 0,
     hash: entry.hash,

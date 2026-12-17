@@ -19,7 +19,7 @@ fn view() -> PolicyView {
     let mut view = policy_view(&policy(&[1; 32]));
     view.guardian = Some(hex_of(9));
     view.watchers = vec![hex_of(7)];
-    view.change_config_triplets.push(TripletView {
+    view.change_policy_triplets.push(TripletView {
         guardian_required: true,
         owner_threshold: 0,
         delay: Delay::OneDay.tag(),
@@ -125,7 +125,7 @@ fn arb_policy() -> impl Strategy<Value = AccountPolicy> {
         .prop_map(|(bytes, transfer, change, alerts, watchers)| {
             let mut view = policy_view(&policy(&bytes));
             view.transfer_triplets[0].delay = transfer;
-            view.change_config_triplets[0].delay = change;
+            view.change_policy_triplets[0].delay = change;
             view.threshold_as_watcher = alerts.then_some(1);
             view.watchers = watchers.iter().map(|bytes| to_hex(bytes)).collect();
             policy_from_view(&view).unwrap()
@@ -137,7 +137,7 @@ proptest! {
     fn test_a_change_reads_back_from_its_view_and_its_json(guardian in any::<[u8;32]>(), delay in 0u8..=11) {
         let mut proposal = view();
         proposal.guardian = Some(to_hex(&guardian));
-        proposal.change_config_triplets[1].delay = delay;
+        proposal.change_policy_triplets[1].delay = delay;
         let json = serde_json::to_string(&proposal).unwrap();
         let read: PolicyView = serde_json::from_str(&json).unwrap();
         prop_assert_eq!(policy_view(&policy_from_view(&read).unwrap()),proposal);
@@ -157,7 +157,7 @@ fn test_the_views_name_recovery_and_guardian_changes_as_the_page_writes_them() {
     let json = serde_json::to_value(view()).unwrap();
     assert_eq!(json["guardian"], hex_of(9));
     assert_eq!(
-        json["changeConfigTriplets"][1],
+        json["changePolicyTriplets"][1],
         serde_json::json!({"guardianRequired":true,"ownerThreshold":0,"delay":5})
     );
 }

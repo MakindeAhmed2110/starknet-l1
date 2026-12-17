@@ -73,7 +73,7 @@ impl WalletKey {
             .map(|guardian| to_hex(guardian.as_bytes()))
     }
 
-    /// Owner-signed setup for a fresh guarded account, in the changeConfig wire format.
+    /// Owner-signed setup for a fresh guarded account, in the changePolicy wire format.
     #[wasm_bindgen(js_name = setupChange)]
     pub fn setup_change(&self) -> Result<String, JsError> {
         to_json(&policy_view(self.account.policy()))

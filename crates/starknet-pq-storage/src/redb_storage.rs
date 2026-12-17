@@ -65,8 +65,8 @@ const MAIN_CHAIN: TableDefinition<'_, u64, HashKey> = TableDefinition::new("main
 const ACCOUNTS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("accounts");
 /// Address → stored policy with tagged public keys, cancellation count and any pending change.
 /// Accounts using the initial rules have no row.
-const ACCOUNT_CONFIGS: TableDefinition<'_, HashKey, &[u8]> =
-    TableDefinition::new("account_configs");
+const ACCOUNT_POLICY_STATES: TableDefinition<'_, HashKey, &[u8]> =
+    TableDefinition::new("account_policy_states");
 /// Watcher address → current level with its bounded history of strict increases.
 const WATCHER_HISTORY: TableDefinition<'_, HashKey, &[u8]> =
     TableDefinition::new("watcher_history");
@@ -265,7 +265,7 @@ impl RedbStorage {
             transaction.open_multimap_table(TX_BLOCKS)?;
             transaction.open_table(MAIN_CHAIN)?;
             transaction.open_table(ACCOUNTS)?;
-            transaction.open_table(ACCOUNT_CONFIGS)?;
+            transaction.open_table(ACCOUNT_POLICY_STATES)?;
             transaction.open_table(WATCHER_HISTORY)?;
             transaction.open_table(DELAYED_TRANSFERS)?;
             transaction.open_table(DELAYED_META)?;
@@ -302,7 +302,7 @@ impl RedbStorage {
             let mut tx_blocks = transaction.open_multimap_table(TX_BLOCKS)?;
             let mut main_chain = transaction.open_table(MAIN_CHAIN)?;
             let mut accounts = transaction.open_table(ACCOUNTS)?;
-            let mut account_configs = transaction.open_table(ACCOUNT_CONFIGS)?;
+            let mut account_policy_states = transaction.open_table(ACCOUNT_POLICY_STATES)?;
             let mut watchers = transaction.open_table(WATCHER_HISTORY)?;
             let mut delayed_transfers = transaction.open_table(DELAYED_TRANSFERS)?;
             let mut delayed_meta = transaction.open_table(DELAYED_META)?;
@@ -411,12 +411,12 @@ impl RedbStorage {
                                     encode_account(&record).as_slice(),
                                 )?;
                             }
-                            StateRow::AccountConfig(address, None) => {
-                                account_configs.remove(address.as_bytes())?;
+                            StateRow::AccountPolicyState(address, None) => {
+                                account_policy_states.remove(address.as_bytes())?;
                             }
-                            StateRow::AccountConfig(address, Some(config)) => {
-                                account_configs
-                                    .insert(address.as_bytes(), config.encode().as_slice())?;
+                            StateRow::AccountPolicyState(address, Some(policy_state)) => {
+                                account_policy_states
+                                    .insert(address.as_bytes(), policy_state.encode().as_slice())?;
                             }
                             StateRow::Watcher(address, _) if absent => {
                                 watchers.remove(address.as_bytes())?;
@@ -780,10 +780,10 @@ impl StateStorage for RedbStorage {
             .unwrap_or_default()
     }
 
-    fn account_config(&self, address: Address) -> Option<AccountPolicyState> {
+    fn account_policy_state(&self, address: Address) -> Option<AccountPolicyState> {
         self.row(
-            ACCOUNT_CONFIGS,
-            "account_configs",
+            ACCOUNT_POLICY_STATES,
+            "account_policy_states",
             address.as_bytes(),
             AccountPolicyState::decode_from,
         )

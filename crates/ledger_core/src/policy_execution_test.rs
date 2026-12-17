@@ -96,8 +96,8 @@ fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cance
         ReleaseDecision::AttemptPayment
     );
 
-    let change = body(Action::ChangeConfig(index(), policy(Delay::Zero, vec![])));
-    let PreparedAction::ChangeConfig(next) =
+    let change = body(Action::ChangePolicy(index(), policy(Delay::Zero, vec![])));
+    let PreparedAction::ChangePolicy(next) =
         prepare(&change, Some(&sender), 701, &watcher).unwrap()
     else {
         unreachable!()
@@ -178,8 +178,8 @@ fn prepare(
 }
 
 fn configure(delay: Delay, watchers: Vec<Address>) -> AccountPolicyState {
-    let change = body(Action::ChangeConfig(index(), policy(delay, watchers)));
-    let PreparedAction::ChangeConfig(row) =
+    let change = body(Action::ChangePolicy(index(), policy(delay, watchers)));
+    let PreparedAction::ChangePolicy(row) =
         prepare(&change, None, 1, &WatcherState::default()).unwrap()
     else {
         unreachable!()

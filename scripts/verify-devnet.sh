@@ -225,7 +225,7 @@ recovery_pending() {
         "http://127.0.0.1:$api_port/v0" || true)
     nonce=$(printf '%s' "$account" | grep -o '"nonce":"[0-9]*"' | head -n 1 | cut -d'"' -f4 || true)
     in_force=$(printf '%s' "$account" | sed -n 's/.*"in_force":{"keys":\[{"slots":\[{"scheme_type":[0-9]*,"public_key":"0x\([0-9a-f]*\)".*/\1/p')
-    proposed=$(printf '%s' "$account" | sed -n 's/.*"proposed_config":{"keys":\[{"slots":\[{"scheme_type":[0-9]*,"public_key":"0x\([0-9a-f]*\)".*/\1/p')
+    proposed=$(printf '%s' "$account" | sed -n 's/.*"proposed_policy":{"keys":\[{"slots":\[{"scheme_type":[0-9]*,"public_key":"0x\([0-9a-f]*\)".*/\1/p')
     triplet_index=$(printf '%s' "$account" | sed -n 's/.*"pending_change":{"triplet_index":\([0-9]*\).*/\1/p')
     seen="account 0x$address, recovery at nonce $recovery_nonce, nonce=$nonce, pending triplet=$triplet_index"
     [ -n "$in_force" ] && [ "$in_force" != "$public_key" ] && [ "$proposed" = "$public_key" ] \

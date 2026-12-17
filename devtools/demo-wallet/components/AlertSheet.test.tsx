@@ -23,7 +23,7 @@ const tower: ActiveAccount = {
 };
 
 const PARAMS: DelayParams = {
-  maxConfigChangeTip: "10",
+  maxPolicyChangeTip: "10",
   maxAlertTip: "10",
 };
 
@@ -32,7 +32,7 @@ function accountJson(alert: unknown = null) {
   const row = { owner_threshold: 1, guardian_required: false, delay: 0 };
   const policy = {
     keys: [{ slots: [{ scheme_type: 2, public_key: TOWER }] }],
-    transfer_triplets: [row], change_config_triplets: [row],
+    transfer_triplets: [row], change_policy_triplets: [row],
     threshold_as_guardian: 1, threshold_as_watcher: 1 as number | null, watchers: [], guardian: null,
   };
   return {
@@ -40,7 +40,7 @@ function accountJson(alert: unknown = null) {
     exists: true,
     balance: "1000000000",
     nonce: "4",
-    config: {
+    policy_state: {
       in_force: policy,
       pending_change: null,
     },
@@ -170,7 +170,7 @@ describe("AlertSheet", () => {
 
   it("rejects a request after the account disables the role", async () => {
     const account = accountJson();
-    account.config.in_force.threshold_as_watcher = null;
+    account.policy_state.in_force.threshold_as_watcher = null;
     renderSheet({}, account);
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     expect(await screen.findByText(/Enable alerts/)).toBeTruthy();

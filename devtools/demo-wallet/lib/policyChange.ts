@@ -5,7 +5,7 @@ import type { DelayParams, PendingChange } from "./nodeApi";
 import { recoveryRowIndex, withRecoveryRow } from "./recovery";
 import type { PolicyView, SigningMode, Triplet } from "./signer/protocol";
 
-export interface ConfigForm {
+export interface PolicyForm {
   transferDelay: number;
   changeDelay: number;
   watchers: string[];
@@ -14,10 +14,10 @@ export interface ConfigForm {
   recovery: boolean;
 }
 
-export function formOf(policy: PolicyView): ConfigForm {
+export function formOf(policy: PolicyView): PolicyForm {
   return {
     transferDelay: policy.transferTriplets[0]!.delay,
-    changeDelay: policy.changeConfigTriplets[0]!.delay,
+    changeDelay: policy.changePolicyTriplets[0]!.delay,
     watchers: policy.watchers,
     alerts: policy.thresholdAsWatcher !== null,
     recovery: recoveryRowIndex(policy) !== undefined,
@@ -29,11 +29,11 @@ function firstDelay(rows: Triplet[], delay: number): Triplet[] {
 }
 
 /** `policy` with `form`'s fields. A recovery rule it adds waits as long as the first change rule. */
-export function changeFrom(policy: PolicyView, form: ConfigForm): PolicyView {
+export function changeFrom(policy: PolicyView, form: PolicyForm): PolicyView {
   const edited = {
     ...policy,
     transferTriplets: firstDelay(policy.transferTriplets, form.transferDelay),
-    changeConfigTriplets: firstDelay(policy.changeConfigTriplets, form.changeDelay),
+    changePolicyTriplets: firstDelay(policy.changePolicyTriplets, form.changeDelay),
     watchers: form.watchers.map((id) => id.toLowerCase()).sort(),
     thresholdAsWatcher: form.alerts ? (policy.thresholdAsWatcher ?? 1) : null,
   };
@@ -53,7 +53,7 @@ export function describeRule(rule: Triplet): string {
 export function describeChange(change: PolicyView, labelOf: (address: string) => string): string[] {
   return [
     ...change.transferTriplets.map((row, i) => "Transfer " + (i + 1) + " · " + describeRule(row)),
-    ...change.changeConfigTriplets.map((row, i) => "Config " + (i + 1) + " · " + describeRule(row)),
+    ...change.changePolicyTriplets.map((row, i) => "Policy " + (i + 1) + " · " + describeRule(row)),
     "Guardian · " + (change.guardian ? labelOf(change.guardian) : "none"),
     "Watchers · " + (change.watchers.map(labelOf).join(", ") || "none"),
     "Alert signing · " + (change.thresholdAsWatcher ?? "disabled"),
@@ -74,21 +74,21 @@ export interface ChangeDraft {
   priority: string;
   signingMode: SigningMode;
   tripletIndex: number;
-  proposedConfig: PolicyView;
+  proposedPolicy: PolicyView;
 }
 
 export function brokenChangeRule(draft: ChangeDraft, context: ChangeContext) {
-  const row = context.policy.changeConfigTriplets[draft.tripletIndex];
+  const row = context.policy.changePolicyTriplets[draft.tripletIndex];
   if (!row) return { refusal: "INVALID_TRIPLET_INDEX", text: "This account has no such change rule." };
   if (row.ownerThreshold !== 1 || row.guardianRequired !== (draft.signingMode === "both")) {
     return { refusal: "SIGNATURE_COUNT_MISMATCH", text: "The selected rule requires different signatures." };
   }
-  if (draft.proposedConfig.guardian === context.address) {
-    return { refusal: "INVALID_ACCOUNT_CONFIG", text: "An account cannot guard itself." };
+  if (draft.proposedPolicy.guardian === context.address) {
+    return { refusal: "INVALID_ACCOUNT_POLICY", text: "An account cannot guard itself." };
   }
   const replacement = brokenReplacementRule(row, context.pending, context.now);
   if (replacement) return replacement;
-  if (BigInt(draft.priority) > BigInt(context.params.maxConfigChangeTip)) {
+  if (BigInt(draft.priority) > BigInt(context.params.maxPolicyChangeTip)) {
     return { refusal: "PRIORITY_ABOVE_CAP", text: "The priority exceeds the cap on changes." };
   }
   return undefined;
@@ -150,7 +150,7 @@ export const CHANGE_FAULTS: readonly ChangeFault[] = [
 ];
 
 function faultIndex(id: ChangeFaultId, context: ChangeContext): number | undefined {
-  const rows = context.policy.changeConfigTriplets;
+  const rows = context.policy.changePolicyTriplets;
   const pending = context.pending;
   switch (id) {
     case "unknownRule":
@@ -182,17 +182,17 @@ export function applyChangeFault(id: ChangeFaultId, draft: ChangeDraft, context:
     case "nonceAhead":
       return { ...draft, nonce: context.nonce + 1 };
     case "namesItself":
-      return { ...draft, proposedConfig: { ...draft.proposedConfig, guardian: context.address } };
+      return { ...draft, proposedPolicy: { ...draft.proposedPolicy, guardian: context.address } };
     case "unknownRule":
     case "withoutGuardian":
     case "longerDelay":
     case "insideSpacing": {
       const tripletIndex = faultIndex(id, context) ?? draft.tripletIndex;
-      const both = context.policy.changeConfigTriplets[tripletIndex]?.guardianRequired && id !== "withoutGuardian";
+      const both = context.policy.changePolicyTriplets[tripletIndex]?.guardianRequired && id !== "withoutGuardian";
       return { ...draft, tripletIndex, signingMode: both ? "both" : "owner" };
     }
     case "priorityAboveCap":
-      return { ...draft, priority: (BigInt(context.params.maxConfigChangeTip) + 1n).toString() };
+      return { ...draft, priority: (BigInt(context.params.maxPolicyChangeTip) + 1n).toString() };
     default:
       return draft;
   }

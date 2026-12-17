@@ -24,7 +24,7 @@ for holding and moving STRK. The background and motivation for the network are a
 **Accounts designed to recover from a stolen key:**
 
 - **Multisig.** Each account can configure up to twelve logical keys and select
-  different owner counts and guardian requirements for transfers and config changes.
+  different owner counts and guardian requirements for transfers and policy changes.
 - **Delayed transfers.** An account can make every outgoing transfer, and every change to its own
   rules, wait in public for a delay it sets, so the owner has time to cancel what they did not
   authorize.

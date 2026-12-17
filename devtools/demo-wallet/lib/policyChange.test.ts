@@ -4,7 +4,7 @@ import {
   CHANGE_FAULTS, type ChangeContext, type ChangeDraft, type ChangeFaultId,
   applyChangeFault, brokenChangeRule, changeFaultUnavailable, changeFrom, delayText,
   describeChange, describeRule, expectChangeAnswer, formOf,
-} from "./configChange";
+} from "./policyChange";
 import type { PolicyView } from "./signer/protocol";
 
 const address = (n: number) => "0x" + n.toString(16).padStart(64, "0");
@@ -12,16 +12,16 @@ const row = { guardianRequired: false, ownerThreshold: 1, delay: 1 };
 const policy: PolicyView = {
   keys: [{ slots: [{ schemeType: 2, publicKey: address(1) }, { schemeType: 1, publicKey: address(2) }] }],
   transferTriplets: [row],
-  changeConfigTriplets: [row, { ...row, delay: 2 }, { ...row, guardianRequired: true, delay: 0 }],
+  changePolicyTriplets: [row, { ...row, delay: 2 }, { ...row, guardianRequired: true, delay: 0 }],
   guardian: address(3), watchers: [], thresholdAsGuardian: 1, thresholdAsWatcher: null,
 };
 const context: ChangeContext = {
   address: address(4), nonce: 4, policy, now: 1299,
-  params: { maxAlertTip: "10", maxConfigChangeTip: "10" },
-  pending: { proposedConfig: policy, tripletIndex: 0, requestedAt: 1000, ownDueAt: 1600, expectedActivationAt: 8200 },
+  params: { maxAlertTip: "10", maxPolicyChangeTip: "10" },
+  pending: { proposedPolicy: policy, tripletIndex: 0, requestedAt: 1000, ownDueAt: 1600, expectedActivationAt: 8200 },
 };
 const draft: ChangeDraft = {
-  proposedConfig: policy, signingMode: "owner", tripletIndex: 0, nonce: 4, priority: "1",
+  proposedPolicy: policy, signingMode: "owner", tripletIndex: 0, nonce: 4, priority: "1",
 };
 
 describe("complete policy changes", () => {
@@ -33,14 +33,14 @@ describe("complete policy changes", () => {
     const proposed = changeFrom(policy, { ...formOf(policy), transferDelay: 3, watchers: [address(7), address(2)] });
     expect(proposed.watchers).toEqual([address(2), address(7)]);
     expect(proposed.keys).toEqual(policy.keys);
-    expect(proposed.changeConfigTriplets).toEqual(policy.changeConfigTriplets);
+    expect(proposed.changePolicyTriplets).toEqual(policy.changePolicyTriplets);
     expect(proposed.transferTriplets).toEqual([{ ...row, delay: 3 }]);
   });
 
-  it("changes only the first config delay", () => {
+  it("changes only the first policy delay", () => {
     const proposed = changeFrom(policy, { ...formOf(policy), changeDelay: 11 });
-    expect(proposed.changeConfigTriplets.slice(1)).toEqual(policy.changeConfigTriplets.slice(1));
-    expect(proposed.changeConfigTriplets[0]?.delay).toBe(11);
+    expect(proposed.changePolicyTriplets.slice(1)).toEqual(policy.changePolicyTriplets.slice(1));
+    expect(proposed.changePolicyTriplets[0]?.delay).toBe(11);
   });
 
   it("opts in to alerts with one key and disables them with null", () => {
@@ -52,12 +52,12 @@ describe("complete policy changes", () => {
   it("adds a recovery rule that waits as the first change rule does, and removes it", () => {
     expect(formOf(policy).recovery).toBe(false);
     const on = changeFrom(policy, { ...formOf(policy), changeDelay: 3, recovery: true });
-    expect(on.changeConfigTriplets).toEqual([
+    expect(on.changePolicyTriplets).toEqual([
       { ...row, delay: 3 }, { ...row, delay: 2 }, { ...row, guardianRequired: true, delay: 0 },
       { guardianRequired: true, ownerThreshold: 0, delay: 3 },
     ]);
     expect(formOf(on).recovery).toBe(true);
-    expect(changeFrom(on, { ...formOf(on), recovery: false }).changeConfigTriplets).toEqual(on.changeConfigTriplets.slice(0, 3));
+    expect(changeFrom(on, { ...formOf(on), recovery: false }).changePolicyTriplets).toEqual(on.changePolicyTriplets.slice(0, 3));
     // Unchanged, a recovery rule already there stays as it is.
     expect(changeFrom(on, formOf(on))).toEqual(on);
   });
@@ -91,9 +91,9 @@ describe("replacing a pending proposal", () => {
 
   it("allows an account to follow itself but disallows self guardianship", () => {
     const noPending = { ...context, pending: undefined };
-    expect(brokenChangeRule({ ...draft, proposedConfig: { ...policy, watchers: [context.address] } }, noPending)).toBeUndefined();
-    expect(brokenChangeRule({ ...draft, proposedConfig: { ...policy, guardian: context.address } }, noPending)?.refusal)
-      .toBe("INVALID_ACCOUNT_CONFIG");
+    expect(brokenChangeRule({ ...draft, proposedPolicy: { ...policy, watchers: [context.address] } }, noPending)).toBeUndefined();
+    expect(brokenChangeRule({ ...draft, proposedPolicy: { ...policy, guardian: context.address } }, noPending)?.refusal)
+      .toBe("INVALID_ACCOUNT_POLICY");
   });
 
   it("checks the pending change before the priority cap", () => {
@@ -110,7 +110,7 @@ describe("replacing a pending proposal", () => {
   });
 });
 
-describe("config faults", () => {
+describe("policy faults", () => {
   it("keeps each option distinct", () => {
     expect(new Set(CHANGE_FAULTS.map((fault) => fault.id)).size).toBe(CHANGE_FAULTS.length);
   });
@@ -125,7 +125,7 @@ describe("config faults", () => {
   it("predicts the refusal for each injected fault", () => {
     const expected: Record<Exclude<ChangeFaultId, "none">, string> = {
       longerDelay: "CHANGE_DELAY_LONGER_THAN_PENDING", insideSpacing: "CHANGE_REPLACEMENT_TOO_EARLY",
-      spentNonce: "NONCE_TOO_LOW", nonceAhead: "NONCE_TOO_HIGH", namesItself: "INVALID_ACCOUNT_CONFIG",
+      spentNonce: "NONCE_TOO_LOW", nonceAhead: "NONCE_TOO_HIGH", namesItself: "INVALID_ACCOUNT_POLICY",
       unknownRule: "INVALID_TRIPLET_INDEX", withoutGuardian: "SIGNATURE_COUNT_MISMATCH",
       truncated: "MALFORMED_TRANSACTION", badSignature: "INVALID_SIGNATURE", priorityAboveCap: "PRIORITY_ABOVE_CAP",
     };
@@ -140,7 +140,7 @@ describe("config faults", () => {
 
   it("leaves the active policy intact when injecting a fault", () => {
     const sent = applyChangeFault("namesItself", draft, context);
-    expect(sent.proposedConfig.guardian).toBe(context.address);
+    expect(sent.proposedPolicy.guardian).toBe(context.address);
     expect(policy.guardian).toBe(address(3));
   });
 

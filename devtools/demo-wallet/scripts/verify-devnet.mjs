@@ -134,7 +134,7 @@ async function coSignedPay(what, network, key, guardian, recipient, amount) {
       price: offeredPrice(head.next_base_price),
       priority: "1",
       signingMode: "owner",
-      action: { kind: "changeConfig", tripletIndex: 0, proposedConfig: JSON.parse(key.setupChange()) },
+      action: { kind: "changePolicy", tripletIndex: 0, proposedPolicy: JSON.parse(key.setupChange()) },
     };
     const context = { basePrice: head.next_base_price, balance: initial.balance };
     const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify(context)));
@@ -231,17 +231,17 @@ function offeredPrice(nextBasePrice) {
 }
 
 /** Submit a complete replacement signed under the current owner rule. */
-async function changeConfig(what, network, key, proposedConfig) {
+async function changePolicy(what, network, key, proposedPolicy) {
   const [head, sender] = await Promise.all([call("spq_getHead"), call("spq_getAccount", { address: key.address })]);
   const request = {
     network: network.network_id, nonce: sender.nonce, price: offeredPrice(head.next_base_price),
-    priority: "1", signingMode: "owner", action: { kind: "changeConfig", tripletIndex: 0, proposedConfig },
+    priority: "1", signingMode: "owner", action: { kind: "changePolicy", tripletIndex: 0, proposedPolicy },
   };
   const { after, status, block, preview } = await sendAction(what, key, request, {
     basePrice: head.next_base_price, balance: sender.balance,
   });
-  check(!preview.waits && preview.totalAmount === "0", "unexpected payment in config preview");
-  check(!("cancel_count" in after.config), "the account view exposed the cancellation counter");
+  check(!preview.waits && preview.totalAmount === "0", "unexpected payment in policy preview");
+  check(!("cancel_count" in after.policy_state), "the account view exposed the cancellation counter");
   console.log(`ok  ${what}: nonce ${request.nonce}, gas ${preview.gas}, block ${status.inclusion.height}`);
   return { after, block };
 }
@@ -288,7 +288,7 @@ const delayed = await coSignedPay(
   (1n << 128n) - 1n,
 );
 
-const cancel = await changeConfig("cancel the waiting transfer", network, odd, JSON.parse(odd.setupChange()));
+const cancel = await changePolicy("cancel the waiting transfer", network, odd, JSON.parse(odd.setupChange()));
 const canceled = (await call("spq_getTransactionStatus", { hash: delayed.hash })).delayed;
 check(
   canceled?.release_at > cancel.block.timestamp &&
@@ -296,22 +296,22 @@ check(
       (canceled.outcome === "dropped" && canceled.reason === "canceled" && typeof canceled.release_block?.hash === "string")),
   `the canceled transfer is ${JSON.stringify(canceled)}`,
 );
-const pendingCancel = cancel.after.config.pending_change;
+const pendingCancel = cancel.after.policy_state.pending_change;
 check(pendingCancel?.triplet_index === 0, "missing pending cancellation");
 const delay = oddIndex % 4 === 3 ? 1800 : 600;
-check(pendingCancel.own_due_at === cancel.block.timestamp + delay, "unexpected config deadline");
+check(pendingCancel.own_due_at === cancel.block.timestamp + delay, "unexpected policy deadline");
 
 const watcherSeed = webcrypto.getRandomValues(new Uint8Array(seedLength(schemes[0])));
 const watcher = WalletKey.fromSeed(schemes[0], "0x" + Buffer.from(watcherSeed).toString("hex"));
 await pay("fund a watcher", network, faucet, watcher.address, 10_000_000n);
-const optedIn = await changeConfig("enable alerts", network, watcher, {
+const optedIn = await changePolicy("enable alerts", network, watcher, {
   ...JSON.parse(watcher.setupChange()), thresholdAsWatcher: 1,
 });
-check(optedIn.after.config.in_force.threshold_as_watcher === 1, "watcher threshold is disabled");
-const changed = await changeConfig("follow a watcher", network, own, {
+check(optedIn.after.policy_state.in_force.threshold_as_watcher === 1, "watcher threshold is disabled");
+const changed = await changePolicy("follow a watcher", network, own, {
   ...JSON.parse(own.setupChange()), watchers: [watcher.address],
 });
-check(changed.after.config.in_force.watchers[0] === watcher.address, "missing watcher");
+check(changed.after.policy_state.in_force.watchers[0] === watcher.address, "missing watcher");
 
 const head = await call("spq_getHead");
 const raised = await sendAction("raise the two-hour alert", watcher, {
@@ -341,15 +341,15 @@ const owner = { guardianRequired: false, ownerThreshold: 1, delay: 0 };
 const guarded = {
   ...initial,
   transferTriplets: [owner],
-  changeConfigTriplets: [owner, { guardianRequired: true, ownerThreshold: 0, delay: 0 }],
+  changePolicyTriplets: [owner, { guardianRequired: true, ownerThreshold: 0, delay: 0 }],
   guardian: account0.address,
 };
-const recoveryOn = await changeConfig("the account to recover takes account 0 as guardian, with recovery on", network, lost, guarded);
-check(recoveryOn.after.config.in_force.guardian === account0.address, "the guardian is not in force");
+const recoveryOn = await changePolicy("the account to recover takes account 0 as guardian, with recovery on", network, lost, guarded);
+check(recoveryOn.after.policy_state.in_force.guardian === account0.address, "the guardian is not in force");
 
 const newSeed = webcrypto.getRandomValues(new Uint8Array(seedLength(schemes[0])));
 const replacement = WalletKey.fromSeed(schemes[0], "0x" + Buffer.from(newSeed).toString("hex"));
-const recoveredConfig = {
+const recoveredPolicy = {
   ...guarded,
   keys: [{ slots: [{ schemeType: initial.keys[0].slots[0].schemeType, publicKey: replacement.publicKey }] }],
 };
@@ -357,7 +357,7 @@ const beforeRecovery = await call("spq_getHead");
 const recovery = {
   network: network.network_id, nonce: recoveryOn.after.nonce, price: offeredPrice(beforeRecovery.next_base_price),
   priority: "1", signingMode: "guardian", sender: lost.address,
-  action: { kind: "changeConfig", tripletIndex: 1, proposedConfig: recoveredConfig },
+  action: { kind: "changePolicy", tripletIndex: 1, proposedPolicy: recoveredPolicy },
 };
 const recoveryPreview = JSON.parse(account0.previewAction(JSON.stringify(recovery), JSON.stringify({
   policy: guarded, basePrice: beforeRecovery.next_base_price, balance: recoveryOn.after.balance,
@@ -368,8 +368,8 @@ const recovered = await settleAction(
 );
 // A change with no delay takes effect in the block that includes it.
 check(
-  recovered.after.config.in_force.keys?.[0]?.slots?.[0]?.public_key === replacement.publicKey,
-  `the recovered account's keys in force are ${JSON.stringify(recovered.after.config.in_force.keys)}`,
+  recovered.after.policy_state.in_force.keys?.[0]?.slots?.[0]?.public_key === replacement.publicKey,
+  `the recovered account's keys in force are ${JSON.stringify(recovered.after.policy_state.in_force.keys)}`,
 );
 console.log(`ok  the guardian alone recovers the account: gas ${recoveryPreview.gas}, block ${recovered.status.inclusion.height}`);
 
@@ -390,7 +390,7 @@ check(
 );
 console.log(`ok  the replaced key no longer pays: ${lostRefusal}`);
 const replacementPreview = JSON.parse(replacement.previewAction(JSON.stringify(withReplacement), JSON.stringify({
-  policy: recoveredConfig, basePrice: afterRecovery.next_base_price, balance: recovered.after.balance,
+  policy: recoveredPolicy, basePrice: afterRecovery.next_base_price, balance: recovered.after.balance,
 })));
 const paid = await settleAction(
   "the recovered account pays with its new key", lost.address, recovered.after, withReplacement, replacementPreview.gas,
@@ -402,26 +402,26 @@ console.log(`ok  the recovered account pays with its new key: nonce ${withReplac
 // owner's change rule, and the new key pays.
 const rotatedSeed = webcrypto.getRandomValues(new Uint8Array(seedLength(schemes[0])));
 const rotated = WalletKey.fromSeed(schemes[0], "0x" + Buffer.from(rotatedSeed).toString("hex"));
-const rotatedConfig = {
-  ...recoveredConfig,
+const rotatedPolicy = {
+  ...recoveredPolicy,
   keys: [{ slots: [{ schemeType: initial.keys[0].slots[0].schemeType, publicKey: rotated.publicKey }] }],
 };
 const beforeRotation = await call("spq_getHead");
 const rotation = {
   network: network.network_id, nonce: paid.after.nonce, price: offeredPrice(beforeRotation.next_base_price),
   priority: "1", signingMode: "owner", sender: lost.address,
-  action: { kind: "changeConfig", tripletIndex: 0, proposedConfig: rotatedConfig },
+  action: { kind: "changePolicy", tripletIndex: 0, proposedPolicy: rotatedPolicy },
 };
 const rotationPreview = JSON.parse(replacement.previewAction(JSON.stringify(rotation), JSON.stringify({
-  policy: recoveredConfig, basePrice: beforeRotation.next_base_price, balance: paid.after.balance,
+  policy: recoveredPolicy, basePrice: beforeRotation.next_base_price, balance: paid.after.balance,
 })));
 const rotatedAccount = await settleAction(
   "the owner rotates the account's key", lost.address, paid.after, rotation, rotationPreview.gas,
   JSON.parse(replacement.signAction(JSON.stringify(rotation))),
 );
 check(
-  rotatedAccount.after.config.in_force.keys?.[0]?.slots?.[0]?.public_key === rotated.publicKey,
-  `the rotated account's keys in force are ${JSON.stringify(rotatedAccount.after.config.in_force.keys)}`,
+  rotatedAccount.after.policy_state.in_force.keys?.[0]?.slots?.[0]?.public_key === rotated.publicKey,
+  `the rotated account's keys in force are ${JSON.stringify(rotatedAccount.after.policy_state.in_force.keys)}`,
 );
 console.log(`ok  the owner rotates the account's key: gas ${rotationPreview.gas}, block ${rotatedAccount.status.inclusion.height}`);
 
@@ -432,7 +432,7 @@ const withRotated = {
   action: { kind: "transfers", tripletIndex: 0, transfers: [{ recipient: faucet.address, amount: "1000" }] },
 };
 const rotatedPreview = JSON.parse(rotated.previewAction(JSON.stringify(withRotated), JSON.stringify({
-  policy: rotatedConfig, basePrice: afterRotation.next_base_price, balance: rotatedAccount.after.balance,
+  policy: rotatedPolicy, basePrice: afterRotation.next_base_price, balance: rotatedAccount.after.balance,
 })));
 const paidRotated = await settleAction(
   "the rotated key pays", lost.address, rotatedAccount.after, withRotated, rotatedPreview.gas,

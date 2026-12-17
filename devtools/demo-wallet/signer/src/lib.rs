@@ -1,5 +1,5 @@
 //! The demo wallet's signer: `ledger_core` compiled to WebAssembly, so the browser derives a
-//! devnet's funded accounts and builds, prices, signs and decodes actions (transfers, config
+//! devnet's funded accounts and builds, prices, signs and decodes actions (transfers, policy
 //! changes and alerts, signed by the owner, by the owner and the guardian, or by the guardian
 //! alone) with the code the node runs. For development and testing on devnets only: keys live
 //! in the browser's memory, and anyone can derive a devnet's funded keys.

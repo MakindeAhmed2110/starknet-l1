@@ -22,7 +22,7 @@ pub const MAX_GUARDIAN_SIGNATURES: u16 = 6;
 pub struct AccountPolicy {
     keys: BoundedVec<LogicalKey, MAX_LOGICAL_KEYS>,
     transfer_triplets: BoundedVec<Triplet, MAX_TRIPLETS>,
-    change_config_triplets: BoundedVec<Triplet, MAX_TRIPLETS>,
+    change_policy_triplets: BoundedVec<Triplet, MAX_TRIPLETS>,
     guardian: Option<Address>,
     watchers: BoundedVec<Address, MAX_WATCHERS>,
     threshold_as_guardian: Option<u8>,
@@ -45,7 +45,7 @@ impl AccountPolicy {
         Self::encoded_size(
             self.keys.len(),
             self.keys().iter().map(|key| key.slots().count()).sum(),
-            self.transfer_triplets.len() + self.change_config_triplets.len(),
+            self.transfer_triplets.len() + self.change_policy_triplets.len(),
             usize::from(self.guardian.is_some()) + self.watchers.len(),
             usize::from(self.threshold_as_guardian.is_some())
                 + usize::from(self.threshold_as_watcher.is_some()),
@@ -92,7 +92,7 @@ impl AccountPolicy {
         Self::new(
             BoundedVec::new(vec![LogicalKey::new(key, None).expect("one slot")]).expect("one key"),
             self.transfer_triplets.clone(),
-            self.change_config_triplets.clone(),
+            self.change_policy_triplets.clone(),
             self.guardian,
             self.watchers.clone(),
             self.threshold_as_guardian,
@@ -110,7 +110,7 @@ impl AccountPolicy {
     pub fn new(
         keys: BoundedVec<LogicalKey, MAX_LOGICAL_KEYS>,
         transfer_triplets: BoundedVec<Triplet, MAX_TRIPLETS>,
-        change_config_triplets: BoundedVec<Triplet, MAX_TRIPLETS>,
+        change_policy_triplets: BoundedVec<Triplet, MAX_TRIPLETS>,
         guardian: Option<Address>,
         watchers: BoundedVec<Address, MAX_WATCHERS>,
         threshold_as_guardian: Option<u8>,
@@ -131,7 +131,7 @@ impl AccountPolicy {
                 return Err(PolicyError::RepeatedSlot);
             }
         }
-        for list in [&transfer_triplets, &change_config_triplets] {
+        for list in [&transfer_triplets, &change_policy_triplets] {
             if list.is_empty() {
                 return Err(PolicyError::NoTriplets);
             }
@@ -178,7 +178,7 @@ impl AccountPolicy {
         Ok(Self {
             keys,
             transfer_triplets,
-            change_config_triplets,
+            change_policy_triplets,
             guardian,
             watchers,
             threshold_as_guardian,
@@ -220,7 +220,7 @@ impl Encode for AccountPolicy {
     fn encode_to(&self, out: &mut Vec<u8>) {
         self.keys.encode_to(out);
         self.transfer_triplets.encode_to(out);
-        self.change_config_triplets.encode_to(out);
+        self.change_policy_triplets.encode_to(out);
         encode_option(self.guardian.as_ref(), out);
         self.watchers.encode_to(out);
         encode_option(self.threshold_as_guardian.as_ref(), out);
@@ -233,7 +233,7 @@ impl Decode for AccountPolicy {
         Self::new(
             BoundedVec::decode_named(reader, "AccountPolicy.keys")?,
             BoundedVec::decode_named(reader, "AccountPolicy.transfer_triplets")?,
-            BoundedVec::decode_named(reader, "AccountPolicy.change_config_triplets")?,
+            BoundedVec::decode_named(reader, "AccountPolicy.change_policy_triplets")?,
             decode_option(reader, "AccountPolicy.guardian")?,
             BoundedVec::decode_named(reader, "AccountPolicy.watchers")?,
             decode_option(reader, "AccountPolicy.threshold_as_guardian")?,
@@ -246,13 +246,13 @@ impl Decode for AccountPolicy {
     }
 }
 
-/// The policy at one point in a block. Only an absent configuration uses the initial
-/// policy. Its key is established by the signer's address, so it has no stored key list.
+/// The policy at one point in a block. Only an account with no stored policy row uses the
+/// initial policy. Its key is established by the signer's address, so it has no stored key list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PolicyRef<'a> {
-    /// No configuration has taken effect. The signing key must derive the address.
+    /// No policy has taken effect. The signing key must derive the address.
     Initial,
-    /// A validated configuration replaces every initial rule.
+    /// A validated policy replaces every initial rule.
     Stored(&'a AccountPolicy),
 }
 
@@ -266,10 +266,10 @@ impl<'a> PolicyRef<'a> {
     }
 
     /// Authorization rows for policy changes, indexed in signed order.
-    pub fn change_config_triplets(self) -> &'a [Triplet] {
+    pub fn change_policy_triplets(self) -> &'a [Triplet] {
         match self {
             Self::Initial => &[Triplet::INITIAL],
-            Self::Stored(policy) => policy.change_config_triplets.as_slice(),
+            Self::Stored(policy) => policy.change_policy_triplets.as_slice(),
         }
     }
 

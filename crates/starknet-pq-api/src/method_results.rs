@@ -21,9 +21,9 @@ use starknet_pq_pow::aux_pow::AuxPow;
 use starknet_pq_pow::compact_target::CompactTarget;
 
 use crate::api_error::ApiError;
-use crate::config_result::{ConfigResult, KeyResult, PolicyResult};
 use crate::decimal_u64::DecimalU64;
 use crate::hex_param::to_hex;
+use crate::policy_state_result::{KeyResult, PolicyResult, PolicyStateResult};
 
 /// The head a read was made at.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -73,8 +73,8 @@ pub struct AccountResult {
     pub exists: bool,
     pub balance: Amount,
     pub nonce: Nonce,
-    /// The config at the head, initially the single key whose hash is the address.
-    pub config: ConfigResult,
+    /// The policy at the head, initially the single key whose hash is the address.
+    pub policy_state: PolicyStateResult,
     /// The active alert. Absent before the first raise or after an explicit clear.
     pub alert: Option<AlertResult>,
 }
@@ -87,11 +87,15 @@ impl AccountResult {
             exists: account.record != AccountRecord::default(),
             balance: account.record.balance,
             nonce: account.record.nonce,
-            config: ConfigResult::from(&account.config),
-            alert: account.config.watcher.current().map(|alert| AlertResult {
-                level: alert.level().tag(),
-                level_set_at: DecimalU64(alert.level_set_at()),
-            }),
+            policy_state: PolicyStateResult::from(&account.policy_state),
+            alert: account
+                .policy_state
+                .watcher
+                .current()
+                .map(|alert| AlertResult {
+                    level: alert.level().tag(),
+                    level_set_at: DecimalU64(alert.level_set_at()),
+                }),
         }
     }
 }
@@ -361,9 +365,9 @@ impl From<&ActionBody> for BodyResult {
                     triplet_index: index.get(),
                     transfers: transfers.as_slice().to_vec(),
                 },
-                Action::ChangeConfig(index, policy) => ActionResult::ChangeConfig {
+                Action::ChangePolicy(index, policy) => ActionResult::ChangePolicy {
                     triplet_index: index.get(),
-                    proposed_config: PolicyRef::Stored(policy).into(),
+                    proposed_policy: PolicyRef::Stored(policy).into(),
                 },
                 Action::Alert(level) => ActionResult::Alert { level: level.tag() },
             },
@@ -383,11 +387,11 @@ pub enum ActionResult {
         transfers: Vec<Transfer>,
     },
     /// Replacement of the entire account policy.
-    ChangeConfig {
+    ChangePolicy {
         /// Zero-based change row in the policy in force.
         triplet_index: u8,
         /// Complete proposed policy, including its public keys.
-        proposed_config: PolicyResult,
+        proposed_policy: PolicyResult,
     },
     /// Immediate change to the sender's watcher alert.
     Alert {
@@ -407,7 +411,7 @@ pub enum ReleaseOutcomeName {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DropReasonName {
-    /// A config change of the sender canceled it.
+    /// A policy change of the sender canceled it.
     Canceled,
     /// The sender's balance did not cover its amounts.
     InsufficientFunds,

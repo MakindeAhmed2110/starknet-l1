@@ -9,7 +9,7 @@
 
 import { MAX_AMOUNT } from "./amounts";
 import type { AlertFaultId } from "./alerts";
-import type { ChangeFaultId } from "./configChange";
+import type { ChangeFaultId } from "./policyChange";
 import type { SubmitOutcome } from "./nodeApi";
 import type { ActionPreview, TransferRequest } from "./signer/protocol";
 
@@ -39,7 +39,7 @@ export interface FaultContext {
   hasPending: boolean;
   /** Whether the sender has a guardian, which co-signs its transfers. */
   hasGuardian: boolean;
-  /** Whether a config change of the sender waits and is not due, which blocks its transfers. */
+  /** Whether a policy change of the sender waits and is not due, which blocks its transfers. */
   transfersBlocked: boolean;
   hasRecipient: boolean;
 }
@@ -233,7 +233,7 @@ export function expectAnswer(
             "Refused: the selected transfer rule requires a guardian signature.",
           )
         : context.transfersBlocked
-          ? refused("TRANSFER_BLOCKED", "Refused: a config change of this account waits, and blocks its transfers until it is due.")
+          ? refused("TRANSFER_BLOCKED", "Refused: a policy change of this account waits, and blocks its transfers until it is due.")
           : undefined,
     covered: preview.balanceAfter !== null,
     balanceCovers: preview.waits ? "the fee" : "the amounts and the fee",

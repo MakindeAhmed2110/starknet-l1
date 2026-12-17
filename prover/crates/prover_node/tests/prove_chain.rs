@@ -62,7 +62,7 @@ const FORMAT: ProofFormat = ProofFormat::InsecureTest;
 const PAYMENT_INTERVAL: Duration = Duration::from_secs(2);
 /// Payments in blocks before the transaction simulator is stopped: more than the funded accounts,
 /// from each of which the transaction simulator pays in turn, so that a later transaction of an
-/// account is proven too, under the keys of its config in force.
+/// account is proven too, under the keys of its policy in force.
 const MIN_PAYMENTS: usize = 5;
 /// The scheme the network accepts beside [`PROVEN_SCHEME`], which the proofs do not cover.
 const UNPROVEN_SCHEME: SignatureScheme = SignatureScheme::SlhDsaSha2_128f;

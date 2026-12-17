@@ -10,8 +10,8 @@ use crate::{SignaturePosition, TripletIndex};
 pub enum PolicyAction {
     /// A row in the transfer list.
     Transfer(TripletIndex),
-    /// A row in the configuration change list.
-    ChangeConfig(TripletIndex),
+    /// A row in the policy change list.
+    ChangePolicy(TripletIndex),
     /// A watchtower signs using its own threshold.
     Alert,
 }
@@ -20,11 +20,9 @@ impl fmt::Display for PolicyAction {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Transfer(index) => write!(formatter, "transfer with triplet {}", index.get()),
-            Self::ChangeConfig(index) => write!(
-                formatter,
-                "configuration change with triplet {}",
-                index.get()
-            ),
+            Self::ChangePolicy(index) => {
+                write!(formatter, "policy change with triplet {}", index.get())
+            }
             Self::Alert => formatter.write_str("watcher alert"),
         }
     }

@@ -24,7 +24,7 @@ pub enum PreparedAction {
         cancel_count: CancelCount,
     },
     /// Store the full policy row, including any pending proposal.
-    ChangeConfig(Box<AccountPolicyState>),
+    ChangePolicy(Box<AccountPolicyState>),
     /// Store the sender's new level and raise history together.
     Alert(WatcherState),
 }
@@ -35,7 +35,7 @@ impl PreparedAction {
     pub const fn amount_due_now(&self) -> Amount {
         match self {
             Self::Pay { total } => *total,
-            Self::Queue { .. } | Self::ChangeConfig(_) | Self::Alert(_) => Amount(0),
+            Self::Queue { .. } | Self::ChangePolicy(_) | Self::Alert(_) => Amount(0),
         }
     }
 }
@@ -47,12 +47,12 @@ pub enum PreparationError {
     InvalidTimestamp { timestamp: u64 },
     /// The committed keys do not authorize the action.
     Signers(SignerError),
-    /// A configuration change still blocks outgoing transfers.
+    /// A policy change still blocks outgoing transfers.
     PendingChange,
     /// The payment total exceeds the maximum amount.
     AmountOverflow,
     /// The replacement or its schedule is invalid.
-    ChangeConfig(PolicyChangeError),
+    ChangePolicy(PolicyChangeError),
     /// The requested alert transition is invalid.
     Alert(AlertTransitionError),
 }
@@ -68,7 +68,7 @@ impl fmt::Display for PreparationError {
                 formatter.write_str("a pending policy change blocks outgoing transfers")
             }
             Self::AmountOverflow => formatter.write_str("transfer amounts overflow"),
-            Self::ChangeConfig(error) => error.fmt(formatter),
+            Self::ChangePolicy(error) => error.fmt(formatter),
             Self::Alert(error) => error.fmt(formatter),
         }
     }
@@ -133,11 +133,11 @@ pub fn prepare_action<'a, 'w>(
                 cancel_count: current.map_or(CancelCount(0), AccountPolicyState::cancel_count),
             })
         }
-        Action::ChangeConfig(index, proposal) => {
+        Action::ChangePolicy(index, proposal) => {
             AccountPolicyState::request(current, proposal.clone(), *index, timestamp, watcher)
                 .map(Box::new)
-                .map(PreparedAction::ChangeConfig)
-                .map_err(PreparationError::ChangeConfig)
+                .map(PreparedAction::ChangePolicy)
+                .map_err(PreparationError::ChangePolicy)
         }
         Action::Alert(level) => {
             let mut next = watcher(body.sender).clone();
@@ -151,7 +151,7 @@ pub fn prepare_action<'a, 'w>(
 /// Decision for a due entry before checking the sender's available balance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReleaseDecision {
-    /// A later configuration request canceled the transfer. Discard it without payment.
+    /// A later policy request canceled the transfer. Discard it without payment.
     Canceled,
     /// Requeue at the original request time plus the longest current watcher duration.
     Reschedule {

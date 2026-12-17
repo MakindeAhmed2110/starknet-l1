@@ -106,7 +106,7 @@ fn test_a_block_state_holds_the_tables_read_by_key_and_gives_their_undo_rows_in_
     // An empty state reads as absent rows.
     assert_eq!(state.account(address(1)), AccountRecord::default());
     assert!(!state.account_exists(address(1)));
-    assert_eq!(state.account_config(address(1)), None);
+    assert_eq!(state.account_policy_state(address(1)), None);
 
     // One row of each of two tables is written, the higher address first.
     let funded = |balance: u128| AccountRecord {
@@ -119,26 +119,32 @@ fn test_a_block_state_holds_the_tables_read_by_key_and_gives_their_undo_rows_in_
     assert!(state.account_exists(address(1)));
     let policy = policy(&[9], Delay::Zero, vec![]);
     // An account with no row gets one.
-    assert_eq!(state.account_config(address(1)), None);
-    let config = configured(policy);
-    state.set_account_config(address(1), Some(config.clone()));
-    assert_eq!(state.account_config(address(1)), Some(config.clone()));
+    assert_eq!(state.account_policy_state(address(1)), None);
+    let policy_state = configured(policy);
+    state.set_account_policy_state(address(1), Some(policy_state.clone()));
+    assert_eq!(
+        state.account_policy_state(address(1)),
+        Some(policy_state.clone())
+    );
 
     // A transaction that fails is taken back, in every table: a row the block had written, and
     // rows it reads for the first time after the checkpoint.
     state.checkpoint();
     state.set_account(address(1), funded(99));
-    state.set_account_config(address(1), None);
+    state.set_account_policy_state(address(1), None);
     assert_eq!(state.account(address(3)), AccountRecord::default());
     state.set_account(address(3), funded(7));
-    assert_eq!(state.account_config(address(2)), None);
-    state.set_account_config(address(2), Some(config.clone()));
+    assert_eq!(state.account_policy_state(address(2)), None);
+    state.set_account_policy_state(address(2), Some(policy_state.clone()));
     state.rollback();
     assert_eq!(state.account(address(1)), funded(3));
-    assert_eq!(state.account_config(address(1)), Some(config.clone()));
+    assert_eq!(
+        state.account_policy_state(address(1)),
+        Some(policy_state.clone())
+    );
     assert_eq!(state.account(address(3)), AccountRecord::default());
     assert!(!state.account_exists(address(3)));
-    assert_eq!(state.account_config(address(2)), None);
+    assert_eq!(state.account_policy_state(address(2)), None);
 
     let (rows, rows_at_head) = state.into_rows();
     let mut rows = rows;
@@ -148,7 +154,7 @@ fn test_a_block_state_holds_the_tables_read_by_key_and_gives_their_undo_rows_in_
         vec![
             StateRow::Account(address(1), funded(3)),
             StateRow::Account(address(2), funded(5)),
-            StateRow::AccountConfig(address(1), Some(config)),
+            StateRow::AccountPolicyState(address(1), Some(policy_state)),
         ]
     );
     // The undo record's rows: each as it was at the head, by table and then by key.
@@ -157,7 +163,7 @@ fn test_a_block_state_holds_the_tables_read_by_key_and_gives_their_undo_rows_in_
         vec![
             StateRow::Account(address(1), AccountRecord::default()),
             StateRow::Account(address(2), AccountRecord::default()),
-            StateRow::AccountConfig(address(1), None),
+            StateRow::AccountPolicyState(address(1), None),
         ]
     );
 }

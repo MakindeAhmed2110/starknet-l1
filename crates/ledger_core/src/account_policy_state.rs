@@ -107,7 +107,7 @@ impl AccountPolicyState {
             }))
     }
 
-    /// Number of accepted configuration changes, including pending ones.
+    /// Number of accepted policy changes, including pending ones.
     pub const fn cancel_count(&self) -> CancelCount {
         self.cancel_count
     }

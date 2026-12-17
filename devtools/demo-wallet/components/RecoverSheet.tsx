@@ -4,7 +4,7 @@ import { useState } from "react";
 
 import { type ActiveAccount, type ReplacementKey, randomSeedHex, submitKeepingKey } from "@/lib/accounts";
 import { formatAmount, offeredPrice } from "@/lib/amounts";
-import { describeRule } from "@/lib/configChange";
+import { describeRule } from "@/lib/policyChange";
 import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
 import { errorText } from "@/lib/errorText";
 import { type Expectation, pendingStop } from "@/lib/faults";
@@ -59,7 +59,7 @@ interface Review {
   /** The new key's seed, which the wallet keeps once the recovery is sent. */
   seed: string;
   rule: string;
-  /** How long it waits, in seconds, under the config in force. */
+  /** How long it waits, in seconds, under the policy in force. */
   delaySeconds: number;
   /** The head's timestamp when it was reviewed: the earliest its block can be stamped. */
   now: number;
@@ -80,7 +80,7 @@ type Step =
 export function RecoverSheet(props: RecoverSheetProps) {
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined, busy: false });
   const guardian = props.me.guardian;
-  const policy = withOwnerKey(props.myAccount.config.inForce, props.me.keySlot);
+  const policy = withOwnerKey(props.myAccount.policyState.inForce, props.me.keySlot);
   const index = recoveryRowIndex(policy);
 
   async function review() {
@@ -89,9 +89,9 @@ export function RecoverSheet(props: RecoverSheetProps) {
     const warnings: string[] = [];
     try {
       if (guardian?.key === undefined) return fail("This wallet cannot sign as this account's guardian.");
-      // Read now, not at the last poll: the nonce and the config may have moved.
+      // Read now, not at the last poll: the nonce and the policy may have moved.
       const [mine, { timestamp: now }] = await Promise.all([props.api.account(props.me.address), props.api.head()]);
-      const current = withOwnerKey(mine.config.inForce, props.me.keySlot);
+      const current = withOwnerKey(mine.policyState.inForce, props.me.keySlot);
       if (current.guardian !== guardian.address) {
         return fail("The guardian in force differs from this wallet's signing keys. Refresh the account.");
       }
@@ -102,7 +102,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
       // which needs the owner: the node refuses the guardian alone there.
       const tripletIndex = recoveryRowIndex(current) ?? 0;
       const context: RecoveryContext = {
-        policy: current, nonce: mine.nonce, pending: mine.config.pendingChange, now, params: props.delayParams,
+        policy: current, nonce: mine.nonce, pending: mine.policyState.pendingChange, now, params: props.delayParams,
       };
       const broken = brokenRecoveryRule(tripletIndex, "1", context);
       if (broken !== undefined) {
@@ -118,14 +118,14 @@ export function RecoverSheet(props: RecoverSheetProps) {
         priority: "1",
         signingMode: "guardian",
         sender: props.me.address,
-        action: { kind: "changeConfig", tripletIndex, proposedConfig: withOneKey(current, newKey.keySlot) },
+        action: { kind: "changePolicy", tripletIndex, proposedPolicy: withOneKey(current, newKey.keySlot) },
       };
       const preview = await props.signer.previewAction(guardian.key, request, {
         policy: current,
         basePrice: props.nextBasePrice,
         balance: mine.balance,
       });
-      const row = current.changeConfigTriplets[tripletIndex];
+      const row = current.changePolicyTriplets[tripletIndex];
       setStep({
         kind: "review",
         review: {
@@ -139,7 +139,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
             ? expectRecoveryAnswer(tripletIndex, "1", context, preview.balanceAfter !== null, hasPending)
             : undefined,
           warnings,
-          replaces: mine.config.pendingChange !== undefined,
+          replaces: mine.policyState.pendingChange !== undefined,
         },
       });
     } catch (error) {
@@ -196,11 +196,11 @@ export function RecoverSheet(props: RecoverSheetProps) {
             </p>
             {index === undefined ? (
               <p className="note warn">
-                No change rule of this account lets the guardian sign alone. Config adds one: the owner turns recovery on.
+                No change rule of this account lets the guardian sign alone. Policy adds one: the owner turns recovery on.
               </p>
             ) : (
               <p className="note">
-                Recovery rule · {describeRule(policy.changeConfigTriplets[index]!)}. Once it is in force, the wallet signs
+                Recovery rule · {describeRule(policy.changePolicyTriplets[index]!)}. Once it is in force, the wallet signs
                 for this account with the new key.
               </p>
             )}

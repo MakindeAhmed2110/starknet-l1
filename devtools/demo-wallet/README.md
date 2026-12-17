@@ -33,7 +33,7 @@ It cannot send when the owner or guardian threshold exceeds one.
   those the browser holds, and refuses the file if an account's seed gives another address
   or a replacement key's seed does not load. What the browser holds wins over the file.
 - **Even and odd funded accounts.** A funded account of even index is its key alone, with no
-  delay. For a fresh odd account, choose **Set up guardian** to sign an owner-only config
+  delay. For a fresh odd account, choose **Set up guardian** to sign an owner-only policy
   change at nonce zero. Once it lands, account 0 co-signs transfers and
   they wait ten minutes for an index of 1 modulo 4 and thirty minutes for an
   index of 3 modulo 4. The wallet derives account 0's key as well as the owner's.
@@ -47,7 +47,7 @@ It cannot send when the owner or guardian threshold exceeds one.
   still fails. It keeps the other blocks and never retries submissions this way.
   Activity lists the known transfers in the
   details without assigning the entire balance change to one sender.
-  Activity shows a queued payment as Delayed, then Released, or Dropped when a config change canceled it or the balance no longer covered
+  Activity shows a queued payment as Delayed, then Released, or Dropped when a policy change canceled it or the balance no longer covered
   it. A recipient's Activity shows the amount as received in the block that released it, and
   names its sender from the block that included it: the release block lists the transaction
   (`spq_getBlock` with `releases`). The transaction status gives both the original inclusion
@@ -59,7 +59,7 @@ It cannot send when the owner or guardian threshold exceeds one.
   observed on both branches. This keeps a reversed payment from appearing as a
   deposit. If there is no shared balance, Activity marks the interval incomplete
   and starts tracking changes from the next successful balance read.
-- **Config.** Review the active triplets, guardian and watchers. Config changes
+- **Policy.** Review the active triplets, guardian and watchers. Policy changes
   submit a full proposal. The demo lets you edit the first transfer and change
   delays, enable watcher authority, choose funded accounts to follow, turn
   recovery on or off for an account with a guardian, and rotate the account's
@@ -75,7 +75,7 @@ It cannot send when the owner or guardian threshold exceeds one.
   this browser and has account 0, the guardian, sign a change alone that makes it
   the account's one key. The account pays the fee. The wallet keeps the new key's
   seed before it sends the recovery, and stops using it if the node refuses the
-  recovery or the network refuses it before any node sees it. Once the account's config in force
+  recovery or the network refuses it before any node sees it. Once the account's policy in force
   names that key, the wallet signs for the account with it. Each action then
   names the account as its sender, since the key's own address is another. Until
   then, or if an owner's change replaces the recovery, the funded key keeps
@@ -108,7 +108,7 @@ refuses it when it is submitted, so the refusal is what there is to see.
   0, a spent nonce or one ahead, a price below the base price, a replacement that does not
   outbid the pool transaction, a transfer of an account with a guardian signed by the owner
   alone, a broken signature or malformed bytes (`lib/faults.ts`).
-  Config and Alert offer their own policy, level, nonce and fee faults.
+  Policy and Alert offer their own policy, level, nonce and fee faults.
 - **What it expects.** The RPC checks the body and signatures before admission.
   The node checks the nonce, selected row, required roles, pending changes,
   balance and any competing submission. Account reads
@@ -136,7 +136,7 @@ when it gets a 403.
 | `signer/` | Rust compiled to WebAssembly with wasm-bindgen. The signer uses [the shared devnet key derivation](../../crates/fakes/src/funded_account.rs) and `ledger_core` to build, price, sign and decode transactions. It also derives accounts from browser-generated seeds. The mnemonic reference implementation in `mnemonic_account.rs` follows [the derivation guide](../../docs/WALLET_KEY_DERIVATION.md). The wallet pages do not use it yet. |
 | `lib/` | The TypeScript side: the node API client (`nodeApi.ts`), the chain panel's figures (`chain.ts`), the faults and the answers they should get (`faults.ts`), accounts and the faucet, the file of exported accounts (`cast.ts`), the signer worker (`signer/`), amounts, balance tracking and the log of sent transactions. |
 | `components/`, `app/` | The Next.js app: the wallet screen (`WalletApp`), its activity rows (`ActivityList`), the status line and chain panel (`ChainPanel`), the copy chips (`Copy`), and the Send and Mint flows. |
-| `scripts/` | `build-signer.sh` builds `signer/` into `signer-pkg/` and `public/signer/`; `vercel-build.sh` is Vercel's build; `verify-devnet.mjs` sends payments, config changes, an alert, a recovery and a key rotation signed by the built signer to a running devnet. |
+| `scripts/` | `build-signer.sh` builds `signer/` into `signer-pkg/` and `public/signer/`; `vercel-build.sh` is Vercel's build; `verify-devnet.mjs` sends payments, policy changes, an alert, a recovery and a key rotation signed by the built signer to a running devnet. |
 
 ## Run it locally
 

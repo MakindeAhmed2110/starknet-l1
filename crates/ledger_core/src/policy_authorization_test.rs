@@ -151,7 +151,7 @@ fn test_guardian_counts_separately_and_does_not_consult_its_own_guardian() {
             actual: 0
         })
     );
-    let change = PolicyAction::ChangeConfig(TripletIndex::new(0).unwrap());
+    let change = PolicyAction::ChangePolicy(TripletIndex::new(0).unwrap());
     let alone = signers(vec![], vec![shared]);
     assert_eq!(
         check(change, alone.clone(), configured),
@@ -174,7 +174,7 @@ fn test_guardian_must_match_the_named_account_and_use_its_selected_key() {
     let guardian_policy = policy([6; 32].into(), Some(1));
     let check = |sender_address, supplied_guardian, signer| {
         signers(vec![], vec![signer]).authorize(
-            PolicyAction::ChangeConfig(TripletIndex::new(0).unwrap()),
+            PolicyAction::ChangePolicy(TripletIndex::new(0).unwrap()),
             (sender_address, PolicyRef::Stored(&owner_policy)),
             || Some((supplied_guardian, PolicyRef::Stored(&guardian_policy))),
             SchemeSet::new(&[SHA, BLAKE]).unwrap(),

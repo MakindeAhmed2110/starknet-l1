@@ -22,7 +22,7 @@ pub enum PolicyFieldError {
     InvalidTriplet,
     /// The named list exceeds its protocol bound.
     TooMany(&'static str),
-    /// The assembled policy failed a ledger configuration rule.
+    /// The assembled policy failed a ledger policy rule.
     Policy(PolicyError),
 }
 
@@ -69,7 +69,7 @@ pub fn policy_from_view(view: &PolicyView) -> Result<AccountPolicy, PolicyFieldE
     AccountPolicy::new(
         BoundedVec::new(keys).map_err(|_| PolicyFieldError::TooMany("keys"))?,
         triplets(&view.transfer_triplets)?,
-        triplets(&view.change_config_triplets)?,
+        triplets(&view.change_policy_triplets)?,
         guardian,
         BoundedVec::new(watchers).map_err(|_| PolicyFieldError::TooMany("watchers"))?,
         view.threshold_as_guardian,

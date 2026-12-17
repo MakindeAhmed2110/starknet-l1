@@ -277,13 +277,13 @@ describe("sentState", () => {
       pill: "Delayed",
       inFlight: true,
       where: "block 18,442, releases at 06:56:18 UTC",
-      note: "The fee is paid. This transfer is eligible for release at 06:56:18 UTC. A config change before release cancels it.",
+      note: "The fee is paid. This transfer is eligible for release at 06:56:18 UTC. A policy change before release cancels it.",
     });
     expect(sentState(delayed("released"), { nonce: 4, headHash: "0xaa" })).toMatchObject({ pill: "Released", inFlight: false, where: "block 18,442" });
     expect(sentState(delayed("dropped", "canceled"), { nonce: 4, headHash: "0xaa" })).toMatchObject({
       pill: "Dropped",
       inFlight: false,
-      note: "A config change canceled this transfer. Only the fee was charged.",
+      note: "A policy change canceled this transfer. Only the fee was charged.",
     });
     expect(sentState(delayed("dropped", "insufficient_funds"), { nonce: 4, headHash: "0xaa" }).note).toBe(
       "At its release the balance did not cover the amounts, so the transfers were dropped. The fee was paid; the amounts never left.",

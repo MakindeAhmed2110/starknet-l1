@@ -297,7 +297,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
             .drain(tx_simulator_accounts.clone())
             .collect();
         // Where a reader of the chain finds the recovery: the account's address, and the key
-        // its config in force lists once the recovery is.
+        // its policy in force lists once the recovery is.
         for (account, payer) in tx_simulator_accounts.zip(&payers) {
             if let Some(recovery_key) = payer.recovery_key() {
                 info!(

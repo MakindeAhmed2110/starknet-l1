@@ -2,7 +2,7 @@
 
 use crate::{Decode, DecodeError, Encode, Reader};
 
-/// Wire tags increase with duration. A change of configuration permits every delay.
+/// Wire tags increase with duration. A change of policy permits every delay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum Delay {

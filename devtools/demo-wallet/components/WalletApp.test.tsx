@@ -44,26 +44,26 @@ let releaseHeight: number | undefined;
 let crowdReleases = 0;
 /** Heights the fake node answers `null` for, as if it had no block there. */
 let missingHeights = new Set<number>();
-/** The change every account's config reports waiting, as `spq_getAccount` gives it; `null` for none. */
+/** The change every account's policy reports waiting, as `spq_getAccount` gives it; `null` for none. */
 let pendingChange: Record<string, unknown> | null = null;
-/** The watchtowers every account's config in force follows. */
+/** The watchtowers every account's policy in force follows. */
 let followedTowers: string[] = [];
 /** Each account's alert, as `spq_getAccount` gives it, by address; `null` for none. */
 let alerts: Record<string, unknown> = {};
 /** The addresses whose account reads the fake node answers with an error. */
 let failingAccounts = new Set<string>();
 const DELAY_PARAMS = {
-  max_config_change_tip: "10",
+  max_policy_change_tip: "10",
   max_alert_tip: "10",
 };
 const row = { owner_threshold: 1, guardian_required: false, delay: 0 };
 const policy = {
   keys: [{ slots: [{ scheme_type: 2, public_key: sender }] }],
-  transfer_triplets: [row], change_config_triplets: [row], threshold_as_guardian: 1,
+  transfer_triplets: [row], change_policy_triplets: [row], threshold_as_guardian: 1,
   threshold_as_watcher: null, guardian: null, watchers: [],
 };
 let towers = new Set<string>();
-/** The public key an account's config in force names, by address, in place of `policy`'s. */
+/** The public key an account's policy in force names, by address, in place of `policy`'s. */
 let keysInForce: Record<string, string> = {};
 const delayedHash = "0x" + "88".repeat(32);
 const RECOVERY_PUBLIC_KEY = "0x" + "0e".repeat(32);
@@ -202,7 +202,7 @@ class FundedKeysWorker extends SilentWorker {
       const guardian = message.key.index % 2 === 1 ? "0x" + "0".repeat(64) : null;
       const setup = guardian && {
         guardian, transferTriplets: [{ delay: 1, ownerThreshold: 1, guardianRequired: true }],
-        changeConfigTriplets: [{ delay: 1, ownerThreshold: 1, guardianRequired: false }],
+        changePolicyTriplets: [{ delay: 1, ownerThreshold: 1, guardianRequired: false }],
       };
       return reply({
         id: message.id,
@@ -306,7 +306,7 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         balance: accountBalance,
         nonce: "0",
         alert: alerts[String(params?.address)] ?? null,
-        config: {
+        policy_state: {
           pending_change: pendingChange,
           in_force: {
             ...policy,
@@ -698,7 +698,7 @@ describe("WalletApp", () => {
     expect(screen.getByRole("button", { name: "Set up guardian" })).toHaveProperty("disabled", false);
   });
 
-  it("keeps Config closed while an account's guardian setup waits", async () => {
+  it("keeps Policy closed while an account's guardian setup waits", async () => {
     window.localStorage.setItem(
       `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
       JSON.stringify({ kind: "funded", index: 503 }),
@@ -710,10 +710,10 @@ describe("WalletApp", () => {
     render(<WalletApp />);
     const setupButton = (await screen.findByRole("button", { name: "Set up guardian" })) as HTMLButtonElement;
     await waitFor(() => expect(setupButton.disabled).toBe(false));
-    expect((screen.getByRole("button", { name: "Config" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Policy" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("names a funded watchtower in the change that waits before Config opens", async () => {
+  it("names a funded watchtower in the change that waits before Policy opens", async () => {
     window.localStorage.setItem(
       `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
       JSON.stringify({ kind: "funded", index: 502 }),
@@ -725,7 +725,7 @@ describe("WalletApp", () => {
     const now = Math.floor(Date.now() / 1_000);
     pendingChange = {
       triplet_index: 0,
-      proposed_config: { ...policy, watchers: ["0x" + (504).toString(16).padStart(64, "0")] },
+      proposed_policy: { ...policy, watchers: ["0x" + (504).toString(16).padStart(64, "0")] },
       requested_at: String(now),
       own_due_at: String(now + 600),
       expected_activation_at: String(now + 600),
@@ -745,18 +745,18 @@ describe("WalletApp", () => {
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
     render(<WalletApp />);
-    const configButton = async () => {
-      const config = (await screen.findByRole("button", { name: "Config" })) as HTMLButtonElement;
-      await waitFor(() => expect(config.disabled).toBe(false));
-      return config;
+    const policyButton = async () => {
+      const policyButton = (await screen.findByRole("button", { name: "Policy" })) as HTMLButtonElement;
+      await waitFor(() => expect(policyButton.disabled).toBe(false));
+      return policyButton;
     };
     // Both accounts read once, so neither is missing its state when the other becomes active.
-    await configButton();
+    await policyButton();
     fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:504" } });
-    await configButton();
+    await policyButton();
     fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:502" } });
-    fireEvent.click(await configButton());
-    fireEvent.change(await screen.findByLabelText(/Config delay/), { target: { value: "1" } });
+    fireEvent.click(await policyButton());
+    fireEvent.change(await screen.findByLabelText(/Policy delay/), { target: { value: "1" } });
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     await screen.findByRole("button", { name: "Confirm" });
     fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:504" } });
@@ -860,7 +860,7 @@ describe("WalletApp", () => {
     expect(screen.getByLabelText("Switch account")).toHaveProperty("value", "funded:503");
   });
 
-  it("signs for a recovered account with its recovery key once the config in force names it, and not before", async () => {
+  it("signs for a recovered account with its recovery key once the policy in force names it, and not before", async () => {
     const network = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
     const recovered = "0x" + (503).toString(16).padStart(64, "0");
     window.localStorage.setItem(`${network}:choice`, JSON.stringify({ kind: "funded", index: 503 }));
@@ -874,7 +874,7 @@ describe("WalletApp", () => {
     vi.stubGlobal("fetch", fetchImpl);
     render(<WalletApp />);
     await screen.findByText("Guardian: Account 0, which co-signs its transfers");
-    // The recovery has not come into force: the account's config names neither key the wallet holds.
+    // The recovery has not come into force: the account's policy names neither key the wallet holds.
     await waitFor(() => expect(node.accountReads).toBeGreaterThan(0));
     expect(screen.queryByText("A replacement, made in this browser")).toBeNull();
 
@@ -889,7 +889,7 @@ describe("WalletApp", () => {
     expect(screen.getByLabelText("Switch account")).toHaveProperty("value", "funded:503");
   });
 
-  it("signs for an account made in this browser with its replacement key once the config in force names it", async () => {
+  it("signs for an account made in this browser with its replacement key once the policy in force names it", async () => {
     vi.stubGlobal("Worker", BytesKeysWorker);
     const network = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
     const mine = "0x" + "0a".repeat(32);
@@ -907,7 +907,7 @@ describe("WalletApp", () => {
     vi.stubGlobal("fetch", fetchImpl);
     const { container } = render(<WalletApp />);
     await waitFor(() => expect(container.querySelector(".account-name")?.textContent).toBe("My account 1"));
-    // The rotation has not come into force: the account's config names neither key the wallet holds.
+    // The rotation has not come into force: the account's policy names neither key the wallet holds.
     await waitFor(() => expect(node.accountReads).toBeGreaterThan(0));
     expect(screen.queryByText("A replacement, made in this browser")).toBeNull();
 
@@ -1028,10 +1028,10 @@ describe("WalletApp", () => {
     expect(node.statusReads).toBe(50);
   });
 
-  it("opens Config once the account and the network are read", async () => {
+  it("opens Policy once the account and the network are read", async () => {
     await renderBeforeRelease();
-    const config = (await screen.findByRole("button", { name: "Config" })) as HTMLButtonElement;
-    await waitFor(() => expect(config.disabled).toBe(false));
+    const policyButton = (await screen.findByRole("button", { name: "Policy" })) as HTMLButtonElement;
+    await waitFor(() => expect(policyButton.disabled).toBe(false));
   });
 
   it("keeps a sender it read when newer releases fill RELEASED_LOOKUPS", async () => {

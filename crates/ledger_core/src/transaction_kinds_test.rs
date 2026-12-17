@@ -33,7 +33,7 @@ proptest! {
             0 => Action::Transfer(index, list(recipients.into_iter().map(|(address, amount)| {
                 Transfer { recipient: address.into(), amount: Amount(amount) }
             }).collect())),
-            1 => Action::ChangeConfig(index, AccountPolicy::single_key(key(sender[0]))),
+            1 => Action::ChangePolicy(index, AccountPolicy::single_key(key(sender[0]))),
             _ => Action::Alert(decode_exact(&[level]).unwrap()),
         };
         let body = ActionBody {
@@ -230,7 +230,7 @@ fn test_body_check_accepts_a_priority_up_to_the_price_for_every_action_and_check
         }]),
     );
     let key = PublicKey::new(SignatureScheme::SlhBlake2s128s, &[4; 32]).unwrap();
-    let change = Action::ChangeConfig(index, AccountPolicy::single_key(key));
+    let change = Action::ChangePolicy(index, AccountPolicy::single_key(key));
     let alert = Action::Alert(Delay::TwoHours);
     for payload in [payment, change, alert] {
         let priced = |price, priority| ActionBody {
@@ -320,9 +320,9 @@ fn test_largest_policy_change_with_two_full_signature_lists() {
     )
     .unwrap();
     let index = TripletIndex::new(5).unwrap();
-    let mut change = body(Action::ChangeConfig(index, policy));
+    let mut change = body(Action::ChangePolicy(index, policy));
     change.metadata = Some(Metadata([0; 32]));
-    assert_eq!(change.payload.action(), PolicyAction::ChangeConfig(index));
+    assert_eq!(change.payload.action(), PolicyAction::ChangePolicy(index));
     assert_eq!(change.check(SchemeSet::single(scheme)), Ok(()));
     assert_eq!(
         change.check(SchemeSet::single(SignatureScheme::SlhBlake2s128s)),
@@ -592,7 +592,7 @@ fn test_the_undecodable_encodings_of_the_vectors_do_not_decode() {
         ("unknown_version_2", unknown_tag("TransactionVersion", 2)),
         ("unknown_action", unknown_tag("Action", 3)),
         ("transfer_triplet_index_6", index_over_limit.clone()),
-        ("change_config_triplet_index_6", index_over_limit),
+        ("change_policy_triplet_index_6", index_over_limit),
         ("seventeen_transfers", over_cap("Action.transfers", 17, 16)),
         (
             "no_keys",
@@ -632,8 +632,8 @@ fn test_the_undecodable_encodings_of_the_vectors_do_not_decode() {
             over_cap("AccountPolicy.transfer_triplets", 7, 6),
         ),
         (
-            "seven_change_config_triplets",
-            over_cap("AccountPolicy.change_config_triplets", 7, 6),
+            "seven_change_policy_triplets",
+            over_cap("AccountPolicy.change_policy_triplets", 7, 6),
         ),
         (
             "triplet_guardian_byte_2",
@@ -1058,7 +1058,7 @@ fn policy_of_vector(policy: &Value) -> AccountPolicy {
     AccountPolicy::new(
         list_of_vector(&policy["keys"], logical_key_of_vector),
         list_of_vector(&policy["transfer_triplets"], triplet_of_vector),
-        list_of_vector(&policy["change_config_triplets"], triplet_of_vector),
+        list_of_vector(&policy["change_policy_triplets"], triplet_of_vector),
         optional(&policy["guardian"], address_of_hex),
         list_of_vector(&policy["watchers"], address_of_hex),
         optional(&policy["threshold_as_guardian"], integer),
@@ -1080,7 +1080,7 @@ fn action_of_vector(action: &Value) -> Action {
                 amount: Amount(integer(&transfer["amount"])),
             }),
         ),
-        "change_config" => Action::ChangeConfig(
+        "change_policy" => Action::ChangePolicy(
             triplet_index_of_vector(&payload["triplet_index"]),
             policy_of_vector(&payload["policy"]),
         ),

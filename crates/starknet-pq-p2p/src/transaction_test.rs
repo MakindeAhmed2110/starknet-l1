@@ -54,7 +54,7 @@ fn the_hash_covers_the_body_and_the_digest_covers_the_authorization() {
     assert_eq!(authorization_digest(&other), digest_of(&other));
     assert_ne!(authorization_digest(&tx), authorization_digest(&other));
     // The body names no key, so the signature of any key verifies on it: whether the key is
-    // the sender's is for execution, which reads the sender's config.
+    // the sender's is for execution, which reads the sender's policy.
     assert_eq!(
         other.authorization.sender()[0].public_key().key_hash(),
         key_hash(7)

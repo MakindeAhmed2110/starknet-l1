@@ -105,7 +105,7 @@ fn test_co_signatures_and_recovery_keep_the_roles_separate() {
         owner.signing_key().public_key()
     );
     let change = ActionBody {
-        payload: Action::ChangeConfig(TripletIndex::new(0).unwrap(), owner.policy().clone()),
+        payload: Action::ChangePolicy(TripletIndex::new(0).unwrap(), owner.policy().clone()),
         ..body
     };
     let recovery = guardian.sign_as_guardian(change.clone()).unwrap();

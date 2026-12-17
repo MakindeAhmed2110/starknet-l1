@@ -11,7 +11,7 @@ const OWN_DUE_AT: u64 = 1_764_836_400;
 
 #[test]
 fn test_initial_policy_has_no_published_key_or_watcher_authority() {
-    let result = ConfigResult::from(&ConfigAtHead::default());
+    let result = PolicyStateResult::from(&PolicyStateAtHead::default());
     assert_eq!(result.in_force.keys, None);
     assert_eq!(result.in_force.threshold_as_guardian, Some(1));
     assert_eq!(result.in_force.threshold_as_watcher, None);
@@ -26,8 +26,8 @@ fn test_pending_change_reports_the_authorizing_row_and_both_deadlines() {
     assert_eq!(pending.requested_at, DecimalU64(REQUESTED_AT));
     assert_eq!(pending.own_due_at, DecimalU64(OWN_DUE_AT));
     assert_eq!(pending.expected_activation_at, DecimalU64(OWN_DUE_AT));
-    assert_eq!(result.in_force.change_config_triplets[0].delay, 5);
-    assert_eq!(pending.proposed_config.change_config_triplets[0].delay, 0);
+    assert_eq!(result.in_force.change_policy_triplets[0].delay, 5);
+    assert_eq!(pending.proposed_policy.change_policy_triplets[0].delay, 0);
 }
 
 #[test]
@@ -61,10 +61,10 @@ fn test_proposal_reports_the_entire_policy_including_cleared_fields() {
     assert_eq!(value["in_force"]["watchers"], json!([to_hex(&[4; 32])]));
     let initial = json!([{"guardian_required":false,"owner_threshold":1,"delay":0}]);
     assert_eq!(
-        value["pending_change"]["proposed_config"],
+        value["pending_change"]["proposed_policy"],
         json!({
            "keys":[{"slots":[{"scheme_type":2,"public_key":to_hex(&[2;32])}]}],
-           "transfer_triplets":initial,"change_config_triplets":initial,"guardian":null,
+           "transfer_triplets":initial,"change_policy_triplets":initial,"guardian":null,
            "watchers":[],"threshold_as_guardian":1,"threshold_as_watcher":null
         })
     );
@@ -103,7 +103,7 @@ fn policy(owner: LogicalKey) -> AccountPolicy {
     .unwrap()
 }
 
-fn at(timestamp: u64, watcher: &WatcherState) -> ConfigResult {
+fn at(timestamp: u64, watcher: &WatcherState) -> PolicyStateResult {
     let index = TripletIndex::new(0).unwrap();
     let idle = WatcherState::default();
     let active = policy(LogicalKey::new(key(1), None).unwrap());
@@ -113,11 +113,11 @@ fn at(timestamp: u64, watcher: &WatcherState) -> ConfigResult {
         AccountPolicyState::request(Some(&row), proposal(), index, REQUESTED_AT, |_| &idle)
             .unwrap();
     let view = changed.in_force(timestamp, |_| watcher.history());
-    ConfigResult::from(&ConfigAtHead {
+    PolicyStateResult::from(&PolicyStateAtHead {
         active: Some(view.active.clone()),
         pending: view
             .pending
             .map(|(change, deadline)| (change.clone(), deadline)),
-        ..ConfigAtHead::default()
+        ..PolicyStateAtHead::default()
     })
 }

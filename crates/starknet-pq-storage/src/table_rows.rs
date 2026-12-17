@@ -26,8 +26,8 @@ const STATUS_STATE_INVALID: u8 = 1;
 /// The tag of the `accounts` table in a `block_undo` entry. Tags follow the order of
 /// `StateRowKey`'s variants, so that the order of the encoded entries is the key order.
 const STATE_TABLE_ACCOUNTS: u8 = 0;
-/// The tag of the `account_configs` table in a `block_undo` entry.
-const STATE_TABLE_ACCOUNT_CONFIGS: u8 = 1;
+/// The tag of the `account_policy_states` table in a `block_undo` entry.
+const STATE_TABLE_ACCOUNT_POLICY_STATES: u8 = 1;
 /// The tag of the `delayed_transfers` table in a `block_undo` entry.
 const STATE_TABLE_DELAYED_TRANSFERS: u8 = 2;
 /// The tag of the `delayed_meta` table in a `block_undo` entry.
@@ -200,7 +200,7 @@ impl From<DecodeError> for BlockUndoDecodeError {
 
 /// A `block_undo` row: a `u32` count of entries, then each entry of
 /// [`BlockUndo::rows_before`]: the tag byte of its state table (0 for `accounts`, 1 for
-/// `account_configs`, 2 for `delayed_transfers`, 3 for `delayed_meta`, 4 for `watcher_history`),
+/// `account_policy_states`, 2 for `delayed_transfers`, 3 for `delayed_meta`, 4 for `watcher_history`),
 /// its key in that table
 /// (an address of 32 bytes, the 16 bytes of a delayed transfer's key, or nothing for the one row of
 /// `delayed_meta`), and its earlier value: the byte 0 for a row that was absent, or the byte 1
@@ -217,10 +217,10 @@ pub fn encode_block_undo(undo: &BlockUndo) -> Vec<u8> {
                 address.as_bytes().as_slice(),
                 Some(encode_account(record)),
             ),
-            StateRow::AccountConfig(address, config) => (
-                STATE_TABLE_ACCOUNT_CONFIGS,
+            StateRow::AccountPolicyState(address, policy_state) => (
+                STATE_TABLE_ACCOUNT_POLICY_STATES,
                 address.as_bytes().as_slice(),
-                config.as_ref().map(AccountPolicyState::encode),
+                policy_state.as_ref().map(AccountPolicyState::encode),
             ),
             StateRow::Watcher(address, watcher) => (
                 STATE_TABLE_WATCHER_HISTORY,
@@ -281,15 +281,18 @@ pub fn decode_block_undo(reader: &mut Reader<'_>) -> Result<BlockUndo, BlockUndo
                     was_present,
                 )
             }
-            STATE_TABLE_ACCOUNT_CONFIGS => {
+            STATE_TABLE_ACCOUNT_POLICY_STATES => {
                 let address = Address::decode_from(reader)?;
-                let config = decode_row_before(
+                let policy_state = decode_row_before(
                     reader,
                     "AccountPolicyState row",
                     AccountPolicyState::decode_from,
                 )?;
-                let was_present = config.is_some();
-                (StateRow::AccountConfig(address, config), was_present)
+                let was_present = policy_state.is_some();
+                (
+                    StateRow::AccountPolicyState(address, policy_state),
+                    was_present,
+                )
             }
             STATE_TABLE_WATCHER_HISTORY => {
                 let address = Address::decode_from(reader)?;

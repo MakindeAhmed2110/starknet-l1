@@ -341,7 +341,7 @@ fn test_a_transfer_that_waits_pays_for_its_weight() {
 fn test_complete_policy_is_charged_for_the_body_and_the_written_bytes() {
     let proposal = policy(1);
     let len = proposal.encode().len();
-    let change = action_body(Action::ChangeConfig(first(), proposal.clone()));
+    let change = action_body(Action::ChangePolicy(first(), proposal.clone()));
     assert_eq!(change.encoded_len(), 76 + len);
     let expected = GasAmount(50_000 + 500 + 76 * 16 + u64::try_from(len).unwrap() * (16 + 64));
     assert_eq!(action_least_gas(&change), expected);
@@ -409,7 +409,7 @@ fn test_the_max_cost_of_an_action_is_its_transfers_and_its_gas_at_its_price() {
     assert_eq!(action_max_cost(&two, gas), Some(Amount(3 + 114_268 * 5)));
     assert_eq!(action_max_cost(&two, gas), Some(Amount(571_343)));
     // A change and an alert move nothing: the gas at the price.
-    let change = action_body(Action::ChangeConfig(first(), policy(2)));
+    let change = action_body(Action::ChangePolicy(first(), policy(2)));
     assert_eq!(
         action_max_cost(&change, GasAmount(1_000)),
         Some(Amount(5_000))
@@ -477,7 +477,7 @@ fn arb_effect_of(action: &Action) -> BoxedStrategy<GasEffect> {
             ]
             .boxed()
         }
-        Action::ChangeConfig(_, proposal) => Just(GasEffect::writes(proposal)).boxed(),
+        Action::ChangePolicy(_, proposal) => Just(GasEffect::writes(proposal)).boxed(),
         Action::Alert(_) => Just(GasEffect::NOTHING).boxed(),
     }
 }
@@ -485,7 +485,7 @@ fn arb_effect_of(action: &Action) -> BoxedStrategy<GasEffect> {
 fn arb_action_and_effect() -> impl Strategy<Value = (ActionBody, GasEffect)> {
     let action = prop_oneof![
         (0..=MAX_RECIPIENTS).prop_map(|count| Action::Transfer(first(), transfers(count))),
-        (1..=12u8).prop_map(|count| Action::ChangeConfig(first(), policy(count))),
+        (1..=12u8).prop_map(|count| Action::ChangePolicy(first(), policy(count))),
         prop::sample::select(vec![Delay::Zero, Delay::TwoHours, Delay::TwoWeeks])
             .prop_map(Action::Alert),
     ];

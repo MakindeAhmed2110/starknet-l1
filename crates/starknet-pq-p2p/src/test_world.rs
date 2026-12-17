@@ -35,7 +35,7 @@ pub(crate) const FUNDS: u128 = 1_000_000_000;
 /// unit of gas, 1 burned and 3 to the producer.
 pub(crate) const PRICE: u128 = 4;
 pub(crate) const PRIORITY: u128 = 3;
-/// The cap of the test network on the tip of a config change and of an alert.
+/// The cap of the test network on the tip of a policy change and of an alert.
 pub(crate) const TIP_CAP: u128 = 1_000;
 /// Where the test blocks' reward goes.
 pub(crate) const PRODUCER: Address = Address(Digest([0xee; 32]));
@@ -46,7 +46,7 @@ pub(crate) fn params_with(block_release_gas_limit: GasAmount) -> ExecutionParams
         signature_schemes: SchemeSet::single(TEST_SCHEME),
         delay_params: DelayParams::new(
             TipCaps {
-                max_config_change_tip: GasPrice(TIP_CAP),
+                max_policy_change_tip: GasPrice(TIP_CAP),
                 max_alert_tip: GasPrice(TIP_CAP),
             },
             block_release_gas_limit,
@@ -130,7 +130,7 @@ impl Tx {
         self.body.action_hash(NETWORK)
     }
     pub(crate) fn by_both(mut self, guardian: &TestAccount) -> Self {
-        if let Action::ChangeConfig(index, _) = &mut self.body.payload {
+        if let Action::ChangePolicy(index, _) = &mut self.body.payload {
             *index = TripletIndex::new(1).unwrap();
         }
         self.signers = Signers::from_single_signers(
@@ -140,7 +140,7 @@ impl Tx {
         self
     }
     pub(crate) fn by_guardian(mut self, guardian: &TestAccount) -> Self {
-        let Action::ChangeConfig(index, _) = &mut self.body.payload else {
+        let Action::ChangePolicy(index, _) = &mut self.body.payload else {
             panic!("guardian recovery requires a change")
         };
         *index = TripletIndex::new(2).unwrap();
@@ -187,9 +187,9 @@ pub(crate) fn transfer(sender: &TestAccount, nonce: u64, list: &[(Address, u128)
     )
 }
 
-/// A config change of `sender` at `nonce`, signed by the owner alone.
+/// A policy change of `sender` at `nonce`, signed by the owner alone.
 pub(crate) fn change(sender: &TestAccount, nonce: u64, change: AccountPolicy) -> Tx {
-    action(sender, nonce, Action::ChangeConfig(first_row(), change))
+    action(sender, nonce, Action::ChangePolicy(first_row(), change))
 }
 
 /// The trivial change of `sender` at `nonce`, signed by the owner alone.
@@ -248,18 +248,18 @@ impl World {
         self.executor = Executor::new(1_024);
     }
 
-    /// Gives `address` a balance of [`FUNDS`], at nonce 0 and with no config: an account
+    /// Gives `address` a balance of [`FUNDS`], at nonce 0 and with no policy: an account
     /// that has not sent its first action.
     pub(crate) fn fund(&mut self, address: Address) {
         self.seed(vec![StateRow::Account(address, record(FUNDS, 0))]);
     }
 
-    /// Makes `account` one that already changed its config to its policy: [`FUNDS`],
-    /// nonce 1, and its config row in the state.
+    /// Makes `account` one that already changed its policy from the initial one: [`FUNDS`],
+    /// nonce 1, and its policy row in the state.
     pub(crate) fn seed_configured(&mut self, account: &TestAccount) {
         self.seed(vec![
             StateRow::Account(account.address, record(FUNDS, 1)),
-            StateRow::AccountConfig(account.address, Some(configured(account.policy.clone()))),
+            StateRow::AccountPolicyState(account.address, Some(configured(account.policy.clone()))),
         ]);
     }
 
@@ -284,13 +284,13 @@ impl World {
         *self.record(address).nonce
     }
 
-    /// The config row of `address`, as the state holds it.
-    pub(crate) fn config(&self, address: Address) -> Option<AccountPolicyState> {
-        self.storage.account_config(address)
+    /// The policy row of `address`, as the state holds it.
+    pub(crate) fn policy_state(&self, address: Address) -> Option<AccountPolicyState> {
+        self.storage.account_policy_state(address)
     }
 
     pub(crate) fn in_force(&self, address: Address, now: u64) -> (AccountPolicy, Option<u64>) {
-        let row = self.config(address).unwrap();
+        let row = self.policy_state(address).unwrap();
         let watchers: std::collections::HashMap<_, _> = row
             .watcher_addresses()
             .map(|id| (id, self.storage.watcher(id)))
@@ -479,7 +479,7 @@ pub(crate) fn record(balance: u128, nonce: u64) -> AccountRecord {
     }
 }
 
-/// An address with no record and no config row: a recipient. `byte` is not the seed of an
+/// An address with no record and no policy row: a recipient. `byte` is not the seed of an
 /// account the test uses, whose address has the same form.
 pub(crate) fn fresh(byte: u8) -> Address {
     Address(Digest([byte; 32]))

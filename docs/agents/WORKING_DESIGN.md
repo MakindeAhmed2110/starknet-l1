@@ -149,7 +149,7 @@ For the undo record (sections 4.2 and 5.1):
     wrote: one entry per row, however many times the block wrote it, in key order, where a row that did not exist
     before the block is marked absent. Reverting writes each earlier value back, which deletes the rows that were
     absent. The layout takes rows of any state table without a change to `revert`. The tables are two groups: the **execution state**, which is
-    what the rules read when a block is applied (`accounts`, the queue of delayed transfers and the other tables of item 29, and `account_configs` of
+    what the rules read when a block is applied (`accounts`, the queue of delayed transfers and the other tables of item 29, and `account_policy_states` of
     item 31), and **node storage**, which is every other
     table. The undo record is node storage: no rule reads it, and the executor, which reads the execution state
     alone, is handed it by the node.
@@ -167,7 +167,7 @@ The [account design](ACCOUNT_TX_DESIGN.md) details the rules implemented in
     keys. A guardian threshold is at most six, even for a policy with twelve
     keys. Owner and watcher thresholds can use all twelve. Within each [logical key](ACCOUNT_TX_DESIGN.md#logical-keys), select
     the first safe enabled slot, falling back to the first enabled slot.
-    Transfer and ChangeConfig each have their own ordered list of 1–6
+    Transfer and ChangePolicy each have their own ordered list of 1–6
     [triplets](ACCOUNT_TX_DESIGN.md#triplet-encoding). Each row specifies a
     guardian requirement, an exact owner count and a base delay. Every action
     signs the [body](ACCOUNT_TX_DESIGN.md#policy-transaction-encoding) under
@@ -177,7 +177,7 @@ For the state of the account design (sections 4.2 and 5.1; the node storage layo
 
 29. **Account state.** An account record contains the balance and nonce.
     The `watcher_history` table stores the optional active alert and bounded
-    raise history of each watcher. The `account_configs` table holds policy
+    raise history of each watcher. The `account_policy_states` table holds policy
     state (item 31). Two state tables hold the
     transfers that wait: `delayed_transfers`, the **queue**, has one row per transfer under the key
     `(release time, sequence number)`, and `delayed_meta` has the next sequence number. A row holds the hash
@@ -209,9 +209,9 @@ through them (`Executor::apply_kinds`, item 34):
       Exclude the sender and require strictly increasing recipient address bytes.
       An immediate transfer must cover fees and amounts. A delayed request
       requires the fee alone and enters the queue with the current cancel count.
-      The sender can spend its balance while waiting. A pending config change
+      The sender can spend its balance while waiting. A pending policy change
       blocks new outgoing transfers until activation.
-    - **Config changes.** Each accepted proposal increments the cancellation
+    - **Policy changes.** Each accepted proposal increments the cancellation
       count, invalidating all earlier queued payments. A shorter base delay
       replaces a pending change immediately. An equal one requires at least
       300 seconds since the pending request. Reject a longer one. Replacement
@@ -235,7 +235,7 @@ through them (`Executor::apply_kinds`, item 34):
       otherwise: the sender is debited and each recipient credited. The phase charges nothing. The
       header's `release_commitment` is the Merkle root of final outcomes in order (6.1), and a block whose
       field is not what the node's own phase gives is invalid. A state that breaks its own rules under
-      the phase (a row whose sender has no config row, amounts that do not fit), or a
+      the phase (a row whose sender has no policy row, amounts that do not fit), or a
       credit that overflows a recipient's balance, makes the block invalid with a typed failure; no
       substitute is used.
     - **Gas.** A block's header commits to the sum of its transactions' gas, so each case has one formula,
@@ -250,7 +250,7 @@ through them (`Executor::apply_kinds`, item 34):
         transfer and a record creation per recipient that has no record at the request. The same weight
         is what the row counts against the release limit of the block that examines it, so the request
         pays for its release, whatever becomes of the row;
-      - a config change adds the encoded bytes of the config it gives, at the cost of a policy byte;
+      - a policy change adds the encoded bytes of the policy it gives, at the cost of a policy byte;
       - an alert adds nothing.
 
       The formulas and every value are placeholders (`ledger_core::gas`: `action_gas`, the weight
@@ -296,7 +296,7 @@ through them (`Executor::apply_kinds`, item 34):
     ahead of its clock, 60 seconds as a placeholder where Bitcoin has two hours.
 33. **Bounds on a transaction** (item 30 has an action's gas).
     Besides the Gas rule of block validity, the encoding bounds a transaction's
-    size. An action body holds up to 16 transfers, a config change or an alert, and its optional
+    size. An action body holds up to 16 transfers, a policy change or an alert, and its optional
     metadata (item 36). A one-byte transfer count precedes up to 16 entries of 48 bytes each.
     The delayed row uses the same count. General lists and byte strings
     retain four-byte lengths. The largest body is a full proposal with metadata
@@ -324,7 +324,7 @@ through them (`Executor::apply_kinds`, item 34):
       A state-dependent rejection carries no peer penalty. Recheck affected
       senders when the head moves and every pool and waiting sender after undo.
     - **Replacement.** The pool holds one transaction per sender. Recheck the
-      incumbent before comparing. For the same nonce, ChangeConfig outranks
+      incumbent before comparing. For the same nonce, ChangePolicy outranks
       Alert, which outranks Transfer. Among changes or among transfers, shorter
       base delays win. Ties and competing alerts require the configured bump on
       both price and priority. See [pool comparison](ACCOUNT_TX_DESIGN.md#configurable-policy-replacement-in-the-pool).
@@ -459,7 +459,7 @@ an account's record at the head, the head, a block (decoded, and when asked the
 canonical bytes of its header, of its transactions' bodies and of its AuxPoW beside, so a client can check
 them against the block's hash and its transactions' hashes itself, each the hash of those bytes, and check the
 block's proof of work),
-transaction status and submission of canonical transaction bytes. Transfers, config changes and alerts
+transaction status and submission of canonical transaction bytes. Transfers, policy changes and alerts
 share the same submission method. The node checks signatures before the service loop processes the
 submission. Reads take one turn of the loop. Clients poll for blocks.
 
@@ -710,7 +710,7 @@ validation, execution) is section 4.
   in the same order, must match the block's `tx_entry`.
 - The body encodes the version, sender, nonce, `price`, `priority`, action and optional metadata
   (item 36), in that order. A transfer (tag 0) carries a one-byte triplet index and the transfers.
-  A configuration change (tag 1) carries a one-byte triplet index and a complete proposed policy.
+  A policy change (tag 1) carries a one-byte triplet index and a complete proposed policy.
   The index selects a row of the corresponding list in the sender's policy in force. That row
   specifies the exact owner count, whether the guardian must sign and the base delay. An alert
   (tag 2) carries just the level. It requires the sender's watcher threshold and an empty guardian
@@ -1250,7 +1250,7 @@ are marked *policy*. Discovery traffic is handled by `discv5` (section 1).
 | Stored blocks (all forks; stateless validation passed) and their total work | tables `headers`, `block_txs`, `tx_blocks` |
 | Current chain and head | tables `main_chain`, `chain_meta` |
 | Account balances and nonces at the head | `accounts` (5.1) and executor cache (4.2) |
-| Stored policies, cancellation counts and optional pending changes | `account_configs` (5.1) |
+| Stored policies, cancellation counts and optional pending changes | `account_policy_states` (5.1) |
 | Current alerts and retained raises by watcher | `watcher_history` (5.1) |
 | The queue of delayed transfers and its next sequence number (read and written by the executor's rules for the transaction kinds) | tables `delayed_transfers` and `delayed_meta` (5.1), read from the storage and not cached (4.2) |
 | Undo records of the current chain's blocks | table `block_undo` (5.1) |
@@ -1288,7 +1288,7 @@ A block is valid when every rule below holds. The rules split by what they read:
 - **Authorization has two checks.** The node verifies each signature against the public key
   supplied with it and the transaction hash (4.4). This check is independent of account state.
   Execution checks the signing keys against the sender's and any required guardian's policies
-  in force at that transaction's position in the block. A config change can affect this second
+  in force at that transaction's position in the block. A policy change can affect this second
   check even when the signatures still verify.
 - **Pool rules and block rules.** The pool is stricter than a block:
 
@@ -1305,7 +1305,7 @@ A block is valid when every rule below holds. The rules split by what they read:
   candidate block's state and timestamp (6.2). E6 describes pool checks after a head change.
 - **Gas is stateful**: a function of the body and of the state the transaction
   executes against, under the cost schedule in force, computed before the transaction executes. Its parts are
-  the authorization (one signature verification per signer the config in force asks for), a fixed
+  the authorization (one signature verification per signer the policy in force asks for), a fixed
   cost per balance change, the size of the body, and the growth of the state. Two things are read from the
   state: the sender's policy, and whether each recipient has a record, since a transfer that creates one
   pays for it. So the Gas rule is a state rule: it is checked when the block is applied, not when it is stored,
@@ -1326,7 +1326,7 @@ The executor is a component of the node, not a separate role. It owns the accoun
 
 - Table `accounts` (5.1) maps an address to its balance and nonce after the current
   head. A missing address reads as zero for both.
-- Table `account_configs` (5.1) holds the full policy, cancel count and optional
+- Table `account_policy_states` (5.1) holds the full policy, cancel count and optional
   pending change (item 31). Resolve the active policy at the transaction's
   block position. A missing row selects the initial policy (item 28).
 - Tables `delayed_transfers` and `delayed_meta` (5.1): the **queue of delayed transfers**, one row per
@@ -1343,15 +1343,15 @@ The executor is a component of the node, not a separate role. It owns the accoun
   keyed by watcher address. Applying an alert updates this row. Disconnecting
   its block restores or removes the row in the same batch as the head change.
 - Table `block_undo` (5.1): for each block of the current chain, its **undo record**: every state row the block
-  wrote, as it was before the block. A state row is a row of `accounts`, `account_configs`,
+  wrote, as it was before the block. A state row is a row of `accounts`, `account_policy_states`,
   `delayed_transfers`, `delayed_meta` or `watcher_history`, key and value together. The record holds one
   entry per row, however many times the block wrote it, in key order: by table in that order, then by key. A
   row that did not exist before the block is held as absent, which for `accounts` is the empty record, for
-  `account_configs` no stored policy, for `delayed_transfers` no transfer, for `delayed_meta` the counter
+  `account_policy_states` no stored policy, for `delayed_transfers` no transfer, for `delayed_meta` the counter
   at 0 and for `watcher_history` no current alert and no raises.
 - There are no per-block state snapshots or state root.
 
-`accounts`, `account_configs`, `delayed_transfers`, `delayed_meta` and `watcher_history`
+`accounts`, `account_policy_states`, `delayed_transfers`, `delayed_meta` and `watcher_history`
 form the **execution state** the current rules read when a
 block is applied. The executor reads them and no other table. Its cache holds account records alone. While a block is applied, the rows it has read and written are held in front of the head's state, table by table for all five, each row with its value at the head for the undo record; a transaction that fails takes back what it wrote. The queue is also read in key order there: the first row at or after a key is the lower of the first the block wrote and the first the storage holds that the block has not written, so a row the block deleted is stepped past. A row put in the queue takes the counter's value as its sequence number and moves the counter past it; the counter is the number after the last one given out, so the greatest sequence number a row takes is 2^64 - 2, and a row after it is refused with nothing written. The rules of item 30 call these operations. `block_undo` is node storage, like the blocks and the transactions: the executor writes a block's
 record and does not read it. The node reads the record of a block it disconnects and hands it to `revert` (E5).
@@ -1381,7 +1381,7 @@ Operations:
 What this relies on:
 
 - **A block can be reverted only while its undo record is kept.** The transactions alone are not enough: a
-  config change does not hold the row it replaces, and nothing in a block lists what its release phase did. How many blocks back the
+  policy change does not hold the row it replaces, and nothing in a block lists what its release phase did. How many blocks back the
   records are kept, and so how deep a reorg the node can follow, is *open* (4.9). On testnet: all of
   them.
 - Two nodes hold the same state because they applied the same blocks. Nothing in the protocol lets them compare it;
@@ -1847,15 +1847,15 @@ this and needs a new decision.
 | `main_chain` | `height` → `block_hash` | The current chain. | E4, E5 |
 | `chain_meta` | key → value | `head` (hash, height, total work). `latest_chain_proof`: the node's latest chain proof (8.4). | E4, E5; the chain proof when the proven chain changes (8.4 to 8.6) |
 | `accounts` | address → (balance, nonce) | A 16-byte balance and an eight-byte nonce. A missing row reads as zero for both. | E4, E5 |
-| `account_configs` | address → `AccountPolicyState` | Full policy, cancellation count and optional pending change. Missing selects the initial policy (item 31). | E4, E5 |
+| `account_policy_states` | address → `AccountPolicyState` | Full policy, cancellation count and optional pending change. Missing selects the initial policy (item 31). | E4, E5 |
 | `delayed_transfers` | `(release time, sequence number)` → `(tx hash, sender, requested at, cancel count, records paid for, List[transfer])` | The queue of delayed transfers (4.2), written when a transfer comes to wait and read, deleted and rewritten by the release phase of a block (item 30), both when the node connects a block (`Executor::apply_kinds`). The key is 16 bytes, the release time then the sequence number, each a big-endian `u64`, so the order of the table is the order of the queue: by release time, then by the order the transfers were queued in. The row: the hash of the transaction that requested the transfer, its sender, the timestamp of the block that included the request and the sender's cancel count at the request as `u64`s, the number of recipient records the request paid to create in one byte, then the transfers as a transaction carries them (130 bytes for one recipient). More records paid for than transfers does not decode. Read in key order: the first row at or after a key. State after `chain_meta.head`, changed only together with the head. | E4, E5 |
 | `delayed_meta` | `"next_sequence_number"` → `u64` | The sequence number the next queued transfer takes (4.2), the one row of the table. No row = 0, where the counter starts. State after `chain_meta.head`, changed only together with the head. | E4, E5 |
 | `watcher_history` | watcher address → `WatcherState` | Current alert and up to 175 retained raises. Clearing leaves the raises intact. See [watcher history](ACCOUNT_TX_DESIGN.md#watcher-history). | E4, E5 |
-| `block_undo` | `block_hash` → `List[(state table, key, value before the block or absent)]`, in key order, one entry per row | The undo record of each block of the current chain (4.2): the state rows the block wrote, each as it was before the block. The state tables are `accounts`, `account_configs`, `delayed_transfers`, `delayed_meta` and `watcher_history`, so a key is an address, the 16 bytes of a queued transfer's key, or nothing for the one row of `delayed_meta`. On disk: a `u32` count, then per entry the table's tag byte (0 for `accounts`, 1 for `account_configs`, 2 for `delayed_transfers`, 3 for `delayed_meta`, 4 for `watcher_history`), the key, and a byte that is 0 for a row that was absent or 1 followed by the length-prefixed row, which for `delayed_meta` is the counter as 8 little-endian bytes. An unknown tag, entries out of key order, a repeated entry and an entry marked as a row that existed whose value is the one an absent row reads as (an empty account, a zero counter or an empty watcher row) do not decode. Written when the block is connected, deleted when it is disconnected; a side-chain block has none. How far back they are kept: *open* (4.9). | E4, E5 |
-| `block_signer_keys` | `block_hash` → `List[(owner bits, custody bits)]`, in block order | The keys that signed each transaction of a block of the current chain, as bits under the configs in force at the transaction's point in the block (8.2, 8.3, item 34): what a prover makes the block's records of, and what a listed record is checked against. On disk: a `u32` count, then two bytes a transaction. Written when the block is connected, deleted when it is disconnected, with the undo record; genesis, which holds no transaction, has none. | E4, E5 |
+| `block_undo` | `block_hash` → `List[(state table, key, value before the block or absent)]`, in key order, one entry per row | The undo record of each block of the current chain (4.2): the state rows the block wrote, each as it was before the block. The state tables are `accounts`, `account_policy_states`, `delayed_transfers`, `delayed_meta` and `watcher_history`, so a key is an address, the 16 bytes of a queued transfer's key, or nothing for the one row of `delayed_meta`. On disk: a `u32` count, then per entry the table's tag byte (0 for `accounts`, 1 for `account_policy_states`, 2 for `delayed_transfers`, 3 for `delayed_meta`, 4 for `watcher_history`), the key, and a byte that is 0 for a row that was absent or 1 followed by the length-prefixed row, which for `delayed_meta` is the counter as 8 little-endian bytes. An unknown tag, entries out of key order, a repeated entry and an entry marked as a row that existed whose value is the one an absent row reads as (an empty account, a zero counter or an empty watcher row) do not decode. Written when the block is connected, deleted when it is disconnected; a side-chain block has none. How far back they are kept: *open* (4.9). | E4, E5 |
+| `block_signer_keys` | `block_hash` → `List[(owner bits, custody bits)]`, in block order | The keys that signed each transaction of a block of the current chain, as bits under the policies in force at the transaction's point in the block (8.2, 8.3, item 34): what a prover makes the block's records of, and what a listed record is checked against. On disk: a `u32` count, then two bytes a transaction. Written when the block is connected, deleted when it is disconnected, with the undo record; genesis, which holds no transaction, has none. | E4, E5 |
 | `block_releases` | `block_hash` → `List[(tx_hash, effect, release time if rescheduled)]` | Each row examined in order, including reschedules. The local row holds a `u32` count, then each 32-byte hash and its effect (0 released, 1 rescheduled, 2 dropped as canceled, 3 dropped for insufficient funds). A reschedule adds its new `u64` deadline. The queue holds the sender only while the transfer waits. Write on connect and delete on disconnect with the undo record for each canonical block above genesis. | E4, E5 |
 | `transfer_status` | `(tx_hash, block_hash)` → `requested(release time)` or `examined(effect, release time if rescheduled)` | The status index (`ACCOUNT_TX_DESIGN.md`, 4.4): what each block of the current chain did with the delayed transfer `tx_hash` requested. The request entry holds only the initial release time. Each examination records its effect. Reading entries by canonical height gives the latest schedule and any final outcome. A cancellation appears here only when the release phase drops the transfer. A local table, not state. On disk the key is the transaction's hash then the block's hash, so that one transfer's entries are one range. Written when the block is connected, deleted when it is disconnected, with the undo record: the revert deletes the entry of each of the block's transactions and of each transfer its `block_releases` row names, and a hash the block has none for deletes nothing. Every block of the current chain above genesis has its entries. | E4, E5 |
-| `bans` | IP → `banned_at` | Bans for invalid signatures. The ban ends at `banned_at + ban_duration`, with `ban_duration` from the config, so a config change applies to existing bans too. | E2 |
+| `bans` | IP → `banned_at` | Bans for invalid signatures. The ban ends at `banned_at + ban_duration`, with `ban_duration` from the config, so a change to the configuration applies to existing bans too. | E2 |
 | `proven_ranges` | `after` (block hash) → `(last, last_height, num_entries, digest or none)` | Fast sync (8.4): each range of the proven chain, keyed by the block before it. Ranges chain from genesis. | when the proven chain changes (8.4 to 8.6) |
 | `block_records` | `block_hash` → `List[record]`, in block order | Fast sync (8.2): which keys signed each transaction of a block of a proven range. | when the proven chain changes (8.4 to 8.6) |
 | `checkpoints` | `last_height` → `(format, last, output, proof bytes)` | Fast sync (8.4): every chain proof that is kept, by the height it ends at. They end on the current chain, so a height names one. | when the proven chain changes (8.4 to 8.6) |
@@ -2746,7 +2746,7 @@ fold output   BLAKE2s(circuit_hash_left ‖ output_left ‖ circuit_hash_right �
 - **Keys and signatures stay with the prover.** The one public output is the root's digest. A signature signs
   the body's hash, which is `tx_hash`, so the proof never sees a body.
 - **Entries are never sent.** A node derives them from the block: the transaction hash and the hashes of the public keys in
-  its transaction list (item 35). A covered record must have the bits of those keys under the configs in
+  its transaction list (item 35). A covered record must have the bits of those keys under the policies in
   force at the transaction's point in its block (8.3, item 34).
 - **Not a proof of execution.** This one proves which keys signed, and names no header and no state.
 - **SHA-256 compression.** The circuit library constrains one 64-byte
@@ -2811,7 +2811,7 @@ record   one per transaction, in block order
 
 For each covered transaction, as it executes under the keys its block's transaction list names (item 35):
 
-1. Find the account (table below) and take its config in force at the block's timestamp from the state
+1. Find the account (table below) and take its policy in force at the block's timestamp from the state
    (item 31).
 2. For a transfer or change, resolve the signed triplet. Require exactly the
    owner keys it requests and, when required, the named guardian's own
@@ -2823,7 +2823,7 @@ For each covered transaction, as it executes under the keys its block's transact
    pairs the transaction hash with the hash of that public key.
 - The entries are what the proof must cover: the keys the list names. A record that names other keys is
   refused before its proof is checked (8.4), and a proof that is not of those entries does not verify (8.5).
-- **A config change** is authorized by the config in force at its request. Transactions take their keys from
+- **A policy change** is authorized by the policy in force at its request. Transactions take their keys from
   the new one from the first block at which the change is due.
 - **A delayed transfer** is authorized when its request is included. Its release is no transaction: the
   release phase of a block pays it, and has no record and no bits.
@@ -2878,7 +2878,7 @@ already holds: what a prover gives its own node, range by range (8.9). It takes 
   before it, and list one record per transaction of its blocks.
 - It derives the entries from the records and the keys each block's transaction list names (item 35),
   whatever copy of a transaction it holds. A covered record must have the bits executing the block found
-  for those keys under the configs in force at the transaction's point (`block_signer_keys`, item 34); one
+  for those keys under the policies in force at the transaction's point (`block_signer_keys`, item 34); one
   with other bits is refused (`ExtendProvenChainError::NotTheListedKeys`), as the listing's fault: the
   header commits to the list, so a record of other keys is not the block's.
   A record that says not covered needs the signature the node holds: a transaction held as its body alone
@@ -3010,7 +3010,7 @@ it fetches the headers of one interval and no more; what a node accepts is the s
 (A second departure: the code verifies the proof of step 5 off the event loop, and writes when the verdict
 comes. A proof takes about a second to verify (8.1), during which the event loop serves no peer if it
 verifies there. Whether a block's records hold depends on the state before it, since their bits must name
-the listed keys under the configs in force (8.3), so the blocks are executed first, as the steps say, and
+the listed keys under the policies in force (8.3), so the blocks are executed first, as the steps say, and
 the state they reach is kept in memory until the verdict. The rules a block must meet whatever the state
 (4.1) are checked as each block is executed: an interval with a block that breaks one is not taken, and no
 proof is verified for it.)
@@ -3044,7 +3044,7 @@ In the code:
   transaction executes under the keys its block's list names, which the header commits to, a covered body
   and a copy fetched whole alike; a block that fails, on those keys or on another rule, is not taken, and
   the sync by signatures judges it. It derives the entries of each range from what executing found: the
-  bits of the listed keys under the configs in force at the transaction's point. A covered record that has
+  bits of the listed keys under the policies in force at the transaction's point. A covered record that has
   other bits is the peer's fault (`NotTheListedKeys`), not the block's: it is not the block's record. It folds the digests
   onto the output its proven chain ends with, and asks for the proof to be verified with the result, off the
   event loop (8.4, "The verdict comes later"), keeping the blocks and the state they reach in memory. Until

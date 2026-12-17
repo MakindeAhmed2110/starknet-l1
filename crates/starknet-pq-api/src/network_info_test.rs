@@ -7,7 +7,7 @@ use super::DelayParamsInfo;
 fn test_network_reports_fee_caps_and_release_budget() {
     let params = DelayParams::new(
         TipCaps {
-            max_config_change_tip: GasPrice(1_000),
+            max_policy_change_tip: GasPrice(1_000),
             max_alert_tip: GasPrice(2_000),
         },
         BLOCK_GAS_LIMIT,
@@ -16,7 +16,7 @@ fn test_network_reports_fee_caps_and_release_budget() {
     assert_eq!(
         serde_json::to_value(DelayParamsInfo::new(&params)).unwrap(),
         json!({
-            "max_config_change_tip": "1000",
+            "max_policy_change_tip": "1000",
             "max_alert_tip": "2000",
             "block_release_gas_limit": BLOCK_GAS_LIMIT.0.to_string(),
         })

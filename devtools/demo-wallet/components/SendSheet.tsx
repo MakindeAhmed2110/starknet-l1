@@ -124,7 +124,7 @@ export function SendSheet(props: SendSheetProps) {
     hasPending: props.submission?.nonce === props.myAccount.nonce,
     hasGuardian: props.me.guardian !== undefined,
     hasRecipient: rows.length > 0,
-    transfersBlocked: props.myAccount.config.pendingChange !== undefined,
+    transfersBlocked: props.myAccount.policyState.pendingChange !== undefined,
   };
 
   const setRow = (index: number, row: Partial<TransferDraft>) =>
@@ -204,17 +204,17 @@ export function SendSheet(props: SendSheetProps) {
       const hasPending = props.submission?.nonce === mine.nonce;
       const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
       if (pendingError !== undefined) return fail(pendingError);
-      if (mine.config.pendingChange !== undefined) {
+      if (mine.policyState.pendingChange !== undefined) {
         const text =
-          "A config change of this account waits and is not due: the node refuses its transfers until it is.";
+          "A policy change of this account waits and is not due: the node refuses its transfers until it is.";
         if (!props.checksOff) return fail(text);
         warnings.push(text);
       }
-      if (mine.config.inForce.guardian !== (guardian?.address ?? null)) {
+      if (mine.policyState.inForce.guardian !== (guardian?.address ?? null)) {
         return fail("The guardian in force differs from this wallet’s signing keys. Refresh the account.");
       }
       // The demo pays with the first transfer rule and one key per role.
-      const row = mine.config.inForce.transferTriplets[0];
+      const row = mine.policyState.inForce.transferTriplets[0];
       if (row && row.ownerThreshold !== 1) return fail("This wallet needs a one-owner transfer rule.");
       const signingMode: SigningMode = row?.guardianRequired && fault !== "withoutGuardian" ? "both" : "owner";
       if (signingMode === "both" && !guardian?.key) return fail("This wallet cannot sign with the required guardian.");
@@ -236,17 +236,17 @@ export function SendSheet(props: SendSheetProps) {
         hasPending,
         hasGuardian: guardian !== undefined,
         hasRecipient: transfers.length > 0,
-        transfersBlocked: mine.config.pendingChange !== undefined,
+        transfersBlocked: mine.policyState.pendingChange !== undefined,
       };
       const unavailable = faultUnavailable(fault, context);
       if (unavailable !== undefined) return fail(unavailable);
       const request = applyFault(fault, built, context);
       // An active alert of a watchtower the account follows makes its transfers wait, whatever
       // its transfer delay: the signer prices them so. Otherwise the signer reads whether they
-      // wait from the config in force.
+      // wait from the policy in force.
       const alertStepSeconds = await followedAlertStep(props.api, mine);
       const preview = await props.signer.previewAction(props.me.key, withSender(props.me, paymentAction(request, signingMode)), {
-        policy: withOwnerKey(mine.config.inForce, props.me.keySlot),
+        policy: withOwnerKey(mine.policyState.inForce, props.me.keySlot),
         newRecipients,
         ...(alertStepSeconds === undefined ? {} : { waits: true }),
         basePrice: props.nextBasePrice,
@@ -676,7 +676,7 @@ function timingText(review: Review, many: boolean): string {
         ? "its transfer delay"
         : `its transfer delay, ${formatDuration(review.transferDelaySeconds)}`;
   if (review.transfers.length === 0) return `The transfer still waits out ${delay}. Release costs nothing extra.`;
-  return `${subject} wait${many ? "" : "s"} out ${delay}. You pay the fee now. The account must cover the payment at release. A config change before then cancels ${many ? "them" : "it"}.`;
+  return `${subject} wait${many ? "" : "s"} out ${delay}. You pay the fee now. The account must cover the payment at release. A policy change before then cancels ${many ? "them" : "it"}.`;
 }
 
 /**
@@ -687,10 +687,10 @@ async function followedAlertStep(
   api: NodeApi,
   account: AccountState,
 ): Promise<number | undefined> {
-  const config = account.config;
-  if (config.inForce.watchers.length === 0) return undefined;
-  const towers = await api.accounts(config.inForce.watchers);
-  const alerts = config.inForce.watchers.map((address) => accountIn(towers, address).alert);
+  const policyState = account.policyState;
+  if (policyState.inForce.watchers.length === 0) return undefined;
+  const towers = await api.accounts(policyState.inForce.watchers);
+  const alerts = policyState.inForce.watchers.map((address) => accountIn(towers, address).alert);
   return longestActiveStep(alerts);
 }
 

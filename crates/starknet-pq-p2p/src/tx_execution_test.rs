@@ -73,7 +73,10 @@ fn test_initial_account_uses_its_address_until_a_complete_change() {
     );
     payment.body.nonce = ledger_core::Nonce(2);
     assert_eq!(world.failure(START, &payment), wrong_key);
-    assert_eq!(world.config(sender.address).unwrap().cancel_count().0, 2);
+    assert_eq!(
+        world.policy_state(sender.address).unwrap().cancel_count().0,
+        2
+    );
 }
 
 #[test]
@@ -133,7 +136,7 @@ fn test_config_replacement_uses_base_delay_then_spacing() {
     let equal = trivial_change(&alice, 2);
     assert_eq!(
         world.failure(START + 299, &equal),
-        TxFailure::Preparation(PreparationError::ChangeConfig(
+        TxFailure::Preparation(PreparationError::ChangePolicy(
             PolicyChangeError::TooEarly {
                 allowed_at: START + 300
             }
@@ -142,7 +145,7 @@ fn test_config_replacement_uses_base_delay_then_spacing() {
     let longer = equal.clone().by_guardian(&guardian);
     assert_eq!(
         world.failure(START + 300, &longer),
-        TxFailure::Preparation(PreparationError::ChangeConfig(
+        TxFailure::Preparation(PreparationError::ChangePolicy(
             PolicyChangeError::LongerDelay {
                 previous: Delay::OneDay,
                 proposed: Delay::TwoDays
@@ -251,7 +254,7 @@ fn test_metadata_changes_only_the_hash_and_the_fee() {
         FUNDS - fee(second.gas[0]) - 42
     );
     assert_eq!(world.balance(fresh(20)), 42);
-    assert_eq!(world.config(sender.address), None);
+    assert_eq!(world.policy_state(sender.address), None);
 }
 
 #[test]
@@ -584,7 +587,7 @@ fn generated_world(block_release_gas_limit: GasAmount) -> World {
 const NEW_ADDRESS_SEEDS: std::ops::Range<u8> = 0x10..0xa0;
 
 /// `generated` as a transaction of its sender at `nonce`, with the signers its account's
-/// config asks for.
+/// policy asks for.
 fn generated_tx(generated: &GeneratedAction, nonce: u64, seeds: &mut std::ops::Range<u8>) -> Tx {
     let (guardian, senders) = actors();
     match generated {
@@ -660,12 +663,12 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
     /// Applying blocks and undoing them leaves the state exactly as it was, with a queue,
-    /// reschedules, alerts and config changes in the blocks. Each block changes the total
+    /// reschedules, alerts and policy changes in the blocks. Each block changes the total
     /// supply by its reward minus the fees it burns: releases move amounts and create or
-    /// destroy none. A config that is in force stays in force in every later block until the
+    /// destroy none. A policy that is in force stays in force in every later block until the
     /// account's next change is requested.
     #[test]
-    fn test_blocks_are_undone_exactly_and_keep_the_supply_and_the_configs_in_force(
+    fn test_blocks_are_undone_exactly_and_keep_the_supply_and_the_policies_in_force(
         blocks in proptest::collection::vec(arbitrary_block(), 1..14),
         has_small_budget in any::<bool>(),
     ) {
@@ -686,7 +689,7 @@ proptest! {
             let supply_before = world.total_supply();
             let configs_before: Vec<_> = senders
                 .iter()
-                .map(|sender| (world.config(sender.address), world.in_force(sender.address, parent_time)))
+                .map(|sender| (world.policy_state(sender.address), world.in_force(sender.address, parent_time)))
                 .collect();
             let applied = world.apply(now, &txs).unwrap();
             prop_assert_eq!(applied.gas.len(), txs.len());
@@ -696,7 +699,7 @@ proptest! {
             for (sender, (row_before, in_force_before)) in senders.iter().zip(configs_before) {
                 // No request of this account in the block, and no change pending before it:
                 // what was in force is in force.
-                if world.config(sender.address) == row_before
+                if world.policy_state(sender.address) == row_before
                     && in_force_before.1.is_none()
                 {
                     prop_assert_eq!(world.in_force(sender.address, now), in_force_before);

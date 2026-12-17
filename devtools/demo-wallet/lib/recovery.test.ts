@@ -18,26 +18,26 @@ const recovery = { guardianRequired: true, ownerThreshold: 0, delay: 2 };
 const policy: PolicyView = {
   keys: [{ slots: [OLD] }],
   transferTriplets: [both],
-  changeConfigTriplets: [owner],
+  changePolicyTriplets: [owner],
   guardian: "0x" + "00".repeat(32),
   watchers: [],
   thresholdAsGuardian: 1,
   thresholdAsWatcher: null,
 };
-const params = { maxConfigChangeTip: "10", maxAlertTip: "10" };
+const params = { maxPolicyChangeTip: "10", maxAlertTip: "10" };
 
 describe("recovery rules", () => {
   it("finds the first change rule the guardian signs alone", () => {
     expect(recoveryRowIndex(policy)).toBeUndefined();
-    expect(recoveryRowIndex({ ...policy, changeConfigTriplets: [owner, both, recovery] })).toBe(2);
+    expect(recoveryRowIndex({ ...policy, changePolicyTriplets: [owner, both, recovery] })).toBe(2);
   });
 
   it("adds a recovery rule after the change rules, keeps one already there, and removes it", () => {
     const on = withRecoveryRow(policy, true, 1);
-    expect(on.changeConfigTriplets).toEqual([owner, { guardianRequired: true, ownerThreshold: 0, delay: 1 }]);
-    const held = { ...policy, changeConfigTriplets: [recovery, owner] };
+    expect(on.changePolicyTriplets).toEqual([owner, { guardianRequired: true, ownerThreshold: 0, delay: 1 }]);
+    const held = { ...policy, changePolicyTriplets: [recovery, owner] };
     expect(withRecoveryRow(held, true, 1)).toBe(held);
-    expect(withRecoveryRow(held, false, 1).changeConfigTriplets).toEqual([owner]);
+    expect(withRecoveryRow(held, false, 1).changePolicyTriplets).toEqual([owner]);
     expect(withRecoveryRow(policy, false, 1)).toBe(policy);
   });
 
@@ -57,7 +57,7 @@ describe("recovery rules", () => {
   });
 
   it("names the rule a recovery breaks, in the node's order", () => {
-    const withRecovery = { ...policy, changeConfigTriplets: [owner, recovery] };
+    const withRecovery = { ...policy, changePolicyTriplets: [owner, recovery] };
     const context = { policy: withRecovery, nonce: 4, pending: undefined, now: 2_000, params };
     expect(brokenRecoveryRule(1, "1", context)).toBeUndefined();
     expect(brokenRecoveryRule(2, "1", context)?.refusal).toBe("INVALID_TRIPLET_INDEX");
@@ -65,7 +65,7 @@ describe("recovery rules", () => {
     expect(brokenRecoveryRule(1, "11", context)?.refusal).toBe("PRIORITY_ABOVE_CAP");
     expect(expectRecoveryAnswer(1, "1", context, false, false).refusals).toEqual(["INSUFFICIENT_FUNDS"]);
     // A change waits: the recovery, a change too, replaces it under the same rules as an owner's.
-    const waiting = { proposedConfig: policy, tripletIndex: 0, requestedAt: 1_900, expectedActivationAt: 2_500 };
+    const waiting = { proposedPolicy: policy, tripletIndex: 0, requestedAt: 1_900, expectedActivationAt: 2_500 };
     expect(brokenRecoveryRule(1, "1", { ...context, pending: { ...waiting, ownDueAt: 2_500 } })?.refusal)
       .toBe("CHANGE_DELAY_LONGER_THAN_PENDING");
     expect(brokenRecoveryRule(1, "1", { ...context, pending: { ...waiting, ownDueAt: 3_700 } })?.refusal)

@@ -1,7 +1,7 @@
 //! The node's tables (design §5.1) behind a general trait, with an in-memory implementation.
 //!
 //! The executor sees only [`StateStorage`]. The current rules read `accounts`,
-//! `account_configs`, `delayed_transfers` and `delayed_meta`. Storage also persists
+//! `account_policy_states`, `delayed_transfers` and `delayed_meta`. Storage also persists
 //! `watcher_history` and its undo records. The executor still reads alerts from
 //! account records. [`Storage`] extends this interface with the other node tables.
 //!
@@ -102,7 +102,7 @@ pub enum StateRow {
     /// the absent row.
     Account(Address, AccountRecord),
     /// Full policy, cancellation count and pending change. Initial accounts have no row.
-    AccountConfig(Address, Option<AccountPolicyState>),
+    AccountPolicyState(Address, Option<AccountPolicyState>),
     /// `delayed_transfers[key] = delayed_transfer`: a transfer that waits in the queue of
     /// delayed transfers, under its release time and its sequence number
     /// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 2.1). `None` is the absent row.
@@ -119,7 +119,7 @@ impl StateRow {
     pub const fn key(&self) -> StateRowKey {
         match self {
             Self::Account(address, _) => StateRowKey::Account(*address),
-            Self::AccountConfig(address, _) => StateRowKey::AccountConfig(*address),
+            Self::AccountPolicyState(address, _) => StateRowKey::AccountPolicyState(*address),
             Self::DelayedTransfer(key, _) => StateRowKey::DelayedTransfer(*key),
             Self::DelayedSequence(_) => StateRowKey::DelayedSequence,
             Self::Watcher(address, _) => StateRowKey::Watcher(*address),
@@ -130,7 +130,7 @@ impl StateRow {
     pub fn is_absent(&self) -> bool {
         match self {
             Self::Account(_, record) => *record == AccountRecord::default(),
-            Self::AccountConfig(_, config) => config.is_none(),
+            Self::AccountPolicyState(_, policy_state) => policy_state.is_none(),
             Self::DelayedTransfer(_, delayed_transfer) => delayed_transfer.is_none(),
             Self::DelayedSequence(next_sequence_number) => *next_sequence_number == 0,
             Self::Watcher(_, watcher) => watcher.history().increases().is_empty(),
@@ -145,8 +145,8 @@ impl StateRow {
 pub enum StateRowKey {
     /// The row of `accounts` at this address.
     Account(Address),
-    /// The row of `account_configs` at this address.
-    AccountConfig(Address),
+    /// The row of `account_policy_states` at this address.
+    AccountPolicyState(Address),
     /// The row of `delayed_transfers` under this key. The rows of the table are in the order
     /// of their keys: by release time, then by sequence number.
     DelayedTransfer(DelayedTransferKey),
@@ -241,7 +241,7 @@ pub enum WriteOp {
     },
     /// `block_signer_keys[block_hash] = signer_keys`, in the write that connects the block:
     /// the keys that signed each of its transactions, in block order, as bits under the
-    /// configs in force at the transaction's point in the block (design §8.2).
+    /// policies in force at the transaction's point in the block (design §8.2).
     PutBlockSignerKeys {
         block_hash: BlockHash,
         signer_keys: Vec<SignerKeys>,
@@ -324,7 +324,7 @@ pub trait StateStorage {
 
     /// The stored policy with its scheme-tagged public keys, the cancellation count and
     /// any pending policy change. An account without a row uses the initial policy.
-    fn account_config(&self, address: Address) -> Option<AccountPolicyState>;
+    fn account_policy_state(&self, address: Address) -> Option<AccountPolicyState>;
 
     /// A watcher that has never raised an alert reads as the empty state.
     fn watcher(&self, address: Address) -> WatcherState;
@@ -555,7 +555,7 @@ pub struct MemoryStorage {
     main_chain: BTreeMap<Height, BlockHash>,
     head: Option<ChainHead>,
     accounts: HashMap<Address, AccountRecord>,
-    account_configs: HashMap<Address, AccountPolicyState>,
+    account_policy_states: HashMap<Address, AccountPolicyState>,
     watchers: HashMap<Address, WatcherState>,
     /// The queue of delayed transfers, in the order of its keys.
     delayed_transfers: BTreeMap<DelayedTransferKey, DelayedTransfer>,
@@ -584,30 +584,34 @@ impl MemoryStorage {
 
     /// Every row of the execution state, in key order.
     pub fn state_rows(&self) -> Vec<StateRow> {
-        let mut rows: Vec<StateRow> =
-            self.accounts
-                .iter()
-                .map(|(address, record)| StateRow::Account(*address, record.clone()))
-                .chain(self.account_configs.iter().map(|(address, config)| {
-                    StateRow::AccountConfig(*address, Some(config.clone()))
-                }))
-                .chain(
-                    self.watchers
-                        .iter()
-                        .map(|(address, watcher)| StateRow::Watcher(*address, watcher.clone())),
-                )
-                .chain(
-                    self.delayed_transfers
-                        .iter()
-                        .map(|(key, delayed_transfer)| {
-                            StateRow::DelayedTransfer(*key, Some(delayed_transfer.clone()))
-                        }),
-                )
-                .chain(
-                    (self.next_delayed_sequence_number != 0)
-                        .then_some(StateRow::DelayedSequence(self.next_delayed_sequence_number)),
-                )
-                .collect();
+        let mut rows: Vec<StateRow> = self
+            .accounts
+            .iter()
+            .map(|(address, record)| StateRow::Account(*address, record.clone()))
+            .chain(
+                self.account_policy_states
+                    .iter()
+                    .map(|(address, policy_state)| {
+                        StateRow::AccountPolicyState(*address, Some(policy_state.clone()))
+                    }),
+            )
+            .chain(
+                self.watchers
+                    .iter()
+                    .map(|(address, watcher)| StateRow::Watcher(*address, watcher.clone())),
+            )
+            .chain(
+                self.delayed_transfers
+                    .iter()
+                    .map(|(key, delayed_transfer)| {
+                        StateRow::DelayedTransfer(*key, Some(delayed_transfer.clone()))
+                    }),
+            )
+            .chain(
+                (self.next_delayed_sequence_number != 0)
+                    .then_some(StateRow::DelayedSequence(self.next_delayed_sequence_number)),
+            )
+            .collect();
         rows.sort_by_key(StateRow::key);
         rows
     }
@@ -623,8 +627,8 @@ impl StateStorage for MemoryStorage {
         self.accounts.get(&address).cloned().unwrap_or_default()
     }
 
-    fn account_config(&self, address: Address) -> Option<AccountPolicyState> {
-        self.account_configs.get(&address).cloned()
+    fn account_policy_state(&self, address: Address) -> Option<AccountPolicyState> {
+        self.account_policy_states.get(&address).cloned()
     }
 
     fn watcher(&self, address: Address) -> WatcherState {
@@ -724,11 +728,11 @@ impl Storage for MemoryStorage {
                         StateRow::Account(address, record) => {
                             self.accounts.insert(address, record);
                         }
-                        StateRow::AccountConfig(address, None) => {
-                            self.account_configs.remove(&address);
+                        StateRow::AccountPolicyState(address, None) => {
+                            self.account_policy_states.remove(&address);
                         }
-                        StateRow::AccountConfig(address, Some(config)) => {
-                            self.account_configs.insert(address, config);
+                        StateRow::AccountPolicyState(address, Some(policy_state)) => {
+                            self.account_policy_states.insert(address, policy_state);
                         }
                         StateRow::Watcher(address, _) if absent => {
                             self.watchers.remove(&address);

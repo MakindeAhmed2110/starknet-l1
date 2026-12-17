@@ -226,7 +226,7 @@ fn test_account_5_alone_has_recovery_on_with_a_recovery_key_anyone_can_derive() 
     let with_recovery: Vec<usize> = (0..accounts.len())
         .filter(|&index| {
             PolicyRef::Stored(accounts.policy(index))
-                .change_config_triplets()
+                .change_policy_triplets()
                 .iter()
                 .any(|row| row.guardian_required() && row.owner_threshold() == 0)
         })
@@ -235,7 +235,7 @@ fn test_account_5_alone_has_recovery_on_with_a_recovery_key_anyone_can_derive() 
     let active = PolicyRef::Stored(accounts.policy(5));
     assert_eq!(active.guardian(), Some(accounts.address(0)));
     assert_eq!(
-        active.change_config_triplets(),
+        active.change_policy_triplets(),
         [
             Triplet::new(false, 1, Delay::TenMinutes).unwrap(),
             Triplet::new(true, 0, Delay::TenMinutes).unwrap(),
@@ -574,7 +574,7 @@ fn test_every_node_of_a_devnet_has_the_devnet_s_delay_parameters() {
     assert_eq!(
         delay_params.tip_caps(),
         TipCaps {
-            max_config_change_tip: GasPrice(1_000),
+            max_policy_change_tip: GasPrice(1_000),
             max_alert_tip: GasPrice(1_000)
         }
     );
@@ -601,7 +601,7 @@ fn test_guarded_accounts_use_the_two_funded_delays() {
             [Triplet::new(index % 2 == 1, 1, delay).unwrap()]
         );
         assert_eq!(
-            active.change_config_triplets()[0],
+            active.change_policy_triplets()[0],
             Triplet::new(false, 1, delay).unwrap()
         );
     }
@@ -617,7 +617,7 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
     let build = |tips: [u128; 2], block_release_gas_limit: GasAmount| {
         DelayParams::new(
             TipCaps {
-                max_config_change_tip: GasPrice(tips[0]),
+                max_policy_change_tip: GasPrice(tips[0]),
                 max_alert_tip: GasPrice(tips[1]),
             },
             block_release_gas_limit,

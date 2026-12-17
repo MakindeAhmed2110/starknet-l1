@@ -19,7 +19,7 @@
 //!
 //! - [`rpc_methods`]: the methods, on a node's [`starknet_pq_net::service::NodeHandle`].
 //! - [`method_params`] and [`method_results`]: what they take and return, as JSON; an
-//!   account's config is [`config_result`]'s.
+//!   account's policy is [`policy_state_result`]'s.
 //! - [`api_error`]: the errors, one code per reason the node refuses a transaction.
 //! - [`network_info`]: what `spq_getNetwork` answers, which the process supplies.
 //! - [`http_layer`]: the paths, the health check and the CORS headers in front of the methods.
@@ -50,7 +50,6 @@ pub mod api_error;
 pub mod api_server;
 pub mod aux_calls;
 pub mod coinbase_value;
-pub mod config_result;
 pub mod decimal_u64;
 pub mod help_call;
 pub mod hex_param;
@@ -66,4 +65,5 @@ pub mod mining_http_layer;
 pub mod mining_server;
 pub mod network_info;
 pub mod node_build;
+pub mod policy_state_result;
 pub mod rpc_methods;

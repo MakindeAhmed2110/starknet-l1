@@ -155,7 +155,7 @@ describe("summarize", () => {
 
 describe("a block with transactions that are not payments", () => {
   const alert: BlockTx = { ...tx("0x06", other, []), action: "alert" };
-  const change: BlockTx = { ...tx("0x07", me, []), action: "change_config" };
+  const change: BlockTx = { ...tx("0x07", me, []), action: "change_policy" };
   const payment = tx("0x08", faucet, [[other, "5"]]);
   const mixed = block(7, [tx("0x01", other, [[me, "100"]]), alert, change, payment]);
 

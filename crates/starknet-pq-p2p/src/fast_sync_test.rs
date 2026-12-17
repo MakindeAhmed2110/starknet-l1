@@ -367,7 +367,7 @@ pub(crate) const SIGNED: AuthorizationRecord = AuthorizationRecord::Covered {
 };
 
 /// The keys of such a transaction, as executing its block finds them: the first key of its
-/// account's config.
+/// account's policy.
 pub(crate) const FIRST_KEY_SIGNED: SignerKeys = SignerKeys {
     owner_keys: KeyBits::from_byte(1),
     custody_keys: KeyBits::NONE,
@@ -410,7 +410,7 @@ pub(crate) const FUNDED_ACCOUNTS: [(u8, u128); 7] = [
 /// A node with the hashing verifier on a chain of six blocks after genesis, and the hashes by
 /// height. Blocks 1, 3, 4 and 6 hold the transactions returned, in this order: one, two, one
 /// and one; blocks 2 and 5 hold none. Each is the first transaction of its account, signed by
-/// the one key of its initial config.
+/// the one key of its initial policy.
 pub(crate) fn node_on_blocks_with_transactions() -> (TestNode, Vec<BlockHash>, Vec<Transaction>) {
     let mut node = node_with(funded(&FUNDED_ACCOUNTS));
     node.set_proof_verifier(Box::new(HashingVerifier));
@@ -562,7 +562,7 @@ pub(crate) fn config_with_a_two_key_account() -> NodeConfig {
 }
 
 #[test]
-fn test_a_co_signed_transaction_and_a_later_one_are_covered_under_the_configs_in_force() {
+fn test_a_co_signed_transaction_and_a_later_one_are_covered_under_the_policies_in_force() {
     let (mut node, hashes, txs) = node_on_blocks_with_a_guarded_account();
     node.config.replace_proven_signatures = true;
     // What executing the blocks found: the one key of each account, and of the guardian.

@@ -205,7 +205,7 @@ export function blockStats(block: BlockInfo, parent: BlockInfo | undefined): Blo
  */
 export function txKindLabel(tx: BlockTx): string | undefined {
   switch (tx.action) {
-    case "change_config":
+    case "change_policy":
       return "Policy change";
     case "alert":
       return "Alert";

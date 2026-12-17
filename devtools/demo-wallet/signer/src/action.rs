@@ -77,9 +77,9 @@ pub enum ActionKindRequest {
         allow_self_transfer: bool,
     },
     /// The selected authorization row and full proposed policy.
-    ChangeConfig {
+    ChangePolicy {
         triplet_index: u8,
-        proposed_config: PolicyView,
+        proposed_policy: PolicyView,
     },
     /// A watcher sets or clears its own level.
     Alert { level: u8 },
@@ -239,12 +239,12 @@ fn action(sender: Address, request: &ActionKindRequest) -> Result<Action, Action
             }
             Action::Transfer(index, payments)
         }
-        ActionKindRequest::ChangeConfig {
+        ActionKindRequest::ChangePolicy {
             triplet_index,
-            proposed_config,
-        } => Action::ChangeConfig(
+            proposed_policy,
+        } => Action::ChangePolicy(
             row(*triplet_index)?,
-            policy_from_view(proposed_config).map_err(ActionError::Policy)?,
+            policy_from_view(proposed_policy).map_err(ActionError::Policy)?,
         ),
         ActionKindRequest::Alert { level } => {
             let invalid = ActionError::AlertLevel { level: *level };
@@ -299,7 +299,7 @@ fn amount_field(field: &str, text: &str) -> Result<u128, ActionError> {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PreviewContext {
-    /// The sender's config in force (`spq_getAccount`'s `config.in_force`). Absent, the
+    /// The sender's policy in force (`spq_getAccount`'s `policy_state.in_force`). Absent, the
     /// signing account defaults to its initial single-key policy.
     #[serde(default)]
     pub policy: Option<PolicyView>,
@@ -351,7 +351,7 @@ pub struct ActionPreview {
 }
 
 /// The cost of sending `body` in the state `context` describes, where the sender's
-/// policy defaults to the initial config only for the signing account.
+/// policy defaults to the initial policy only for the signing account.
 ///
 /// # Errors
 ///
@@ -423,7 +423,7 @@ pub fn preview_action(
             GasEffect::delays(&delayed_transfer)
         }
         Action::Transfer(_, transfers) => GasEffect::pays(transfers, record_exists),
-        Action::ChangeConfig(_, policy) => GasEffect::writes(policy),
+        Action::ChangePolicy(_, policy) => GasEffect::writes(policy),
         Action::Alert(_) => GasEffect::NOTHING,
     };
     let gas = action_gas(body, num_signatures, effect);

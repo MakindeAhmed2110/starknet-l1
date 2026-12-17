@@ -16,7 +16,7 @@ fn default_test_config_is_valid() {
 fn the_execution_params_are_the_network_and_the_delay_parameters() {
     let delay_params = DelayParams::new(
         TipCaps {
-            max_config_change_tip: GasPrice(3),
+            max_policy_change_tip: GasPrice(3),
             max_alert_tip: GasPrice(4),
         },
         BLOCK_GAS_LIMIT,
@@ -200,7 +200,7 @@ fn test_genesis_hash_differs_for_every_change_to_state_or_rules() {
         |config| {
             config.delay_params = DelayParams::new(
                 TipCaps {
-                    max_config_change_tip: GasPrice(1_001),
+                    max_policy_change_tip: GasPrice(1_001),
                     max_alert_tip: GasPrice(1_000),
                 },
                 BLOCK_GAS_LIMIT,

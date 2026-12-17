@@ -8,8 +8,8 @@ use starknet_pq_pow::compact_target::CompactTarget;
 
 use super::*;
 use crate::generated_state_rows::{
-    account_config, generated_account_config, generated_queue_key, generated_queued_transfer,
-    generated_watcher, queue_key, queued_transfer,
+    account_policy_state, generated_account_policy_state, generated_queue_key,
+    generated_queued_transfer, generated_watcher, queue_key, queued_transfer,
 };
 
 fn stored_header(status: BlockStatus) -> StoredHeader {
@@ -200,8 +200,8 @@ fn sample_block_undo() -> BlockUndo {
             StateRow::Account(Address(Digest([2; 32])), account(u128::MAX, u64::MAX)),
             StateRow::Account(Address(Digest([3; 32])), AccountRecord::default()),
             StateRow::Account(Address(Digest([4; 32])), AccountRecord::default()),
-            StateRow::AccountConfig(Address(Digest([1; 32])), Some(account_config(1))),
-            StateRow::AccountConfig(Address(Digest([5; 32])), None),
+            StateRow::AccountPolicyState(Address(Digest([1; 32])), Some(account_policy_state(1))),
+            StateRow::AccountPolicyState(Address(Digest([5; 32])), None),
             StateRow::DelayedTransfer(queue_key(120, 1), Some(queued_transfer(1))),
             StateRow::DelayedTransfer(queue_key(120, 2), None),
             StateRow::DelayedTransfer(queue_key(u64::MAX, 0), Some(queued_transfer(8))),
@@ -231,7 +231,7 @@ fn block_undo_bytes(entries: &[Vec<u8>]) -> Vec<u8> {
 
 /// The tags of the state tables in an undo entry.
 const ACCOUNTS: u8 = 0;
-const ACCOUNT_CONFIGS: u8 = 1;
+const ACCOUNT_POLICY_STATES: u8 = 1;
 const DELAYED_TRANSFERS: u8 = 2;
 const DELAYED_META: u8 = 3;
 const WATCHER_HISTORY: u8 = 4;
@@ -542,7 +542,7 @@ fn generated_block_undo() -> impl proptest::strategy::Strategy<Value = BlockUndo
         ),
         proptest::collection::btree_map(
             any::<[u8; 32]>(),
-            proptest::option::of(generated_account_config()),
+            proptest::option::of(generated_account_policy_state()),
             0..4,
         ),
         proptest::collection::btree_map(
@@ -555,16 +555,29 @@ fn generated_block_undo() -> impl proptest::strategy::Strategy<Value = BlockUndo
         proptest::collection::btree_map(any::<[u8; 32]>(), generated_watcher(), 0..4),
     )
         .prop_map(
-            |(accounts, account_configs, queued_transfers, next_sequence_number, watchers)| {
+            |(
+                accounts,
+                account_policy_states,
+                queued_transfers,
+                next_sequence_number,
+                watchers,
+            )| {
                 BlockUndo {
                     rows_before: accounts
                         .into_iter()
                         .map(|(address, record)| {
                             StateRow::Account(Address(Digest(address)), record.unwrap_or_default())
                         })
-                        .chain(account_configs.into_iter().map(|(address, config)| {
-                            StateRow::AccountConfig(Address(Digest(address)), config)
-                        }))
+                        .chain(
+                            account_policy_states
+                                .into_iter()
+                                .map(|(address, policy_state)| {
+                                    StateRow::AccountPolicyState(
+                                        Address(Digest(address)),
+                                        policy_state,
+                                    )
+                                }),
+                        )
                         .chain(queued_transfers.into_iter().map(|(key, delayed_transfer)| {
                             StateRow::DelayedTransfer(key, delayed_transfer)
                         }))
@@ -615,18 +628,18 @@ proptest::proptest! {
 }
 
 #[test]
-fn a_block_undo_holds_rows_of_the_account_configs_table_under_its_own_tag() {
-    let config = account_config(1);
+fn a_block_undo_holds_rows_of_the_account_policy_states_table_under_its_own_tag() {
+    let policy_state = account_policy_state(1);
     let undo = BlockUndo {
         rows_before: vec![
-            StateRow::AccountConfig(Address(Digest([0xd1; 32])), Some(config.clone())),
-            StateRow::AccountConfig(Address(Digest([0xd2; 32])), None),
+            StateRow::AccountPolicyState(Address(Digest([0xd1; 32])), Some(policy_state.clone())),
+            StateRow::AccountPolicyState(Address(Digest([0xd2; 32])), None),
         ],
     };
     // A complete stored policy, its cancellation count and the pending proposal.
     let expected = block_undo_bytes(&[
-        present_entry_of(ACCOUNT_CONFIGS, 0xd1, &config.encode()),
-        absent_entry_of(ACCOUNT_CONFIGS, 0xd2),
+        present_entry_of(ACCOUNT_POLICY_STATES, 0xd1, &policy_state.encode()),
+        absent_entry_of(ACCOUNT_POLICY_STATES, 0xd2),
     ]);
     assert_eq!(encode_block_undo(&undo), expected);
     assert_eq!(expected[4], 1);
@@ -634,15 +647,15 @@ fn a_block_undo_holds_rows_of_the_account_configs_table_under_its_own_tag() {
 }
 
 #[test]
-fn a_block_undo_entry_whose_account_config_is_malformed_is_refused() {
+fn a_block_undo_entry_whose_account_policy_state_is_malformed_is_refused() {
     let entry_error = |row: &[u8]| {
         decode_whole_block_undo(&block_undo_bytes(&[present_entry_of(
-            ACCOUNT_CONFIGS,
+            ACCOUNT_POLICY_STATES,
             1,
             row,
         )]))
     };
-    let row = account_config(1).encode();
+    let row = account_policy_state(1).encode();
     let mut oversized = row.clone();
     oversized[0] = 13;
     assert_eq!(
@@ -680,7 +693,7 @@ fn block_undo_entries_order_by_table_before_key() {
     // tables; the queue and its counter come after them.
     let in_order = [
         absent_entry_of(ACCOUNTS, 9),
-        absent_entry_of(ACCOUNT_CONFIGS, 9),
+        absent_entry_of(ACCOUNT_POLICY_STATES, 9),
         absent_queue_entry(9, 9),
         absent_sequence_entry(),
     ];
@@ -689,7 +702,7 @@ fn block_undo_entries_order_by_table_before_key() {
         Ok(BlockUndo {
             rows_before: vec![
                 StateRow::Account(Address(Digest([9; 32])), AccountRecord::default()),
-                StateRow::AccountConfig(Address(Digest([9; 32])), None),
+                StateRow::AccountPolicyState(Address(Digest([9; 32])), None),
                 StateRow::DelayedTransfer(queue_key(9, 9), None),
                 StateRow::DelayedSequence(0),
             ],
@@ -699,29 +712,29 @@ fn block_undo_entries_order_by_table_before_key() {
     assert!(
         decode_whole_block_undo(&block_undo_bytes(&[
             absent_entry_of(ACCOUNTS, 9),
-            absent_entry_of(ACCOUNT_CONFIGS, 1),
+            absent_entry_of(ACCOUNT_POLICY_STATES, 1),
             absent_queue_entry(0, 0),
         ]))
         .is_ok()
     );
     assert_eq!(
         decode_whole_block_undo(&block_undo_bytes(&[
-            absent_entry_of(ACCOUNT_CONFIGS, 1),
+            absent_entry_of(ACCOUNT_POLICY_STATES, 1),
             absent_entry_of(ACCOUNTS, 9),
         ])),
         Err(BlockUndoDecodeError::OutOfKeyOrder { index: 1 })
     );
     assert_eq!(
         decode_whole_block_undo(&block_undo_bytes(&[
-            absent_entry_of(ACCOUNT_CONFIGS, 9),
-            present_entry_of(ACCOUNT_CONFIGS, 9, &account_config(1).encode()),
+            absent_entry_of(ACCOUNT_POLICY_STATES, 9),
+            present_entry_of(ACCOUNT_POLICY_STATES, 9, &account_policy_state(1).encode()),
         ])),
         Err(BlockUndoDecodeError::RepeatedEntry { index: 1 })
     );
     assert_eq!(
         decode_whole_block_undo(&block_undo_bytes(&[
             absent_queue_entry(0, 0),
-            absent_entry_of(ACCOUNT_CONFIGS, 9),
+            absent_entry_of(ACCOUNT_POLICY_STATES, 9),
         ])),
         Err(BlockUndoDecodeError::OutOfKeyOrder { index: 1 })
     );

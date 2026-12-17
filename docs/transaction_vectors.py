@@ -92,7 +92,7 @@ def encode_policy(policy):
     return (
         list_of([encode_logical_key(slots) for slots in policy["keys"]])
         + list_of([encode_triplet(triplet) for triplet in policy["transfer_triplets"]])
-        + list_of([encode_triplet(triplet) for triplet in policy["change_config_triplets"]])
+        + list_of([encode_triplet(triplet) for triplet in policy["change_policy_triplets"]])
         + optional(policy["guardian"], from_hex)
         + list_of([from_hex(watcher) for watcher in policy["watchers"]])
         + optional(policy["threshold_as_guardian"], lambda threshold: uint(threshold, 1))
@@ -110,8 +110,8 @@ def encode_action(action):
                 [from_hex(t["recipient"]) + uint(t["amount"], 16) for t in transfer["transfers"]]
             )
         )
-    if "change_config" in action:
-        change = action["change_config"]
+    if "change_policy" in action:
+        change = action["change_policy"]
         return b"\x01" + uint(change["triplet_index"], 1) + encode_policy(change["policy"])
     return b"\x02" + encode_delay(action["alert_seconds"])
 
@@ -154,7 +154,7 @@ def policy(**fields):
     result = {
         "keys": [[slot("slh_blake2s_128s", 1)]],
         "transfer_triplets": [triplet(False, 1, 0)],
-        "change_config_triplets": [triplet(False, 1, 0)],
+        "change_policy_triplets": [triplet(False, 1, 0)],
         "guardian": None,
         "watchers": [],
         "threshold_as_guardian": 1,
@@ -169,8 +169,8 @@ def transfer(triplet_index, transfers):
     return {"transfer": {"triplet_index": triplet_index, "transfers": transfers}}
 
 
-def change_config(triplet_index, proposed_policy):
-    return {"change_config": {"triplet_index": triplet_index, "policy": proposed_policy}}
+def change_policy(triplet_index, proposed_policy):
+    return {"change_policy": {"triplet_index": triplet_index, "policy": proposed_policy}}
 
 
 def body(action, **fields):
@@ -200,7 +200,7 @@ GUARDED_POLICY = policy(
         [slot("slh_dsa_sha2_128f", 4), slot("slh_blake2s_128f", 5)],
     ],
     transfer_triplets=[triplet(False, 2, 0), triplet(True, 1, 10 * MINUTE)],
-    change_config_triplets=[
+    change_policy_triplets=[
         triplet(True, 2, DAY),
         triplet(True, 0, 2 * WEEK),
         triplet(False, 3, 8 * WEEK),
@@ -218,7 +218,7 @@ LARGEST_POLICY = policy(
         for index in range(1, 13)
     ],
     transfer_triplets=[triplet(True, 12 - index, DELAY_SECONDS[index]) for index in range(6)],
-    change_config_triplets=[
+    change_policy_triplets=[
         triplet(index % 2 == 1, 1 + index, DELAY_SECONDS[6 + index]) for index in range(6)
     ],
     guardian=address(0x20),
@@ -248,18 +248,18 @@ BODIES = {
             priority=str(U128_MAX),
         ),
     ),
-    "change_to_the_initial_policy": ("1", body(change_config(0, policy()))),
-    "change_to_a_guarded_policy": ("1", body(change_config(2, GUARDED_POLICY))),
+    "change_to_the_initial_policy": ("1", body(change_policy(0, policy()))),
+    "change_to_a_guarded_policy": ("1", body(change_policy(2, GUARDED_POLICY))),
     "change_to_the_largest_policy": (
         "1",
-        body(change_config(5, LARGEST_POLICY), metadata=to_hex(bytes([0xFF]) * 32)),
+        body(change_policy(5, LARGEST_POLICY), metadata=to_hex(bytes([0xFF]) * 32)),
     ),
     "alert_cleared": ("1", body({"alert_seconds": 0})),
     "alert_of_two_hours": ("1", body({"alert_seconds": 2 * HOUR})),
     "alert_of_two_weeks": ("1", body({"alert_seconds": 2 * WEEK})),
 }
 
-# Bytes of the largest body: a full configuration change with metadata.
+# Bytes of the largest body: a full policy change with metadata.
 MAX_BODY_BYTES = 1181
 # Offset of the action in an encoded body: after the version, the sender, the nonce and the two
 # prices.
@@ -272,7 +272,7 @@ def with_byte(data, offset, byte):
 
 def change_to(proposed_policy):
     """The encoding of a body that proposes `proposed_policy`, whether or not it is a policy."""
-    return encode_body(body(change_config(0, proposed_policy)))
+    return encode_body(body(change_policy(0, proposed_policy)))
 
 
 def undecodable():
@@ -300,7 +300,7 @@ def undecodable():
             "a triplet index is at most 5",
         ),
         (
-            "change_config_triplet_index_6",
+            "change_policy_triplet_index_6",
             with_byte(change_body, ACTION_OFFSET + 1, 6),
             "a triplet index is at most 5",
         ),
@@ -374,10 +374,10 @@ def undecodable():
             "an action has at most 6 triplets",
         ),
         (
-            "seven_change_config_triplets",
+            "seven_change_policy_triplets",
             change_to(
                 policy(
-                    change_config_triplets=[
+                    change_policy_triplets=[
                         triplet(False, 1, DELAY_SECONDS[i]) for i in range(7)
                     ]
                 )
@@ -411,12 +411,12 @@ def undecodable():
         ),
         (
             "repeated_triplet",
-            change_to(policy(change_config_triplets=[row, triplet(False, 1, DAY), row])),
+            change_to(policy(change_policy_triplets=[row, triplet(False, 1, DAY), row])),
             "a triplet occurs once in a list",
         ),
         (
             "more_owners_than_keys",
-            change_to(policy(change_config_triplets=[triplet(False, 2, 0)])),
+            change_to(policy(change_policy_triplets=[triplet(False, 2, 0)])),
             "a triplet's owner count is at most the number of keys",
         ),
         (

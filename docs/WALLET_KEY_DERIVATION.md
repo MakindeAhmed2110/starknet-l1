@@ -100,7 +100,7 @@ under a scheme is index 0, and it counts up from there.
   default account definition it is the hash of the public key with its scheme
   (`PublicKey::address` in `crates/ledger_core`). The test vectors carry the address the ledger
   gives today, and change with it.
-- **Other keys of an account.** An account's config can name several keys and a guardian. Which
+- **Other keys of an account.** An account's policy can name several keys and a guardian. Which
   index a wallet uses for them is not set here.
 - **Finding accounts.** How many unused indices a wallet scans past when it restores a mnemonic
   is not set here.

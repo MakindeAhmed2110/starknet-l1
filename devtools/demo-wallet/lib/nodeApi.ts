@@ -41,8 +41,8 @@ export interface NetworkInfo {
 }
 
 export interface DelayParams {
-  /** The most a config change may name as its priority, in base units per unit of gas, a decimal string. */
-  maxConfigChangeTip: string;
+  /** The most a policy change may name as its priority, in base units per unit of gas, a decimal string. */
+  maxPolicyChangeTip: string;
   /** The most an alert may name as its priority, likewise. */
   maxAlertTip: string;
 }
@@ -70,17 +70,17 @@ export interface AccountState {
   headHeight: number;
   /** The hash of the head the node read. */
   headHash: string;
-  /** Its config at the head. */
-  config: AccountConfig;
+  /** Its policy at the head. */
+  policyState: AccountPolicyState;
   /** The current alert, absent while idle or after a clear. */
   alert?: AccountAlert | undefined;
 }
 
-/** An account's config at the head, from spq_getAccount's `config`. */
-export interface AccountConfig {
+/** An account's policy at the head, from spq_getAccount's `policy_state`. */
+export interface AccountPolicyState {
   /** The policy in force: what signs for the account and how long its transfers wait. */
   inForce: ActivePolicy;
-  /** The config change the account requested and still waiting; `undefined` for none. */
+  /** The policy change the account requested and still waiting; `undefined` for none. */
   pendingChange: PendingChange | undefined;
 }
 
@@ -98,7 +98,7 @@ export interface AccountAlert {
 
 export interface PendingChange {
   tripletIndex: number;
-  proposedConfig: PolicyView;
+  proposedPolicy: PolicyView;
   requestedAt: number;
   ownDueAt: number;
   expectedActivationAt: number;
@@ -107,7 +107,7 @@ export interface PendingChange {
 /** Where a delayed transfer stands, from spq_getTransactionStatus's `delayed`. */
 export interface DelayedStatus {
   state: "waiting" | "released" | "dropped";
-  /** Why it was dropped: a config change canceled it, or the balance did not cover it at its release. */
+  /** Why it was dropped: a policy change canceled it, or the balance did not cover it at its release. */
   reason: "canceled" | "insufficient_funds" | undefined;
   /** The first block timestamp at which it may be (or for a dropped one could have been) released, in seconds. */
   releaseAt: number;
@@ -123,7 +123,7 @@ export interface BlockTransfer {
 }
 
 /** What an action does, as spq_getBlock names it. */
-export const ACTION_NAMES = ["transfer", "change_config", "alert"] as const;
+export const ACTION_NAMES = ["transfer", "change_policy", "alert"] as const;
 export type ActionName = (typeof ACTION_NAMES)[number];
 
 /** A transaction's body as spq_getBlock decodes it: an action, with no authorization. */
@@ -215,7 +215,7 @@ export const REFUSAL_NAMES: Readonly<Record<number, string>> = {
   14: "ARITHMETIC_OVERFLOW",
   16: "ZERO_TRANSFER_AMOUNT",
   17: "TRANSFER_BLOCKED",
-  18: "INVALID_ACCOUNT_CONFIG",
+  18: "INVALID_ACCOUNT_POLICY",
   19: "CHANGE_DELAY_LONGER_THAN_PENDING",
   20: "CHANGE_REPLACEMENT_TOO_EARLY",
   21: "INVALID_ALERT_LEVEL",
@@ -643,7 +643,7 @@ function refusalText(code: string | undefined, message: string, data: Record<str
     case "WAITING_FULL":
       return `the node has no room to keep this transaction until it can enter the pool (${code})`;
     case "TRANSFER_BLOCKED":
-      return "A pending configuration change blocks transfers until it activates.";
+      return "A pending policy change blocks transfers until it activates.";
     case "CHANGE_DELAY_LONGER_THAN_PENDING":
       return "The new change would take longer than the pending one.";
     case "CHANGE_REPLACEMENT_TOO_EARLY":
@@ -820,11 +820,11 @@ export function parseNetwork(value: unknown): NetworkInfo {
   };
 }
 
-/** The config-change rules of a network's `delay_params`. */
+/** The policy-change rules of a network's `delay_params`. */
 function parseDelayParams(value: unknown): DelayParams {
   const record = asRecord(value, "delay parameters");
   return {
-    maxConfigChangeTip: asDecimal(field(record, "maxConfigChangeTip"), "config change tip cap"),
+    maxPolicyChangeTip: asDecimal(field(record, "maxPolicyChangeTip"), "policy change tip cap"),
     maxAlertTip: asDecimal(field(record, "maxAlertTip"), "alert tip cap"),
   };
 }
@@ -849,7 +849,7 @@ export function parseAccount(address: string, value: unknown): AccountState {
     nonce: asDecimalNumber(field(record, "nonce"), "nonce"),
     headHeight: asDecimalNumber(head.height, "head height"),
     headHash: asHex(head.hash, "head hash"),
-    config: parseConfig(field(record, "config")),
+    policyState: parsePolicyState(field(record, "policy_state")),
     alert: parseAlert(field(record, "alert")),
   };
 }
@@ -862,8 +862,8 @@ function parseAlert(value: unknown): AccountAlert | undefined {
   return { level, levelSetAt: asDecimalNumber(field(record, "levelSetAt"), "alert start") };
 }
 
-function parseConfig(value: unknown): AccountConfig {
-  const record = asRecord(value, "account configuration");
+function parsePolicyState(value: unknown): AccountPolicyState {
+  const record = asRecord(value, "account policy");
   const pending = field(record, "pendingChange");
   return {
     inForce: parsePolicy(field(record, "inForce")),
@@ -873,11 +873,11 @@ function parseConfig(value: unknown): AccountConfig {
 
 function parsePendingChange(value: unknown): PendingChange {
   const record = asRecord(value, "pending change");
-  const proposed = parsePolicy(field(record, "proposedConfig"));
+  const proposed = parsePolicy(field(record, "proposedPolicy"));
   if (!proposed.keys) throw new NodeApiError(-32603, "missing proposed keys", value);
   return {
     tripletIndex: asNumber(field(record, "tripletIndex"), "triplet index"),
-    proposedConfig: { ...proposed, keys: proposed.keys },
+    proposedPolicy: { ...proposed, keys: proposed.keys },
     requestedAt: asDecimalNumber(field(record, "requestedAt"), "request time"),
     ownDueAt: asDecimalNumber(field(record, "ownDueAt"), "base due time"),
     expectedActivationAt: asDecimalNumber(field(record, "expectedActivationAt"), "expected activation"),
@@ -908,9 +908,9 @@ export function parsePolicy(value: unknown): ActivePolicy {
     slots: cappedList(asRecord(key, "logical key").slots, "slots", 2, parseKey),
   }));
   const transferTriplets = cappedList(field(record, "transferTriplets"), "transfer rules", MAX_TRIPLETS, parseTriplet);
-  const changeConfigTriplets = cappedList(field(record, "changeConfigTriplets"), "change rules", MAX_TRIPLETS, parseTriplet);
+  const changePolicyTriplets = cappedList(field(record, "changePolicyTriplets"), "change rules", MAX_TRIPLETS, parseTriplet);
   if (keys?.length === 0 || keys?.some((key) => !key.slots.length) || !transferTriplets.length ||
-      transferTriplets.some((row) => row.delay > 8) || !changeConfigTriplets.length) {
+      transferTriplets.some((row) => row.delay > 8) || !changePolicyTriplets.length) {
     throw new NodeApiError(-32603, "invalid policy keys or signing rules", value);
   }
   const threshold = (name: string) => {
@@ -921,7 +921,7 @@ export function parsePolicy(value: unknown): ActivePolicy {
     return n;
   };
   return {
-    keys, transferTriplets, changeConfigTriplets,
+    keys, transferTriplets, changePolicyTriplets,
     guardian: record.guardian === null ? null : asHex(record.guardian, "guardian"),
     watchers: hexList(record.watchers, "watchers", MAX_WATCHERS),
     thresholdAsGuardian: threshold("thresholdAsGuardian"),

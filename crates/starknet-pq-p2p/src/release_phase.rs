@@ -36,9 +36,9 @@ const LEAST_KEY: DelayedTransferKey = DelayedTransferKey {
 /// and looks for no lighter one behind it. Each row it examines counts its whole weight,
 /// whatever becomes of it:
 ///
-/// - a row whose cancel count is not its sender's is deleted: the sender requested a config
+/// - a row whose cancel count is not its sender's is deleted: the sender requested a policy
 ///   change since;
-/// - a row whose release point, under the sender's config in force and the alerts active at
+/// - a row whose release point, under the sender's policy in force and the alerts active at
 ///   this block among the watchtowers it names, is above `now`, is deleted and written again
 ///   under that release point;
 /// - a row whose sender's balance is below the sum of its amounts is deleted, and nothing of
@@ -49,7 +49,7 @@ const LEAST_KEY: DelayedTransferKey = DelayedTransferKey {
 /// # Errors
 ///
 /// [`TxFailure::BrokenInvariant`] with the rule of the state that is broken: a row whose
-/// sender has no config row ([`BrokenInvariant::DelayedTransferSenderHasNoConfig`]), a config
+/// sender has no policy row ([`BrokenInvariant::DelayedTransferSenderHasNoPolicy`]), a policy
 /// row or a watchtower's record no rule writes, amounts that do not fit their type, a write
 /// the queue refuses. [`TxFailure::Overflow`] for a credit that overflows a balance. After
 /// either, the block is invalid and `state` is to be dropped: the phase may have written
@@ -81,17 +81,17 @@ pub(crate) fn run_release_phase(
         budget = budget_left;
         let tx_hash = delayed_transfer.tx_hash();
         let sender_address = delayed_transfer.sender();
-        let config = state
-            .account_config(sender_address)
-            .ok_or(BrokenInvariant::DelayedTransferSenderHasNoConfig { tx_hash })?;
+        let policy_state = state
+            .account_policy_state(sender_address)
+            .ok_or(BrokenInvariant::DelayedTransferSenderHasNoPolicy { tx_hash })?;
         state
             .delete_delayed_transfer(key)
             .map_err(BrokenInvariant::DelayedQueue)?;
         let mut watchers = HashMap::new();
-        if delayed_transfer.cancel_count() == config.cancel_count().0 {
-            load_watchers(state, &config, &mut watchers);
+        if delayed_transfer.cancel_count() == policy_state.cancel_count().0 {
+            load_watchers(state, &policy_state, &mut watchers);
         }
-        let effect = match release_decision(&delayed_transfer, &config, now, |address| {
+        let effect = match release_decision(&delayed_transfer, &policy_state, now, |address| {
             &watchers[&address]
         }) {
             ReleaseDecision::Canceled => ReleaseEffect::DroppedCanceled,

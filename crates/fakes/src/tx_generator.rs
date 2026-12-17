@@ -97,7 +97,7 @@ impl FakeTxGenerator {
     pub fn action_body(&mut self, account: &FakeAccount) -> ActionBody {
         let index = TripletIndex::new(0).expect("the first triplet index");
         let action = if self.rng.below(8) == 0 {
-            Action::ChangeConfig(index, account.policy().clone())
+            Action::ChangePolicy(index, account.policy().clone())
         } else {
             Action::Transfer(index, self.transfers())
         };

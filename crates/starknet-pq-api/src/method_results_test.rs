@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use starknet_pq_net::service::MissingReleaseList;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::{BlockHash, Digest};
-use starknet_pq_p2p::node::{ConfigAtHead, TxInclusion};
+use starknet_pq_p2p::node::{PolicyStateAtHead, TxInclusion};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
 use starknet_pq_p2p::transaction::{Action, ActionBody, Amount, Nonce, Transfer, Transfers};
@@ -25,9 +25,9 @@ use starknet_pq_pow::work::Work;
 
 use super::*;
 use crate::api_error::Role;
-use crate::config_result::PendingChangeResult;
 use crate::hex_param::from_hex;
 use crate::network_info::{API_VERSION, DelayParamsInfo, NetworkInfo};
+use crate::policy_state_result::PendingChangeResult;
 
 fn hex_of(byte: u8) -> String {
     format!("0x{}", format!("{byte:02x}").repeat(32))
@@ -66,7 +66,7 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
             balance: Amount(u128::MAX),
             nonce: Nonce(u64::MAX),
         },
-        config: ConfigAtHead::default(),
+        policy_state: PolicyStateAtHead::default(),
     };
     assert_eq!(
         serde_json::to_value(AccountResult::new(Address(Digest([4; 32])), &account)).unwrap(),
@@ -76,7 +76,7 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
             "exists": true,
             "balance": "340282366920938463463374607431768211455",
             "nonce": "18446744073709551615",
-            "config": ConfigResult::from(&ConfigAtHead::default()),
+            "policy_state": PolicyStateResult::from(&PolicyStateAtHead::default()),
             "alert": null,
         })
     );
@@ -101,7 +101,7 @@ fn an_address_without_a_record_does_not_exist() {
     let account = AccountAtHead {
         head: head(0),
         record: AccountRecord::default(),
-        config: ConfigAtHead::default(),
+        policy_state: PolicyStateAtHead::default(),
     };
     let result = serde_json::to_value(AccountResult::new(Address::default(), &account)).unwrap();
     assert_eq!(result["exists"], json!(false));
@@ -124,7 +124,7 @@ fn test_an_account_shows_its_current_alert_until_cleared() {
     let mut account = AccountAtHead {
         head: head(4),
         record: AccountRecord::default(),
-        config: ConfigAtHead::default(),
+        policy_state: PolicyStateAtHead::default(),
     };
     let alert = |account: &AccountAtHead| {
         serde_json::to_value(AccountResult::new(Address::default(), account)).unwrap()["alert"]
@@ -132,19 +132,19 @@ fn test_an_account_shows_its_current_alert_until_cleared() {
     };
     assert_eq!(alert(&account), json!(null));
     account
-        .config
+        .policy_state
         .watcher
         .transition(Delay::TwoHours, 1_000_030)
         .unwrap();
     assert_eq!(alert(&account), json!({"level":3,"level_set_at":"1000030"}));
     account
-        .config
+        .policy_state
         .watcher
         .transition(Delay::SixHours, 1_000_031)
         .unwrap();
     assert_eq!(alert(&account), json!({"level":4,"level_set_at":"1000031"}));
     account
-        .config
+        .policy_state
         .watcher
         .transition(Delay::Zero, 1_021_631)
         .unwrap();
@@ -153,9 +153,9 @@ fn test_an_account_shows_its_current_alert_until_cleared() {
 
 #[test]
 fn test_an_account_shows_full_active_keys() {
-    let config = ConfigAtHead {
+    let policy_state = PolicyStateAtHead {
         active: Some(AccountPolicy::single_key(block_key(0xc1))),
-        ..ConfigAtHead::default()
+        ..PolicyStateAtHead::default()
     };
     let account = AccountAtHead {
         head: head(3),
@@ -163,12 +163,12 @@ fn test_an_account_shows_full_active_keys() {
             nonce: Nonce(1),
             ..AccountRecord::default()
         },
-        config: config.clone(),
+        policy_state: policy_state.clone(),
     };
     let result = AccountResult::new(Address(Digest([4; 32])), &account);
-    assert_eq!(result.config, ConfigResult::from(&config));
+    assert_eq!(result.policy_state, PolicyStateResult::from(&policy_state));
     assert_eq!(
-        serde_json::to_value(result).unwrap()["config"]["in_force"]["keys"],
+        serde_json::to_value(result).unwrap()["policy_state"]["in_force"]["keys"],
         json!([{"slots":[{"scheme_type":2,"public_key":hex_of(0xc1)}]}])
     );
 }
@@ -346,15 +346,15 @@ fn body() -> ActionBody {
 
 #[test]
 fn test_a_body_that_is_not_a_transfer_shows_what_its_action_carries() {
-    let change = body_with(Action::ChangeConfig(
+    let change = body_with(Action::ChangePolicy(
         TripletIndex::new(1).unwrap(),
         AccountPolicy::single_key(block_key(0xc1)),
     ));
     let configured = serde_json::to_value(BodyResult::from(&change)).unwrap();
-    assert_eq!(configured["action"], "change_config");
+    assert_eq!(configured["action"], "change_policy");
     assert_eq!(configured["triplet_index"], 1);
     assert_eq!(
-        configured["proposed_config"]["keys"][0]["slots"][0]["public_key"],
+        configured["proposed_policy"]["keys"][0]["slots"][0]["public_key"],
         hex_of(0xc1)
     );
     let alert = body_with(Action::Alert(Delay::SixHours));
@@ -410,7 +410,7 @@ fn test_a_body_shows_its_metadata_as_hex_and_none_as_null() {
     // Every action shows it the same way.
     for action in [
         Action::Alert(Delay::TwoHours),
-        Action::ChangeConfig(
+        Action::ChangePolicy(
             TripletIndex::new(0).unwrap(),
             AccountPolicy::single_key(block_key(2)),
         ),
@@ -713,7 +713,7 @@ fn the_raw_form_is_the_header_and_every_body_encoded_beside_the_decoded_fields()
             ..body()
         },
         body_with(Action::Alert(Delay::TwoHours)),
-        body_with(Action::ChangeConfig(
+        body_with(Action::ChangePolicy(
             TripletIndex::new(0).unwrap(),
             AccountPolicy::single_key(block_key(2)),
         )),
@@ -1114,7 +1114,7 @@ const WIDE_FIELDS: [&str; 26] = [
     "level_set_at",
     "lowering_allowed_at",
     "max_alert_tip",
-    "max_config_change_tip",
+    "max_policy_change_tip",
     "max_future_timestamp_seconds",
     "network_id",
     "next_base_price",
@@ -1141,7 +1141,7 @@ fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
         funded_accounts: Some(DecimalU64(8)),
         node_commit: None,
         delay_params: DelayParamsInfo {
-            max_config_change_tip: GasPrice(1),
+            max_policy_change_tip: GasPrice(1),
             max_alert_tip: GasPrice(2),
             block_release_gas_limit: GasAmount(u64::MAX),
         },
@@ -1154,10 +1154,10 @@ fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
     let mut account = AccountAtHead {
         head: head(7),
         record: AccountRecord::default(),
-        config: ConfigAtHead::default(),
+        policy_state: PolicyStateAtHead::default(),
     };
     account
-        .config
+        .policy_state
         .watcher
         .transition(Delay::TwoHours, 1_000_030)
         .unwrap();
@@ -1174,7 +1174,7 @@ fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
     .unwrap();
     let pending_change = PendingChangeResult {
         triplet_index: 0,
-        proposed_config: PolicyRef::Stored(&proposed_policy).into(),
+        proposed_policy: PolicyRef::Stored(&proposed_policy).into(),
         requested_at: DecimalU64(1),
         own_due_at: DecimalU64(2),
         expected_activation_at: DecimalU64(3),

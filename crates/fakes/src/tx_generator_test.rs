@@ -42,7 +42,7 @@ fn test_generated_transactions_are_authorized_and_funded_exactly() {
         );
     }
     let owner = generator.account();
-    let payload = Action::ChangeConfig(TripletIndex::new(0).unwrap(), owner.policy().clone());
+    let payload = Action::ChangePolicy(TripletIndex::new(0).unwrap(), owner.policy().clone());
     let body = generator.action_body_with(&owner, Nonce(0), payload);
     let tx = owner.sign_action(body).unwrap();
     let gas = action_max_gas(&tx.body, num_required_signatures(&tx.authorization));
@@ -100,7 +100,7 @@ fn test_generated_bodies_stay_within_the_documented_ranges() {
                     assert!((1..=10_000).contains(&*transfer.amount), "{transfer:?}");
                 }
             }
-            Action::ChangeConfig(_, policy) => assert_eq!(policy, account.policy()),
+            Action::ChangePolicy(_, policy) => assert_eq!(policy, account.policy()),
             Action::Alert(level) => panic!("no alert is generated, found {level:?}"),
         }
     }
@@ -125,7 +125,7 @@ fn test_generator_produces_every_shape_it_documents() {
                 transfer_counts.insert(transfers.len());
                 num_transfer_actions += 1;
             }
-            Action::ChangeConfig(_, _) => num_changes += 1,
+            Action::ChangePolicy(_, _) => num_changes += 1,
             Action::Alert(level) => panic!("no alert is generated, found {level:?}"),
         }
     }
@@ -236,7 +236,7 @@ fn test_an_action_body_with_a_chosen_action_keeps_it_and_draws_the_rest_in_range
     let mut generator = FakeTxGenerator::new(8);
     let watchtower = generator.account();
     let owner = generator.account();
-    let change = Action::ChangeConfig(TripletIndex::new(0).unwrap(), owner.policy().clone());
+    let change = Action::ChangePolicy(TripletIndex::new(0).unwrap(), owner.policy().clone());
     let actions = [
         (&watchtower, Action::Alert(Delay::TwoHours)),
         (&owner, change),

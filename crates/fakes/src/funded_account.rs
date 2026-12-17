@@ -12,7 +12,7 @@ pub const RECOVERED_ACCOUNT_INDEX: u64 = 5;
 /// networks differ in their genesis accounts.
 pub const FUNDED_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-ACCOUNT/v0");
 
-/// Whether funded account `index` is one whose transfers and owner's config changes wait
+/// Whether funded account `index` is one whose transfers and owner's policy changes wait
 /// thirty minutes, for an account of index 3 modulo 4.
 pub const fn has_long_delay(index: u64) -> bool {
     index % 4 == 3

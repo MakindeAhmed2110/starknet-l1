@@ -94,7 +94,7 @@ pub(super) fn node_with(config: NodeConfig) -> TestNode {
 pub(super) fn node_with_policy(config: NodeConfig, seed: u8, policy: AccountPolicy) -> TestNode {
     let mut node = node_with(config);
     node.storage
-        .write(vec![WriteOp::PutStateRow(StateRow::AccountConfig(
+        .write(vec![WriteOp::PutStateRow(StateRow::AccountPolicyState(
             address(seed),
             Some(configured(policy)),
         ))]);
@@ -523,7 +523,7 @@ fn test_a_copy_signed_by_other_keys_than_a_row_of_its_body_alone_is_pooled_in_it
                 nonce: Nonce(1),
             },
         )),
-        WriteOp::PutStateRow(StateRow::AccountConfig(
+        WriteOp::PutStateRow(StateRow::AccountPolicyState(
             address(1),
             Some(configured(policy)),
         )),
@@ -563,7 +563,7 @@ fn test_a_copy_signed_by_other_keys_than_a_row_of_its_body_alone_is_pooled_in_it
 }
 
 #[test]
-fn test_account_config_resolves_pending_changes_and_watcher_holds_at_the_head() {
+fn test_account_policy_state_resolves_pending_changes_and_watcher_holds_at_the_head() {
     let mut node = new_node();
     let now = node.chain.head_timestamp();
     let proposal = AccountPolicy::single_key(signing_key(9).public_key().clone());
@@ -578,34 +578,34 @@ fn test_account_config_resolves_pending_changes_and_watcher_holds_at_the_head() 
     let mut alert = WatcherState::default();
     alert.transition(Delay::TwoHours, now - 60).unwrap();
     node.storage.write(vec![
-        WriteOp::PutStateRow(StateRow::AccountConfig(
+        WriteOp::PutStateRow(StateRow::AccountPolicyState(
             address(1),
             Some(request(now, vec![])),
         )),
-        WriteOp::PutStateRow(StateRow::AccountConfig(
+        WriteOp::PutStateRow(StateRow::AccountPolicyState(
             address(2),
             Some(request(now - 600, vec![])),
         )),
-        WriteOp::PutStateRow(StateRow::AccountConfig(
+        WriteOp::PutStateRow(StateRow::AccountPolicyState(
             address(3),
             Some(request(now - 600, vec![address(6)])),
         )),
         WriteOp::PutStateRow(StateRow::Watcher(address(6), alert)),
     ]);
-    let pending = node.account_config(address(1));
+    let pending = node.account_policy_state(address(1));
     assert_eq!(pending.pending.unwrap().1, now + 600);
     assert_eq!(
         node.storage
-            .account_config(address(1))
+            .account_policy_state(address(1))
             .unwrap()
             .cancel_count()
             .0,
         2
     );
-    let due = node.account_config(address(2));
+    let due = node.account_policy_state(address(2));
     assert_eq!(due.active, Some(proposal));
     assert_eq!(due.pending, None);
-    let held = node.account_config(address(3));
+    let held = node.account_policy_state(address(3));
     assert_eq!(held.pending.unwrap().1, now - 600 + 7200);
 }
 
@@ -921,7 +921,7 @@ fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
 
 #[test]
 fn a_network_of_two_schemes_admits_both_and_puts_them_in_one_block() {
-    // An SLH-DSA-SHA2-128s account at the hash of its key, so with its key's initial config.
+    // An SLH-DSA-SHA2-128s account at the hash of its key, so with its key's initial policy.
     let sha2_key = SigningKey::slh_dsa_sha2_128s(&[6; 48]);
     let mut config = with_producer(funded(&[(1, FUNDS), (3, FUNDS)]));
     config.genesis_accounts.push((sha2_key.address(), FUNDS));
@@ -1318,7 +1318,7 @@ fn test_state_rows_touch_their_address_and_queue_rows_touch_none() {
         Some(account)
     );
     assert_eq!(
-        touched_address(&StateRow::AccountConfig(account, None)),
+        touched_address(&StateRow::AccountPolicyState(account, None)),
         Some(account)
     );
     assert_eq!(
@@ -2505,8 +2505,8 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
         fn account(&self, address: Address) -> AccountRecord {
             self.0.account(address)
         }
-        fn account_config(&self, address: Address) -> Option<AccountPolicyState> {
-            self.0.account_config(address)
+        fn account_policy_state(&self, address: Address) -> Option<AccountPolicyState> {
+            self.0.account_policy_state(address)
         }
         fn watcher(&self, address: Address) -> WatcherState {
             self.0.watcher(address)
@@ -2642,8 +2642,8 @@ impl StateStorage for CountingStorage {
         self.num_account_reads.set(self.num_account_reads.get() + 1);
         self.inner.account(address)
     }
-    fn account_config(&self, address: Address) -> Option<AccountPolicyState> {
-        self.inner.account_config(address)
+    fn account_policy_state(&self, address: Address) -> Option<AccountPolicyState> {
+        self.inner.account_policy_state(address)
     }
     fn watcher(&self, address: Address) -> WatcherState {
         self.inner.watcher(address)
@@ -4078,7 +4078,7 @@ fn test_replacement_byte_limit_preserves_a_waiting_copy_and_its_competitor() {
 
     // Both previous copies need another signature under the new policy.
     node.storage
-        .write(vec![WriteOp::PutStateRow(StateRow::AccountConfig(
+        .write(vec![WriteOp::PutStateRow(StateRow::AccountPolicyState(
             address(1),
             Some(configured(guarded_transfer_policy())),
         ))]);
@@ -4124,7 +4124,7 @@ fn test_resubmission_keeps_the_original_copy_when_the_new_authorization_does_not
     );
     // The same body now needs a guardian too, but only the smaller copy fits.
     node.storage
-        .write(vec![WriteOp::PutStateRow(StateRow::AccountConfig(
+        .write(vec![WriteOp::PutStateRow(StateRow::AccountPolicyState(
             address(1),
             Some(configured(guarded_transfer_policy())),
         ))]);
@@ -4185,7 +4185,7 @@ fn test_resubmission_replaces_stale_guardian_signatures() {
     );
     // The guardian rotated its key without spending the sender's nonce.
     node.storage
-        .write(vec![WriteOp::PutStateRow(StateRow::AccountConfig(
+        .write(vec![WriteOp::PutStateRow(StateRow::AccountPolicyState(
             address(2),
             Some(configured(policy(&[3], Delay::Zero, vec![]))),
         ))]);
@@ -6702,8 +6702,8 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
         fn account(&self, address: Address) -> AccountRecord {
             self.inner.account(address)
         }
-        fn account_config(&self, address: Address) -> Option<AccountPolicyState> {
-            self.inner.account_config(address)
+        fn account_policy_state(&self, address: Address) -> Option<AccountPolicyState> {
+            self.inner.account_policy_state(address)
         }
         fn watcher(&self, address: Address) -> WatcherState {
             self.inner.watcher(address)
@@ -9516,7 +9516,7 @@ fn test_a_waiting_transaction_takes_the_place_of_one_dropped_in_a_template() {
 
 #[test]
 fn test_admission_judges_a_transaction_at_the_heads_timestamp_and_not_at_the_clocks() {
-    // An account of key 1 whose config changes wait ten minutes. Its first transaction requests the trivial change.
+    // An account of key 1 whose policy changes wait ten minutes. Its first transaction requests the trivial change.
     const DELAY_SECONDS: u64 = Delay::TenMinutes.seconds();
     let policy = policy(&[1], Delay::TenMinutes, vec![]);
     let sender = address(1);
@@ -9530,7 +9530,7 @@ fn test_admission_judges_a_transaction_at_the_heads_timestamp_and_not_at_the_clo
         1,
         ActionBody {
             sender,
-            payload: TxAction::ChangeConfig(
+            payload: TxAction::ChangePolicy(
                 first_row(),
                 AccountPolicy::single_key(signing_key(1).public_key().clone()),
             ),
@@ -9620,7 +9620,7 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
     node.drain_actions();
     let peer = pool_peer(&mut node, 1);
     node.storage
-        .write(vec![WriteOp::PutStateRow(StateRow::AccountConfig(
+        .write(vec![WriteOp::PutStateRow(StateRow::AccountPolicyState(
             owner_address,
             Some(configured(owner.policy().clone())),
         ))]);
@@ -9963,13 +9963,13 @@ fn test_cancellation_is_reported_only_while_the_drop_block_is_canonical() {
             release_time: due_time,
         }))
     };
-    // A block before the due time includes a config change of the sender, which raises its
+    // A block before the due time includes a policy change of the sender, which raises its
     // cancel count: the transfer is canceled, though no block has dropped it yet.
     let change = signed_by(
         1,
         ActionBody {
             sender: transfer.sender(),
-            payload: TxAction::ChangeConfig(
+            payload: TxAction::ChangePolicy(
                 first_row(),
                 AccountPolicy::single_key(signing_key(1).public_key().clone()),
             ),
@@ -10009,7 +10009,7 @@ fn test_cancellation_is_reported_only_while_the_drop_block_is_canonical() {
         canceled(drop_block, node.head().height)
     );
 
-    // Replace only the drop block. The config change still prevents payment.
+    // Replace only the drop block. The policy change still prevents payment.
     let first = block_on(change_block.hash(), &[], change_time + 1 - NOW);
     let second = block_on(first.hash(), &[], change_time + 2 - NOW);
     announce(&mut node, peer, &first);

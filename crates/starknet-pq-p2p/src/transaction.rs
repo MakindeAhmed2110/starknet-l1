@@ -161,8 +161,8 @@ pub(crate) mod test_support {
         KeyHash(Digest(bytes))
     }
 
-    /// The address of test account `seed`: the hash of its one key, so with no config row
-    /// the account has the initial config of that key.
+    /// The address of test account `seed`: the hash of its one key, so with no policy row
+    /// the account has the initial policy of that key.
     pub(crate) fn address(seed: u8) -> Address {
         Address(key_hash(seed).0)
     }

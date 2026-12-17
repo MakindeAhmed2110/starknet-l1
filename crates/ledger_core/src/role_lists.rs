@@ -149,7 +149,7 @@ impl RoleLists<PublicKey> {
         let policy = sender.1;
         let (rows, index) = match action {
             PolicyAction::Transfer(index) => (policy.transfer_triplets(), index),
-            PolicyAction::ChangeConfig(index) => (policy.change_config_triplets(), index),
+            PolicyAction::ChangePolicy(index) => (policy.change_policy_triplets(), index),
             PolicyAction::Alert => {
                 let required = policy
                     .threshold_as_watcher()

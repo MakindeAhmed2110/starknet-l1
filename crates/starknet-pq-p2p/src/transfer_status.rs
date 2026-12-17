@@ -90,7 +90,7 @@ pub enum DelayedState {
 /// Why a delayed transfer was dropped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropReason {
-    /// A config change of the sender canceled it.
+    /// A policy change of the sender canceled it.
     Canceled,
     /// The sender's balance did not cover its amounts.
     InsufficientFunds,

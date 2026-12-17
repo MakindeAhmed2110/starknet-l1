@@ -23,7 +23,7 @@ fn test_an_account_is_its_key_alone() {
     // The key signs alone, at once, with no guardians.
     let active = PolicyRef::Stored(account.policy());
     assert_eq!(active.transfer_triplets(), [Triplet::INITIAL]);
-    assert_eq!(active.change_config_triplets(), [Triplet::INITIAL]);
+    assert_eq!(active.change_policy_triplets(), [Triplet::INITIAL]);
     assert_eq!(active.guardian(), None);
     assert!(active.watchers().is_empty());
     assert_eq!(active.threshold_as_watcher(), None);
@@ -48,14 +48,14 @@ fn test_a_funded_account_of_odd_index_has_account_0_as_guardian_and_waits() {
     let guardian = WalletAccount::funded(7, 0, &[SLH_BLAKE2S]).address();
     for (index, delay) in [(1, Delay::TenMinutes), (3, Delay::ThirtyMinutes)] {
         let account = WalletAccount::funded(7, index, &[SLH_BLAKE2S]);
-        let config = PolicyRef::Stored(account.policy());
+        let policy = PolicyRef::Stored(account.policy());
         assert_eq!(account.guardian(), Some(guardian));
         assert_eq!(
-            config.transfer_triplets(),
+            policy.transfer_triplets(),
             [Triplet::new(true, 1, delay).unwrap()]
         );
         assert_eq!(
-            config.change_config_triplets(),
+            policy.change_policy_triplets(),
             [Triplet::new(false, 1, delay).unwrap()]
         );
     }

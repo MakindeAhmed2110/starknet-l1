@@ -82,9 +82,9 @@ pub struct TxInclusion {
     pub position: u32,
 }
 
-/// An account's config as the node shows it at its head ([`Node::account_config`]).
+/// An account's policy as the node shows it at its head ([`Node::account_policy_state`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ConfigAtHead {
+pub struct PolicyStateAtHead {
     /// `None` means the initial policy applies and the signing key derives the address.
     pub active: Option<AccountPolicy>,
     /// Pending proposal and expected activation time in Unix seconds at this head.
@@ -227,7 +227,7 @@ pub struct NodeMetrics {
     pub releases_released: u64,
     /// Delayed transfers those blocks moved to a later release time.
     pub releases_rescheduled: u64,
-    /// Delayed transfers those blocks dropped because a config change of the sender canceled
+    /// Delayed transfers those blocks dropped because a policy change of the sender canceled
     /// them.
     pub releases_dropped_canceled: u64,
     /// Delayed transfers those blocks dropped because the sender's balance did not cover the
@@ -810,8 +810,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Resolve the policy and any pending change at the canonical head.
-    pub fn account_config(&self, address: Address) -> ConfigAtHead {
-        let row = self.storage.account_config(address);
+    pub fn account_policy_state(&self, address: Address) -> PolicyStateAtHead {
+        let row = self.storage.account_policy_state(address);
         let mut watchers = HashMap::new();
         if let Some(policy) = &row {
             for id in policy.watcher_addresses() {
@@ -823,7 +823,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let view = row.as_ref().map(|policy| {
             policy.in_force(self.chain.head_timestamp(), |id| watchers[&id].history())
         });
-        ConfigAtHead {
+        PolicyStateAtHead {
             active: view.map(|v| v.active.clone()),
             pending: view.and_then(|v| v.pending.map(|(p, t)| (p.clone(), t))),
             watcher: self.storage.watcher(address),
@@ -1289,7 +1289,7 @@ fn append_within<T: Clone>(queued: &mut Vec<T>, items: &[T], limit: usize) -> bo
 fn touched_address(row: &StateRow) -> Option<Address> {
     match row {
         StateRow::Account(address, _)
-        | StateRow::AccountConfig(address, _)
+        | StateRow::AccountPolicyState(address, _)
         | StateRow::Watcher(address, _) => Some(*address),
         StateRow::DelayedTransfer(..) | StateRow::DelayedSequence(_) => None,
     }
