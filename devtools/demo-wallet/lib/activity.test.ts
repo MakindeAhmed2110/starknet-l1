@@ -29,6 +29,7 @@ function sent({ to, ...overrides }: Partial<SentTransaction> & { to?: string }):
 function change(overrides: Partial<BalanceChange>): BalanceChange {
   return {
     height: 12,
+    blockHash: "0x12",
     heightBefore: 11,
     delta: "-107096",
     balance: "0",

@@ -393,7 +393,7 @@ function releasedTo(
  * `origins` gives for its transaction.
  */
 export function lookupIncoming(
-  change: { height: number; heightBefore: number; blockHash?: string },
+  change: { height: number; heightBefore: number; blockHash: string },
   held: ReadonlyMap<number, BlockInfo>,
   tipHeight: number,
   unavailable: ReadonlySet<number>,
@@ -409,9 +409,9 @@ export function lookupIncoming(
   if (heights.some((height) => height > tipHeight)) return "reading";
   const blocks = heights.map((height) => held.get(height));
   if (blocks.some((block) => block === undefined)) return "reading";
-  // The block the change came with, when the wallet kept its hash: another block at its height
-  // means a reorganization replaced it, and the blocks there now are not the change's.
-  if (change.blockHash !== undefined && blocks[0]?.hash !== change.blockHash) return "replaced";
+  // Another block at the change's height than the one it came with means a reorganization
+  // replaced it, and the blocks there now are not the change's.
+  if (blocks[0]?.hash !== change.blockHash) return "replaced";
   // Heights are newest first: each block must be the parent the one above it names. While a
   // reorganization is being repaired, held blocks may come from two branches; read on.
   for (let index = 1; index < blocks.length; index++) {

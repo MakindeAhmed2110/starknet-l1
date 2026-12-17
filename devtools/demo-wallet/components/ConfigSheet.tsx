@@ -70,9 +70,9 @@ type Step =
 /** Re-submit the active policy to cancel transfers without editing any rule. */
 export function ConfigSheet(props: ConfigSheetProps) {
   const config = props.myAccount.config;
-  const inForce = config && withOwnerKey(config.inForce, props.me.keySlot);
+  const inForce = withOwnerKey(config.inForce, props.me.keySlot);
   const [mode, setMode] = useState<Mode>("change");
-  const [form, setForm] = useState(() => inForce && formOf(inForce));
+  const [form, setForm] = useState(() => formOf(inForce));
   const [index, setIndex] = useState(0);
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined, busy: false });
   const [pickedFault, setFault] = useState<ChangeFaultId>("none");
@@ -82,24 +82,9 @@ export function ConfigSheet(props: ConfigSheetProps) {
     const seed = JSON.stringify(inForce);
     if (seed === seededFrom.current) return;
     seededFrom.current = seed;
-    setForm(inForce && formOf(inForce));
+    setForm(formOf(inForce));
     setIndex(0);
   }, [inForce]);
-  if (!config || !inForce || !form) {
-    return (
-      <Frame>
-        <h2 id="config-title">Config</h2>
-        <p>
-          The node did not return the account configuration.
-        </p>
-        <div className="sheet-actions">
-          <button className="btn primary big" onClick={props.onClose}>
-            Close
-          </button>
-        </div>
-      </Frame>
-    );
-  }
   const policy = inForce;
   const fields = form;
   const faultContext: ChangeContext = {
@@ -115,7 +100,7 @@ export function ConfigSheet(props: ConfigSheetProps) {
     try {
       const [mine, { timestamp: now }] = await Promise.all([props.api.account(props.me.address), props.api.tip()]);
       const current = mine.config;
-      if (!current || JSON.stringify(withOwnerKey(current.inForce, props.me.keySlot)) !== JSON.stringify(policy)) {
+      if (JSON.stringify(withOwnerKey(current.inForce, props.me.keySlot)) !== JSON.stringify(policy)) {
         return fail("The configuration changed. Reopen Config to review the current rules.");
       }
       const hasPending = props.submission?.nonce === mine.nonce;

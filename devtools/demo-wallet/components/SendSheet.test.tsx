@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ActiveAccount } from "@/lib/accounts";
-import { type AccountState, NodeApi } from "@/lib/nodeApi";
+import { type AccountState, NodeApi, parsePolicy, withOwnerKey } from "@/lib/nodeApi";
 import type { SentTransaction } from "@/lib/sentLog";
 import { type SignedTransfer, type TransferPreview, paymentAction } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
@@ -21,6 +21,14 @@ const me: ActiveAccount = {
   key: { kind: "seed", scheme, seed: "0x" + "09".repeat(48) },
 };
 const recipient = "0x" + "bb".repeat(32);
+/** The config every account starts with, as `spq_getAccount` gives it: one key, no guardian and no delay. */
+const SINGLE_KEY_POLICY = {
+  keys: null,
+  transfer_triplets: [{ guardian_required: false, owner_threshold: 1, delay: 0 }],
+  change_config_triplets: [{ guardian_required: false, owner_threshold: 1, delay: 0 }],
+  threshold_as_guardian: 1, threshold_as_watcher: null, watchers: [], guardian: null,
+};
+const SINGLE_KEY_CONFIG = { in_force: SINGLE_KEY_POLICY, pending_change: null };
 /** The account as the last poll read it: before its transfer at nonce 1 reached a block. */
 const polled: AccountState = {
   address: me.address,
@@ -28,8 +36,8 @@ const polled: AccountState = {
   balance: "1000000000",
   nonce: 1,
   tipHeight: 118,
-  tipHash: undefined,
-  config: undefined,
+  tipHash: "0x" + "21".repeat(32),
+  config: { inForce: parsePolicy(SINGLE_KEY_POLICY), pendingChange: undefined },
 };
 
 /** One transfer to an account that has a record, from an account past its first transaction. */
@@ -83,10 +91,10 @@ function node(
         id: call.id,
         result:
           call.params?.address === me.address
-            ? { tip: { hash: "0x" + "22".repeat(32), height: "119" }, exists: true, balance: "999893903", nonce: "2" }
+            ? { tip: { hash: "0x" + "22".repeat(32), height: "119" }, exists: true, balance: "999893903", nonce: "2", config: SINGLE_KEY_CONFIG }
             : newAccounts.has(String(call.params?.address))
-              ? { tip: { hash: "0x" + "22".repeat(32), height: "119" }, exists: false, balance: "0", nonce: "0" }
-              : { tip: { hash: "0x" + "22".repeat(32), height: "119" }, exists: true, balance: "5", nonce: "0" },
+              ? { tip: { hash: "0x" + "22".repeat(32), height: "119" }, exists: false, balance: "0", nonce: "0", config: SINGLE_KEY_CONFIG }
+              : { tip: { hash: "0x" + "22".repeat(32), height: "119" }, exists: true, balance: "5", nonce: "0", config: SINGLE_KEY_CONFIG },
       };
     });
     return new Response(JSON.stringify(answers), { status: 200 });
@@ -142,7 +150,7 @@ describe("SendSheet", () => {
     expect(previewAction.mock.calls[0]).toEqual([
       me.key,
       signAction.mock.calls[0]?.[1],
-      { policy: undefined, guardianPolicy: undefined, newRecipients: [], basePrice: "1", balance: "999893903" },
+      { policy: withOwnerKey(parsePolicy(SINGLE_KEY_POLICY), me.keySlot), newRecipients: [], basePrice: "1", balance: "999893903" },
     ]);
     expect(signAction.mock.calls[0]?.[0]).toEqual(me.key);
     expect(signAction.mock.calls[0]?.[1]).toEqual(
@@ -523,8 +531,8 @@ describe("SendSheet on an account with a guardian", () => {
   });
   const tip = { hash: "0x" + "22".repeat(32), height: "119" };
 
-  /** A node where the guarded account waits 10 min, and its guardian has a config unless `missingConfig`. */
-  function guardedNode(missingConfig = false, submit: { error?: { code: number; message: string; data?: unknown } } = {}) {
+  /** A node where the guarded account waits 10 min. */
+  function guardedNode(submit: { error?: { code: number; message: string; data?: unknown } } = {}) {
     return (async (_url: string | URL | Request, init?: RequestInit) => {
       const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params?: { address?: string } }[];
       const answers = calls.map((call) => {
@@ -541,8 +549,8 @@ describe("SendSheet on an account with a guardian", () => {
           address === guarded.address
             ? { tip, exists: true, balance: "1000000", nonce: "4", config: configOf(policy("0x" + "aa".repeat(32), 1, guardianAddress)) }
             : address === guardianAddress
-              ? { tip, exists: true, balance: "5", nonce: "9", config: missingConfig ? null : configOf(policy("0x" + "cc".repeat(32), 0, null)) }
-              : { tip, exists: true, balance: "5", nonce: "0", config: null };
+              ? { tip, exists: true, balance: "5", nonce: "9", config: configOf(policy("0x" + "cc".repeat(32), 0, null)) }
+              : { tip, exists: true, balance: "5", nonce: "0", config: SINGLE_KEY_CONFIG };
         return { jsonrpc: "2.0", id: call.id, result };
       });
       return new Response(JSON.stringify(answers), { status: 200 });
@@ -571,19 +579,11 @@ describe("SendSheet on an account with a guardian", () => {
     expect(entry).toMatchObject({ waits: true, coSignedBy: "Account 0", nonce: 4 });
   });
 
-  it("previews both signatures without a second account policy", async () => {
-    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
-    renderSheet({ previewAction }, guardedNode(true), vi.fn(), false, polled, guarded);
-    fillAndReview();
-    await waitFor(() => expect(previewAction).toHaveBeenCalledTimes(1));
-    expect(previewAction.mock.calls[0]?.[1].signingMode).toBe("both");
-  });
-
   it("predicts a count mismatch when the transfer omits its required guardian", async () => {
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, waits: true });
     const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
     const error = { code: 5, message: "SIGNATURE_COUNT_MISMATCH", data: { role: "guardian", expected: 1, actual: 0 } };
-    const onSent = renderSheet({ previewAction, signAction }, guardedNode(false, { error }), vi.fn(), true, polled, guarded);
+    const onSent = renderSheet({ previewAction, signAction }, guardedNode({ error }), vi.fn(), true, polled, guarded);
 
     fireEvent.click(screen.getByLabelText(/Without the guardian/));
     fillAndReview();
@@ -627,8 +627,8 @@ describe("SendSheet on an account that follows a watchtower", () => {
                 },
               }
             : address === TOWER
-              ? { tip, exists: true, balance: "5", nonce: "3", config: null, alert }
-              : { tip, exists: true, balance: "5", nonce: "0", config: null };
+              ? { tip, exists: true, balance: "5", nonce: "3", config: SINGLE_KEY_CONFIG, alert }
+              : { tip, exists: true, balance: "5", nonce: "0", config: SINGLE_KEY_CONFIG };
         return { jsonrpc: "2.0", id: call.id, result };
       });
       return new Response(JSON.stringify(answers), { status: 200 });

@@ -25,8 +25,7 @@ It cannot send when the owner or guardian threshold exceeds one.
   one key, no guardian and no delay. A single-signature payment to an existing
   recipient costs 53,000 gas without metadata and 53,512 with it.
 - **Accounts made in the browser.** The wallet draws the seed with `crypto.getRandomValues`
-  and stores it in this browser. On load it re-derives addresses from saved seeds. Start a
-  fresh devnet after the address change. Balances at old addresses do not migrate.
+  and stores it in this browser, with the address the seed gives.
 - **Even and odd funded accounts.** A funded account of even index is its key alone, with no
   delay. For a fresh odd account, choose **Set up guardian** to sign an owner-only config
   change at nonce zero. Once it lands, account 0 co-signs transfers and

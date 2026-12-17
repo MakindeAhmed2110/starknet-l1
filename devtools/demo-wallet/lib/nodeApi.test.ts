@@ -41,22 +41,41 @@ function nodeFetch(answer: (method: string, params: Record<string, unknown> | un
 const hash = "0x" + "ab".repeat(32);
 const endpoint = "https://node.test/v0";
 
+const row = { guardian_required: false, owner_threshold: 1, delay: 0 };
+const slot = { scheme_type: 2, public_key: hash };
+const policy = {
+  keys: [{ slots: [slot] }], transfer_triplets: [row], change_config_triplets: [row],
+  guardian: null, watchers: [], threshold_as_guardian: 1, threshold_as_watcher: null,
+};
+const config = { in_force: policy, pending_change: null };
+/** An account as `spq_getAccount` gives it, with `fields` in place of its own. */
+function accountAnswer(fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return { tip: { hash, height: "1234" }, exists: true, balance: "10", nonce: "1", config, alert: null, ...fields };
+}
+/** That account as the wallet reads it at `address`. */
+function accountRead(address: string) {
+  return {
+    address, exists: true, balance: "10", nonce: 1, tipHeight: 1234, tipHash: hash,
+    config: { inForce: parsePolicy(policy), pendingChange: undefined }, alert: undefined,
+  };
+}
+/** A network as `spq_getNetwork` gives it. */
+const network = {
+  api_version: "0.2.0",
+  network_id: "1",
+  genesis_hash: hash,
+  schemes: [2],
+  tx_versions: [1],
+  block_interval_seconds: "60",
+  max_future_timestamp_seconds: "60",
+  funded_accounts: "512",
+  node_commit: "1697780",
+  delay_params: { max_alert_tip: "10", max_config_change_tip: "1" },
+};
+
 describe("parsers, on the shapes docs/DEVNET.md lists", () => {
   it("read the network, with null for what a node does not know", () => {
-    expect(
-      parseNetwork({
-        api_version: "0.2.0",
-        network_id: "1",
-        genesis_hash: hash,
-        schemes: [2],
-        tx_versions: [1],
-        block_interval_seconds: "60",
-        max_future_timestamp_seconds: "60",
-        funded_accounts: "512",
-        node_commit: "1697780",
-        delay_params: { max_alert_tip: "10", max_config_change_tip: "1" },
-      }),
-    ).toEqual({
+    expect(parseNetwork(network)).toEqual({
       apiVersion: "0.2.0",
       networkId: 1,
       genesisHash: hash,
@@ -68,20 +87,12 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       nodeCommit: "1697780",
       delayParams: { maxAlertTip: "10", maxConfigChangeTip: "1" },
     });
-    // A node that reports no delays, or not both bounds in order, gives none.
-    const offDevnet = parseNetwork({
-      network_id: "7",
-      tx_versions: [1],
-      schemes: [1],
-      funded_accounts: null,
-      node_commit: null,
-    });
+    const offDevnet = parseNetwork({ ...network, funded_accounts: null, node_commit: null });
     expect(offDevnet.fundedAccounts).toBeUndefined();
     expect(offDevnet.nodeCommit).toBeUndefined();
   });
 
   it("requires enabled scheme IDs in wire order, even for one scheme", () => {
-    const network = { network_id: "1", tx_versions: [1] };
     expect(parseNetwork({ ...network, schemes: [1, 2, 3, 4] }).schemes).toEqual([
       "SLH-DSA-SHA2-128s", "SLH-BLAKE2s-128s", "SLH-BLAKE2s-128f", "SLH-DSA-SHA2-128f",
     ]);
@@ -91,11 +102,11 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
   });
 
   it("requires a strictly increasing list of one-byte transaction versions", () => {
-    expect(() => parseNetwork({ network_id: "1" })).toThrow(/transaction versions/);
+    expect(() => parseNetwork({ ...network, tx_versions: undefined })).toThrow(/transaction versions/);
     const allVersions = Array.from({ length: 256 }, (_, index) => index);
-    expect(parseNetwork({ network_id: "1", schemes: [2], tx_versions: allVersions }).txVersions).toEqual(allVersions);
+    expect(parseNetwork({ ...network, tx_versions: allVersions }).txVersions).toEqual(allVersions);
     for (const versions of [1, null, ["1"], [-1], [1.5], [256], [1, 1], [2, 1], [...allVersions, 256]]) {
-      expect(() => parseNetwork({ network_id: "1", tx_versions: versions })).toThrow(NodeApiError);
+      expect(() => parseNetwork({ ...network, tx_versions: versions })).toThrow(NodeApiError);
     }
   });
 
@@ -123,37 +134,50 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     expect(() => parseTip({ ...tip, timestamp: 1764750000 })).toThrow(
       "the node's tip timestamp is not a whole number in decimal",
     );
-    expect(() => parseNetwork({ network_id: 1, tx_versions: [1], schemes: [2] })).toThrow(
+    expect(() => parseNetwork({ ...network, network_id: 1 })).toThrow(
       "the node's network id is not a whole number in decimal",
     );
   });
 
-  it("leave out an optional 64-bit field that is not a canonical decimal string", () => {
-    const network = { network_id: "1", tx_versions: [1], schemes: [2] };
-    expect(parseNetwork({ ...network, block_interval_seconds: "60" }).blockIntervalSeconds).toBe(60);
-    for (const block_interval_seconds of [60, "060", "9007199254740993", null]) {
-      expect(parseNetwork({ ...network, block_interval_seconds }).blockIntervalSeconds).toBeUndefined();
+  it("refuse a network that lacks a field the node always sends, or holds a malformed one", () => {
+    for (const missing of ["api_version", "genesis_hash", "block_interval_seconds", "max_future_timestamp_seconds", "delay_params"]) {
+      expect(() => parseNetwork({ ...network, [missing]: undefined })).toThrow(NodeApiError);
+      expect(() => parseNetwork({ ...network, [missing]: null })).toThrow(NodeApiError);
     }
-    // So is the height of the tip an account was read at.
-    expect(parseAccount("0x01", { exists: true, balance: "5", nonce: "1", tip: { hash, height: 1234 } }).tipHeight)
-      .toBeUndefined();
+    for (const block_interval_seconds of [60, "060", "9007199254740993"]) {
+      expect(() => parseNetwork({ ...network, block_interval_seconds })).toThrow(/the node's block interval is/);
+    }
+    // The funded accounts alone may be absent: `null` off a devnet.
+    expect(parseNetwork({ ...network, funded_accounts: null }).fundedAccounts).toBeUndefined();
+  });
+
+  it("refuse an account without its tip or its config", () => {
+    expect(() => parseAccount("0x01", accountAnswer({ tip: undefined }))).toThrow("the node's account tip is not an object");
+    expect(() => parseAccount("0x01", accountAnswer({ tip: { hash } }))).toThrow(
+      "the node's tip height is not a whole number in decimal",
+    );
+    expect(() => parseAccount("0x01", accountAnswer({ tip: { hash, height: 1234 } }))).toThrow(
+      "the node's tip height is not a whole number in decimal",
+    );
+    expect(() => parseAccount("0x01", accountAnswer({ tip: { height: "1234" } }))).toThrow("the node's tip hash is not 0x hex");
+    for (const absent of [undefined, null]) {
+      expect(() => parseAccount("0x01", accountAnswer({ config: absent }))).toThrow(
+        "the node's account configuration is not an object",
+      );
+    }
   });
 
   it("read the canonical account at its tip", () => {
-    expect(
-      parseAccount("0x01", {
-        tip: { hash, height: "1234" },
-        address: "0x01",
-        exists: true,
-        balance: "1000000",
-        nonce: "7",
-      }),
-    ).toEqual({ address: "0x01", exists: true, balance: "1000000", nonce: 7, tipHeight: 1234, tipHash: hash });
-    expect(parseAccount("0x02", { exists: false, balance: "0", nonce: "0" }).exists).toBe(false);
+    expect(parseAccount("0x01", accountAnswer({ address: "0x01", balance: "1000000", nonce: "7" }))).toEqual({
+      ...accountRead("0x01"),
+      balance: "1000000",
+      nonce: 7,
+    });
+    expect(parseAccount("0x02", accountAnswer({ exists: false, balance: "0", nonce: "0" })).exists).toBe(false);
   });
 
   it("read a watchtower's alert, and none for an account that never raised one", () => {
-    const account = { exists: true, balance: "5", nonce: "1" };
+    const account = accountAnswer({ alert: undefined });
     expect(parseAccount("0x01", { ...account, alert: { level: 3, level_set_at: "1000" } }).alert).toEqual({
       level: 3,
       levelSetAt: 1_000,
@@ -166,16 +190,16 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
   });
 
   it("refuse an account whose amounts are not decimal strings", () => {
-    expect(() => parseAccount("0x01", { exists: true, balance: "1e15", nonce: "0" })).toThrow(
+    expect(() => parseAccount("0x01", accountAnswer({ balance: "1e15", nonce: "0" }))).toThrow(
       "the node's balance is not a decimal amount",
     );
-    expect(() => parseAccount("0x01", { exists: true, balance: 1000, nonce: "0" })).toThrow(
+    expect(() => parseAccount("0x01", accountAnswer({ balance: 1000, nonce: "0" }))).toThrow(
       "the node's balance is not a decimal amount",
     );
-    expect(() => parseAccount("0x01", { exists: true, balance: "01", nonce: "0" })).toThrow(
+    expect(() => parseAccount("0x01", accountAnswer({ balance: "01", nonce: "0" }))).toThrow(
       "the node's balance is not a decimal amount",
     );
-    expect(() => parseAccount("0x01", { exists: true, balance: "5", nonce: "-1" })).toThrow(
+    expect(() => parseAccount("0x01", accountAnswer({ balance: "5", nonce: "-1" }))).toThrow(
       "the node's nonce is not a whole number in decimal",
     );
   });
@@ -224,13 +248,6 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     }
   });
 
-  const row = { guardian_required: false, owner_threshold: 1, delay: 0 };
-  const slot = { scheme_type: 2, public_key: hash };
-  const policy = {
-    keys: [{ slots: [slot] }], transfer_triplets: [row], change_config_triplets: [row],
-    guardian: null, watchers: [], threshold_as_guardian: 1, threshold_as_watcher: null,
-  };
-
   it("supplies the initial public key locally and preserves the active keys once configured", () => {
     const initial = parsePolicy({ ...policy, keys: null });
     const stored = parsePolicy(policy);
@@ -243,18 +260,17 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
 
   it("reads a full pending proposal, its index and both deadlines", () => {
     const pending = { triplet_index: 0, proposed_config: policy, requested_at: "100", own_due_at: "700", expected_activation_at: "7300" };
-    const account = { exists: true, balance: "1", nonce: "1", config: { in_force: policy, pending_change: pending } };
+    const account = accountAnswer({ config: { in_force: policy, pending_change: pending } });
     expect(parseAccount(hash, account).config).toEqual({
       inForce: parsePolicy(policy),
       pendingChange: { tripletIndex: 0, proposedConfig: parsePolicy(policy), requestedAt: 100, ownDueAt: 700, expectedActivationAt: 7300 },
     });
-    expect(() => parseAccount(hash, { ...account, config: { ...account.config, pending_change: { ...pending, proposed_config: { ...policy, keys: null } } } })).toThrow("missing proposed keys");
+    expect(() => parseAccount(hash, accountAnswer({ config: { in_force: policy, pending_change: { ...pending, proposed_config: { ...policy, keys: null } } } }))).toThrow("missing proposed keys");
   });
 
   it("reads the two tip caps together", () => {
-    const network = { network_id: "1", tx_versions: [1], schemes: [2] };
-    for (const delay_params of [null, [], { max_alert_tip: "1" }, { max_config_change_tip: "1" }]) {
-      expect(parseNetwork({ ...network, delay_params }).delayParams).toBeUndefined();
+    for (const delay_params of [[], { max_alert_tip: "1" }, { max_config_change_tip: "1" }]) {
+      expect(() => parseNetwork({ ...network, delay_params })).toThrow(NodeApiError);
     }
     expect(parseNetwork({ ...network, delay_params: { max_alert_tip: "2", max_config_change_tip: "3" } }).delayParams)
       .toEqual({ maxAlertTip: "2", maxConfigChangeTip: "3" });
@@ -289,18 +305,12 @@ describe("NodeApi", () => {
     const { batches, fetchImpl } = nodeFetch((_method, params) =>
       params?.address === "0x02"
         ? { error: { code: -32602, message: "not an address" } }
-        : { result: { exists: true, balance: "10", nonce: "1" } },
+        : { result: accountAnswer() },
     );
     const accounts = await new NodeApi(endpoint, fetchImpl).accounts(["0x01", "0x02"]);
     expect(batches).toHaveLength(1);
     expect(batches[0]?.map((call) => call.params)).toEqual([{ address: "0x01" }, { address: "0x02" }]);
-    expect(accounts.get("0x01")).toEqual({
-      address: "0x01",
-      exists: true,
-      balance: "10",
-      nonce: 1,
-      tipHeight: undefined,
-    });
+    expect(accounts.get("0x01")).toEqual(accountRead("0x01"));
     const failed = accounts.get("0x02");
     expect(failed).toBeInstanceOf(NodeApiError);
     expect((failed as NodeApiError).code).toBe(-32602);
@@ -387,8 +397,8 @@ describe("NodeApi", () => {
   it("maps a malformed result to that address alone", async () => {
     const { fetchImpl } = nodeFetch((_method, params) =>
       params?.address === "0x02"
-        ? { result: { exists: true, balance: "1e15", nonce: "0" } }
-        : { result: { exists: true, balance: "10", nonce: "1" } },
+        ? { result: accountAnswer({ balance: "1e15" }) }
+        : { result: accountAnswer() },
     );
     const accounts = await new NodeApi(endpoint, fetchImpl).accounts(["0x01", "0x02", "0x03"]);
     expect((accounts.get("0x01") as { balance: string }).balance).toBe("10");
@@ -432,7 +442,7 @@ describe("NodeApi", () => {
 
   it("splits a long list into batches of at most 50 calls, keeping the order", async () => {
     const { batches, fetchImpl } = nodeFetch((_method, params) => ({
-      result: { exists: true, balance: String(params?.address).slice(2), nonce: "0" },
+      result: accountAnswer({ balance: String(params?.address).slice(2) }),
     }));
     const addresses = Array.from({ length: 120 }, (_, index) => `0x${index + 1}`);
     const accounts = await new NodeApi(endpoint, fetchImpl).accounts(addresses);
@@ -577,16 +587,10 @@ describe("NodeApi.account", () => {
     const { fetchImpl } = nodeFetch((_method, params) =>
       params?.address === "0x02"
         ? { error: { code: -32602, message: "not an address" } }
-        : { result: { exists: true, balance: "10", nonce: "1" } },
+        : { result: accountAnswer() },
     );
     const api = new NodeApi(endpoint, fetchImpl);
-    expect(await api.account("0x01")).toEqual({
-      address: "0x01",
-      exists: true,
-      balance: "10",
-      nonce: 1,
-      tipHeight: undefined,
-    });
+    expect(await api.account("0x01")).toEqual(accountRead("0x01"));
     const failure = await api.account("0x02").catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(NodeApiError);
     expect((failure as NodeApiError).message).toBe("not an address");

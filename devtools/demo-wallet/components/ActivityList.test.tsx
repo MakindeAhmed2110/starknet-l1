@@ -19,6 +19,7 @@ const now = 1_000_000_000;
 
 const change: BalanceChange = {
   height: 92,
+  blockHash: "0x" + "92".repeat(32),
   heightBefore: 91,
   delta: "2500000",
   balance: "1002500000",

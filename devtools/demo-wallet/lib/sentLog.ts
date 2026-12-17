@@ -282,29 +282,6 @@ export function sentState(sent: SentTransaction, sender?: Pick<AccountState, "no
   }
 }
 
-/**
- * A sent log as stored, each entry with its list of transfers. A log written before a
- * transaction could pay several recipients holds one `to` per entry instead: it becomes that one
- * transfer of the entry's amount. Anything that is not a list reads as an empty log.
- */
-export function normalizeSentLog(stored: unknown): SentTransaction[] {
-  if (!Array.isArray(stored)) return [];
-  return stored.map((entry: SentTransaction & { to?: string }) => {
-    // Recheck incomplete cached statuses before using them to place a release in Activity.
-    const status = entry.status;
-    const delayed = status?.kind === "included" ? status.delayed : undefined;
-    if (
-      (status !== undefined && status?.kind !== "included" && status?.kind !== "absent") ||
-      (delayed !== undefined && delayed.state !== "waiting" && delayed.blockHeight === undefined)
-    ) {
-      entry = { ...entry, status: undefined };
-    }
-    if (Array.isArray(entry.transfers)) return entry;
-    const { to, ...rest } = entry;
-    return { ...rest, transfers: [{ to: to ?? "", amount: entry.amount }] };
-  });
-}
-
 /** The distinct recipients of `sent`, in the order its transfers first name them. */
 export function recipientsOf(sent: SentTransaction): string[] {
   return [...new Set(sent.transfers.map((transfer) => transfer.to))];

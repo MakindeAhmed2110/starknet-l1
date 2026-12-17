@@ -50,9 +50,7 @@ let followedTowers: string[] = [];
 let alerts: Record<string, unknown> = {};
 /** The addresses whose account reads the fake node answers with an error. */
 let failingAccounts = new Set<string>();
-/** The network's `delay_params`, if the fake node reports any. */
-let delayParams: Record<string, unknown> | undefined;
-const FULL_DELAY_PARAMS = {
+const DELAY_PARAMS = {
   max_config_change_tip: "10",
   max_alert_tip: "10",
 };
@@ -260,7 +258,7 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         max_future_timestamp_seconds: "60",
         funded_accounts: String(fundedAccounts),
         node_commit: null,
-        ...(delayParams === undefined ? {} : { delay_params: delayParams }),
+        delay_params: DELAY_PARAMS,
       };
     case "spq_getTip":
       return { hash: tipHash, height: String(chainTip), timestamp: String(Math.floor(Date.now() / 1_000)), next_base_price: "1" };
@@ -316,7 +314,6 @@ describe("WalletApp", () => {
     crowdReleases = 0;
     releaseHeight = undefined;
     missingHeights = new Set();
-    delayParams = undefined;
     towers = new Set();
     pendingChange = null;
     followedTowers = [];
@@ -546,7 +543,6 @@ describe("WalletApp", () => {
     const { node, fetchImpl } = fakeNode();
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
-    delayParams = FULL_DELAY_PARAMS;
     render(<WalletApp />);
     const setupButton = (await screen.findByRole("button", { name: "Set up guardian" })) as HTMLButtonElement;
     await waitFor(() => expect(setupButton.disabled).toBe(false));
@@ -584,7 +580,6 @@ describe("WalletApp", () => {
     const { node, fetchImpl } = fakeNode();
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
-    delayParams = FULL_DELAY_PARAMS;
     render(<WalletApp />);
     const configButton = async () => {
       const config = (await screen.findByRole("button", { name: "Config" })) as HTMLButtonElement;
@@ -616,7 +611,6 @@ describe("WalletApp", () => {
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
     const tower = "0x" + "77".repeat(32);
-    delayParams = FULL_DELAY_PARAMS;
     followedTowers = [tower];
     const now = Math.floor(Date.now() / 1_000);
     alerts = { [tower]: { level: 3, level_set_at: String(now) } };
@@ -636,7 +630,6 @@ describe("WalletApp", () => {
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
     const tower = "0x" + "77".repeat(32);
-    delayParams = FULL_DELAY_PARAMS;
     followedTowers = [tower];
     const now = Math.floor(Date.now() / 1_000);
     alerts = { [tower]: { level: 3, level_set_at: String(now) } };
@@ -669,7 +662,6 @@ describe("WalletApp", () => {
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
     const towerAt = (index: number) => "0x" + index.toString(16).padStart(64, "0");
-    delayParams = FULL_DELAY_PARAMS;
     towers = new Set([towerAt(502), towerAt(504)]);
     render(<WalletApp />);
     const alertButton = async () => {
@@ -812,17 +804,11 @@ describe("WalletApp", () => {
     expect(node.statusReads).toBe(50);
   });
 
-  for (const [reported, enabled] of [
-    [FULL_DELAY_PARAMS, true],
-    [{ ...FULL_DELAY_PARAMS, max_config_change_tip: undefined }, false],
-  ] as const) {
-    it(`${enabled ? "opens" : "keeps closed"} Config based on the network tip caps`, async () => {
-      delayParams = reported;
-      await renderBeforeRelease();
-      const config = (await screen.findByRole("button", { name: "Config" })) as HTMLButtonElement;
-      await waitFor(() => expect(config.disabled).toBe(!enabled));
-    });
-  }
+  it("opens Config once the account and the network are read", async () => {
+    await renderBeforeRelease();
+    const config = (await screen.findByRole("button", { name: "Config" })) as HTMLButtonElement;
+    await waitFor(() => expect(config.disabled).toBe(false));
+  });
 
   it("keeps a sender it read when newer releases fill RELEASED_LOOKUPS", async () => {
     releaseHeight = 11;
@@ -861,32 +847,6 @@ describe("WalletApp", () => {
     // One read per poll, and one when the release's block was asked for: no read that stores
     // no block starts another.
     expect(node.blockReads - readsBefore).toBeLessThanOrEqual(13);
-  });
-
-  it("moves a watch entry added by index to the address its index derives now", async () => {
-    const storeKey = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:watched`;
-    const derived504 = "0x" + (504).toString(16).padStart(64, "0");
-    window.localStorage.setItem(
-      storeKey,
-      JSON.stringify([
-        // Stored under an earlier derivation.
-        { address: "0x" + "50".repeat(32), index: 504 },
-        // Added by address: it stays.
-        { address: watchedAddress, index: undefined },
-      ]),
-    );
-    vi.stubGlobal("Worker", FundedKeysWorker);
-    vi.stubGlobal("fetch", fakeNode().fetchImpl);
-    render(<WalletApp />);
-
-    await vi.waitFor(
-      () =>
-        expect(JSON.parse(window.localStorage.getItem(storeKey) ?? "[]")).toEqual([
-          { address: derived504, index: 504 },
-          { address: watchedAddress },
-        ]),
-      { timeout: 5_000 },
-    );
   });
 
   it("keeps the stored account once the network read lands", async () => {
@@ -966,39 +926,31 @@ describe("WalletApp", () => {
     expect(within(watching).queryByTitle(mine)).toBeNull();
   });
 
-  it("gives an account stored under a legacy address the address its seed gives now", async () => {
-    // As a wallet of the earlier transaction format stored it, and chose it. The signer derives
-    // the original key hash, "0xaa…", from the same seed.
-    vi.stubGlobal("Worker", FundedKeysFailWorker);
+  it("acts as no account once one whose seed gives another address is chosen", async () => {
+    // The signer derives "0xaa…" from the seed, not the address the account is stored under.
+    class SeedKeysWorker extends FundedKeysWorker {
+      override postMessage(sent?: unknown): void {
+        const message = sent as { id: number; op: string; key?: { kind: string } };
+        if (message.op !== "loadKey" || message.key?.kind !== "seed") return super.postMessage(sent);
+        const value = { address: "0x" + "aa".repeat(32), publicKey: "0x00", scheme: "SLH-BLAKE2s-128s", loadMs: 0 };
+        setTimeout(() => (this.onmessage as (event: { data: unknown }) => void)({ data: { id: message.id, ok: true, value } }), 0);
+      }
+    }
+    vi.stubGlobal("Worker", SeedKeysWorker);
     const genesis = "0x" + "11".repeat(32);
-    const legacyAddress = "0x" + "0d".repeat(32);
-    const keyAddress = "0x" + "aa".repeat(32);
-    const stored = { label: "My account 1", scheme: "SLH-BLAKE2s-128s", seed: "0x" + "09".repeat(48), createdAt: 1 };
-    window.localStorage.setItem(
-      `spq-demo-wallet:1:${genesis}:own-accounts`,
-      JSON.stringify([{ ...stored, address: legacyAddress }]),
-    );
-    window.localStorage.setItem(
-      `spq-demo-wallet:1:${genesis}:choice`,
-      JSON.stringify({ kind: "own", address: legacyAddress }),
-    );
-    const { node, fetchImpl } = fakeNode();
-    node.accountsDown = false;
-    vi.stubGlobal("fetch", fetchImpl);
-    render(<WalletApp />);
+    const storedAddress = "0x" + "0d".repeat(32);
+    const stored = [{ label: "My account 1", scheme: "SLH-BLAKE2s-128s", seed: "0x" + "09".repeat(48), address: storedAddress, createdAt: 1 }];
+    window.localStorage.setItem(`spq-demo-wallet:1:${genesis}:own-accounts`, JSON.stringify(stored));
+    window.localStorage.setItem(`spq-demo-wallet:1:${genesis}:choice`, JSON.stringify({ kind: "funded", index: 504 }));
+    vi.stubGlobal("fetch", fakeNode().fetchImpl);
+    const { container } = render(<WalletApp />);
+    const accountName = () => container.querySelector(".account-name")?.textContent;
 
-    // The account is the active one, at its key hash, and is read there.
-    await waitFor(() => expect(screen.getByLabelText("Switch account")).toHaveProperty("value", `own:${keyAddress}`));
-    await screen.findByText("250,000");
-    expect(screen.queryByText(/The signer failed/)).toBeNull();
-    // Storage holds the account once, at the key hash, and the choice of it.
-    expect(JSON.parse(window.localStorage.getItem(`spq-demo-wallet:1:${genesis}:own-accounts`) ?? "null")).toEqual([
-      { ...stored, address: keyAddress },
-    ]);
-    expect(JSON.parse(window.localStorage.getItem(`spq-demo-wallet:1:${genesis}:choice`) ?? "null")).toEqual({
-      kind: "own",
-      address: keyAddress,
-    });
+    await waitFor(() => expect(accountName()).toBe("Account 504"));
+    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: `own:${storedAddress}` } });
+    // Neither the account chosen nor the one the wallet acted as before.
+    await waitFor(() => expect(accountName()).toBe("Loading…"));
+    expect(JSON.parse(window.localStorage.getItem(`spq-demo-wallet:1:${genesis}:own-accounts`) ?? "null")).toEqual(stored);
   });
 
   it("warns when none of the node's transaction versions match the wallet's", async () => {

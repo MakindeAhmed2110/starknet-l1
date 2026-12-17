@@ -68,7 +68,7 @@ export function AlertSheet(props: AlertSheetProps) {
   const params = props.delayParams;
   const active = props.myAccount.alert;
   const choices = (each: number) => brokenAlertRule(each, "0", {
-    threshold: props.myAccount.config?.inForce.thresholdAsWatcher ?? null, alert: active, now: props.timestamp, params,
+    threshold: props.myAccount.config.inForce.thresholdAsWatcher, alert: active, now: props.timestamp, params,
   });
   const [level, setLevel] = useState<number | undefined>(() =>
     ALERT_LEVELS.find((each) => each > (active?.level ?? 0)) ?? (choices(0) ? undefined : 0),
@@ -88,7 +88,7 @@ export function AlertSheet(props: AlertSheetProps) {
       const hasPending = props.submission?.nonce === read.nonce;
       const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
       if (pendingError !== undefined) return fail(pendingError);
-      const context: AlertContext = { threshold: read.config?.inForce.thresholdAsWatcher ?? null, alert: read.alert, now, params };
+      const context: AlertContext = { threshold: read.config.inForce.thresholdAsWatcher, alert: read.alert, now, params };
       const built: AlertDraft = { nonce: read.nonce, priority: "1", level };
       const broken = brokenAlertRule(built.level, built.priority, context);
       if (broken !== undefined) {

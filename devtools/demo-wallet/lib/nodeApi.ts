@@ -20,22 +20,22 @@ export const MAX_BATCH_CALLS = 50;
 
 /** What the network is, from spq_getNetwork. */
 export interface NetworkInfo {
-  apiVersion: string | undefined;
+  apiVersion: string;
   /** The network id every transaction names. */
   networkId: number;
   /** The genesis block's hash: a devnet that starts over has a new one. */
-  genesisHash: string | undefined;
+  genesisHash: string;
   /** All enabled schemes, in the order used to derive funded accounts. */
   schemes: [string, ...string[]];
   /** The transaction versions the node accepts, in strictly increasing order. */
   txVersions: number[];
   /** The block interval the network targets, in seconds. */
-  blockIntervalSeconds: number | undefined;
+  blockIntervalSeconds: number;
   /** How far ahead of a node's clock a block's timestamp may run, in seconds. */
-  maxFutureTimestampSeconds: number | undefined;
+  maxFutureTimestampSeconds: number;
   /** How many accounts the devnet funds at genesis; `undefined` off a devnet. */
   fundedAccounts: number | undefined;
-  delayParams: DelayParams | undefined;
+  delayParams: DelayParams;
   /** The commit the node was built from, when the build recorded one. */
   nodeCommit: string | undefined;
 }
@@ -67,11 +67,11 @@ export interface AccountState {
   /** The nonce its next transaction must carry. */
   nonce: number;
   /** The height of the tip the node read. */
-  tipHeight: number | undefined;
+  tipHeight: number;
   /** The hash of the tip the node read. */
-  tipHash: string | undefined;
-  /** Its config at the tip; `undefined` when omitted by an older node. */
-  config: AccountConfig | undefined;
+  tipHash: string;
+  /** Its config at the tip. */
+  config: AccountConfig;
   /** The current alert, absent while idle or after a clear. */
   alert?: AccountAlert | undefined;
 }
@@ -785,35 +785,31 @@ export function parseNetwork(value: unknown): NetworkInfo {
   if (schemes === undefined) {
     throw new NodeApiError(-32603, "expected increasing, supported signature scheme IDs", record.schemes);
   }
-  const genesisHash = field(record, "genesisHash");
+  const apiVersion = field(record, "apiVersion");
+  if (typeof apiVersion !== "string") {
+    throw new NodeApiError(-32603, "the node's API version is not a string", apiVersion);
+  }
   return {
-    apiVersion: optionalString(field(record, "apiVersion")),
+    apiVersion,
     networkId: asDecimalNumber(field(record, "networkId"), "network id"),
-    genesisHash: genesisHash === undefined || genesisHash === null ? undefined : asHex(genesisHash, "genesis hash"),
+    genesisHash: asHex(field(record, "genesisHash"), "genesis hash"),
     schemes,
     txVersions,
-    blockIntervalSeconds: optionalDecimalNumber(field(record, "blockIntervalSeconds")),
-    maxFutureTimestampSeconds: optionalDecimalNumber(field(record, "maxFutureTimestampSeconds")),
+    blockIntervalSeconds: asDecimalNumber(field(record, "blockIntervalSeconds"), "block interval"),
+    maxFutureTimestampSeconds: asDecimalNumber(field(record, "maxFutureTimestampSeconds"), "future timestamp bound"),
     fundedAccounts: optionalDecimalNumber(field(record, "fundedAccounts")),
     nodeCommit: optionalString(field(record, "nodeCommit")),
     delayParams: parseDelayParams(field(record, "delayParams")),
   };
 }
 
-/** The config-change rules of a network's `delay_params`, or `undefined` if any is missing or malformed. */
-function parseDelayParams(value: unknown): DelayParams | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return undefined;
-  }
-  const record = value as Record<string, unknown>;
-  try {
-    return {
-      maxConfigChangeTip: asDecimal(field(record, "maxConfigChangeTip"), "config change tip cap"),
-      maxAlertTip: asDecimal(field(record, "maxAlertTip"), "alert tip cap"),
-    };
-  } catch {
-    return undefined;
-  }
+/** The config-change rules of a network's `delay_params`. */
+function parseDelayParams(value: unknown): DelayParams {
+  const record = asRecord(value, "delay parameters");
+  return {
+    maxConfigChangeTip: asDecimal(field(record, "maxConfigChangeTip"), "config change tip cap"),
+    maxAlertTip: asDecimal(field(record, "maxAlertTip"), "alert tip cap"),
+  };
 }
 
 export function parseTip(value: unknown): Tip {
@@ -828,18 +824,14 @@ export function parseTip(value: unknown): Tip {
 
 export function parseAccount(address: string, value: unknown): AccountState {
   const record = asRecord(value, "account");
-  const tip = field(record, "tip");
+  const tip = asRecord(field(record, "tip"), "account tip");
   return {
     address,
     exists: field(record, "exists") === true,
     balance: asDecimal(field(record, "balance"), "balance"),
     nonce: asDecimalNumber(field(record, "nonce"), "nonce"),
-    tipHeight:
-      typeof tip === "object" && tip !== null ? optionalDecimalNumber((tip as Record<string, unknown>).height) : undefined,
-    tipHash:
-      typeof tip === "object" && tip !== null && typeof (tip as Record<string, unknown>).hash === "string"
-        ? asHex((tip as Record<string, unknown>).hash, "tip hash")
-        : undefined,
+    tipHeight: asDecimalNumber(tip.height, "tip height"),
+    tipHash: asHex(tip.hash, "tip hash"),
     config: parseConfig(field(record, "config")),
     alert: parseAlert(field(record, "alert")),
   };
@@ -853,8 +845,7 @@ function parseAlert(value: unknown): AccountAlert | undefined {
   return { level, levelSetAt: asDecimalNumber(field(record, "levelSetAt"), "alert start") };
 }
 
-function parseConfig(value: unknown): AccountConfig | undefined {
-  if (value == null) return undefined;
+function parseConfig(value: unknown): AccountConfig {
   const record = asRecord(value, "account configuration");
   const pending = field(record, "pendingChange");
   return {

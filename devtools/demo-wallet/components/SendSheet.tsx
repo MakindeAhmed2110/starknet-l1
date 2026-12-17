@@ -123,7 +123,7 @@ export function SendSheet(props: SendSheetProps) {
     nextBasePrice: props.nextBasePrice,
     hasPending: props.submission?.nonce === props.myAccount.nonce,
     hasGuardian: props.me.guardian !== undefined,
-    transfersBlocked: props.myAccount.config?.pendingChange !== undefined,
+    transfersBlocked: props.myAccount.config.pendingChange !== undefined,
   };
 
   const setRow = (index: number, row: Partial<TransferDraft>) =>
@@ -203,17 +203,17 @@ export function SendSheet(props: SendSheetProps) {
       const hasPending = props.submission?.nonce === mine.nonce;
       const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
       if (pendingError !== undefined) return fail(pendingError);
-      if (mine.config?.pendingChange !== undefined) {
+      if (mine.config.pendingChange !== undefined) {
         const text =
           "A config change of this account waits and is not due: the node refuses its transfers until it is.";
         if (!props.checksOff) return fail(text);
         warnings.push(text);
       }
-      if (mine.config && mine.config.inForce.guardian !== (guardian?.address ?? null)) {
+      if (mine.config.inForce.guardian !== (guardian?.address ?? null)) {
         return fail("The guardian in force differs from this wallet’s signing keys. Refresh the account.");
       }
       // The demo pays with the first transfer rule and one key per role.
-      const row = mine.config?.inForce.transferTriplets[0];
+      const row = mine.config.inForce.transferTriplets[0];
       if (row && row.ownerThreshold !== 1) return fail("This wallet needs a one-owner transfer rule.");
       const signingMode: SigningMode = row?.guardianRequired && fault !== "withoutGuardian" ? "both" : "owner";
       if (signingMode === "both" && !guardian?.key) return fail("This wallet cannot sign with the required guardian.");
@@ -234,7 +234,7 @@ export function SendSheet(props: SendSheetProps) {
         nextBasePrice: props.nextBasePrice,
         hasPending,
         hasGuardian: guardian !== undefined,
-        transfersBlocked: mine.config?.pendingChange !== undefined,
+        transfersBlocked: mine.config.pendingChange !== undefined,
       };
       const unavailable = faultUnavailable(fault, context);
       if (unavailable !== undefined) return fail(unavailable);
@@ -244,7 +244,7 @@ export function SendSheet(props: SendSheetProps) {
       // wait from the config in force.
       const alertStepSeconds = await followedAlertStep(props.api, mine);
       const preview = await props.signer.previewAction(props.me.key, paymentAction(request, signingMode), {
-        policy: mine.config && withOwnerKey(mine.config.inForce, props.me.keySlot),
+        policy: withOwnerKey(mine.config.inForce, props.me.keySlot),
         newRecipients,
         ...(alertStepSeconds === undefined ? {} : { waits: true }),
         basePrice: props.nextBasePrice,
@@ -678,7 +678,7 @@ async function followedAlertStep(
   account: AccountState,
 ): Promise<number | undefined> {
   const config = account.config;
-  if (config === undefined || config.inForce.watchers.length === 0) return undefined;
+  if (config.inForce.watchers.length === 0) return undefined;
   const towers = await api.accounts(config.inForce.watchers);
   const alerts = config.inForce.watchers.map((address) => accountIn(towers, address).alert);
   return longestActiveStep(alerts);

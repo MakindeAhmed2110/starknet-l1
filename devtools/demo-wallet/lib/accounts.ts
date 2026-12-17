@@ -20,9 +20,7 @@ export interface OwnAccount {
   scheme: string;
   /** The key's seed, 0x hex of the scheme's seed length. */
   seed: string;
-  /**
-   * The last address derived from the seed. See `staleAddresses`.
-   */
+  /** The address the seed gives. */
   address: string;
   /** When it was made, in milliseconds since the Unix epoch. */
   createdAt: number;
@@ -32,7 +30,7 @@ export interface OwnAccount {
  * The accounts in `stored` and in `held`, each once, oldest first. A tab writes its accounts
  * through this, so one that loaded before another tab made an account never erases it: an
  * account's seed may have no other copy. An account is its key, so two entries of one seed are
- * one account, and the held one is kept: its address is the one derived last.
+ * one account, and the held one is kept.
  */
 export function mergeOwnAccounts(stored: OwnAccount[], held: OwnAccount[]): OwnAccount[] {
   const bySeed = new Map<string, OwnAccount>();
@@ -45,75 +43,9 @@ export function mergeOwnAccounts(stored: OwnAccount[], held: OwnAccount[]): OwnA
 }
 
 /**
- * The stored addresses of `accounts` that are not what `addressOf` derives from the account's
- * seed now, each with the derived one. Earlier wallets stored declaration hashes.
- */
-export async function staleAddresses(
-  accounts: readonly OwnAccount[],
-  addressOf: (account: OwnAccount) => Promise<string>,
-): Promise<Map<string, string>> {
-  const derived = new Map<string, string>();
-  for (const account of accounts) {
-    const address = await addressOf(account);
-    if (address !== account.address) derived.set(account.address, address);
-  }
-  return derived;
-}
-
-/**
- * The funded indexes among `entries` whose stored address is not what `addressOf` derives for
- * the index now, each with the derived address. A watch entry added by index keeps the address
- * of the derivation it was added under; when the derivation changes, as it did when funded
- * accounts moved to key hashes, the index names another address. An
- * entry added by address names that address, whatever derives it, and is left out, and so is an
- * index whose derivation fails (such as one whose address needs a block interval the node does
- * not report): it keeps its address, and the others move all the same.
- */
-export async function staleWatched(
-  entries: readonly { address: string; index: number | undefined }[],
-  addressOf: (index: number) => Promise<string>,
-): Promise<Map<number, string>> {
-  const derived = new Map<number, string>();
-  for (const entry of entries) {
-    if (entry.index === undefined || derived.has(entry.index)) continue;
-    let address: string;
-    try {
-      address = await addressOf(entry.index);
-    } catch {
-      continue;
-    }
-    if (address !== entry.address) derived.set(entry.index, address);
-  }
-  return derived;
-}
-
-/**
- * `entries` with each one added by an index in `derived` at its derived address. Where two end
- * up at one address, one is kept: the one that carries an index, so that it keeps following its
- * index, else the first.
- */
-export function movedWatched<Entry extends { address: string; index: number | undefined }>(
-  entries: readonly Entry[],
-  derived: ReadonlyMap<number, string>,
-): Entry[] {
-  const moved = entries.map((entry) =>
-    entry.index === undefined ? entry : { ...entry, address: derived.get(entry.index) ?? entry.address },
-  );
-  const kept = new Map<string, Entry>();
-  for (const entry of moved) {
-    const held = kept.get(entry.address);
-    if (held === undefined || (held.index === undefined && entry.index !== undefined)) {
-      kept.set(entry.address, entry);
-    }
-  }
-  // In the order of the entries kept.
-  return moved.filter((entry) => kept.get(entry.address) === entry);
-}
-
-/**
  * `entries` with `address` watched, added by `index` when that is set. An address already
- * watched stays one entry; an index given for it is kept on it, so that it follows the index
- * from then on, but one it already carries is not replaced. When that changes nothing, it is
+ * watched stays one entry; an index given for it is kept on it, so that the entry is shown
+ * under that index, but one it already carries is not replaced. When that changes nothing, it is
  * `entries` itself, so that React keeps the list it has.
  */
 export function withWatched<Entry extends { address: string; index: number | undefined }>(

@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ActiveAccount } from "@/lib/accounts";
-import { type AccountState, NodeApi } from "@/lib/nodeApi";
+import { type AccountState, NodeApi, parsePolicy } from "@/lib/nodeApi";
 import type { SentTransaction } from "@/lib/sentLog";
 import type { KeyInfo, SignedTransfer, TransferPreview } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
@@ -22,14 +22,21 @@ const me: ActiveAccount = {
   key: { kind: "seed", scheme, seed: "0x" + "09".repeat(48) },
 };
 const faucetKey: KeyInfo = { address: faucetAddress, publicKey: "0x00", keySlot: { schemeType: 2, publicKey: "0x" + "ab".repeat(32) }, scheme, guardian: null, setup: null, loadMs: 0 };
+/** The faucet's config, as `spq_getAccount` gives it: one key, no guardian and no delay. */
+const FAUCET_POLICY = {
+  keys: null,
+  transfer_triplets: [{ guardian_required: false, owner_threshold: 1, delay: 0 }],
+  change_config_triplets: [{ guardian_required: false, owner_threshold: 1, delay: 0 }],
+  threshold_as_guardian: 1, threshold_as_watcher: null, watchers: [], guardian: null,
+};
 const faucetState: AccountState = {
   address: faucetAddress,
   exists: true,
   balance: "1000000000000000",
   nonce: 4,
   tipHeight: 10,
-  tipHash: undefined,
-  config: undefined,
+  tipHash: "0x" + "22".repeat(32),
+  config: { inForce: parsePolicy(FAUCET_POLICY), pendingChange: undefined },
 };
 
 const preview: TransferPreview = {
@@ -66,7 +73,13 @@ function fakeNodeFetch(submitResponse: () => Response): typeof fetch {
       result:
         call.method === "spq_getTip"
           ? { hash: "0x" + "22".repeat(32), height: "10", timestamp: "1764750000", next_base_price: "1" }
-          : { exists: true, balance: faucetState.balance, nonce: String(faucetState.nonce) },
+          : {
+              tip: { hash: faucetState.tipHash, height: String(faucetState.tipHeight) },
+              exists: true,
+              balance: faucetState.balance,
+              nonce: String(faucetState.nonce),
+              config: { in_force: FAUCET_POLICY, pending_change: null },
+            },
     }));
     return new Response(JSON.stringify(answers), { status: 200 });
   }) as typeof fetch;

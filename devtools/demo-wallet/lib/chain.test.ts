@@ -261,7 +261,7 @@ describe("changeHeights", () => {
 });
 
 describe("lookupIncoming", () => {
-  const change = { heightBefore: 7, height: 9 };
+  const change = { heightBefore: 7, height: 9, blockHash: hashOf(9) };
   const paid = [block(8, [tx("0x08", other, [[me, "5"]])]), block(9, [])];
 
   it("finds the transfers once the change's blocks are read", () => {
@@ -273,7 +273,7 @@ describe("lookupIncoming", () => {
 
   it("ends without a sender where none can be named", () => {
     // Over more blocks than the lookup reads: a sender in some of them may have paid only part.
-    expect(lookupIncoming({ heightBefore: 1, height: 9 }, held(...paid), 12, new Set(), me, new Set())).toBe("too wide");
+    expect(lookupIncoming({ ...change, heightBefore: 1 }, held(...paid), 12, new Set(), me, new Set())).toBe("too wide");
     // An account read a block or two ahead of the polled tip: still to read.
     expect(lookupIncoming(change, held(...paid), 8, new Set(), me, new Set())).toBe("reading");
     // The tip far below the change, or a read found no block, as after a devnet restart.
@@ -284,11 +284,8 @@ describe("lookupIncoming", () => {
       "reading",
     );
     // The change came with another block 9 than the one held now: a reorganization replaced it.
-    const withHash = { ...change, blockHash: hashOf(9, "7") };
-    expect(lookupIncoming(withHash, held(...paid), 12, new Set(), me, new Set())).toBe("replaced");
-    expect(lookupIncoming({ ...change, blockHash: hashOf(9) }, held(...paid), 12, new Set(), me, new Set())).toEqual([
-      { txHash: "0x08", sender: other, amount: "5", height: 8, position: 0 },
-    ]);
+    const replaced = { ...change, blockHash: hashOf(9, "7") };
+    expect(lookupIncoming(replaced, held(...paid), 12, new Set(), me, new Set())).toBe("replaced");
     // The node does not hold the bodies.
     const bare = { ...(paid[0] as BlockInfo), transactions: undefined };
     expect(lookupIncoming(change, held(bare, paid[1] as BlockInfo), 12, new Set(), me, new Set())).toBe("no bodies");
@@ -303,7 +300,7 @@ describe("lookupIncoming of a transfer that waited", () => {
     ...block(9, []),
     releases: [{ hash: "0x03", outcome }],
   });
-  const change = { heightBefore: 8, height: 9 };
+  const change = { heightBefore: 8, height: 9, blockHash: hashOf(9) };
 
   it("keeps positions and received amounts when other bodies are missing", () => {
     const paid = tx("0x09", faucet, [[me, "4"]]);

@@ -8,7 +8,6 @@ import {
   isOpen,
   utcTime,
   mergeSentLogs,
-  normalizeSentLog,
   recipientsOf,
   sentState,
   withSent,
@@ -317,37 +316,6 @@ describe("sentState", () => {
     });
     // Once a status is read, the lost answer no longer matters.
     expect(sentState({ ...lost, status: included }, { nonce: 4, tipHash: "0xaa" }).pill).toBe("Included");
-  });
-});
-
-describe("normalizeSentLog", () => {
-  it("turns an entry stored with one recipient into its one transfer, and keeps a new one as it is", () => {
-    const { transfers: _transfers, ...withoutTransfers } = sent("0x1", { amount: "250000" });
-    const old = { ...withoutTransfers, to: "0xbb" };
-    const current = sent("0x2", { transfers: [{ to: "0xcc", amount: "1" }, { to: "0xdd", amount: "2" }], amount: "3" });
-    expect(normalizeSentLog([old, current])).toEqual([
-      { ...withoutTransfers, transfers: [{ to: "0xbb", amount: "250000" }] },
-      current,
-    ]);
-  });
-
-  it("keeps the transaction and refreshes an obsolete status on the next poll", () => {
-    const tx = sent("0x1", { status: undefined });
-    const log = normalizeSentLog([{ ...tx, status: { kind: "unknown" } }]);
-    expect(log).toEqual([tx]);
-  });
-
-  it("refreshes a cached release only when its block height is missing", () => {
-    const tx = sent("0x1", { status: undefined });
-    const delayed = { state: "released", reason: undefined, releaseAt: 42 };
-    const status = { kind: "included", blockHash: "0xaa", height: 2, position: 0, depth: 3, delayed };
-    const complete = { ...tx, status: { ...status, delayed: { ...delayed, blockHeight: 4 } } };
-    expect(normalizeSentLog([{ ...tx, status }, complete])).toEqual([tx, complete]);
-  });
-
-  it("reads anything that is not a list as an empty log", () => {
-    expect(normalizeSentLog(undefined)).toEqual([]);
-    expect(normalizeSentLog({ hash: "0x1" })).toEqual([]);
   });
 });
 
