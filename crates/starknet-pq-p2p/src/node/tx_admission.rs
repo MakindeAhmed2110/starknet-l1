@@ -16,7 +16,7 @@ use crate::tx_execution::{TxFailure, check_body};
 use crate::tx_list_entry::TxListEntry;
 
 use crate::node::{
-    Node, NotAdmitted, Offer, Placement, Refusal, RuleRefusal, SubmitOutcome,
+    CopySource, Node, NotAdmitted, Offer, Placement, Refusal, SubmitOutcome,
     replaces_its_body_alone_row, row_signers,
 };
 
@@ -334,20 +334,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if self.check_state(&held).is_ok() {
                 return SubmitOutcome::Placed(placement);
             }
-            // Make room in memory only. A larger authorization can still be refused.
-            // On success enter_pool overwrites the same hash's storage rows together.
-            let pooled = self.pool.remove(tx_hash);
-            let waiting = self.waiting.remove(tx_hash);
-            let result = self.place(transaction, offer, now);
-            if matches!(result, Placement::Refused(_)) {
-                if let Some(entry) = pooled {
-                    self.pool.insert(tx_hash, entry);
-                }
-                if let Some(entry) = waiting {
-                    self.waiting
-                        .insert(tx_hash, entry.transaction, entry.sender, entry.received);
-                }
-            } else {
+            let result = self.place_copy(transaction, offer, now, CopySource::Reauthorized);
+            if !matches!(result, Placement::Refused(_)) {
                 self.pending.hold(held, self.config.network);
             }
             return SubmitOutcome::Placed(result);
@@ -365,7 +353,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// the current chain or of a body alone, which execution does not read, since a block runs
     /// under the keys its list names (design item 35, E1 step 3).
     pub(super) fn place(&mut self, transaction: Transaction, offer: Offer, now: u64) -> Placement {
-        self.place_copy(transaction, offer, now, RuleRefusal::Counted)
+        self.place_copy(transaction, offer, now, CopySource::Offered)
     }
 
     /// Offers a verified copy the node holds out of the pool to the pool again
@@ -379,19 +367,19 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         offer: Offer,
         now: u64,
     ) -> Placement {
-        self.place_copy(held, offer, now, RuleRefusal::GivesWay)
+        self.place_copy(held, offer, now, CopySource::Held)
     }
 
-    /// [`Self::place`], counting a refusal for a rule as `rule_refusal` says.
-    fn place_copy(
+    /// Place a verified copy, preserving the original until the new copy fits.
+    pub(super) fn place_copy(
         &mut self,
         transaction: Transaction,
         offer: Offer,
         now: u64,
-        rule_refusal: RuleRefusal,
+        source: CopySource,
     ) -> Placement {
         let tx_hash = transaction.tx_hash(self.config.network);
-        if self.pool.contains(tx_hash) {
+        if source != CopySource::Reauthorized && self.pool.contains(tx_hash) {
             return Placement::Pool;
         }
         let body = &transaction.body;
@@ -410,23 +398,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     announced_by: offer.from.into_iter().collect(),
                     checked_bid: None,
                 };
-                if let Some(pool_tx) = self.pool.of_sender(sender) {
-                    // A pending block may have changed the tip since the offer was checked.
-                    if let Ok(displaced) = self.replacement(body, pool_tx) {
-                        let replaced = displaced.and_then(|id| self.storage.tx(id));
-                        let replaced_entry = self.remove_from_pool(pool_tx);
-                        if let (Some(replaced), Some(replaced_entry)) = (replaced, replaced_entry) {
-                            self.waiting.insert(
-                                pool_tx,
-                                replaced,
-                                replaced_entry.sender,
-                                replaced_entry.first_seen,
-                            );
-                        }
-                        self.enter_pool(transaction, entry, offer, now)
-                    } else {
-                        self.wait(transaction, sender, offer.seen)
-                    }
+                if self.pool.of_sender(sender).is_some() || source == CopySource::Reauthorized {
+                    self.place_replacement(tx_hash, transaction, entry, offer, now, source)
                 } else {
                     let fee = self.pool.priority_fee(entry.price, entry.priority);
                     match self.pool.room_for(entry.size_bytes, fee) {
@@ -451,11 +424,57 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         match placement {
             Placement::Pool => self.metrics.txs_pooled += 1,
             Placement::Waiting => self.metrics.txs_waiting += 1,
-            Placement::Refused(Refusal::RuleNotMet(_)) if rule_refusal == RuleRefusal::GivesWay => {
-            }
+            Placement::Refused(Refusal::RuleNotMet(_)) if source == CopySource::Held => {}
             Placement::Refused(_) => self.metrics.txs_refused += 1,
         }
         placement
+    }
+
+    /// Recheck the bid after pending block validation and check capacity before moving
+    /// either copy. Only an offer from a new sender can evict unrelated transactions.
+    fn place_replacement(
+        &mut self,
+        tx_hash: TxHash,
+        transaction: Transaction,
+        entry: PoolEntry,
+        offer: Offer,
+        now: u64,
+        source: CopySource,
+    ) -> Placement {
+        let incumbent = self.pool.of_sender(entry.sender);
+        let displaced = match incumbent {
+            Some(id) if id != tx_hash => match self.replacement(&transaction.body, id) {
+                Ok(displaced) => displaced,
+                Err(_) => {
+                    if source == CopySource::Reauthorized {
+                        self.waiting.remove(tx_hash);
+                    }
+                    return self.wait(transaction, entry.sender, offer.seen);
+                }
+            },
+            _ => None,
+        };
+        if !self.pool.fits_replacement(incumbent, entry.size_bytes) {
+            // E6 already took this entry out of waiting. Restore its original age.
+            if source == CopySource::Waiting {
+                return self.wait(transaction, entry.sender, offer.seen);
+            }
+            return Placement::Refused(Refusal::PoolFull);
+        }
+        self.waiting.remove(tx_hash);
+        if let Some(id) = incumbent {
+            if id == tx_hash {
+                // enter_pool overwrites this same hash's storage rows together.
+                self.pool.remove(id);
+            } else {
+                let replaced = displaced.and_then(|tx| self.storage.tx(tx));
+                let old = self.remove_from_pool(id);
+                if let (Some(tx), Some(old)) = (replaced, old) {
+                    self.waiting.insert(id, tx, old.sender, old.first_seen);
+                }
+            }
+        }
+        self.enter_pool(transaction, entry, offer, now)
     }
 
     /// Puts a transaction in the pool: memory, tables, the announcement and the template.

@@ -188,6 +188,22 @@ impl TxPool {
             .map(|(price, priority)| self.priority_fee(price, priority))
     }
 
+    /// Whether `size_bytes` fits after removing the sender's `incumbent` (design §4.4 step 5).
+    /// With no incumbent, a reauthorized waiting copy needs a free slot too.
+    pub(crate) fn fits_replacement(&self, incumbent: Option<TxHash>, size_bytes: usize) -> bool {
+        let retained = match incumbent {
+            Some(id) => self
+                .bytes
+                .checked_sub(self.entries[&id].size_bytes)
+                .expect("pool bytes include the sender's entry"),
+            None if self.len() < self.limits.max_txs => self.bytes,
+            None => return false,
+        };
+        retained
+            .checked_add(size_bytes)
+            .is_some_and(|total| total <= self.limits.max_bytes)
+    }
+
     /// The transactions to evict so that one of `size_bytes` paying `fee` in the next block
     /// fits: the lowest-paying ones, each paying strictly less than `fee`. `None` if it cannot
     /// enter: its fee is below `last_evicted_priority_fee`, or making room would evict a

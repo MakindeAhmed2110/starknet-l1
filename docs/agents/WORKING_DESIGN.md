@@ -1488,7 +1488,12 @@ below.
 
    The transaction is now valid on the tip's state → **pool**. The pool holds **one transaction per account: the
    one with the account's next free nonce**. If it already holds one for this sender, the new one passed the
-   replacement check of step 4 and replaces it. The replaced one goes to **`waiting`**: it is verified and valid on the
+   replacement check of step 4. Before moving either transaction, subtract the incumbent's
+   bytes from the pool total and add the new body's and authorization's bytes. An exact fit
+   succeeds. Above the limit, refuse with `POOL_FULL` (24) without changing the pool or
+   `waiting`. This applies to a new authorization of a stale pooled or waiting copy too.
+   Without a pooled incumbent, a reauthorized waiting copy also needs a free slot.
+   No replacement evicts another sender. A valid displaced transaction goes to **`waiting`**: it is verified and valid on the
    current state too, so another producer may put it in a block, and then the node already holds it. A
    transaction that skipped step 4 because a pending block lists it (step 3) and does not replace the pool's
    goes to `waiting` as well.
@@ -1945,7 +1950,7 @@ pending block, E10): it starts at step 3, with no signature verified again.
    be signed by keys that are not the account's, which the pool refuses (4.4 step 4); were the row to stay,
    it would keep the account's own copy out of the pool for good. A held copy offered again that is refused
    for a rule gives way to the announced or submitted copy (4.3 step 1).
-4. Pool: replacing the sender's pool transaction → the replaced one moves to `waiting` (its `pool_members` row is
+4. Pool: after the capacity check (4.4 step 5), a valid displaced transaction moves to `waiting` (its `pool_members` row is
    deleted; its `txs` row too, unless a stored block references it; a pending block that lists it keeps it in
    `held_for_pending`). Pool full and no replacement → refuse
    the transaction unless its priority fee in the next block is above the pool's lowest and not below
@@ -2013,7 +2018,9 @@ newest first).
    step 3, no authorization verified), lowest nonce first and, within a nonce, the pool transaction first and
    then highest `priority` first: pool, `waiting`, or dropped. The pool transaction goes first because a tip
    change is no new offer: while it still passes the checks it keeps its slot, and another of the sender's
-   takes it only under the comparison in 4.4 step 4. A `txs` row that holds the
+   takes it only under the comparison in 4.4 step 4. If a waiting transaction wins that comparison
+   but would exceed the pool byte limit, it stays in `waiting` with its original receipt time.
+   A `txs` row that holds the
    body alone (8.7) is not placed, since the node puts in its blocks only transactions it can serve (2.3):
    its data stays with its block, and it enters the pool only when a copy whose signature verifies arrives
    (E1 step 3). After a revert, check every other pool and

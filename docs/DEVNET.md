@@ -245,8 +245,12 @@ flag is independent.
 An exact retry returns the local status. The transaction hash covers the body alone.
 If the authorization changes for a pooled or waiting transaction, the node checks
 the new copy and replaces a stale one when the new copy is valid and fits.
-If the new copy is refused, the original keeps its place. If submission completes
-a block that joins the current chain, it returns `included`.
+If submission completes a block that joins the current chain, it returns `included`.
+
+A replacement may reuse its sender's pool slot and bytes. It cannot evict another
+sender. The pool counts the full signed transaction and accepts an exact fit.
+If the replacement exceeds the byte limit, the node returns `POOL_FULL` (24)
+and leaves the original pool and waiting entries in place.
 
 A transaction refusal carries a code, a symbolic message and any details in the table below.
 An invalid transaction parameter, including malformed or oversized hex, gives `-32602`

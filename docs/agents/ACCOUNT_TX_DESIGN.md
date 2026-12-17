@@ -620,6 +620,13 @@ the integer range or the required priority exceeds the cap, replacement
 is impossible. Equality at the cap is allowed. A bid below an attainable
 minimum misses the margin.
 
+After a bid wins, count the new signed transaction against the pool's byte
+limit after deducting the sender's current entry. An exact fit is allowed.
+A larger replacement that exceeds the limit leaves the pool and waiting
+list unchanged. Reauthorizing a stale copy follows the same rule. Without
+a pooled incumbent, a reauthorized waiting copy also needs a free slot.
+Only a new admission can evict another sender.
+
 ### 4.5 The pool, admission and templates
 
 These rules govern local node policy.

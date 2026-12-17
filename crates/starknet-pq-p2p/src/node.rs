@@ -275,7 +275,9 @@ pub enum Refusal {
     /// with its next nonce; its wallet sends the following one after that one is included.
     NonceAhead,
     BalanceNotCovered,
-    /// The pool is full and the transaction would not pay more than its lowest-paying one.
+    /// A new admission cannot make enough room by evicting lower-paying transactions,
+    /// a replacement would exceed the byte limit, or a new authorization of a waiting
+    /// copy needs a slot and none is free.
     PoolFull,
     /// Both fee bumps are attainable but the bid falls short.
     MarginNotMet,
@@ -298,14 +300,16 @@ pub enum Placement {
     Refused(Refusal),
 }
 
-/// Whether a placement refused for a rule counts in `metrics.txs_refused`
-/// ([`Node::offer_held_copy`]).
+/// Which verified copy the node is placing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RuleRefusal {
-    /// Counted: the copy placed is the one that arrived.
-    Counted,
-    /// Not counted: the copy is one the node held, and gives way to another copy.
-    GivesWay,
+enum CopySource {
+    Offered,
+    /// A waiting entry taken for reconsideration on a tip change.
+    Waiting,
+    /// A held copy gives way to another offer on a rule refusal, without counting it.
+    Held,
+    /// The same body with a new authorization in place of a stale local one.
+    Reauthorized,
 }
 
 /// What became of a transaction handed to the node locally ([`Node::submit_transaction`]).

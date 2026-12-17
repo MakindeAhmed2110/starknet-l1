@@ -3,8 +3,8 @@
 use fakes::{FAKE_NETWORK, FakeTxGenerator};
 use ledger_core::{
     AccountPolicy, AccountPolicyState, ActionBodyError, BoundedVec, DELAYED_ROW_GAS, DecodeError,
-    Delay, Encode as _, GasAmount, GasPrice, LogicalKey, NetworkId, PreparationError, RoleLists,
-    SignaturePosition, SignatureScheme, SignerError, SigningKey, Triplet, TripletIndex,
+    Delay, Encode as _, GasAmount, GasPrice, LogicalKey, Metadata, NetworkId, PreparationError,
+    RoleLists, SignaturePosition, SignatureScheme, SignerError, SigningKey, Triplet, TripletIndex,
     decode_exact,
 };
 use std::collections::VecDeque;
@@ -4021,12 +4021,139 @@ fn guarded_transfer_policy() -> AccountPolicy {
 }
 
 #[test]
+fn test_replacement_byte_limit_counts_only_the_new_copy_and_other_senders() {
+    let original = transaction(1, 0, 2, 2, 100);
+    let other = transaction(3, 0, 1, 2, 100);
+    let mut larger = body(1, 0, 20, 2, 100);
+    larger.metadata = Some(Metadata([7; 32]));
+    let replacement = signed_by(1, larger);
+    let exact = size_bytes(&other) + size_bytes(&replacement);
+    let hash = original.tx_hash(TEST_NETWORK);
+    for limit in [exact - 1, exact] {
+        let mut config = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
+        config.pool_limits.max_bytes = limit;
+        let mut node = node_with(config);
+        for tx in [&other, &original] {
+            assert_eq!(
+                node.submit_transaction(tx.clone(), NOW),
+                SubmitOutcome::Placed(Placement::Pool)
+            );
+        }
+        let result = node.submit_transaction(replacement.clone(), NOW + 1);
+        if limit == exact {
+            assert_eq!(result, SubmitOutcome::Placed(Placement::Pool));
+            assert_eq!(
+                node.pool().of_sender(address(1)),
+                Some(replacement.tx_hash(TEST_NETWORK))
+            );
+            assert_eq!(node.waiting().get(hash), Some(&original));
+        } else {
+            assert_eq!(
+                result,
+                SubmitOutcome::Placed(Placement::Refused(Refusal::PoolFull))
+            );
+            assert_eq!(node.pool().of_sender(address(1)), Some(hash));
+            assert_eq!(node.storage().tx(hash).as_ref(), Some(&original));
+            assert!(node.waiting().is_empty());
+        }
+        assert_eq!(
+            node.pool().of_sender(address(3)),
+            Some(other.tx_hash(TEST_NETWORK))
+        );
+    }
+}
+
+#[test]
+fn test_replacement_too_large_on_a_tip_change_stays_in_waiting() {
+    let pooled = transaction(1, 0, 2, 2, 100);
+    let other = transaction(3, 0, 1, 2, 100);
+    let mut larger = body(1, 0, 20, 2, 100);
+    larger.metadata = Some(Metadata([7; 32]));
+    let waiting = signed_by(1, larger);
+    let hash = waiting.tx_hash(TEST_NETWORK);
+    let mut config = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
+    config.pool_limits.max_bytes = size_bytes(&pooled) + size_bytes(&other);
+    let mut node = node_with(config);
+    for tx in [&other, &pooled] {
+        assert_eq!(
+            node.submit_transaction(tx.clone(), NOW),
+            SubmitOutcome::Placed(Placement::Pool)
+        );
+    }
+    // A previously waiting offer now wins the bid but cannot fit alongside the other sender.
+    assert!(node.waiting.insert(hash, waiting.clone(), address(1), NOW));
+    node.place_again(address(1), Vec::new(), NOW + 1);
+    assert_eq!(node.waiting().get(hash), Some(&waiting));
+    assert_eq!(
+        node.pool().of_sender(address(1)),
+        Some(pooled.tx_hash(TEST_NETWORK))
+    );
+    assert_eq!(
+        node.pool().of_sender(address(3)),
+        Some(other.tx_hash(TEST_NETWORK))
+    );
+    assert_eq!(node.waiting.remove(hash).unwrap().received, NOW);
+}
+
+#[test]
+fn test_replacement_byte_limit_preserves_a_waiting_copy_and_its_competitor() {
+    let original = transaction(1, 0, 2, 2, 100);
+    let competing = transaction(1, 0, 20, 2, 101);
+    let other = transaction(3, 0, 1, 2, 100);
+    let hash = original.tx_hash(TEST_NETWORK);
+    let mut config = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
+    config.pool_limits.max_bytes = size_bytes(&competing) + size_bytes(&other);
+    let mut node = node_with(config);
+    for tx in [&other, &original, &competing] {
+        assert_eq!(
+            node.submit_transaction(tx.clone(), NOW),
+            SubmitOutcome::Placed(Placement::Pool)
+        );
+    }
+    assert_eq!(node.waiting().get(hash), Some(&original));
+
+    // Both previous copies need another signature under the new policy.
+    node.storage
+        .write(vec![WriteOp::PutStateRow(StateRow::AccountConfig(
+            address(1),
+            Some(configured(guarded_transfer_policy())),
+        ))]);
+    let replacement = Transaction {
+        body: original.body.clone(),
+        authorization: RoleLists::from_single_signers(
+            Some(signing_key(1).authorize_tx(&hash).unwrap()),
+            Some(signing_key(2).authorize_tx(&hash).unwrap()),
+        ),
+    };
+    let members = node.storage().pool_members();
+    assert_eq!(
+        node.submit_transaction(replacement, NOW + 1),
+        SubmitOutcome::Placed(Placement::Refused(Refusal::PoolFull))
+    );
+    assert_eq!(node.storage().pool_members(), members);
+    assert_eq!(
+        node.pool().of_sender(address(1)),
+        Some(competing.tx_hash(TEST_NETWORK))
+    );
+    assert_eq!(
+        node.pool().of_sender(address(3)),
+        Some(other.tx_hash(TEST_NETWORK))
+    );
+    assert_eq!(node.waiting().get(hash), Some(&original));
+}
+
+#[test]
 fn test_resubmission_keeps_the_original_copy_when_the_new_authorization_does_not_fit() {
     let original = transaction(1, 0, 2, 2, 100);
     let hash = original.tx_hash(TEST_NETWORK);
     let mut config = funded(&[(1, FUNDS), (2, FUNDS)]);
-    config.pool_limits.max_bytes = size_bytes(&original);
+    let other = transaction(2, 0, 1, 1, 100);
+    config.pool_limits.max_bytes = size_bytes(&original) + size_bytes(&other);
     let mut node = node_with(config);
+    assert_eq!(
+        node.submit_transaction(other.clone(), NOW),
+        SubmitOutcome::Placed(Placement::Pool)
+    );
     assert_eq!(
         node.submit_transaction(original.clone(), NOW),
         SubmitOutcome::Placed(Placement::Pool)
@@ -4049,7 +4176,12 @@ fn test_resubmission_keeps_the_original_copy_when_the_new_authorization_does_not
         SubmitOutcome::Placed(Placement::Refused(Refusal::PoolFull))
     );
     assert_eq!(node.pool().of_sender(address(1)), Some(hash));
-    assert_eq!(node.storage().pool_members(), vec![(hash, NOW)]);
+    assert_eq!(
+        node.pool().of_sender(address(2)),
+        Some(other.tx_hash(TEST_NETWORK))
+    );
+    assert_eq!(node.storage().pool_members().len(), 2);
+    assert!(node.storage().pool_members().contains(&(hash, NOW)));
     assert_eq!(node.storage().tx(hash), Some(original.clone()));
 
     // A copy waiting outside the pool can meet the same capacity refusal.
@@ -4061,6 +4193,10 @@ fn test_resubmission_keeps_the_original_copy_when_the_new_authorization_does_not
     );
     assert_eq!(node.waiting().get(hash), Some(&original));
     assert_eq!(node.pool().of_sender(address(1)), None);
+    assert_eq!(
+        node.pool().of_sender(address(2)),
+        Some(other.tx_hash(TEST_NETWORK))
+    );
 }
 
 #[test]

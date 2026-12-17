@@ -54,6 +54,19 @@ fn a_second_transaction_of_a_sender_is_refused() {
 }
 
 #[test]
+fn test_replacement_checks_the_byte_and_slot_limits_without_eviction() {
+    let mut pool = pool(2, 300);
+    pool.insert(tx_hash(1), entry(1, 1, 100, 0));
+    assert!(pool.fits_replacement(None, 200));
+    assert!(!pool.fits_replacement(None, 201));
+    pool.insert(tx_hash(2), entry(2, 2, 100, 0));
+    assert!(!pool.fits_replacement(None, 1));
+    assert!(pool.fits_replacement(Some(tx_hash(1)), 200));
+    assert!(!pool.fits_replacement(Some(tx_hash(1)), 201));
+    assert!(!pool.fits_replacement(Some(tx_hash(1)), usize::MAX));
+}
+
+#[test]
 fn room_is_made_by_evicting_strictly_lower_priority_fees_only() {
     let mut pool = pool(2, 1_000);
     pool.insert(tx_hash(1), entry(1, 5, 100, 0));

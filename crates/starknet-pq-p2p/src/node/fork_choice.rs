@@ -14,7 +14,7 @@ use crate::storage::{BlockStatus, Storage, WriteOp};
 use crate::transaction::{ActionBody, Transaction};
 use crate::tx_list_entry::listed_tx_hashes;
 
-use crate::node::{Action, FIRST_SEEN_RETENTION, Node, Offer, Relay, touched_address};
+use crate::node::{Action, CopySource, FIRST_SEEN_RETENTION, Node, Offer, Relay, touched_address};
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Moves the node to the stored chain with the most work that holds no invalid block,
@@ -375,46 +375,23 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 return;
             }
         }
-        // (transaction, offer): the pool's own is not announced again, a waiting one is
-        // announced when it enters the pool, a returning one is not (one-shot propagation).
-        let mut offers: Vec<(Transaction, Offer)> = Vec::new();
+        let mut offers = Vec::new();
         if let Some(pool_tx) = pool_tx {
             let transaction = self.storage.tx(pool_tx);
             let entry = self.remove_from_pool(pool_tx);
             if let (Some(transaction), Some(entry)) = (transaction, entry) {
-                offers.push((
-                    transaction,
-                    Offer {
-                        from: None,
-                        announce: false,
-                        seen: entry.first_seen,
-                    },
-                ));
+                offers.push((transaction, CopySource::Offered, entry.first_seen));
             }
         }
         for waiting in self.waiting.take_sender(account) {
-            offers.push((
-                waiting.transaction,
-                Offer {
-                    from: None,
-                    announce: true,
-                    seen: waiting.received,
-                },
-            ));
+            offers.push((waiting.transaction, CopySource::Waiting, waiting.received));
         }
         for transaction in returned {
-            offers.push((
-                transaction,
-                Offer {
-                    from: None,
-                    announce: false,
-                    seen: now,
-                },
-            ));
+            offers.push((transaction, CopySource::Offered, now));
         }
         // Within a nonce the pool's own goes first: a tip change is no new offer, so another of
         // the sender's takes the slot only by the replacement margin, as on arrival.
-        offers.sort_by_key(|(transaction, _)| {
+        offers.sort_by_key(|(transaction, _, _)| {
             let body = &transaction.body;
             let tx_hash = transaction.tx_hash(self.config.network);
             let is_not_the_pool_tx = pool_tx != Some(tx_hash);
@@ -425,8 +402,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 tx_hash,
             )
         });
-        for (transaction, offer) in offers {
-            self.place(transaction, offer, now);
+        for (transaction, source, seen) in offers {
+            let offer = Offer {
+                from: None,
+                // One-shot propagation: only a waiting transaction is new to peers.
+                announce: source == CopySource::Waiting,
+                seen,
+            };
+            self.place_copy(transaction, offer, now, source);
         }
     }
 }
