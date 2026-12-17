@@ -27,7 +27,11 @@ It cannot send when the owner or guardian threshold exceeds one.
   one key, no guardian and no delay. A single-signature payment to an existing
   recipient costs 53,000 gas without metadata and 53,512 with it.
 - **Accounts made in the browser.** The wallet draws the seed with `crypto.getRandomValues`
-  and stores it in this browser, with the address the seed gives.
+  and stores it in this browser, with the address the seed gives. **Export accounts**
+  writes these accounts, the watch list and the replacement keys of recoveries and key
+  rotations to a JSON file, seeds included; **Import accounts** adds a file's accounts to
+  those the browser holds, and refuses the file if an account's seed gives another address
+  or a replacement key's seed does not load. What the browser holds wins over the file.
 - **Even and odd funded accounts.** A funded account of even index is its key alone, with no
   delay. For a fresh odd account, choose **Set up guardian** to sign an owner-only config
   change at nonce zero. Once it lands, account 0 co-signs transfers and
@@ -130,7 +134,7 @@ when it gets a 403.
 | Path | What |
 | --- | --- |
 | `signer/` | Rust compiled to WebAssembly with wasm-bindgen. The signer uses [the shared devnet key derivation](../../crates/fakes/src/funded_account.rs) and `ledger_core` to build, price, sign and decode transactions. It also derives accounts from browser-generated seeds. The mnemonic reference implementation in `mnemonic_account.rs` follows [the derivation guide](../../docs/WALLET_KEY_DERIVATION.md). The wallet pages do not use it yet. |
-| `lib/` | The TypeScript side: the node API client (`nodeApi.ts`), the chain panel's figures (`chain.ts`), the faults and the answers they should get (`faults.ts`), accounts and the faucet, the signer worker (`signer/`), amounts, balance tracking and the log of sent transactions. |
+| `lib/` | The TypeScript side: the node API client (`nodeApi.ts`), the chain panel's figures (`chain.ts`), the faults and the answers they should get (`faults.ts`), accounts and the faucet, the file of exported accounts (`cast.ts`), the signer worker (`signer/`), amounts, balance tracking and the log of sent transactions. |
 | `components/`, `app/` | The Next.js app: the wallet screen (`WalletApp`), its activity rows (`ActivityList`), the status line and chain panel (`ChainPanel`), the copy chips (`Copy`), and the Send and Mint flows. |
 | `scripts/` | `build-signer.sh` builds `signer/` into `signer-pkg/` and `public/signer/`; `vercel-build.sh` is Vercel's build; `verify-devnet.mjs` sends payments, config changes, an alert, a recovery and a key rotation signed by the built signer to a running devnet. |
 

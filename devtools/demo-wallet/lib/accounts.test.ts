@@ -9,6 +9,8 @@ import {
   mergeReplacementKeys,
   nextOwnLabel,
   usableReplacementKeys,
+  withImportedAccounts,
+  withImportedKeys,
   randomSeedHex,
   withSender,
   withWatched,
@@ -149,5 +151,36 @@ describe("withSender", () => {
     const request = { nonce: 1 };
     expect(withSender({ sender: "0x05" }, request)).toEqual({ nonce: 1, sender: "0x05" });
     expect(withSender({}, request)).toBe(request);
+  });
+});
+
+describe("withImportedAccounts", () => {
+  const account = (label: string, seed: string, createdAt: number) => ({
+    label, scheme: "SLH-BLAKE2s-128s", seed, address: "0x" + seed.slice(2, 4).repeat(32), createdAt,
+  });
+
+  it("adds the accounts it lacks, keeps those it holds, and relabels one whose label is taken", () => {
+    const mine = account("My account 1", "0x0a", 1);
+    const sameSeed = { ...mine, label: "Alice" };
+    const clash = account("My account 1", "0x0b", 2);
+    const named = account("Bob", "0x0c", 3);
+    expect(withImportedAccounts([mine], [sameSeed, clash, named])).toEqual([mine, { ...clash, label: "My account 2" }, named]);
+    expect(withImportedAccounts([mine], [])).toEqual([mine]);
+    // An imported account older than the held ones comes first.
+    const older = account("Carol", "0x0d", 0);
+    expect(withImportedAccounts([mine], [older])).toEqual([older, mine]);
+  });
+});
+
+describe("withImportedKeys", () => {
+  const key = (seed: string, createdAt: number): ReplacementKey => ({
+    address: "0x" + "05".repeat(32), scheme: "SLH-BLAKE2s-128s", seed, createdAt,
+  });
+
+  it("adds the keys of seeds it lacks, and keeps a held key as it is whatever the file says of its seed", () => {
+    const held = key("0x0a", 1);
+    const marked = { ...held, address: "0x" + "06".repeat(32), refused: true as const };
+    const fresh = { ...key("0x0b", 2), refused: true as const };
+    expect(withImportedKeys([held], [marked, fresh])).toEqual([held, fresh]);
   });
 });

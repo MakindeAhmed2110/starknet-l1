@@ -10,6 +10,8 @@ import {
   type ReplacementKey,
   fundedKeyRef,
   mergeOwnAccounts,
+  withImportedAccounts,
+  withImportedKeys,
   mergeReplacementKeys,
   usableReplacementKeys,
   nextOwnLabel,
@@ -63,6 +65,7 @@ import {
   withStatuses,
 } from "@/lib/sentLog";
 import { SignerClient } from "@/lib/signer/signerClient";
+import { MAX_CAST_BYTES, type WatchedEntry, castJson, parseCast } from "@/lib/cast";
 import { globalKey, loadJson, networkKey, removeStored, saveJson } from "@/lib/storage";
 
 import { ActivityList } from "./ActivityList";
@@ -85,13 +88,6 @@ const NETWORK_LABEL = process.env.NEXT_PUBLIC_NETWORK_LABEL ?? "devnet";
 const NUM_FUNDED_ACCOUNTS = fundedAccountsSetting(process.env.NEXT_PUBLIC_FUNDED_ACCOUNTS);
 /** Wallet preference for a new seed, when enabled by the network. */
 const DEFAULT_SCHEME = process.env.NEXT_PUBLIC_SCHEME ?? "SLH-BLAKE2s-128s";
-
-/** An account on the watch list. */
-interface Watched {
-  address: string;
-  /** Its funded index, when it was added by one. */
-  index: number | undefined;
-}
 
 /** What the wallet knows of one account: its last read and the changes it saw. */
 interface Tracked extends TrackedBalance {
@@ -144,7 +140,9 @@ export function WalletApp() {
   const [replacementKeys, setReplacementKeys] = useState<ReplacementKey[]>([]);
   const [choice, setChoice] = useState<AccountChoice>();
   const [active, setActive] = useState<LoadedAccount>();
-  const [watched, setWatched] = useState<Watched[]>([]);
+  const [watched, setWatched] = useState<WatchedEntry[]>([]);
+  // What the last import of accounts did, or why it did nothing.
+  const [castNote, setCastNote] = useState<string>();
   const [tracked, setTracked] = useState<Record<string, Tracked>>({});
   // The config in force, as last read, of each account this browser holds a replacement key for. It
   // goes through its text, so a read that changes nothing chooses no key anew.
@@ -268,7 +266,7 @@ export function WalletApp() {
     setReplacementKeys(loadJson<ReplacementKey[]>(storeKey("replacement-keys") ?? "", []));
     // A choice made while the network was still being read wins over the stored one.
     setChoice((previous) => previous ?? loadJson<AccountChoice | undefined>(choiceKey, undefined));
-    setWatched(loadJson<Watched[]>(storeKey("watched") ?? "", []));
+    setWatched(loadJson<WatchedEntry[]>(storeKey("watched") ?? "", []));
     setSent(loadJson<SentTransaction[]>(storeKey("sent") ?? "", []));
     setTracked(loadJson<Record<string, Tracked>>(storeKey("tracked") ?? "", {}));
     setLoaded(true);
@@ -945,6 +943,61 @@ export function WalletApp() {
     }
   }
 
+  // The accounts and keys this browser holds: those of storage with `held`, this tab's, as the
+  // writes above merge them, so what another tab stored since this one loaded is in them too.
+  const browserAccounts = (held: OwnAccount[]) =>
+    mergeOwnAccounts(loadJson<OwnAccount[]>(storeKey("own-accounts") ?? "", []), held);
+  const browserKeys = (held: ReplacementKey[]) =>
+    mergeReplacementKeys(loadJson<ReplacementKey[]>(storeKey("replacement-keys") ?? "", []), held);
+
+  /** Downloads the accounts this browser holds for the network as a JSON file. */
+  function exportCast() {
+    const text = castJson({ ownAccounts: browserAccounts(ownAccounts), watched, replacementKeys: browserKeys(replacementKeys) });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+    link.download = "demo-wallet-accounts.json";
+    link.click();
+    URL.revokeObjectURL(link.href);
+  }
+
+  /**
+   * Adds the accounts of an exported file to those this browser holds. The file is refused whole
+   * if an account's seed does not give its address, since the wallet would never act as it, or if
+   * a replacement key's seed does not load, since the account it signs for could then never load.
+   * What the browser holds wins over the file: a key or an account of the same seed keeps its entry.
+   */
+  async function importCast(file: File) {
+    // Before storage is read, the lists are empty, and its read would replace what this adds.
+    if (signer === undefined || !loaded) return setCastNote("The wallet is not ready yet.");
+    if (file.size > MAX_CAST_BYTES) return setCastNote(`Not imported: the file is over ${MAX_CAST_BYTES} bytes.`);
+    try {
+      const cast = parseCast(await file.text());
+      for (const account of cast.ownAccounts) {
+        const info = await signer.loadKey({ kind: "seed", scheme: account.scheme, seed: account.seed });
+        if (info.address !== account.address) {
+          return setCastNote(`Not imported: the seed of ${account.label} gives another address than its own.`);
+        }
+      }
+      for (const key of cast.replacementKeys) {
+        await signer.loadKey({ kind: "seed", scheme: key.scheme, seed: key.seed });
+      }
+      // Merged into what the browser holds, not this tab alone, so an entry another tab stored
+      // keeps its place over the file's, and a label it took is not taken again.
+      setOwnAccounts((previous) => withImportedAccounts(browserAccounts(previous), cast.ownAccounts));
+      setWatched((previous) => cast.watched.reduce(withWatched, previous));
+      setReplacementKeys((previous) => withImportedKeys(browserKeys(previous), cast.replacementKeys));
+      // Counted on the lists as this render holds them: what the updates above add to them.
+      const heldAccounts = browserAccounts(ownAccounts);
+      const heldKeys = browserKeys(replacementKeys);
+      const accountsAdded = withImportedAccounts(heldAccounts, cast.ownAccounts).length - heldAccounts.length;
+      const watchedAdded = cast.watched.reduce(withWatched, watched).length - watched.length;
+      const keysAdded = withImportedKeys(heldKeys, cast.replacementKeys).length - heldKeys.length;
+      setCastNote(`Added ${accountsAdded} accounts, ${watchedAdded} watched and ${keysAdded} replacement keys.`);
+    } catch (error) {
+      setCastNote(`Not imported: ${errorText(error)}`);
+    }
+  }
+
   async function addWatch(input: string): Promise<string | undefined> {
     const parsed = parseRecipient(input, numFunded);
     if (parsed.kind === "invalid") return parsed.reason;
@@ -1273,6 +1326,29 @@ export function WalletApp() {
             WebAssembly. New accounts keep their key in this browser: clearing site data loses them. Funded keys come
             from public seeds, so never use any of this for something of value.
           </p>
+          <div className="footnote">
+            {/* Until storage is read, the lists are empty and so would the file be. */}
+            <button className="btn link" onClick={exportCast} disabled={!loaded}>
+              Export accounts
+            </button>
+            {" · "}
+            <label className="btn link">
+              Import accounts
+              <input
+                type="file"
+                accept="application/json,.json"
+                hidden
+                disabled={!loaded}
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (file !== undefined) void importCast(file);
+                }}
+              />
+            </label>
+            {" · "}the file holds the seeds of the accounts made in this browser.
+            {castNote !== undefined && <p>{castNote}</p>}
+          </div>
         </aside>
       </main>
 
@@ -1513,7 +1589,7 @@ function AccountChooser(props: {
 }
 
 function WatchList(props: {
-  watched: Watched[];
+  watched: WatchedEntry[];
   /** The faucet's funded index, the example in the input; `undefined` until the node says. */
   faucetIndex: number | undefined;
   tracked: Record<string, Tracked>;

@@ -165,6 +165,29 @@ export function nextOwnLabel(accounts: OwnAccount[]): string {
 }
 
 /**
+ * `held` with the accounts of `imported` it lacks, oldest first. An account already held keeps
+ * its entry; one added under a label already taken gets the next free label instead.
+ */
+export function withImportedAccounts(held: OwnAccount[], imported: OwnAccount[]): OwnAccount[] {
+  let accounts = held;
+  for (const account of imported) {
+    if (accounts.some((each) => each.scheme === account.scheme && each.seed === account.seed)) continue;
+    const label = accounts.some((each) => each.label === account.label) ? nextOwnLabel(accounts) : account.label;
+    accounts = [...accounts, { ...account, label }];
+  }
+  return mergeOwnAccounts(accounts, []);
+}
+
+/**
+ * `held` with the keys of `imported` whose seed it lacks. A key already held keeps its entry,
+ * its address and whether it was refused, whatever the imported entry of its seed says.
+ */
+export function withImportedKeys(held: ReplacementKey[], imported: ReplacementKey[]): ReplacementKey[] {
+  const fresh = imported.filter((key) => !held.some((each) => each.scheme === key.scheme && each.seed === key.seed));
+  return mergeReplacementKeys(held, fresh);
+}
+
+/**
  * Submits by `submit` a change that installs `key`, keeping the key by `keep` before the node
  * answers, and through an unconfirmed answer: the change may be in the pool, and once in force
  * this key is the account's only one. Only a refusal, by the node or by the network before any

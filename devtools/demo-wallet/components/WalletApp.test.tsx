@@ -215,6 +215,29 @@ class FundedKeysWorker extends SilentWorker {
 }
 
 /**
+ * A worker on which each seed of 48 bytes gives a key and an address of its own bytes: the key its
+ * first 32 bytes, the address its last 32. A seed of another length does not load.
+ */
+class BytesKeysWorker extends FundedKeysWorker {
+  override postMessage(sent?: unknown): void {
+    const message = sent as { id: number; op: string; key?: { kind: string; seed?: string } };
+    if (message.op !== "loadKey" || message.key?.kind !== "seed") return super.postMessage(sent);
+    const seed = message.key.seed ?? "";
+    const publicKey = "0x" + seed.slice(2, 66);
+    const answer = seed.length !== 2 + 96
+      ? { id: message.id, ok: false, error: "the seed is not 48 bytes" }
+      : {
+        id: message.id, ok: true,
+        value: {
+          address: "0x" + seed.slice(34, 98), keySlot: { schemeType: 2, publicKey }, publicKey,
+          scheme: "SLH-BLAKE2s-128s", guardian: null, setup: null, loadMs: 0,
+        },
+      };
+    setTimeout(() => (this.onmessage as (event: { data: unknown }) => void)({ data: answer }), 0);
+  }
+}
+
+/**
  * A node at height 10 whose account reads fail while `accountsDown` is set, and which answers
  * the network read only once `networkGate` resolves.
  */
@@ -867,20 +890,7 @@ describe("WalletApp", () => {
   });
 
   it("signs for an account made in this browser with its replacement key once the config in force names it", async () => {
-    // Each seed gives a key and an address of its own bytes.
-    class SeedKeysWorker extends FundedKeysWorker {
-      override postMessage(sent?: unknown): void {
-        const message = sent as { id: number; op: string; key?: { kind: string; seed?: string } };
-        if (message.op !== "loadKey" || message.key?.kind !== "seed") return super.postMessage(sent);
-        const publicKey = "0x" + (message.key.seed ?? "").slice(2, 66);
-        const value = {
-          address: "0x" + (message.key.seed ?? "").slice(34, 98), keySlot: { schemeType: 2, publicKey }, publicKey,
-          scheme: "SLH-BLAKE2s-128s", guardian: null, setup: null, loadMs: 0,
-        };
-        setTimeout(() => (this.onmessage as (event: { data: unknown }) => void)({ data: { id: message.id, ok: true, value } }), 0);
-      }
-    }
-    vi.stubGlobal("Worker", SeedKeysWorker);
+    vi.stubGlobal("Worker", BytesKeysWorker);
     const network = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
     const mine = "0x" + "0a".repeat(32);
     window.localStorage.setItem(
@@ -1108,6 +1118,90 @@ describe("WalletApp", () => {
     // Block 9 is one click back.
     fireEvent.click(within(chain).getByRole("button", { name: "Previous block" }));
     expect(within(chain).getByText("No transactions: a block with only its reward.")).toBeDefined();
+  });
+
+  it("exports the accounts this browser holds, and imports a file of them into another", async () => {
+    vi.stubGlobal("Worker", BytesKeysWorker);
+    const network = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
+    const mine = { label: "My account 1", scheme: "SLH-BLAKE2s-128s", seed: "0x" + "0a".repeat(48), address: "0x" + "0a".repeat(32), createdAt: 1 };
+    const key = { address: mine.address, scheme: "SLH-BLAKE2s-128s", seed: "0x" + "0b".repeat(48), createdAt: 2 };
+    window.localStorage.setItem(`${network}:own-accounts`, JSON.stringify([mine]));
+    window.localStorage.setItem(`${network}:watched`, JSON.stringify([{ address: watchedAddress, index: 504 }]));
+    window.localStorage.setItem(`${network}:replacement-keys`, JSON.stringify([key]));
+    const blobs: Blob[] = [];
+    vi.stubGlobal("URL", Object.assign(URL, {
+      createObjectURL: (blob: Blob) => (blobs.push(blob), "blob:cast"),
+      revokeObjectURL: () => {},
+    }));
+    vi.stubGlobal("fetch", fakeNode().fetchImpl);
+    render(<WalletApp />);
+    const watching = await screen.findByRole("region", { name: "Watching" });
+    await within(watching).findByTitle(watchedAddress);
+    // Another tab makes an account after this one has read storage: the file has it too.
+    const theirs = { ...mine, label: "My account 2", seed: "0x" + "0c".repeat(48), address: "0x" + "0c".repeat(32), createdAt: 3 };
+    window.localStorage.setItem(`${network}:own-accounts`, JSON.stringify([mine, theirs]));
+    // And keeps a replacement key: the file has it too.
+    const theirKey = { ...key, seed: "0x" + "0c".repeat(48), createdAt: key.createdAt + 1 };
+    window.localStorage.setItem(`${network}:replacement-keys`, JSON.stringify([key, theirKey]));
+    fireEvent.click(screen.getByRole("button", { name: "Export accounts" }));
+    const [blob] = blobs;
+    const exported = JSON.parse(await blob!.text());
+    expect(exported).toEqual({
+      ownAccounts: [mine, theirs], watched: [{ address: watchedAddress, index: 504 }], replacementKeys: [key, theirKey],
+    });
+    const file = { ...exported, ownAccounts: [mine], replacementKeys: [key] };
+
+    // Another browser, which holds none of them, on a node that has not answered the network read yet.
+    cleanup();
+    window.localStorage.clear();
+    let releaseNetwork = () => {};
+    vi.stubGlobal("fetch", fakeNode(new Promise<void>((resolve) => (releaseNetwork = resolve))).fetchImpl);
+    render(<WalletApp />);
+    await screen.findByRole("region", { name: "Watching" });
+    const input = screen.getByLabelText("Import accounts") as HTMLInputElement;
+    // Import is off until the wallet has read its storage, which waits for the network: what it
+    // added would be replaced by that read.
+    expect(input.disabled).toBe(true);
+    fireEvent.change(input, { target: { files: [new File([JSON.stringify(file)], "accounts.json")] } });
+    await screen.findByText("The wallet is not ready yet.");
+    releaseNetwork();
+    await waitFor(() => expect(input.disabled).toBe(false));
+    // A file whose account's seed gives another address is refused whole.
+    const forged = { ...file, ownAccounts: [{ ...mine, address: "0x" + "0f".repeat(32) }] };
+    fireEvent.change(input, { target: { files: [new File([JSON.stringify(forged)], "accounts.json")] } });
+    await screen.findByText("Not imported: the seed of My account 1 gives another address than its own.");
+    expect(window.localStorage.getItem(`${network}:own-accounts`)).toBe("[]");
+
+    // So is one whose replacement key's seed does not load.
+    const badKey = { ...file, replacementKeys: [{ ...key, seed: "0x0b0b" }] };
+    fireEvent.change(input, { target: { files: [new File([JSON.stringify(badKey)], "accounts.json")] } });
+    await screen.findByText("Not imported: the seed is not 48 bytes");
+    expect(window.localStorage.getItem(`${network}:replacement-keys`)).toBe("[]");
+
+    fireEvent.change(input, { target: { files: [new File([JSON.stringify(file)], "accounts.json")] } });
+    await screen.findByText("Added 1 accounts, 1 watched and 1 replacement keys.");
+    await waitFor(() => expect(JSON.parse(window.localStorage.getItem(`${network}:own-accounts`) ?? "null")).toEqual([mine]));
+    expect(JSON.parse(window.localStorage.getItem(`${network}:watched`) ?? "null")).toEqual([{ address: watchedAddress, index: 504 }]);
+    expect(JSON.parse(window.localStorage.getItem(`${network}:replacement-keys`) ?? "null")).toEqual([key]);
+
+    // Another tab stores an account after this one has read storage: a file account of its seed
+    // keeps the stored entry, and one of another seed does not take its label.
+    const stored = { ...mine, label: "Alice", seed: "0x" + "0d".repeat(48), address: "0x" + "0d".repeat(32), createdAt: 4 };
+    window.localStorage.setItem(`${network}:own-accounts`, JSON.stringify([mine, stored]));
+    const clash = { ...mine, label: "Alice", seed: "0x" + "0e".repeat(48), address: "0x" + "0e".repeat(32), createdAt: 5 };
+    const both = { ...file, ownAccounts: [{ ...stored, label: "Bob", createdAt: 9 }, clash] };
+    fireEvent.change(input, { target: { files: [new File([JSON.stringify(both)], "accounts.json")] } });
+    await screen.findByText("Added 1 accounts, 0 watched and 0 replacement keys.");
+    await waitFor(() => expect(JSON.parse(window.localStorage.getItem(`${network}:own-accounts`) ?? "null")).toEqual([
+      mine, stored, { ...clash, label: "My account 3" },
+    ]));
+
+    // The same file again adds nothing, and a key of a held seed keeps its entry, address and all,
+    // though the file marks it refused.
+    const moved = { ...file, replacementKeys: [{ ...key, address: "0x" + "0f".repeat(32), refused: true }] };
+    fireEvent.change(input, { target: { files: [new File([JSON.stringify(moved)], "accounts.json")] } });
+    await screen.findByText("Added 0 accounts, 0 watched and 0 replacement keys.");
+    expect(JSON.parse(window.localStorage.getItem(`${network}:replacement-keys`) ?? "null")).toEqual([key]);
   });
 
   it("leaves the accounts made in this browser out of Watching", async () => {
