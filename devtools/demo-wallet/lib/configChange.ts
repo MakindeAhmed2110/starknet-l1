@@ -96,7 +96,7 @@ export function brokenChangeRule(draft: ChangeDraft, context: ChangeContext) {
 
 /**
  * The rule of the node's that a change under `row` breaks by replacing `pending`, the change that
- * waits, at the tip's timestamp `now`; `undefined` for none, or with no change waiting. A
+ * waits, at the head's timestamp `now`; `undefined` for none, or with no change waiting. A
  * recovery is a change too, and replaces one the same way.
  */
 export function brokenReplacementRule(

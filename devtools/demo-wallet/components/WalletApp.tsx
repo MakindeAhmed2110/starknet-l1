@@ -1340,7 +1340,7 @@ export function WalletApp() {
         !setup &&
         active !== undefined &&
         myAccount !== undefined &&
-        tip !== undefined &&
+        head !== undefined &&
         signer !== undefined &&
         network !== undefined && (
           <RecoverSheet
@@ -1354,7 +1354,7 @@ export function WalletApp() {
             me={active}
             myAccount={myAccount}
             submission={submitted}
-            nextBasePrice={tip.nextBasePrice}
+            nextBasePrice={head.nextBasePrice}
             checksOff={checksOff}
             onClose={() => setSheet(undefined)}
             onSent={(entry) => setSent((previous) => withSent(previous, entry))}

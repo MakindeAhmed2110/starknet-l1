@@ -856,9 +856,9 @@ describe("WalletApp", () => {
     expect(screen.queryByText("Its recovery's, made in this browser")).toBeNull();
 
     keysInForce = { [recovered]: RECOVERY_PUBLIC_KEY };
-    // The wallet reads accounts again on a new tip.
-    chainTip = 11;
-    tipHash = "0x" + chainTip.toString(16).padStart(64, "0");
+    // The wallet reads accounts again on a new head.
+    chainHead = 11;
+    headHash = "0x" + chainHead.toString(16).padStart(64, "0");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });

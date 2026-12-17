@@ -60,7 +60,7 @@ export interface RecoveryContext {
   nonce: number;
   /** The change that waits, which the recovery replaces; `undefined` for none. */
   pending: PendingChange | undefined;
-  /** The tip's timestamp. */
+  /** The head's timestamp. */
   now: number;
   params: DelayParams;
 }

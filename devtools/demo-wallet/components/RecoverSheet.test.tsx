@@ -40,7 +40,7 @@ const newKey: KeyInfo = {
 function accountJson(recovery: boolean) {
   const owner = { guardian_required: false, owner_threshold: 1, delay: 1 };
   return {
-    tip: { hash: "0x" + "22".repeat(32), height: "119" },
+    head: { hash: "0x" + "22".repeat(32), height: "119" },
     exists: true,
     balance: "1000000000",
     nonce: "4",
@@ -76,7 +76,7 @@ function node(account: unknown, error?: { code: number; message: string }, edgeR
       return new Response("Forbidden", { status: 403 });
     }
     const answers = calls.map((call) => {
-      if (call.method === "spq_getTip") {
+      if (call.method === "spq_getHead") {
         return { jsonrpc: "2.0", id: call.id, result: { hash: ME, height: "119", timestamp: "1050", next_base_price: "1" } };
       }
       if (call.method === "spq_submitTransaction") {

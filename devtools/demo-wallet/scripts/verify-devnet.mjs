@@ -353,7 +353,7 @@ const recoveredConfig = {
   ...guarded,
   keys: [{ slots: [{ schemeType: initial.keys[0].slots[0].schemeType, publicKey: replacement.publicKey }] }],
 };
-const beforeRecovery = await call("spq_getTip");
+const beforeRecovery = await call("spq_getHead");
 const recovery = {
   network: network.network_id, nonce: recoveryOn.after.nonce, price: offeredPrice(beforeRecovery.next_base_price),
   priority: "1", signingMode: "guardian", sender: lost.address,
@@ -373,7 +373,7 @@ check(
 );
 console.log(`ok  the guardian alone recovers the account: gas ${recoveryPreview.gas}, block ${recovered.status.inclusion.height}`);
 
-const afterRecovery = await call("spq_getTip");
+const afterRecovery = await call("spq_getHead");
 const withReplacement = {
   network: network.network_id, nonce: recovered.after.nonce, price: offeredPrice(afterRecovery.next_base_price),
   priority: "1", signingMode: "owner", sender: lost.address,

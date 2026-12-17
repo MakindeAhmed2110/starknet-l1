@@ -60,7 +60,7 @@ interface Review {
   rule: string;
   /** How long it waits, in seconds, under the config in force. */
   delaySeconds: number;
-  /** The tip's timestamp when it was reviewed: the earliest its block can be stamped. */
+  /** The head's timestamp when it was reviewed: the earliest its block can be stamped. */
   now: number;
   preview: ActionPreview;
   expectation: Expectation | undefined;
@@ -89,7 +89,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
     try {
       if (guardian?.key === undefined) return fail("This wallet cannot sign as this account's guardian.");
       // Read now, not at the last poll: the nonce and the config may have moved.
-      const [mine, { timestamp: now }] = await Promise.all([props.api.account(props.me.address), props.api.tip()]);
+      const [mine, { timestamp: now }] = await Promise.all([props.api.account(props.me.address), props.api.head()]);
       const current = withOwnerKey(mine.config.inForce, props.me.keySlot);
       if (current.guardian !== guardian.address) {
         return fail("The guardian in force differs from this wallet's signing keys. Refresh the account.");
