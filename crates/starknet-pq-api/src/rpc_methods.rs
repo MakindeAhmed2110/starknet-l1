@@ -8,8 +8,7 @@ use jsonrpsee::types::error::ErrorCode;
 use jsonrpsee::types::{ErrorObjectOwned, Params};
 use ledger_core::{
     ActionBodyError, AlertTransitionError, DecodeError, PolicyAction, PolicyChangeError,
-    PreparationError, RoleListError, SchemeSet, SignaturePosition, SignatureScheme, SignerError,
-    decode_exact,
+    PreparationError, RoleListError, SignaturePosition, SignerError, decode_exact,
 };
 use starknet_pq_net::service::{BlockParts, NodeHandle};
 use starknet_pq_p2p::hash::TxHash;
@@ -277,6 +276,7 @@ fn signer_error(action: PolicyAction, error: SignerError) -> ApiError {
 
 fn rule_error(action: PolicyAction, failure: TxFailure) -> ApiError {
     match failure {
+        TxFailure::PriceBelowMinimum => ApiError::PriceBelowMinimum,
         TxFailure::Body(ActionBodyError::PriorityAbovePrice) => ApiError::PriorityAbovePrice,
         TxFailure::Body(ActionBodyError::ZeroTransferAmount) => ApiError::ZeroTransferAmount,
         TxFailure::Body(ActionBodyError::SelfTransfer) => ApiError::SelfTransfer,
@@ -345,17 +345,10 @@ async fn submit_transaction(
     })?;
     let action = transaction.body.payload.action();
     let network = context.network.network_id;
-    let enabled = SignatureScheme::ALL
-        .into_iter()
-        .filter(|scheme| context.network.schemes.contains(&scheme.tag()))
-        .collect::<Vec<_>>();
-    let schemes = SchemeSet::new(&enabled).map_err(|error| ApiError::Internal {
-        reason: error.to_string(),
-    })?;
-    transaction
-        .body
-        .check(schemes)
-        .map_err(|error| rule_error(action, TxFailure::Body(error)))?;
+    let rules = context.node.admission_rules();
+    rules
+        .check_body(&transaction.body)
+        .map_err(|error| rule_error(action, error))?;
     let tx_hash = transaction.tx_hash(network);
     // The signature is verified here, off the node's service loop, so one that does not verify
     // never takes the loop's time. The node verifies again what it is handed, as it does a
@@ -369,7 +362,7 @@ async fn submit_transaction(
     let (transaction, verifies) = tokio::task::spawn_blocking(move || {
         let verifies = transaction
             .authorization
-            .verify_signatures(&tx_hash, schemes);
+            .verify_signatures(&tx_hash, rules.signature_schemes);
         drop(permit);
         (transaction, verifies)
     })

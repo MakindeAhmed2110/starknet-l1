@@ -3,7 +3,7 @@
 //! aging out.
 
 use crate::pool_replacement::{PoolAction, ReplacementBid, ReplacementRefusal};
-use ledger_core::{Action, GasAmount, PolicyRef};
+use ledger_core::{Action, GasAmount, GasPrice, PolicyRef, SchemeSet};
 
 use crate::hash::{Address, TxHash};
 use crate::message::Message;
@@ -20,7 +20,32 @@ use crate::node::{
     replaces_its_body_alone_row, row_signers,
 };
 
+/// Network-wide admission requirements.
+#[derive(Clone, Copy, Debug)]
+pub struct AdmissionRules {
+    pub signature_schemes: SchemeSet,
+    min_price: GasPrice,
+}
+
+impl AdmissionRules {
+    /// Validate `body` against the network rules, including the minimum price.
+    pub fn check_body(&self, body: &ActionBody) -> Result<(), TxFailure> {
+        check_body(self.signature_schemes, body)?;
+        if body.price < self.min_price {
+            return Err(TxFailure::PriceBelowMinimum);
+        }
+        Ok(())
+    }
+}
+
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
+    pub fn admission_rules(&self) -> AdmissionRules {
+        AdmissionRules {
+            signature_schemes: self.config.signature_schemes,
+            min_price: self.rules.base_price_rule().minimum(),
+        }
+    }
+
     pub(super) fn admit_submitted(
         &mut self,
         transaction: Transaction,
@@ -103,22 +128,19 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         outcome
     }
 
-    /// Check signature schemes and the signed body before reading state (design §4.4).
+    /// Checks the body and signature schemes against the network rules (§4.4).
     pub(super) fn check_includable(&self, transaction: &Transaction) -> Result<(), TxFailure> {
-        let authorization = &transaction.authorization;
-        let schemes = self.config.signature_schemes;
-        if authorization
-            .entries()
-            .any(|(_, signature)| !schemes.contains(signature.scheme()))
-        {
-            return Err(TxFailure::DisabledScheme);
-        }
-        check_body(self.config.signature_schemes, &transaction.body)
+        let rules = self.admission_rules();
+        rules.check_body(&transaction.body)?;
+        transaction
+            .authorization
+            .check_schemes(rules.signature_schemes)
+            .map_err(|_| TxFailure::DisabledScheme)
     }
 
     /// Fast sync can check a body without its authorization (design §8.7).
     pub(super) fn is_body_includable(&self, action: &ActionBody) -> bool {
-        check_body(self.config.signature_schemes, action).is_ok()
+        self.admission_rules().check_body(action).is_ok()
     }
 
     /// The state checks of admission (design §4.4 step 4, `ACCOUNT_TX_DESIGN.md` 4.5) against

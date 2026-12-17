@@ -15,6 +15,13 @@ fn test_every_entry_signs_the_same_hash_and_the_commitment_keeps_both_roles() {
     let signed = lists(vec![sender.clone()], vec![sender.clone(), guardian.clone()]).unwrap();
     let enabled = SchemeSet::new(&SignatureScheme::ALL).unwrap();
     assert_eq!(signed.verify_signatures(&hash, enabled), Ok(()));
+    // The disabled guardian scheme takes precedence over the invalid sender signature.
+    assert_eq!(
+        signed.verify_signatures(&TxHash::from([8; 32]), SchemeSet::single(sender.scheme())),
+        Err(RoleListError::DisabledScheme(SignaturePosition::Guardian(
+            1
+        )))
+    );
     let bytes = [
         vec![1],
         sender.encode(),

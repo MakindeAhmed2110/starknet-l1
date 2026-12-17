@@ -31,9 +31,14 @@ pub trait ConsensusRules {
         ancestor: &dyn Fn(BlockHash) -> Option<StoredHeader>,
     ) -> Option<CompactTarget>;
 
-    /// The base price a child of `parent` must carry (the Price rule), from the parent's base
-    /// price and gas.
-    fn next_base_price(&self, parent: &BlockHeader) -> GasPrice;
+    /// The network rule for block prices and the minimum bid.
+    fn base_price_rule(&self) -> &BasePriceRule;
+
+    /// The base price a child of `parent` must carry (the Price rule).
+    fn next_base_price(&self, parent: &BlockHeader) -> GasPrice {
+        self.base_price_rule()
+            .next(parent.gas_used, parent.base_price)
+    }
 
     /// The reward minted into the header's reward address when the block is applied, on top of
     /// the priority fees of its transactions (design §6.4).
@@ -117,6 +122,11 @@ impl BasePriceRule {
         }
     }
 
+    /// Minimum price per unit of gas across all blocks.
+    pub const fn minimum(&self) -> GasPrice {
+        self.min_base_price.get()
+    }
+
     /// The base price of a block whose parent used `parent_gas` at `parent_base_price`. Gas
     /// above the limit counts as the limit. A result above `u128::MAX` is `u128::MAX`.
     pub fn next(&self, parent_gas: GasAmount, parent_base_price: GasPrice) -> GasPrice {
@@ -158,7 +168,7 @@ impl BasePriceRule {
             }
         };
         // The rule's ceiling (design item 19): a result above `u128::MAX` is `u128::MAX`.
-        GasPrice(next.saturating_to::<u128>()).max(self.min_base_price.get())
+        GasPrice(next.saturating_to::<u128>()).max(self.minimum())
     }
 }
 
@@ -242,8 +252,8 @@ impl ConsensusRules for FixedTargetRules {
         Some(self.target)
     }
 
-    fn next_base_price(&self, parent: &BlockHeader) -> GasPrice {
-        self.base_price.next(parent.gas_used, parent.base_price)
+    fn base_price_rule(&self) -> &BasePriceRule {
+        &self.base_price
     }
 
     fn block_reward(&self, _header: &BlockHeader) -> Amount {

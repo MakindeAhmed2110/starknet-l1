@@ -607,6 +607,7 @@ See the [RPC reference](../DEVNET.md) for request parameters, response fields
 and admission errors.
 ### Configurable policy replacement in the pool
 
+Only bids at or above the network minimum can replace a pooled transaction.
 Compare two valid requests with the same sender and nonce. Recheck the pooled
 request at the same head and timestamp before comparing. A stale request
 does not compete. Check the incoming request's own priority cap at admission.

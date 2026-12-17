@@ -61,8 +61,7 @@ export function describeAmountInputError(error: AmountInputError): string {
 
 /**
  * The price per unit of gas the wallet offers at base price `nextBasePrice` (a decimal string):
- * twice it, so a block or two of rising base price still takes the transaction, and at least 1,
- * so a replacement can outbid a pool transaction of price 0.
+ * twice the base price, with a minimum offer of 1.
  */
 export function offeredPrice(nextBasePrice: string): string {
   return (BigInt(nextBasePrice) * 2n || 1n).toString();

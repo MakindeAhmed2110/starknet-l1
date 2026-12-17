@@ -62,6 +62,7 @@ pub enum TxFailure {
     Preparation(PreparationError),
     PriorityFeeAboveCap { priority: GasPrice, cap: GasPrice },
     TimestampPastBound { timestamp: u64 },
+    PriceBelowMinimum,
     PriceBelowBase,
     Balance,
     Overflow,

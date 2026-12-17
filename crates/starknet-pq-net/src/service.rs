@@ -19,8 +19,9 @@ use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::message::{Channel, Message};
 use starknet_pq_p2p::node::{
-    Action, AddressCandidate, AuxProofRefusal, CandidateRefusal, ExtendProvenChainError, Node,
-    NodeMetrics, PolicyStateAtHead, ProvenHead, SubmitOutcome, TxInclusion,
+    Action, AddressCandidate, AdmissionRules, AuxProofRefusal, CandidateRefusal,
+    ExtendProvenChainError, Node, NodeMetrics, PolicyStateAtHead, ProvenHead, SubmitOutcome,
+    TxInclusion,
 };
 use starknet_pq_p2p::peer::{Direction, PeerCounts};
 use starknet_pq_p2p::producer::Template;
@@ -301,6 +302,7 @@ enum Command {
 /// A handle to a running service; cheap to clone.
 #[derive(Clone)]
 pub struct NodeHandle {
+    admission_rules: AdmissionRules,
     commands: mpsc::Sender<Command>,
     events: broadcast::Sender<NodeEvent>,
     local_addr: Option<SocketAddr>,
@@ -309,6 +311,11 @@ pub struct NodeHandle {
 }
 
 impl NodeHandle {
+    /// The minimum price and enabled signature schemes at service startup.
+    pub const fn admission_rules(&self) -> AdmissionRules {
+        self.admission_rules
+    }
+
     /// The authorization proofs the service verified for its node since it started, and the
     /// time that took.
     pub fn proof_check_counts(&self) -> ProofCheckCounts {
@@ -826,6 +833,7 @@ where
     for (ip, until) in node.active_bans(now_secs()) {
         manager.ban(ip, until);
     }
+    let admission_rules = node.admission_rules();
     let service = Service {
         node,
         config,
@@ -849,6 +857,7 @@ where
     let task = tokio::spawn(service.run());
     Ok((
         NodeHandle {
+            admission_rules,
             commands: commands_tx,
             events: events_tx,
             local_addr,

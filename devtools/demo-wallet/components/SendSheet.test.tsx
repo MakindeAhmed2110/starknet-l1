@@ -479,7 +479,7 @@ describe("SendSheet with the checks off", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
 
     await screen.findByText("As expected");
-    expect(signAction.mock.calls[0]?.[1]).toMatchObject({ nonce: 2, price: "0", priority: "0" });
+    expect(signAction.mock.calls[0]?.[1]).toMatchObject({ nonce: 2, price: "1", priority: "0" });
   });
 
   it("allows an unchecked retry when the earlier submission is absent from the chain", async () => {

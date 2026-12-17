@@ -308,6 +308,7 @@ should check for inclusion after a submission returns an internal error.
 | 30 | `DUPLICATE_RECIPIENT` |  |
 | 31 | `INVALID_RECIPIENT_ORDER` |  |
 | 32 | `PRIORITY_ABOVE_PRICE` |  |
+| 33 | `PRICE_BELOW_MINIMUM` |  |
 
 A priority above the price (32) is refused first, for every action.
 A transfer accepts zero to 16 recipients. Sign an empty list to advance the nonce
@@ -322,11 +323,13 @@ null. Both `replacement_allowed_at` and `lowering_allowed_at` are inclusive Unix
 timestamps. Code 19 compares base delays on chain. Codes 26 and 27 concern the
 local pool.
 
-The RPC checks the decoded body and signatures before local admission. Signing
-for a different network changes the hash and fails signature verification.
-A transaction priced below the fixed base price can enter the pool but cannot
-be mined. The sender can replace it subject to the usual replacement rules. Submission reports placement at that moment. An absent
-inclusion cannot tell a client whether the node still holds the transaction.
+The price must meet the network minimum. A price below it (33) takes
+precedence over signature and replacement errors. A disabled scheme takes
+precedence over an invalid signature. Signing for a different network
+changes the hash and fails signature verification.
+
+Submission reports placement at that moment. An absent inclusion cannot
+tell a client whether the node still holds the transaction.
 
 For delayed transfers, `release_at` is the last scheduled time in Unix seconds. While pending,
 `outcome`, `reason` and `release_block` are null. After processing, `outcome` is `released`

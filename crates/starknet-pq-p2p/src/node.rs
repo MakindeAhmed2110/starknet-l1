@@ -63,6 +63,7 @@ mod interval_sync;
 
 pub use interval_sync::MAX_INTERVAL_BLOCKS;
 use interval_sync::{IntervalAttempts, IntervalSync};
+pub use tx_admission::AdmissionRules;
 
 pub use fast_sync::{
     ExtendProvenChainError, PROOF_REQUEST_TIMEOUT_SECS, PROVEN_RANGES_ASK_INTERVAL_SECS, ProvenHead,
@@ -126,8 +127,7 @@ pub enum DisconnectReason {
     TooManyTxs {
         count: usize,
     },
-    /// A transaction no block can ever include (design §4.4 step 2): a signature scheme the
-    /// network does not accept, a new policy, or an amount that is not positive.
+    /// The transaction fails a stateless admission rule (design §4.4 step 2).
     NeverIncludableTx,
     /// No locator entry on our chain, genesis included: another network (design §3.3).
     UnknownLocator,
@@ -737,26 +737,22 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             };
             // The membership stays until the transaction is placed, so that its rows change in
             // one write whatever the outcome, and a crash in between leaves it a member.
-            let placement = node.place(
-                transaction,
-                Offer {
-                    from: None,
-                    announce: false,
-                    seen: first_seen,
-                },
-                now,
-            );
-            // Back in the pool: entering it wrote the membership again. Otherwise (refused, or
-            // waiting in memory) the membership goes, and the row with it unless a stored block
-            // includes it, so that every row of `txs` stays in the pool or in a stored block
-            // (design §5.1). No pending block exists yet.
-            if placement != Placement::Pool {
-                let mut ops = vec![WriteOp::DeletePoolMember { tx_hash }];
-                if node.storage.blocks_including(tx_hash).is_empty() {
-                    ops.push(WriteOp::DeleteTx { tx_hash });
-                }
-                node.storage.write(ops);
+            let offer = Offer {
+                from: None,
+                announce: false,
+                seen: first_seen,
+            };
+            if node.check_includable(&transaction).is_ok()
+                && node.place(transaction, offer, now) == Placement::Pool
+            {
+                continue;
             }
+            // No longer pooled. Keep the transaction only if a stored block needs it.
+            let mut ops = vec![WriteOp::DeletePoolMember { tx_hash }];
+            if node.storage.blocks_including(tx_hash).is_empty() {
+                ops.push(WriteOp::DeleteTx { tx_hash });
+            }
+            node.storage.write(ops);
         }
         // Nothing to clean up: the transactions held only for pending blocks were in memory,
         // and went with them.

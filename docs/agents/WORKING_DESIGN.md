@@ -88,8 +88,7 @@ For the base-price update in integers:
 
     The devnet sets the genesis base price and the minimum to the same positive
     `--min-price` value (default 1). Both steps are zero, so every block carries that
-    price. The genesis hash binds the setting. Admission can still pool an underpriced
-    transaction, but block selection skips it and block validation rejects its inclusion.
+    price. The genesis hash binds the setting.
 
 For authorization proofs (section 8):
 
@@ -1294,6 +1293,7 @@ A block is valid when every rule below holds. The rules split by what they read:
 
   | | Pool (admission, 4.4) | Block (this table) |
   |---|---|---|
+  | Price | `price ≥ min_base_price` | `price ≥ base_price` for this block |
   | Nonce | the account's nonce at the head, and one transaction per account | the sender's nonce at that point of the block; an account may have several transactions in a block, with consecutive nonces |
   | Balance | covers the most the transaction can cost: amounts + `gas × price`, with the gas at the head's state | covers the debit at the block's base price: amounts + `gas × (base_price + priority_fee)`, with the gas at that point of the block |
 
@@ -1460,6 +1460,7 @@ below.
    fail `ActionBody::check`. Check that `priority ≤ price`, then the transfer list
    and amounts, the proposed policy or the alert level before reading the account.
    A transfer cannot pay its sender or name recipients out of order or more than once.
+   The price must meet the network minimum, even for a pending block.
    The verifier supplies the local network ID when it computes the hash.
 3. **A pending block lists this copy** (`listed_by_pending`): its hash with the keys of its signatures
    (`tx_entry`, 2.0) → the block needs the copy whatever the head's state says of it, so its authorization is
@@ -1515,8 +1516,8 @@ below.
    lowest-paying transaction is then evicted (E7). Otherwise refuse. An evicted transaction is **dropped**, not
    moved to `waiting`: keeping it would hold in memory what was evicted to free memory.
 
-   `price` is not compared with the base price here: the base price changes with every block. A pool transaction
-   with `price` below the next block's base price is not eligible for it (6.2) and stays in the pool.
+   A bid that meets the network minimum can wait in the pool while the
+   next block's base price exceeds it (6.2).
 6. **Pending blocks waiting for it** (after step 3): look up `waiting_on_tx[entry]`, the entry of this copy (its
    hash and the public keys that signed it): a block that lists the same body under other keys waits on.
    For each pending block there, remove the transaction from its missing set; a block with nothing missing left goes to step 9 of 4.5. This
@@ -1739,7 +1740,7 @@ The actions:
 | Transaction list not matching the commitment, repeating a hash, or over the size bound | Disconnect | *policy* |
 | Malformed or oversized message; wrong network or no common version | Disconnect | *policy* |
 | No `Headers` or `BlockTxHashes` reply within `request_timeout` of the request | Disconnect | *policy* (3.7) |
-| Transaction with an amount that is not positive | Disconnect | *policy* |
+| Transaction failing a stateless admission check (4.4 step 2) | Disconnect | *policy* |
 | Transaction not valid on our state (expired, a nonce ahead, balance not covered), not replacing, or pool full | Ignore: no penalty | the peer may be on another head |
 | Block failing the Price or Amount rule on its transactions, or a state rule (Gas included) | Ignore: no penalty | the peer may have relayed it before validating (4.5) |
 | Block with an unknown parent | Ignore, and `GetHeaders` | section 3 |
@@ -2075,10 +2076,9 @@ newest first).
 2. **State:** nothing to rebuild. Table `accounts` is the state after the head, since E4 and E5 write both in one
    batch; a crash in the middle of a fork switch leaves the head and the state at the same intermediate block, and
    fork choice continues from there. The account cache starts empty and fills on demand.
-3. For each `pool_members` entry: load the body from `txs` and check it against the state again (E1 from step 3).
-   No signature is verified again: a pool transaction's row holds its authorization, since a row that holds
-   the body alone is never pooled (8.7). One not placed back in the pool (refused, or in `waiting`) loses its `txs` row too, unless a stored
-   block includes it.
+3. Recheck stored pool entries against the admission rules and current state
+   without repeating signature verification. Retain an unpooled transaction on disk
+   only if a stored block references it.
 4. Load `bans`; a ban is active while `banned_at + ban_duration > now`. The connection manager is given the active
    bans before it dials or accepts anyone, so that a banned address is not dialed after a restart either (4.8).
 5. Run fork choice (4.5 step 10) from the stored head before serving requests. Search all stored branches

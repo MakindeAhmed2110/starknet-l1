@@ -3,9 +3,9 @@
 use fakes::{FAKE_NETWORK, FakeTxGenerator};
 use ledger_core::{
     AccountPolicy, AccountPolicyState, ActionBodyError, BoundedVec, DELAYED_ROW_GAS, DecodeError,
-    Delay, Encode as _, GasAmount, GasPrice, LogicalKey, Metadata, NetworkId, PreparationError,
-    RoleLists, SignaturePosition, SignatureScheme, SignerError, SigningKey, Triplet, TripletIndex,
-    decode_exact,
+    Delay, Encode as _, GasAmount, GasPrice, LogicalKey, Metadata, NetworkId, NonZeroGasPrice,
+    PreparationError, RoleLists, SignaturePosition, SignatureScheme, SignerError, SigningKey,
+    Triplet, TripletIndex, decode_exact,
 };
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr};
@@ -29,8 +29,8 @@ use crate::proven_range::ProvenRange;
 use crate::release_outcome::{
     FinalRelease, ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment,
 };
-use crate::rules::FixedTargetRules;
 use crate::rules::test_support::{TEST_CHAIN_ID, rules};
+use crate::rules::{BasePriceRule, FixedTargetRules};
 use crate::scheme_set::SchemeSet;
 use crate::storage::{
     BlockUndo, DelayedTransfer, DelayedTransferKey, MemoryStorage, StateStorage, WatcherState,
@@ -302,13 +302,22 @@ pub(super) fn announce<S: Storage>(
     node.drain_actions()
 }
 
-/// A transaction of account `from` to account `to` whose `price` is 0, below the test rules'
-/// base price of 1.
-fn below_base_price(from: u8, to: u8) -> Transaction {
+fn node_above_minimum(mut config: NodeConfig) -> TestNode {
+    config.genesis.base_price = GasPrice(2);
+    node_with(config)
+}
+
+fn block_above_minimum(parent: BlockHash, txs: &[&Transaction], salt: u64) -> RelayedBlock {
+    let mut block = block_on(parent, txs, salt);
+    block.header.base_price = GasPrice(2);
+    mined_again(block)
+}
+
+fn bid(from: u8, to: u8, price: u128) -> Transaction {
     signed_by(
         from,
         ActionBody {
-            price: GasPrice(0),
+            price: GasPrice(price),
             ..body(from, 0, 0, to, 100)
         },
     )
@@ -896,6 +905,7 @@ fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
     let no_amount = signed_by(1, body(1, 0, 2, 2, 0));
     for (tx, reason) in [
         (other_scheme, TxFailure::DisabledScheme),
+        (bid(2, 1, 0), TxFailure::PriceBelowMinimum),
         (
             no_amount,
             TxFailure::Body(ActionBodyError::ZeroTransferAmount),
@@ -917,6 +927,31 @@ fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
             SubmitOutcome::NeverIncludable(reason)
         );
     }
+}
+
+#[test]
+fn a_bid_below_the_minimum_cannot_compete_or_trigger_signature_verification() {
+    let mut config = funded(&[(1, FUNDS)]);
+    config.genesis.base_price = GasPrice(7);
+    let rules = FixedTargetRules {
+        base_price: BasePriceRule::constant(NonZeroGasPrice::new(GasPrice(7)).unwrap()),
+        ..rules()
+    };
+    let mut node = Node::new(config, MemoryStorage::new(), rules, NOW);
+    let incumbent = bid(1, 2, 7);
+    let hash = incumbent.tx_hash(TEST_NETWORK);
+    assert_eq!(
+        node.submit_transaction(incumbent, NOW),
+        SubmitOutcome::Placed(Placement::Pool)
+    );
+    let underpriced = bid(1, 2, 6);
+    assert_eq!(
+        node.submit_transaction(underpriced, NOW),
+        SubmitOutcome::NeverIncludable(TxFailure::PriceBelowMinimum)
+    );
+    assert_eq!(node.metrics().signatures_verified, 1);
+    assert!(node.pool().get(hash).unwrap().checked_bid.is_none());
+    assert!(node.waiting().is_empty());
 }
 
 #[test]
@@ -4827,45 +4862,45 @@ fn a_header_that_fails_is_refused_before_the_hash_list_is_looked_at() {
 
 #[test]
 fn blocks_breaking_a_rule_on_their_transactions_are_invalid_without_penalty() {
-    let mut node = new_node();
+    let mut node = node_above_minimum(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]));
     let peer = pool_peer(&mut node, 1);
     let first = transaction(1, 0, 2, 2, 100);
     deliver(&mut node, peer, &first);
 
     // The header's `gas_used` is above the block gas limit.
-    let mut over_limit = block_on(node.head().hash, &[&first], 1);
+    let mut over_limit = block_above_minimum(node.head().hash, &[&first], 1);
     over_limit.header.gas_used = GasAmount(node.config().block_gas_limit.0 + 1);
     let over_limit = mined_again(over_limit);
     assert!(announce(&mut node, peer, &over_limit).is_empty());
     assert_eq!(node.metrics().invalid_blocks, 1);
 
     // A transaction whose price is below the block's base price.
-    let free = below_base_price(2, 3);
-    deliver(&mut node, peer, &free);
-    let block = block_on(node.head().hash, &[&free], 3);
+    let low_bid = bid(2, 3, 1);
+    deliver(&mut node, peer, &low_bid);
+    let block = block_above_minimum(node.head().hash, &[&low_bid], 3);
     assert!(announce(&mut node, peer, &block).is_empty());
     assert_eq!(node.metrics().invalid_blocks, 2);
     assert_eq!(node.head().height, Height::GENESIS);
 
     // A child of a block that failed stateless validation is invalid too, without a header
     // request: the parent is not unknown, it is known to be invalid.
-    let child = block_on(block.hash(), &[], 9);
+    let child = block_above_minimum(block.hash(), &[], 9);
     assert!(announce(&mut node, peer, &child).is_empty());
     assert_eq!(node.metrics().invalid_blocks, 3);
 
     // A rule that fails only once the missing transaction arrives: its price is below the
     // block's base price.
-    let late_free = below_base_price(3, 2);
-    let late = block_on(node.head().hash, &[&late_free], 4);
+    let late_low_bid = bid(3, 2, 1);
+    let late = block_above_minimum(node.head().hash, &[&late_low_bid], 4);
     announce(&mut node, peer, &late);
     assert!(node.pending().contains(late.hash()));
-    node.handle_message(peer, txs_reply(&[&late_free]), NOW);
+    node.handle_message(peer, txs_reply(&[&late_low_bid]), NOW);
     assert!(node.pending().is_empty());
     assert_eq!(node.metrics().invalid_blocks, 4);
     assert_eq!(node.num_peers(), 1);
     assert_eq!(node.metrics().state_invalid_blocks, 0);
     // The transaction itself is fine: it went to the pool.
-    assert!(node.pool().contains(late_free.tx_hash(TEST_NETWORK)));
+    assert!(node.pool().contains(late_low_bid.tx_hash(TEST_NETWORK)));
 }
 
 #[test]
@@ -6188,21 +6223,21 @@ fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
 
 #[test]
 fn a_template_takes_pool_transactions_by_price_and_an_own_block_goes_to_all_peers() {
-    let mut node = node_with(with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])));
+    let mut node = node_above_minimum(with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])));
     let (pool, observer) = (pool_peer(&mut node, 1), plain_peer(&mut node, 2));
-    let (low, high, free, cheaper) = (
+    let (low, high, at_minimum, cheaper) = (
         transaction(1, 0, 2, 9, 1),
         transaction(2, 0, 5, 9, 1),
-        below_base_price(3, 9),
+        bid(3, 9, 1),
         transaction(2, 0, 4, 9, 2),
     );
-    for tx in [&low, &high, &free, &cheaper] {
+    for tx in [&low, &high, &at_minimum, &cheaper] {
         node.submit_transaction((*tx).clone(), NOW);
     }
     node.tick(NOW + 1);
     let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
-    // Highest priority fee first; the free one's price is below the base price; the waiting one is never a
-    // candidate, whatever it pays.
+    // Only the two bids that cover this block's base price compete, highest tip first.
+    // The waiting copy never competes.
     assert_eq!(
         listed_tx_hashes(&template.tx_list),
         vec![high.tx_hash(TEST_NETWORK), low.tx_hash(TEST_NETWORK)]
@@ -6233,12 +6268,12 @@ fn a_template_takes_pool_transactions_by_price_and_an_own_block_goes_to_all_peer
         balance(&node, PRODUCER),
         REWARD + 5 * gas_creating() + 2 * gas()
     );
-    // The next template is on the new head. The waiting transaction's nonce was used by the
-    // block, so it is gone; the free one stays in the pool, not accepting the base price.
+    // The block used the waiting transaction's nonce. The bid at the minimum
+    // stays in the pool while the base price remains higher.
     let next_template = templates(&actions).pop().unwrap().unwrap();
     assert_eq!(next_template.header.parent_hash, block_hash);
     assert!(next_template.tx_list.is_empty());
-    assert!(node.pool().contains(free.tx_hash(TEST_NETWORK)));
+    assert!(node.pool().contains(at_minimum.tx_hash(TEST_NETWORK)));
     assert!(node.waiting().is_empty());
 }
 
@@ -6659,6 +6694,28 @@ fn a_pool_transaction_aged_into_held_past_the_cap_is_forgotten_in_the_same_tick(
     node.tick(NOW + 6);
     assert!(!node.pending().contains(block.hash()));
     assert_eq!(node.metrics().held_bytes, 0);
+}
+
+#[test]
+fn a_restart_discards_a_persisted_bid_below_the_minimum() {
+    let config = funded(&[(1, FUNDS)]);
+    let mut storage = node_with(config.clone()).into_storage();
+    let transaction = bid(1, 2, 0);
+    let tx_hash = transaction.tx_hash(TEST_NETWORK);
+    storage.write(vec![
+        WriteOp::PutTx {
+            tx_hash,
+            transaction,
+        },
+        WriteOp::PutPoolMember {
+            tx_hash,
+            first_seen: NOW,
+        },
+    ]);
+    let restarted = Node::new(config, storage, rules(), NOW);
+    assert!(restarted.pool().is_empty());
+    assert!(restarted.storage().pool_members().is_empty());
+    assert!(!restarted.storage().has_tx(tx_hash));
 }
 
 #[test]
@@ -7541,8 +7598,8 @@ impl ConsensusRules for ReadsTheParentsParent {
             .then_some(CompactTarget::EASIEST)
     }
 
-    fn next_base_price(&self, parent: &BlockHeader) -> GasPrice {
-        self.0.next_base_price(parent)
+    fn base_price_rule(&self) -> &BasePriceRule {
+        &self.0.base_price
     }
 
     fn block_reward(&self, header: &BlockHeader) -> Amount {
@@ -7713,8 +7770,8 @@ impl ConsensusRules for KnowsNoTarget {
         None
     }
 
-    fn next_base_price(&self, parent: &BlockHeader) -> GasPrice {
-        self.0.next_base_price(parent)
+    fn base_price_rule(&self) -> &BasePriceRule {
+        &self.0.base_price
     }
 
     fn block_reward(&self, header: &BlockHeader) -> Amount {
@@ -7747,11 +7804,11 @@ fn a_producer_whose_rule_knows_no_target_offers_no_template() {
 
 #[test]
 fn only_canonical_inclusion_has_a_position() {
-    let mut node = new_node();
+    let mut node = node_above_minimum(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]));
     let peer = pool_peer(&mut node, 1);
     let cheap = transaction(1, 0, 10, 2, 100);
     let dear = transaction(1, 0, 12, 2, 100);
-    let unpriced = below_base_price(2, 3);
+    let at_minimum = bid(2, 3, 1);
     let other = transaction(3, 0, 2, 2, 100);
     assert_eq!(node.tx_inclusion(cheap.tx_hash(TEST_NETWORK)), None);
 
@@ -7762,15 +7819,15 @@ fn only_canonical_inclusion_has_a_position() {
     assert_eq!(node.tx_inclusion(cheap.tx_hash(TEST_NETWORK)), None);
     // Even a pooled transaction below the base price has no inclusion.
     assert_eq!(
-        node.submit_transaction(unpriced.clone(), NOW),
+        node.submit_transaction(at_minimum.clone(), NOW),
         SubmitOutcome::Placed(Placement::Pool)
     );
     // Its announcement to the peer, which the next delivery does not expect.
     node.drain_actions();
-    assert_eq!(node.tx_inclusion(unpriced.tx_hash(TEST_NETWORK)), None);
+    assert_eq!(node.tx_inclusion(at_minimum.tx_hash(TEST_NETWORK)), None);
 
     deliver(&mut node, peer, &other);
-    let block = block_on(node.head().hash, &[&other, &dear], 1);
+    let block = block_above_minimum(node.head().hash, &[&other, &dear], 1);
     announce(&mut node, peer, &block);
     assert_eq!(node.head().hash, block.hash());
     assert_eq!(
@@ -7789,7 +7846,7 @@ fn only_canonical_inclusion_has_a_position() {
             position: 1
         })
     );
-    assert_eq!(node.tx_inclusion(unpriced.tx_hash(TEST_NETWORK)), None);
+    assert_eq!(node.tx_inclusion(at_minimum.tx_hash(TEST_NETWORK)), None);
 }
 
 #[test]

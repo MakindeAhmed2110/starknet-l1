@@ -93,6 +93,8 @@ pub enum ApiError {
     InvalidRecipientOrder,
     /// The priority per unit of gas is above the price per unit of gas.
     PriorityAbovePrice,
+    /// No block on the network can include a transaction at this price.
+    PriceBelowMinimum,
     /// An internal failure. Its reason is logged locally and omitted from the response.
     Internal { reason: String },
 }
@@ -132,6 +134,7 @@ impl ApiError {
             Self::DuplicateRecipient => 30,
             Self::InvalidRecipientOrder => 31,
             Self::PriorityAbovePrice => 32,
+            Self::PriceBelowMinimum => 33,
             Self::Internal { .. } => INTERNAL_ERROR_CODE,
         }
     }
@@ -169,6 +172,7 @@ impl ApiError {
             Self::DuplicateRecipient => "DUPLICATE_RECIPIENT",
             Self::InvalidRecipientOrder => "INVALID_RECIPIENT_ORDER",
             Self::PriorityAbovePrice => "PRIORITY_ABOVE_PRICE",
+            Self::PriceBelowMinimum => "PRICE_BELOW_MINIMUM",
             Self::Internal { .. } => INTERNAL_ERROR_MSG,
         }
     }
@@ -227,6 +231,7 @@ impl ApiError {
             | Self::DuplicateRecipient
             | Self::InvalidRecipientOrder
             | Self::PriorityAbovePrice
+            | Self::PriceBelowMinimum
             | Self::TransferBlocked
             | Self::InvalidAccountPolicy
             | Self::ChangeDelayLongerThanPending

@@ -19,7 +19,7 @@ export type FaultId =
   | "zeroAmount"
   | "spentNonce"
   | "nonceAhead"
-  | "priceBelowBase"
+  | "priceBelowMinimum"
   | "priorityAbovePrice"
   | "replaceNotOutbid"
   | "withoutGuardian"
@@ -33,7 +33,7 @@ export interface FaultContext {
   nonce: number;
   /** The sender's balance, a decimal string. */
   balance: string;
-  /** The base price of the next block, a decimal string. */
+  /** Devnet fixes the base price at the network minimum. */
   nextBasePrice: string;
   /** Whether this wallet has an outstanding submission at the same nonce. */
   hasPending: boolean;
@@ -59,15 +59,15 @@ export const FAULTS: readonly Fault[] = [
   { id: "spentNonce", label: "Spent nonce", detail: "The nonce before the account's." },
   { id: "nonceAhead", label: "Nonce ahead", detail: "The nonce after the account's." },
   {
-    id: "priceBelowBase",
-    label: "Price below the base price",
-    detail: "A price 1 below the next block's base price, and no tip. It holds the account's place in the pool.",
+    id: "priceBelowMinimum",
+    label: "Price below the network minimum",
+    detail: "One below the network minimum, with no tip.",
   },
   { id: "priorityAbovePrice", label: "Priority above the price", detail: "A priority 1 above the price." },
   {
     id: "replaceNotOutbid",
     label: "Replace without outbidding",
-    detail: "The last submitted nonce at a price and tip of 0.",
+    detail: "The last submitted nonce at the next block's base price with no tip.",
   },
   {
     id: "withoutGuardian",
@@ -91,8 +91,6 @@ export function faultUnavailable(id: FaultId, context: FaultContext): string | u
         : undefined;
     case "spentNonce":
       return context.nonce === 0 ? "The account has sent nothing yet, so it has no spent nonce." : undefined;
-    case "priceBelowBase":
-      return BigInt(context.nextBasePrice) === 0n ? "The base price is 0: no price is below it." : undefined;
     case "replaceNotOutbid":
       return context.hasPending
         ? undefined
@@ -118,14 +116,12 @@ export function applyFault(id: FaultId, request: TransferRequest, context: Fault
       return { ...request, nonce: Math.max(context.nonce - 1, 0) };
     case "nonceAhead":
       return { ...request, nonce: context.nonce + 1 };
-    case "priceBelowBase": {
-      const base = BigInt(context.nextBasePrice);
-      return { ...request, price: (base > 0n ? base - 1n : 0n).toString(), priority: "0" };
-    }
+    case "priceBelowMinimum":
+      return { ...request, price: (BigInt(context.nextBasePrice) - 1n).toString(), priority: "0" };
     case "priorityAbovePrice":
       return { ...request, priority: (BigInt(request.price) + 1n).toString() };
     case "replaceNotOutbid":
-      return { ...request, nonce: context.nonce, price: "0", priority: "0" };
+      return { ...request, nonce: context.nonce, price: context.nextBasePrice, priority: "0" };
     default:
       return request;
   }
@@ -180,8 +176,6 @@ export interface ActionChecks {
   balanceCovers: string;
   /** Whether this wallet has an outstanding submission at the same nonce. */
   hasPending: boolean;
-  /** The answer once every check passes and nothing is replaced; "Accepted." when left out. */
-  accepted?: Expectation;
 }
 
 /**
@@ -203,7 +197,7 @@ export function expectActionAnswer(checks: ActionChecks): Expectation {
       text: "The earlier submission may still be in the pool. Expect acceptance or REPLACEMENT_UNDERPRICED.",
     };
   }
-  return checks.accepted ?? { accepts: true, refusals: [], text: "Accepted." };
+  return { accepts: true, refusals: [], text: "Accepted." };
 }
 
 /** Admission covers just the fee when the payment will wait for release. */
@@ -222,7 +216,9 @@ export function expectAnswer(
           ? refused("ZERO_TRANSFER_AMOUNT", "Refused: no block can include a transfer of 0.")
           : request.allowSelfTransfer
             ? refused("SELF_TRANSFER", "Refused: a transfer cannot pay its sender.")
-            : undefined,
+            : BigInt(request.price) < BigInt(context.nextBasePrice)
+              ? refused("PRICE_BELOW_MINIMUM", "The price is below the network minimum.")
+              : undefined,
     sentNonce: request.nonce,
     accountNonce: context.nonce,
     // The rules of execution come in their order, before the balance's.
@@ -238,14 +234,6 @@ export function expectAnswer(
     covered: preview.balanceAfter !== null,
     balanceCovers: preview.waits ? "the fee" : "the amounts and the fee",
     hasPending: context.hasPending,
-    accepted:
-      BigInt(request.price) < BigInt(context.nextBasePrice)
-        ? {
-            accepts: true,
-            refusals: [],
-            text: "Accepted, and it waits in the pool: no block takes it while its price is below the base price.",
-          }
-        : undefined,
   });
 }
 

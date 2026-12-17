@@ -208,6 +208,7 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             "PRIORITY_ABOVE_PRICE",
             None,
         ),
+        (ApiError::PriceBelowMinimum, 33, "PRICE_BELOW_MINIMUM", None),
         (
             ApiError::Internal {
                 reason: "a policy row".to_owned(),

@@ -425,6 +425,14 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             json!({"expected_nonce": "0"})
         )
     );
+    // The price error takes precedence over the stale signature and the competing bid.
+    let mut underpriced = paid.clone();
+    underpriced.body.price = GasPrice(BASE_PRICE.0 - 1);
+    underpriced.body.priority = GasPrice(0);
+    assert_eq!(
+        refused(api, &underpriced).await,
+        (33, "PRICE_BELOW_MINIMUM".to_string(), Value::Null)
+    );
     // Another transaction at the same nonce that pays no more.
     assert_eq!(
         refused(api, &transfer(&api_node, 0, recipient_address, AMOUNT + 1)).await,

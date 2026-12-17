@@ -90,21 +90,25 @@ impl<T: AsRef<PublicKey>> RoleLists<T> {
 }
 
 impl RoleLists<Authorization> {
-    /// Check network support and cryptography in sender then guardian order.
-    /// The policy in force still determines counts and key eligibility.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first signature failure. Every entry must verify over the same hash.
+    /// Reports the position of the first signature using a scheme outside `enabled`.
+    pub fn check_schemes(&self, enabled: SchemeSet) -> Result<(), RoleListError> {
+        for (position, entry) in self.entries() {
+            if !enabled.contains(entry.scheme()) {
+                return Err(RoleListError::DisabledScheme(position));
+            }
+        }
+        Ok(())
+    }
+
+    /// Verify both roles' signatures over `tx_hash`, senders first.
+    /// A disabled scheme takes precedence over an invalid signature.
     pub fn verify_signatures(
         &self,
         tx_hash: &TxHash,
         enabled: SchemeSet,
     ) -> Result<(), RoleListError> {
+        self.check_schemes(enabled)?;
         for (position, entry) in self.entries() {
-            if !enabled.contains(entry.public_key().scheme()) {
-                return Err(RoleListError::DisabledScheme(position));
-            }
             entry
                 .verify_tx_signature(tx_hash)
                 .map_err(|_| RoleListError::InvalidSignature(position))?;

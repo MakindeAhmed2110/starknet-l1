@@ -105,7 +105,7 @@ refuses it when it is submitted, so the refusal is what there is to see.
 - **What changes.** Send no longer stops a transfer the balance does not cover, one to the
   account itself, or one using a nonce this wallet already submitted. The review warns you before sending.
   A **Break it** list puts one fault in the transfer on purpose: an amount above the balance or of
-  0, a spent nonce or one ahead, a price below the base price, a replacement that does not
+  0, a spent nonce or one ahead, a price below the network minimum, a replacement that does not
   outbid the pool transaction, a transfer of an account with a guardian signed by the owner
   alone, a broken signature or malformed bytes (`lib/faults.ts`).
   Policy and Alert offer their own policy, level, nonce and fee faults.

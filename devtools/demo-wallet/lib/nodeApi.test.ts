@@ -354,7 +354,7 @@ describe("NodeApi", () => {
       [19, "CHANGE_DELAY_LONGER_THAN_PENDING"], [20, "CHANGE_REPLACEMENT_TOO_EARLY"], [22, "ALERT_LEVEL_UNCHANGED"],
       [23, "ALERT_LOWERING_TOO_EARLY"], [28, "HEAD_MOVED"],
       [29, "SELF_TRANSFER"], [30, "DUPLICATE_RECIPIENT"], [31, "INVALID_RECIPIENT_ORDER"],
-      [32, "PRIORITY_ABOVE_PRICE"],
+      [32, "PRIORITY_ABOVE_PRICE"], [33, "PRICE_BELOW_MINIMUM"],
     ] as const) expect(await refusal({ code, message })).toMatchObject({ kind: "refused", code: message });
     expect(await refusal({ code: 13, message: "PRIORITY_ABOVE_CAP", data: { priority: "2000", cap: "1000" } }))
       .toMatchObject({ kind: "refused", reason: expect.stringContaining("1000") });
