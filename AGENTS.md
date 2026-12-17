@@ -164,5 +164,5 @@ unpushed work is CI-verified.
 | `rust-toolchain.toml` | Pinned toolchain; CI installs from it. |
 | `deny.toml` | Supply-chain policy (advisories, licenses, sources). |
 | `.claude/rules/` | Testing and code-style rules. |
-| `.claude/skills/` | `.agents/skills` links here for other agent tools; not the reverse, because Starky reads skills through the GitHub API, which does not follow links. `verify`: how to smoke-test a change on a running network (`scripts/verify-devnet.sh`). `simplicity-review`: author review for unnecessary complexity. `reliability-review`: what a reviewer, person or bot, checks on a change to this repository. |
+| `.claude/skills/` | `verify`: how to smoke-test a change on a running network (`scripts/verify-devnet.sh`). `simplicity-review`: author review for unnecessary complexity. `reliability-review`: what a reviewer, person or bot, checks on a change to this repository. |
 | `.cursor/BUGBOT.md` | What the review bot prioritises. |
