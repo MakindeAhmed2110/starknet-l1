@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ActiveAccount, RecoveryKey } from "@/lib/accounts";
+import type { ActiveAccount, ReplacementKey } from "@/lib/accounts";
 import { type DelayParams, NodeApi, parseAccount } from "@/lib/nodeApi";
 import type { SentTransaction } from "@/lib/sentLog";
 import type { ActionPreview, KeyInfo, SignedAction } from "@/lib/signer/protocol";
@@ -64,7 +64,7 @@ const preview: ActionPreview = {
 };
 const signed: SignedAction = { hash: "0x" + "cd".repeat(32), raw: "0x0a0b0c", bodyBytes: 100, transactionBytes: 8_000, signingMs: 260 };
 
-/** What `onKeepRecoveryKey` had been called with when the recovery was submitted. */
+/** What `onKeepReplacementKey` had been called with when the recovery was submitted. */
 let keptAtSubmit: unknown[] | undefined;
 let onKeep: ReturnType<typeof vi.fn> | undefined;
 
@@ -105,9 +105,9 @@ function renderSheet(
     signAction,
   } as unknown as SignerClient;
   const onSent = vi.fn<(sent: SentTransaction) => void>();
-  const onKeepRecoveryKey = vi.fn<(key: RecoveryKey) => void>();
-  const onDropRecoveryKey = vi.fn<(key: RecoveryKey) => void>();
-  onKeep = onKeepRecoveryKey;
+  const onKeepReplacementKey = vi.fn<(key: ReplacementKey) => void>();
+  const onDropReplacementKey = vi.fn<(key: ReplacementKey) => void>();
+  onKeep = onKeepReplacementKey;
   keptAtSubmit = undefined;
   const sheet = (me: ActiveAccount) => (
     <RecoverSheet
@@ -122,20 +122,20 @@ function renderSheet(
       checksOff={options.checksOff ?? false}
       onClose={() => {}}
       onSent={onSent}
-      onKeepRecoveryKey={onKeepRecoveryKey}
-      onDropRecoveryKey={onDropRecoveryKey}
+      onKeepReplacementKey={onKeepReplacementKey}
+      onDropReplacementKey={onDropReplacementKey}
     />
   );
   const { rerender } = render(sheet(guarded));
   return {
-    previewAction, signAction, onSent, onKeepRecoveryKey, onDropRecoveryKey,
+    previewAction, signAction, onSent, onKeepReplacementKey, onDropReplacementKey,
     rerender: (me: ActiveAccount) => rerender(sheet(me)),
   };
 }
 
 describe("RecoverSheet", () => {
   it("has the guardian alone sign the recovery rule's change to a new key, and keeps the key for the account", async () => {
-    const { previewAction, signAction, onSent, onKeepRecoveryKey, onDropRecoveryKey } = renderSheet(true);
+    const { previewAction, signAction, onSent, onKeepReplacementKey, onDropReplacementKey } = renderSheet(true);
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     await screen.findByText(/waits 10 min from the block that includes it/);
     const request = previewAction.mock.calls[0]![1];
@@ -167,11 +167,11 @@ describe("RecoverSheet", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign as the guardian" }));
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
     expect(signAction).toHaveBeenCalledWith(guardianKey, request);
-    expect(onKeepRecoveryKey).toHaveBeenCalledTimes(1);
-    const kept = onKeepRecoveryKey.mock.calls[0]![0];
+    expect(onKeepReplacementKey).toHaveBeenCalledTimes(1);
+    const kept = onKeepReplacementKey.mock.calls[0]![0];
     // Kept before the node was asked: a tab closed while it answers keeps the key.
     expect(keptAtSubmit).toEqual([kept]);
-    expect(onDropRecoveryKey).not.toHaveBeenCalled();
+    expect(onDropReplacementKey).not.toHaveBeenCalled();
     expect({ address: kept.address, scheme: kept.scheme }).toEqual({ address: ME, scheme });
     expect(kept.seed).toMatch(/^0x[0-9a-f]{96}$/);
     expect(onSent.mock.calls[0]![0]).toMatchObject({ kind: "change", from: ME, nonce: 4, hash: signed.hash });
@@ -190,11 +190,11 @@ describe("RecoverSheet", () => {
   });
 
   it("drops the kept key when the network refuses the submission before any node sees it", async () => {
-    const { onSent, onKeepRecoveryKey, onDropRecoveryKey } = renderSheet(true, { edgeRefusesSubmit: true });
+    const { onSent, onKeepReplacementKey, onDropReplacementKey } = renderSheet(true, { edgeRefusesSubmit: true });
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     fireEvent.click(await screen.findByRole("button", { name: "Sign as the guardian" }));
-    await waitFor(() => expect(onDropRecoveryKey).toHaveBeenCalledTimes(1));
-    expect(onDropRecoveryKey).toHaveBeenCalledWith(onKeepRecoveryKey.mock.calls[0]![0]);
+    await waitFor(() => expect(onDropReplacementKey).toHaveBeenCalledTimes(1));
+    expect(onDropReplacementKey).toHaveBeenCalledWith(onKeepReplacementKey.mock.calls[0]![0]);
     expect(onSent).not.toHaveBeenCalled();
   });
 
@@ -207,7 +207,7 @@ describe("RecoverSheet", () => {
   });
 
   it("with the checks off, signs for the owner rule, expects SIGNATURE_COUNT_MISMATCH, and keeps no key the node refused", async () => {
-    const { previewAction, onSent, onKeepRecoveryKey, onDropRecoveryKey } = renderSheet(false, {
+    const { previewAction, onSent, onKeepReplacementKey, onDropReplacementKey } = renderSheet(false, {
       checksOff: true,
       error: { code: 5, message: "SIGNATURE_COUNT_MISMATCH" },
     });
@@ -221,6 +221,6 @@ describe("RecoverSheet", () => {
     // The node answered as the wallet predicted.
     expect(screen.getByText("As expected")).toBeTruthy();
     // Kept while the node answered, then dropped on its refusal.
-    expect(onDropRecoveryKey).toHaveBeenCalledWith(onKeepRecoveryKey.mock.calls[0]![0]);
+    expect(onDropReplacementKey).toHaveBeenCalledWith(onKeepReplacementKey.mock.calls[0]![0]);
   });
 });

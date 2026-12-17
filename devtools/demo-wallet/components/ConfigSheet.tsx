@@ -3,8 +3,8 @@
 import { errorText } from "@/lib/errorText";
 import { useEffect, useRef, useState } from "react";
 
-import { type ActiveAccount, type KeyRef, withSender } from "@/lib/accounts";
-import { isRecoveryRow } from "@/lib/recovery";
+import { type ActiveAccount, type KeyRef, type ReplacementKey, randomSeedHex, submitKeepingKey, withSender } from "@/lib/accounts";
+import { NEW_KEY_LINE, isRecoveryRow, withOneKey } from "@/lib/recovery";
 import { formatAmount, offeredPrice } from "@/lib/amounts";
 import {
   CHANGE_FAULTS, type ChangeContext, type ChangeDraft, type ChangeFaultId, applyChangeFault,
@@ -41,6 +41,10 @@ interface ConfigSheetProps {
   labelOf: (address: string) => string;
   onClose: () => void;
   onSent: (sent: SentTransaction) => void;
+  /** Keeps a key this change makes at once, before it is submitted: as `RecoverSheet`'s. */
+  onKeepReplacementKey: (key: ReplacementKey) => void;
+  /** Marks a key `onKeepReplacementKey` kept as refused, once its change was refused. */
+  onDropReplacementKey: (key: ReplacementKey) => void;
 }
 
 type Mode = "change" | "cancel";
@@ -65,6 +69,8 @@ interface Review {
    * before Confirm, as when a recovery comes into force, and the request names its sender for it.
    */
   key: KeyRef;
+  /** The seed of the key the change makes the account's one key, for a key rotation. */
+  newSeed: string | undefined;
 }
 
 type Step =
@@ -79,6 +85,7 @@ export function ConfigSheet(props: ConfigSheetProps) {
   const inForce = withOwnerKey(config.inForce, props.me.keySlot);
   const [mode, setMode] = useState<Mode>("change");
   const [form, setForm] = useState(() => formOf(inForce));
+  const [rotate, setRotate] = useState(false);
   const [index, setIndex] = useState(0);
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined, busy: false });
   const [pickedFault, setFault] = useState<ChangeFaultId>("none");
@@ -115,7 +122,12 @@ export function ConfigSheet(props: ConfigSheetProps) {
       const hasPending = props.submission?.nonce === mine.nonce;
       const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
       if (pendingError !== undefined) return fail(pendingError);
-      const proposedConfig = mode === "cancel" ? policy : changeFrom(policy, fields);
+      const edited = mode === "cancel" ? policy : changeFrom(policy, fields);
+      // A rotation's key is made at Review, so the preview signs over the config that names it.
+      const newSeed = mode === "change" && rotate ? randomSeedHex(await props.signer.seedLength(props.scheme)) : undefined;
+      const proposedConfig = newSeed === undefined
+        ? edited
+        : withOneKey(edited, (await props.signer.loadKey({ kind: "seed", scheme: props.scheme, seed: newSeed })).keySlot);
       if (mode === "change" && JSON.stringify(proposedConfig) === JSON.stringify(policy)) {
         const text = "Nothing differs from the config in force. To cancel the waiting transfers, pick that instead.";
         if (!props.checksOff) return fail(text);
@@ -148,7 +160,7 @@ export function ConfigSheet(props: ConfigSheetProps) {
         kind: "review",
         review: {
           draft,
-          lines: describeChange(draft.proposedConfig, props.labelOf),
+          lines: [...describeChange(draft.proposedConfig, props.labelOf), ...(newSeed === undefined ? [] : [NEW_KEY_LINE])],
           delaySeconds: DELAY_SECONDS[policy.changeConfigTriplets[draft.tripletIndex]?.delay ?? 0]!,
           now,
           replaces: pending !== undefined,
@@ -160,6 +172,7 @@ export function ConfigSheet(props: ConfigSheetProps) {
           warnings,
           request,
           key: props.me.key,
+          newSeed,
         },
       });
     } catch (error) {
@@ -176,7 +189,15 @@ export function ConfigSheet(props: ConfigSheetProps) {
         review.draft.signingMode === "both" ? props.me.guardian?.key : undefined,
       );
       const sentAt = Date.now();
-      const answer = await props.api.submitSigned(tamperRaw(review.fault, signed.raw), signed.hash);
+      const submit = () => props.api.submitSigned(tamperRaw(review.fault, signed.raw), signed.hash);
+      const answer = review.newSeed === undefined
+        ? await submit()
+        : await submitKeepingKey(
+          submit,
+          { address: props.me.address, scheme: props.scheme, seed: review.newSeed, createdAt: sentAt },
+          props.onKeepReplacementKey,
+          props.onDropReplacementKey,
+        );
       const sent: SentTransaction = {
         kind: "change",
         hash: signed.hash,
@@ -254,6 +275,16 @@ export function ConfigSheet(props: ConfigSheetProps) {
                   <input type="checkbox" checked={form.alerts} onChange={(e) => setForm({ ...form, alerts: e.target.checked })} />
                   Allow this account to send alerts
                 </label>
+              </fieldset>
+              <fieldset className="choice">
+                <legend>Key</legend>
+                <label>
+                  <input type="checkbox" checked={rotate} onChange={(e) => setRotate(e.target.checked)} />
+                  Replace this account&apos;s key with a new one made in this browser
+                </label>
+                <span className="hint small">
+                  The account keeps its address. Once the change is in force, the wallet signs with the new key.
+                </span>
               </fieldset>
               <fieldset className="choice">
                 <legend>Recovery</legend>
@@ -346,7 +377,12 @@ export function ConfigSheet(props: ConfigSheetProps) {
               shows whether it lands.
             </p>
           )}
-          {step.sent.answer.kind === "refused" && <p className="error">The node refused it: {step.sent.answer.reason}</p>}
+          {step.sent.answer.kind === "refused" && (
+            <p className="error">
+              The node refused it: {step.sent.answer.reason}
+              {step.sent.change?.includes(NEW_KEY_LINE) && ". The wallet will not sign with the new key."}
+            </p>
+          )}
           {step.expectation !== undefined && (
             <NodeAnswer expectation={step.expectation} answer={step.sent.answer} fault={step.sent.fault} />
           )}

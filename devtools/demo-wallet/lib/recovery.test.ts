@@ -4,7 +4,7 @@ import {
   brokenRecoveryRule,
   expectRecoveryAnswer,
   keyInForce,
-  recoveredPolicy,
+  withOneKey,
   recoveryRowIndex,
   withRecoveryRow,
 } from "./recovery";
@@ -42,7 +42,7 @@ describe("recovery rules", () => {
   });
 
   it("proposes the policy with the new key as its one key", () => {
-    expect(recoveredPolicy({ ...policy, keys: [{ slots: [OLD] }, { slots: [NEW] }] }, NEW)).toEqual({
+    expect(withOneKey({ ...policy, keys: [{ slots: [OLD] }, { slots: [NEW] }] }, NEW)).toEqual({
       ...policy,
       keys: [{ slots: [NEW] }],
     });
@@ -53,7 +53,7 @@ describe("recovery rules", () => {
     const second = { name: "second", keySlot: NEW };
     const other = { name: "other", keySlot: { ...NEW, schemeType: 3 } };
     expect(keyInForce(policy, [first, second])).toBeUndefined();
-    expect(keyInForce(recoveredPolicy(policy, NEW), [first, second, other])).toBe(second);
+    expect(keyInForce(withOneKey(policy, NEW), [first, second, other])).toBe(second);
   });
 
   it("names the rule a recovery breaks, in the node's order", () => {

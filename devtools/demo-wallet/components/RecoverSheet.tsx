@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { type ActiveAccount, type RecoveryKey, randomSeedHex } from "@/lib/accounts";
+import { type ActiveAccount, type ReplacementKey, randomSeedHex, submitKeepingKey } from "@/lib/accounts";
 import { formatAmount, offeredPrice } from "@/lib/amounts";
 import { describeRule } from "@/lib/configChange";
 import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
@@ -10,10 +10,11 @@ import { errorText } from "@/lib/errorText";
 import { type Expectation, pendingStop } from "@/lib/faults";
 import { type AccountState, type DelayParams, type NodeApi, withOwnerKey } from "@/lib/nodeApi";
 import {
+  NEW_KEY_LINE,
   type RecoveryContext,
   brokenRecoveryRule,
   expectRecoveryAnswer,
-  recoveredPolicy,
+  withOneKey,
   recoveryRowIndex,
 } from "@/lib/recovery";
 import { type SentTransaction, describeSent, utcTime } from "@/lib/sentLog";
@@ -44,12 +45,12 @@ interface RecoverSheetProps {
    * Keeps the new key in storage at once: called before the recovery is submitted, so that a tab
    * closed while the node answers loses no key the recovery may still install.
    */
-  onKeepRecoveryKey: (key: RecoveryKey) => void;
+  onKeepReplacementKey: (key: ReplacementKey) => void;
   /**
-   * Marks a key `onKeepRecoveryKey` kept as refused, so the wallet never signs with it: called
+   * Marks a key `onKeepReplacementKey` kept as refused, so the wallet never signs with it: called
    * when the node refused its recovery, or the network refused the submission before any node saw it.
    */
-  onDropRecoveryKey: (key: RecoveryKey) => void;
+  onDropReplacementKey: (key: ReplacementKey) => void;
 }
 
 interface Review {
@@ -117,7 +118,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
         priority: "1",
         signingMode: "guardian",
         sender: props.me.address,
-        action: { kind: "changeConfig", tripletIndex, proposedConfig: recoveredPolicy(current, newKey.keySlot) },
+        action: { kind: "changeConfig", tripletIndex, proposedConfig: withOneKey(current, newKey.keySlot) },
       };
       const preview = await props.signer.previewAction(guardian.key, request, {
         policy: current,
@@ -153,18 +154,12 @@ export function RecoverSheet(props: RecoverSheetProps) {
       const signed = await props.signer.signAction(guardian.key, review.request);
       const sentAt = Date.now();
       const key = { address: props.me.address, scheme: props.scheme, seed: review.seed, createdAt: sentAt };
-      // Kept before the node answers, and through an unconfirmed answer: the recovery may be in
-      // the pool, and once in force this key is the account's only one. Only a refusal drops it.
-      props.onKeepRecoveryKey(key);
-      let answer;
-      try {
-        answer = await props.api.submitSigned(signed.raw, signed.hash);
-      } catch (error) {
-        // It throws only when the network refused the request before any node saw it.
-        props.onDropRecoveryKey(key);
-        throw error;
-      }
-      if (answer.kind === "refused") props.onDropRecoveryKey(key);
+      const answer = await submitKeepingKey(
+        () => props.api.submitSigned(signed.raw, signed.hash),
+        key,
+        props.onKeepReplacementKey,
+        props.onDropReplacementKey,
+      );
       const sent: SentTransaction = {
         kind: "change",
         hash: signed.hash,
@@ -179,7 +174,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
         signingMs: Math.round(signed.signingMs),
         answer,
         status: undefined,
-        change: [`Recovery · signed by the guardian alone, ${guardian.label}`, "Keys · one new key, made in this browser"],
+        change: [`Recovery · signed by the guardian alone, ${guardian.label}`, NEW_KEY_LINE],
       };
       props.onSent(sent);
       setStep({ kind: "done", sent, expectation: review.expectation });

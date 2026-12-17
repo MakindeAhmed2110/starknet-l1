@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ActiveAccount } from "@/lib/accounts";
+import type { ActiveAccount, ReplacementKey } from "@/lib/accounts";
 import { type AccountState, type DelayParams, NodeApi, parseAccount } from "@/lib/nodeApi";
 import type { SentTransaction } from "@/lib/sentLog";
 import type { ActionPreview, SignedAction } from "@/lib/signer/protocol";
@@ -120,6 +120,8 @@ function sheetProps(
     labelOf: (address: string) => (address === TOWER ? "Account 252" : address === GUARDIAN ? "Account 0" : address),
     onClose: () => {},
     onSent,
+    onKeepReplacementKey: vi.fn<(key: ReplacementKey) => void>(),
+    onDropReplacementKey: vi.fn<(key: ReplacementKey) => void>(),
   };
 }
 
@@ -144,6 +146,20 @@ function signerMock() {
 function cancelAndReview() {
   fireEvent.click(screen.getByLabelText(/Cancel waiting transfers/));
   fireEvent.click(screen.getByRole("button", { name: "Review" }));
+}
+
+const NEW_PUBLIC_KEY = "0x" + "0b".repeat(32);
+
+/** A signer that also makes keys: each seed gives the key `NEW_PUBLIC_KEY`. */
+function rotatingSignerMock() {
+  return {
+    ...signerMock(),
+    seedLength: vi.fn<SignerClient["seedLength"]>().mockResolvedValue(48),
+    loadKey: vi.fn<SignerClient["loadKey"]>().mockResolvedValue({
+      address: "0x" + "ee".repeat(32), keySlot: { schemeType: 2, publicKey: NEW_PUBLIC_KEY }, publicKey: NEW_PUBLIC_KEY,
+      scheme, guardian: null, setup: null, loadMs: 0,
+    }),
+  };
 }
 
 describe("PendingNote", () => {
@@ -195,6 +211,46 @@ describe("ConfigSheet", () => {
     expect(screen.getByText("The recovery rule is the first config rule: it waits the change delay set above.")).toBeTruthy();
   });
 
+  it("rotates the account's key to one made at Review, kept before it is sent", async () => {
+    const signer = rotatingSignerMock();
+    const props = sheetProps(signer, alone, accountJson(null, 0));
+    let keptAtSubmit = 0;
+    props.api.submitSigned = vi.fn(async () => {
+      keptAtSubmit = props.onKeepReplacementKey.mock.calls.length;
+      return { kind: "accepted" as const, hash: signed.hash, where: "pool" as const };
+    });
+    render(<ConfigSheet {...props} />);
+    fireEvent.click(screen.getByLabelText(/Replace this account's key with a new one/));
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    expect(await screen.findByText("Keys · one new key, made in this browser")).toBeTruthy();
+    const request = signer.previewAction.mock.calls[0]![1];
+    expect(request.action).toMatchObject({
+      kind: "changeConfig", tripletIndex: 0,
+      proposedConfig: { keys: [{ slots: [{ schemeType: 2, publicKey: NEW_PUBLIC_KEY }] }] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
+    const seed = signer.loadKey.mock.calls[0]![0];
+    expect(seed).toMatchObject({ kind: "seed", scheme });
+    expect(props.onKeepReplacementKey).toHaveBeenCalledWith(
+      expect.objectContaining({ address: ME, scheme, seed: (seed as { seed: string }).seed }),
+    );
+    expect(keptAtSubmit).toBe(1);
+    expect(props.onDropReplacementKey).not.toHaveBeenCalled();
+    expect(props.onSent.mock.calls[0]![0].change).toContain("Keys · one new key, made in this browser");
+  });
+
+  it("marks the new key refused when the node refuses the rotation, and says the wallet will not use it", async () => {
+    const signer = rotatingSignerMock();
+    const props = sheetProps(signer, alone, accountJson(null, 0), { error: { code: 18, message: "INVALID_ACCOUNT_CONFIG" } });
+    render(<ConfigSheet {...props} />);
+    fireEvent.click(screen.getByLabelText(/Replace this account's key with a new one/));
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
+    await screen.findByText(/The wallet will not sign with the new key/);
+    expect(props.onDropReplacementKey).toHaveBeenCalledWith(props.onKeepReplacementKey.mock.calls[0]![0]);
+  });
+
   it("names the account a recovery key signs for as the change's sender", async () => {
     const signer = signerMock();
     const onSent = renderSheet(signer, { ...alone, sender: ME }, accountJson(null, 0));
@@ -212,8 +268,8 @@ describe("ConfigSheet", () => {
     cancelAndReview();
     const confirm = await screen.findByRole("button", { name: "Confirm" });
     // A recovery comes into force: the account now signs with its recovery key, naming itself the sender.
-    const recoveryKey = { kind: "seed" as const, scheme, seed: "0x" + "0e".repeat(48) };
-    rerender(<ConfigSheet {...props} me={{ ...alone, key: recoveryKey, sender: ME }} />);
+    const replacementKey = { kind: "seed" as const, scheme, seed: "0x" + "0e".repeat(48) };
+    rerender(<ConfigSheet {...props} me={{ ...alone, key: replacementKey, sender: ME }} />);
     fireEvent.click(confirm);
     await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
     expect(signer.signAction.mock.calls[0]?.[0]).toEqual(alone.key);

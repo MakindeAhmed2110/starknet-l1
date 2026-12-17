@@ -2,13 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   type OwnAccount,
-  type RecoveryKey,
+  type ReplacementKey,
   fundedKeyRef,
   keyName,
   mergeOwnAccounts,
-  mergeRecoveryKeys,
+  mergeReplacementKeys,
   nextOwnLabel,
-  usableRecoveryKeys,
+  usableReplacementKeys,
   randomSeedHex,
   withSender,
   withWatched,
@@ -118,8 +118,8 @@ describe("withWatched", () => {
   });
 });
 
-describe("mergeRecoveryKeys", () => {
-  const key = (seed: string, createdAt: number): RecoveryKey => ({
+describe("mergeReplacementKeys", () => {
+  const key = (seed: string, createdAt: number): ReplacementKey => ({
     address: "0x" + "05".repeat(32),
     scheme: "SLH-BLAKE2s-128s",
     seed,
@@ -129,18 +129,18 @@ describe("mergeRecoveryKeys", () => {
   it("keeps every seed once, oldest first, whichever tab holds it", () => {
     const first = key("0x0a", 1);
     const second = key("0x0b", 2);
-    expect(mergeRecoveryKeys([second], [first])).toEqual([first, second]);
-    expect(mergeRecoveryKeys([first, second], [second])).toEqual([first, second]);
-    expect(mergeRecoveryKeys([], [])).toEqual([]);
+    expect(mergeReplacementKeys([second], [first])).toEqual([first, second]);
+    expect(mergeReplacementKeys([first, second], [second])).toEqual([first, second]);
+    expect(mergeReplacementKeys([], [])).toEqual([]);
   });
 
   it("keeps a refused key refused, though another tab still holds it unmarked, and never offers it", () => {
     const first = key("0x0a", 1);
     const refused = { ...first, refused: true as const };
-    expect(mergeRecoveryKeys([refused], [first])).toEqual([refused]);
-    expect(mergeRecoveryKeys([first], [refused])).toEqual([refused]);
+    expect(mergeReplacementKeys([refused], [first])).toEqual([refused]);
+    expect(mergeReplacementKeys([first], [refused])).toEqual([refused]);
     const second = key("0x0b", 2);
-    expect(usableRecoveryKeys(mergeRecoveryKeys([refused], [first, second]))).toEqual([second]);
+    expect(usableReplacementKeys(mergeReplacementKeys([refused], [first, second]))).toEqual([second]);
   });
 });
 

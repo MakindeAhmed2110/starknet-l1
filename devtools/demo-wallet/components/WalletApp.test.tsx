@@ -842,7 +842,7 @@ describe("WalletApp", () => {
     const recovered = "0x" + (503).toString(16).padStart(64, "0");
     window.localStorage.setItem(`${network}:choice`, JSON.stringify({ kind: "funded", index: 503 }));
     window.localStorage.setItem(
-      `${network}:recovery-keys`,
+      `${network}:replacement-keys`,
       JSON.stringify([{ address: recovered, scheme: "SLH-BLAKE2s-128s", seed: "0x" + "0e".repeat(48), createdAt: 1 }]),
     );
     vi.stubGlobal("Worker", FundedKeysWorker);
@@ -853,7 +853,7 @@ describe("WalletApp", () => {
     await screen.findByText("Guardian: Account 0, which co-signs its transfers");
     // The recovery has not come into force: the account's config names neither key the wallet holds.
     await waitFor(() => expect(node.accountReads).toBeGreaterThan(0));
-    expect(screen.queryByText("Its recovery's, made in this browser")).toBeNull();
+    expect(screen.queryByText("A replacement, made in this browser")).toBeNull();
 
     keysInForce = { [recovered]: RECOVERY_PUBLIC_KEY };
     // The wallet reads accounts again on a new head.
@@ -862,8 +862,52 @@ describe("WalletApp", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
-    expect(await screen.findByText("Its recovery's, made in this browser")).toBeTruthy();
+    expect(await screen.findByText("A replacement, made in this browser")).toBeTruthy();
     expect(screen.getByLabelText("Switch account")).toHaveProperty("value", "funded:503");
+  });
+
+  it("signs for an account made in this browser with its replacement key once the config in force names it", async () => {
+    // Each seed gives a key and an address of its own bytes.
+    class SeedKeysWorker extends FundedKeysWorker {
+      override postMessage(sent?: unknown): void {
+        const message = sent as { id: number; op: string; key?: { kind: string; seed?: string } };
+        if (message.op !== "loadKey" || message.key?.kind !== "seed") return super.postMessage(sent);
+        const publicKey = "0x" + (message.key.seed ?? "").slice(2, 66);
+        const value = {
+          address: "0x" + (message.key.seed ?? "").slice(34, 98), keySlot: { schemeType: 2, publicKey }, publicKey,
+          scheme: "SLH-BLAKE2s-128s", guardian: null, setup: null, loadMs: 0,
+        };
+        setTimeout(() => (this.onmessage as (event: { data: unknown }) => void)({ data: { id: message.id, ok: true, value } }), 0);
+      }
+    }
+    vi.stubGlobal("Worker", SeedKeysWorker);
+    const network = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
+    const mine = "0x" + "0a".repeat(32);
+    window.localStorage.setItem(
+      `${network}:own-accounts`,
+      JSON.stringify([{ label: "My account 1", scheme: "SLH-BLAKE2s-128s", seed: "0x" + "0a".repeat(48), address: mine, createdAt: 1 }]),
+    );
+    window.localStorage.setItem(`${network}:choice`, JSON.stringify({ kind: "own", address: mine }));
+    window.localStorage.setItem(
+      `${network}:replacement-keys`,
+      JSON.stringify([{ address: mine, scheme: "SLH-BLAKE2s-128s", seed: "0x" + "0b".repeat(48), createdAt: 2 }]),
+    );
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    const { container } = render(<WalletApp />);
+    await waitFor(() => expect(container.querySelector(".account-name")?.textContent).toBe("My account 1"));
+    // The rotation has not come into force: the account's config names neither key the wallet holds.
+    await waitFor(() => expect(node.accountReads).toBeGreaterThan(0));
+    expect(screen.queryByText("A replacement, made in this browser")).toBeNull();
+
+    keysInForce = { [mine]: "0x" + "0b".repeat(32) };
+    chainHead = 11;
+    headHash = "0x" + chainHead.toString(16).padStart(64, "0");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(await screen.findByText("A replacement, made in this browser")).toBeTruthy();
   });
 
   it("names who sent a transfer that waited, from the block that includes it, once it is released", async () => {

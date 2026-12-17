@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Exercise the built Wasm signer on a fresh local devnet. Keep the simulator off the faucet
-// (last even index) and the odd account beside it. Use fresh keys for the follower, the watcher
-// and the recovered account.
+// (last even index) and the odd account beside it. Use fresh keys for the follower, the watcher,
+// the recovered account and the keys that replace its key.
 //   node scripts/verify-devnet.mjs [node API URL, default http://127.0.0.1:9545/v0]
 import { webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -397,3 +397,45 @@ const paid = await settleAction(
   JSON.parse(replacement.signAction(JSON.stringify(withReplacement))), 1000n,
 );
 console.log(`ok  the recovered account pays with its new key: nonce ${withReplacement.nonce}, block ${paid.status.inclusion.height}`);
+
+// Key rotation: the owner, signing with the recovery's key, replaces it with another under the
+// owner's change rule, and the new key pays.
+const rotatedSeed = webcrypto.getRandomValues(new Uint8Array(seedLength(schemes[0])));
+const rotated = WalletKey.fromSeed(schemes[0], "0x" + Buffer.from(rotatedSeed).toString("hex"));
+const rotatedConfig = {
+  ...recoveredConfig,
+  keys: [{ slots: [{ schemeType: initial.keys[0].slots[0].schemeType, publicKey: rotated.publicKey }] }],
+};
+const beforeRotation = await call("spq_getHead");
+const rotation = {
+  network: network.network_id, nonce: paid.after.nonce, price: offeredPrice(beforeRotation.next_base_price),
+  priority: "1", signingMode: "owner", sender: lost.address,
+  action: { kind: "changeConfig", tripletIndex: 0, proposedConfig: rotatedConfig },
+};
+const rotationPreview = JSON.parse(replacement.previewAction(JSON.stringify(rotation), JSON.stringify({
+  policy: recoveredConfig, basePrice: beforeRotation.next_base_price, balance: paid.after.balance,
+})));
+const rotatedAccount = await settleAction(
+  "the owner rotates the account's key", lost.address, paid.after, rotation, rotationPreview.gas,
+  JSON.parse(replacement.signAction(JSON.stringify(rotation))),
+);
+check(
+  rotatedAccount.after.config.in_force.keys?.[0]?.slots?.[0]?.public_key === rotated.publicKey,
+  `the rotated account's keys in force are ${JSON.stringify(rotatedAccount.after.config.in_force.keys)}`,
+);
+console.log(`ok  the owner rotates the account's key: gas ${rotationPreview.gas}, block ${rotatedAccount.status.inclusion.height}`);
+
+const afterRotation = await call("spq_getHead");
+const withRotated = {
+  network: network.network_id, nonce: rotatedAccount.after.nonce, price: offeredPrice(afterRotation.next_base_price),
+  priority: "1", signingMode: "owner", sender: lost.address,
+  action: { kind: "transfers", tripletIndex: 0, transfers: [{ recipient: faucet.address, amount: "1000" }] },
+};
+const rotatedPreview = JSON.parse(rotated.previewAction(JSON.stringify(withRotated), JSON.stringify({
+  policy: rotatedConfig, basePrice: afterRotation.next_base_price, balance: rotatedAccount.after.balance,
+})));
+const paidRotated = await settleAction(
+  "the rotated key pays", lost.address, rotatedAccount.after, withRotated, rotatedPreview.gas,
+  JSON.parse(rotated.signAction(JSON.stringify(withRotated))), 1000n,
+);
+console.log(`ok  the rotated key pays: nonce ${withRotated.nonce}, block ${paidRotated.status.inclusion.height}`);

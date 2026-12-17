@@ -160,8 +160,8 @@ describe("AlertSheet", () => {
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     await screen.findByText("Set alert to Level 3 · 2 h");
     // A recovery comes into force: the account now signs with its recovery key, naming itself the sender.
-    const recoveryKey = { kind: "seed" as const, scheme, seed: "0x" + "0e".repeat(48) };
-    rerender(<AlertSheet {...props} me={{ ...tower, key: recoveryKey, sender: TOWER }} />);
+    const replacementKey = { kind: "seed" as const, scheme, seed: "0x" + "0e".repeat(48) };
+    rerender(<AlertSheet {...props} me={{ ...tower, key: replacementKey, sender: TOWER }} />);
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
     expect(signAction.mock.calls[0]?.[0]).toEqual(tower.key);

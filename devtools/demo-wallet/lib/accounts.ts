@@ -1,5 +1,6 @@
 /** The accounts a wallet acts for, and the keys behind them. */
 
+import type { SubmitOutcome } from "./nodeApi";
 import type { PolicyView, KeySlot } from "./signer/protocol";
 
 /** Which key signs: a devnet's funded account, or a seed this browser drew. */
@@ -27,19 +28,20 @@ export interface OwnAccount {
 }
 
 /**
- * A key this browser made for a recovery of the account at `address`: once the recovery is in
- * force, the account's config names this key, and it signs for the account. For devnet use only.
+ * A key this browser made to replace the keys of the account at `address`, by a recovery or by a
+ * key rotation: once that change is in force, the account's config names this key, and it signs
+ * for the account. For devnet use only.
  */
-export interface RecoveryKey {
-  /** The recovered account's address, which the key does not give. */
+export interface ReplacementKey {
+  /** The account's address, which the key does not give. */
   address: string;
   scheme: string;
   /** The key's seed, 0x hex of the scheme's seed length. */
   seed: string;
-  /** When the recovery was sent, in milliseconds since the Unix epoch. */
+  /** When the change that installs it was sent, in milliseconds since the Unix epoch. */
   createdAt: number;
   /**
-   * Set once the recovery was refused, so the wallet never signs with the key. The entry stays
+   * Set once the change that installs it was refused, so the wallet never signs with the key. The entry stays
    * as a mark, not deleted: another open tab still holds the key and writes it back.
    */
   refused?: true;
@@ -47,10 +49,10 @@ export interface RecoveryKey {
 
 /**
  * The keys in `stored` and in `held`, each seed once, oldest first: as `mergeOwnAccounts`, since
- * a recovery key may be the only key of its account. A key refused in either stays refused.
+ * a replacement key may be the only key of its account. A key refused in either stays refused.
  */
-export function mergeRecoveryKeys(stored: RecoveryKey[], held: RecoveryKey[]): RecoveryKey[] {
-  const bySeed = new Map<string, RecoveryKey>();
+export function mergeReplacementKeys(stored: ReplacementKey[], held: ReplacementKey[]): ReplacementKey[] {
+  const bySeed = new Map<string, ReplacementKey>();
   for (const key of [...stored, ...held]) {
     const identity = `${key.scheme}/${key.seed}`;
     const refused = key.refused ?? bySeed.get(identity)?.refused;
@@ -59,8 +61,8 @@ export function mergeRecoveryKeys(stored: RecoveryKey[], held: RecoveryKey[]): R
   return [...bySeed.values()].sort((first, second) => first.createdAt - second.createdAt);
 }
 
-/** The keys of `keys` whose recovery was not refused, which the wallet may sign with. */
-export const usableRecoveryKeys = (keys: RecoveryKey[]): RecoveryKey[] => keys.filter((key) => !key.refused);
+/** The keys of `keys` whose recovery or key rotation was not refused, which the wallet may sign with. */
+export const usableReplacementKeys = (keys: ReplacementKey[]): ReplacementKey[] => keys.filter((key) => !key.refused);
 
 /**
  * The accounts in `stored` and in `held`, each once, oldest first. A tab writes its accounts
@@ -110,7 +112,7 @@ export interface ActiveAccount {
   keySlot: KeySlot;
   /**
    * The account the key signs for when it is not the key's own: `address`, for an account a
-   * recovery gave this key. Every action of the account names it as its sender.
+   * recovery or a key rotation gave this key. Every action of the account names it as its sender.
    */
   sender?: string;
 }
@@ -160,4 +162,28 @@ export function nextOwnLabel(accounts: OwnAccount[]): string {
     number++;
   }
   return `My account ${number}`;
+}
+
+/**
+ * Submits by `submit` a change that installs `key`, keeping the key by `keep` before the node
+ * answers, and through an unconfirmed answer: the change may be in the pool, and once in force
+ * this key is the account's only one. Only a refusal, by the node or by the network before any
+ * node saw it (`submit` throws), marks it refused by `drop`.
+ */
+export async function submitKeepingKey(
+  submit: () => Promise<SubmitOutcome>,
+  key: ReplacementKey,
+  keep: (key: ReplacementKey) => void,
+  drop: (key: ReplacementKey) => void,
+): Promise<SubmitOutcome> {
+  keep(key);
+  let answer;
+  try {
+    answer = await submit();
+  } catch (error) {
+    drop(key);
+    throw error;
+  }
+  if (answer.kind === "refused") drop(key);
+  return answer;
 }

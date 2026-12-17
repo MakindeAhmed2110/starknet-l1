@@ -7,11 +7,11 @@ import {
   type AccountChoice,
   type ActiveAccount,
   type OwnAccount,
-  type RecoveryKey,
+  type ReplacementKey,
   fundedKeyRef,
   mergeOwnAccounts,
-  mergeRecoveryKeys,
-  usableRecoveryKeys,
+  mergeReplacementKeys,
+  usableReplacementKeys,
   nextOwnLabel,
   randomSeedHex,
   withWatched,
@@ -141,22 +141,22 @@ export function WalletApp() {
   // Heights a block read found no block at, as after a devnet restart to a shorter chain.
   const [unavailable, setUnavailable] = useState<ReadonlySet<number>>(() => new Set());
   const [ownAccounts, setOwnAccounts] = useState<OwnAccount[]>([]);
-  const [recoveryKeys, setRecoveryKeys] = useState<RecoveryKey[]>([]);
+  const [replacementKeys, setReplacementKeys] = useState<ReplacementKey[]>([]);
   const [choice, setChoice] = useState<AccountChoice>();
   const [active, setActive] = useState<LoadedAccount>();
   const [watched, setWatched] = useState<Watched[]>([]);
   const [tracked, setTracked] = useState<Record<string, Tracked>>({});
-  // The config in force, as last read, of each account this browser holds a recovery key for. It
+  // The config in force, as last read, of each account this browser holds a replacement key for. It
   // goes through its text, so a read that changes nothing chooses no key anew.
-  const recoveredConfigsText = JSON.stringify(
-    [...new Set(usableRecoveryKeys(recoveryKeys).map((each) => each.address))].flatMap((address) => {
+  const replacedConfigsText = JSON.stringify(
+    [...new Set(usableReplacementKeys(replacementKeys).map((each) => each.address))].flatMap((address) => {
       const inForce = tracked[address]?.account?.config.inForce;
       return inForce === undefined ? [] : [[address, inForce]];
     }),
   );
-  const recoveredConfigs = useMemo(
-    () => new Map<string, ActivePolicy>(JSON.parse(recoveredConfigsText)),
-    [recoveredConfigsText],
+  const replacedConfigs = useMemo(
+    () => new Map<string, ActivePolicy>(JSON.parse(replacedConfigsText)),
+    [replacedConfigsText],
   );
   const [sent, setSent] = useState<SentTransaction[]>([]);
   const [sheet, setSheet] = useState<"send" | "receive" | "mint" | "config" | "alert" | "recover">();
@@ -265,7 +265,7 @@ export function WalletApp() {
       return;
     }
     setOwnAccounts(loadJson<OwnAccount[]>(storeKey("own-accounts") ?? "", []));
-    setRecoveryKeys(loadJson<RecoveryKey[]>(storeKey("recovery-keys") ?? "", []));
+    setReplacementKeys(loadJson<ReplacementKey[]>(storeKey("replacement-keys") ?? "", []));
     // A choice made while the network was still being read wins over the stored one.
     setChoice((previous) => previous ?? loadJson<AccountChoice | undefined>(choiceKey, undefined));
     setWatched(loadJson<Watched[]>(storeKey("watched") ?? "", []));
@@ -292,26 +292,26 @@ export function WalletApp() {
     persist("own-accounts", mergeOwnAccounts(loadJson<OwnAccount[]>(key, []), ownAccounts));
   }, [persist, storeKey, ownAccounts]);
   useEffect(() => {
-    const key = storeKey("recovery-keys") ?? "";
-    persist("recovery-keys", mergeRecoveryKeys(loadJson<RecoveryKey[]>(key, []), recoveryKeys));
-  }, [persist, storeKey, recoveryKeys]);
-  // A recovery key is written to storage at once, not on the next render, since the recovery that
-  // installs it is submitted right after. Dropping one marks it refused, in storage too, since the
+    const key = storeKey("replacement-keys") ?? "";
+    persist("replacement-keys", mergeReplacementKeys(loadJson<ReplacementKey[]>(key, []), replacementKeys));
+  }, [persist, storeKey, replacementKeys]);
+  // A replacement key is written to storage at once, not on the next render, since the recovery or
+  // the key rotation that installs it is submitted right after. Dropping one marks it refused, in storage too, since the
   // write above, here or in another tab, merges what storage holds back in.
-  const keepRecoveryKey = useCallback(
-    (key: RecoveryKey) => {
-      const name = storeKey("recovery-keys");
-      if (name !== undefined) saveJson(name, mergeRecoveryKeys(loadJson<RecoveryKey[]>(name, []), [key]));
-      setRecoveryKeys((previous) => mergeRecoveryKeys(previous, [key]));
+  const keepReplacementKey = useCallback(
+    (key: ReplacementKey) => {
+      const name = storeKey("replacement-keys");
+      if (name !== undefined) saveJson(name, mergeReplacementKeys(loadJson<ReplacementKey[]>(name, []), [key]));
+      setReplacementKeys((previous) => mergeReplacementKeys(previous, [key]));
     },
     [storeKey],
   );
-  const dropRecoveryKey = useCallback(
-    (key: RecoveryKey) => {
+  const dropReplacementKey = useCallback(
+    (key: ReplacementKey) => {
       const refused = [{ ...key, refused: true as const }];
-      const name = storeKey("recovery-keys");
-      if (name !== undefined) saveJson(name, mergeRecoveryKeys(loadJson<RecoveryKey[]>(name, []), refused));
-      setRecoveryKeys((previous) => mergeRecoveryKeys(previous, refused));
+      const name = storeKey("replacement-keys");
+      if (name !== undefined) saveJson(name, mergeReplacementKeys(loadJson<ReplacementKey[]>(name, []), refused));
+      setReplacementKeys((previous) => mergeReplacementKeys(previous, refused));
     },
     [storeKey],
   );
@@ -358,21 +358,6 @@ export function WalletApp() {
           const info = await signer.loadKey(key);
           next = { label: `Account ${choice.index}`, badge: String(choice.index), address: info.address, scheme: info.scheme, key, keySlot: info.keySlot };
           if (info.setup) next.setup = info.setup;
-          // After a recovery in force, the key the account's config names signs for it in place of
-          // the funded key; until then, and when none of these keys is named, the funded key does.
-          const policy = recoveredConfigs.get(info.address);
-          const candidates = usableRecoveryKeys(recoveryKeys).filter((each) => each.address === info.address);
-          if (policy !== undefined && candidates.length > 0 && !namesKey(withOwnerKey(policy, info.keySlot), info.keySlot)) {
-            const loaded = [];
-            for (const each of candidates) {
-              const seedKey = { kind: "seed", scheme: each.scheme, seed: each.seed } as const;
-              loaded.push({ key: seedKey, ...(await signer.loadKey(seedKey)) });
-            }
-            const signing = keyInForce(withOwnerKey(policy, info.keySlot), loaded);
-            if (signing !== undefined) {
-              next = { ...next, key: signing.key, keySlot: signing.keySlot, sender: info.address };
-            }
-          }
           if (typeof info.guardian === "string") {
             // A devnet's funded account names funded account 0, whose key anyone can derive.
             const guardianKey = keyOf(0);
@@ -381,6 +366,22 @@ export function WalletApp() {
               guardianInfo.address === info.guardian
                 ? { address: info.guardian, label: "Account 0", key: guardianKey }
                 : { address: info.guardian, label: shortAddress(info.guardian), key: undefined };
+          }
+        }
+        // After a recovery or a key rotation in force, the key the account's config names signs for
+        // it in place of the key its address comes from; until then, and when none of these keys is
+        // named, that key does.
+        const policy = replacedConfigs.get(next.address);
+        const candidates = usableReplacementKeys(replacementKeys).filter((each) => each.address === next.address);
+        if (policy !== undefined && candidates.length > 0 && !namesKey(withOwnerKey(policy, next.keySlot), next.keySlot)) {
+          const loaded = [];
+          for (const each of candidates) {
+            const seedKey = { kind: "seed", scheme: each.scheme, seed: each.seed } as const;
+            loaded.push({ key: seedKey, ...(await signer.loadKey(seedKey)) });
+          }
+          const signing = keyInForce(withOwnerKey(policy, next.keySlot), loaded);
+          if (signing !== undefined) {
+            next = { ...next, key: signing.key, keySlot: signing.keySlot, sender: next.address };
           }
         }
         if (!cancelled) {
@@ -395,7 +396,7 @@ export function WalletApp() {
     return () => {
       cancelled = true;
     };
-  }, [signer, network, choice, ownAccounts, people, storeKey, recoveryKeys, recoveredConfigs]);
+  }, [signer, network, choice, ownAccounts, people, storeKey, replacementKeys, replacedConfigs]);
 
   // The block the chain panel shows: none above the head, which a devnet restart can bring below
   // a height picked before it; the panel then follows the head.
@@ -1239,7 +1240,7 @@ export function WalletApp() {
               <Fact label="Endpoint" value={NODE_API_URL.replace(/^https?:\/\//, "")} />
               <Fact label="Network" value={network === undefined ? "…" : `${network.networkId} · ${NETWORK_LABEL}`} />
               <Fact label="Signature scheme" value={activeScheme} />
-              {active?.sender !== undefined && <Fact label="Signing key" value="Its recovery's, made in this browser" />}
+              {active?.sender !== undefined && <Fact label="Signing key" value="A replacement, made in this browser" />}
               <Fact
                 label="Target block time"
                 value={network?.blockIntervalSeconds === undefined ? "–" : `${network.blockIntervalSeconds} s`}
@@ -1333,6 +1334,8 @@ export function WalletApp() {
             labelOf={labelOf}
             onClose={() => setSheet(undefined)}
             onSent={(entry) => setSent((previous) => withSent(previous, entry))}
+            onKeepReplacementKey={keepReplacementKey}
+            onDropReplacementKey={dropReplacementKey}
           />
         )}
 
@@ -1358,8 +1361,8 @@ export function WalletApp() {
             checksOff={checksOff}
             onClose={() => setSheet(undefined)}
             onSent={(entry) => setSent((previous) => withSent(previous, entry))}
-            onKeepRecoveryKey={keepRecoveryKey}
-            onDropRecoveryKey={dropRecoveryKey}
+            onKeepReplacementKey={keepReplacementKey}
+            onDropReplacementKey={dropReplacementKey}
           />
         )}
 
