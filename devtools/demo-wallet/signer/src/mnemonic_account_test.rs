@@ -2,8 +2,8 @@ use ledger_core::SignatureScheme;
 use serde::Deserialize;
 
 use super::{
-    AccountIndex, AccountIndexError, BIP39_SEED_BYTES, MAX_ACCOUNT_INDEX, account_node_key,
-    key_of_mnemonic_account, keygen_seed_source, slip21_node_key,
+    AccountIndex, AccountIndexError, BIP39_SEED_BYTES, MAX_ACCOUNT_INDEX, account_label,
+    account_node_key, key_of_mnemonic_account, keygen_seed_source, slip21_node_key,
 };
 use crate::hex_bytes::{from_hex, to_hex};
 
@@ -19,6 +19,7 @@ struct Vector {
     bip39_seed: String,
     scheme: String,
     account_index: u32,
+    slip21_label: String,
     slip21_key: String,
     keygen_seed: String,
     public_key: String,
@@ -56,7 +57,95 @@ fn test_slip21_node_keys_are_those_of_the_slip21_example() {
     );
 }
 
-/// Every step of every vector: the node key, the keygen seed, the public key and the address.
+/// An account's label, byte for byte: the prefix, the scheme's name, a slash, then the index in
+/// decimal with no leading zero, with no `0x00` before it and nothing after.
+#[test]
+fn test_an_account_label_is_the_prefix_the_scheme_a_slash_and_the_decimal_index() {
+    let label = |scheme, index| account_label(scheme, AccountIndex::new(index).unwrap());
+    assert_eq!(
+        label(SignatureScheme::SlhDsaSha2_128s, 0),
+        b"Starknet L1 account/SLH-DSA-SHA2-128s/0"
+    );
+    assert_eq!(
+        label(SignatureScheme::SlhDsaSha2_128f, 1),
+        b"Starknet L1 account/SLH-DSA-SHA2-128f/1"
+    );
+    assert_eq!(
+        label(SignatureScheme::SlhBlake2s128f, 10),
+        b"Starknet L1 account/SLH-BLAKE2s-128f/10"
+    );
+    // 0x0102_0304: the digits are the number's, not its bytes'.
+    assert_eq!(
+        label(SignatureScheme::SlhBlake2s128f, 0x0102_0304),
+        b"Starknet L1 account/SLH-BLAKE2s-128f/16909060"
+    );
+    assert_eq!(
+        label(SignatureScheme::SlhBlake2s128s, MAX_ACCOUNT_INDEX),
+        b"Starknet L1 account/SLH-BLAKE2s-128s/2147483647"
+    );
+}
+
+/// Every byte of a label is printable ASCII, at small and large indices of every scheme: a
+/// signer that takes a label as text, or that a zero byte would end, reads it whole.
+#[test]
+fn test_every_byte_of_an_account_label_is_printable_ascii() {
+    for scheme in SignatureScheme::ALL {
+        for index in [0, 9, 10, 255, 256, 1 << 24, MAX_ACCOUNT_INDEX] {
+            let label = account_label(scheme, AccountIndex::new(index).unwrap());
+            let other_bytes: Vec<u8> = label
+                .iter()
+                .copied()
+                .filter(|byte| !(0x20..=0x7e).contains(byte))
+                .collect();
+            assert_eq!(other_bytes, Vec::<u8>::new(), "{scheme} index {index}");
+        }
+    }
+}
+
+/// No scheme's name holds the slash that ends it in a label, which is what lets a label be read
+/// one way.
+#[test]
+fn test_no_scheme_name_holds_a_slash() {
+    let names_with_a_slash: Vec<&str> = SignatureScheme::ALL
+        .into_iter()
+        .map(SignatureScheme::name)
+        .filter(|name| name.contains('/'))
+        .collect();
+    assert_eq!(names_with_a_slash, Vec::<&str>::new());
+}
+
+/// The node of an account is a child of the master node, at the account's label alone: a path
+/// of the label's three parts as three labels gives another key, and so does the index as 4
+/// bytes in place of its digits.
+#[test]
+fn test_an_account_node_is_one_label_under_the_master_node() {
+    let bip39_seed: [u8; BIP39_SEED_BYTES] = from_hex(bip39_seed_of_the_test_mnemonic(""))
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let node_key = |labels: &[&[u8]]| to_hex(&slip21_node_key(&bip39_seed, labels)[..]);
+    let scheme = SignatureScheme::SlhDsaSha2_128s;
+    let account_index = AccountIndex::new(1).unwrap();
+    assert_eq!(
+        to_hex(&account_node_key(&bip39_seed, scheme, account_index)[..]),
+        node_key(&[b"Starknet L1 account/SLH-DSA-SHA2-128s/1"])
+    );
+    assert_eq!(
+        node_key(&[b"Starknet L1 account/SLH-DSA-SHA2-128s/1"]),
+        "0x6cc316a3ed1c5e64fdbf919fe78dad8a5a3388cadfcde1b41bf97ca1275e7827"
+    );
+    assert_eq!(
+        node_key(&[b"Starknet L1 account/SLH-DSA-SHA2-128s/\x00\x00\x00\x01"]),
+        "0x0cad8536403262eae9dc1d1f246c58e0a4e8961de321fd66423b2b1d6c8c544a"
+    );
+    assert_eq!(
+        node_key(&[b"Starknet L1 account", b"SLH-DSA-SHA2-128s", &[0, 0, 0, 1]]),
+        "0xfc794d23099558701cb88e4034e35e672d6d05f2e752402ff7f3d0ae91ce5583"
+    );
+}
+
+/// Every step of every vector: the label, the node key, the keygen seed, the public key and the
+/// address.
 #[test]
 fn test_every_vector_is_what_the_derivation_gives() {
     let vectors: Vec<Vector> = serde_json::from_str(VECTORS).unwrap();
@@ -96,6 +185,11 @@ fn test_every_vector_is_what_the_derivation_gives() {
         let bip39_seed: [u8; BIP39_SEED_BYTES] =
             from_hex(&vector.bip39_seed).unwrap().try_into().unwrap();
 
+        assert_eq!(
+            to_hex(&account_label(scheme, account_index)),
+            vector.slip21_label,
+            "{case}"
+        );
         let node_key = account_node_key(&bip39_seed, scheme, account_index);
         assert_eq!(to_hex(&node_key[..]), vector.slip21_key, "{case}");
         let keygen_seed_source = keygen_seed_source(&node_key, scheme);

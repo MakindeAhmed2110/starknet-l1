@@ -5,9 +5,13 @@
 //!
 //! ```text
 //! S    = BIP-39 seed of (mnemonic, passphrase), 64 bytes
-//! K    = key of the SLIP-0021 node m/"Starknet L1 account"/<scheme name>/u32be(account_index) of S
+//! K    = key of the SLIP-0021 node m/<label> of S
+//!        label = "Starknet L1 account/" || <scheme name> || "/" || decimal(account_index)
 //! seed = HMAC-SHA512(K, "<scheme name> keygen")[0..48]
 //! ```
+//!
+//! The path is one label, so the node is a child of the master node: a device that gives an
+//! application the key of such a child and nothing else of the tree can follow it.
 //!
 //! It starts from `S`: turning a mnemonic into its seed is BIP-39's, with that standard's own
 //! test vectors. `K` and the keygen seed are wiped when they are dropped. The HMAC states
@@ -25,8 +29,11 @@ pub const BIP39_SEED_BYTES: usize = 64;
 /// The largest account index, inclusive: `2^31 - 1`, as a BIP-32 index that is not hardened.
 pub const MAX_ACCOUNT_INDEX: u32 = 0x7fff_ffff;
 
-/// The label of the SLIP-0021 node every account key is under.
-const ACCOUNT_ROOT_LABEL: &[u8] = b"Starknet L1 account";
+/// What every account's SLIP-0021 label starts with.
+const ACCOUNT_LABEL_PREFIX: &[u8] = b"Starknet L1 account/";
+/// What stands between the scheme's name and the account index in an account's label. No
+/// scheme's name holds it and no index does, so a label reads one way.
+const ACCOUNT_LABEL_SEPARATOR: u8 = b'/';
 /// What follows the scheme's name in the message that gives the keygen seed.
 const KEYGEN_SUFFIX: &[u8] = b" keygen";
 /// Key of SLIP-0021's master node.
@@ -101,20 +108,28 @@ fn slip21_node_key(master_secret: &[u8], labels: &[&[u8]]) -> Zeroizing<[u8; NOD
     node_key
 }
 
-/// `K` of the module's formula: the key of the node of account `account_index` under `scheme`.
+/// The SLIP-0021 label of account `account_index` under `scheme`: the prefix, the scheme's name,
+/// the separator, then the index in decimal ASCII with no leading zero, so index 0 is `"0"`.
+/// Every byte of it is printable ASCII. It does not hold the `0x00` that SLIP-0021 puts before
+/// a label.
+fn account_label(scheme: SignatureScheme, account_index: AccountIndex) -> Vec<u8> {
+    [
+        ACCOUNT_LABEL_PREFIX,
+        scheme.name().as_bytes(),
+        &[ACCOUNT_LABEL_SEPARATOR],
+        account_index.get().to_string().as_bytes(),
+    ]
+    .concat()
+}
+
+/// `K` of the module's formula: the key of the node of account `account_index` under `scheme`,
+/// a child of the master node.
 fn account_node_key(
     bip39_seed: &[u8; BIP39_SEED_BYTES],
     scheme: SignatureScheme,
     account_index: AccountIndex,
 ) -> Zeroizing<[u8; NODE_KEY_BYTES]> {
-    slip21_node_key(
-        bip39_seed,
-        &[
-            ACCOUNT_ROOT_LABEL,
-            scheme.name().as_bytes(),
-            &account_index.get().to_be_bytes(),
-        ],
-    )
+    slip21_node_key(bip39_seed, &[&account_label(scheme, account_index)])
 }
 
 /// The HMAC-SHA512 output whose first `scheme.seed_bytes()` bytes are the keygen seed of the
