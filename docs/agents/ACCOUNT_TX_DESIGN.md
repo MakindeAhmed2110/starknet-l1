@@ -575,7 +575,7 @@ cache. Submission still reports the local admission result.
 
 An included transaction has an `inclusion` with the original block hash, height, zero-based
 position and depth. The separate `delayed` field is null for an immediate transaction.
-A delayed transfer keeps its last scheduled `release_time` even after a final outcome.
+A delayed transfer keeps its last scheduled `release_at` even after a final outcome.
 While pending, `outcome`, `reason` and `release_block` are null. The final block gives
 `accepted` on payment or `rejected` with reason `canceled` or `insufficient_funds`.
 The release block has its own hash, height and depth. Both depths count from the respective
@@ -595,7 +595,7 @@ block through the same tip, inclusive.
 **`spq_getAccount`** returns `config.in_force` and
 `config.pending_change` even for an unused address. Initial keys are null.
 A pending change reports its triplet index, full proposal, request timestamp,
-base deadline (`own_due_time`) and deadline including known watcher raises
+base deadline (`own_due_at`) and deadline including known watcher raises
 (`expected_activation_at`). Once active it disappears from the pending slot.
 The account's own `alert` is null or contains `level` and `level_set_at`.
 

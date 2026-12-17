@@ -26,9 +26,9 @@ pub struct NetworkInfo {
     /// The transaction versions accepted by `spq_submitTransaction`, in strictly increasing order.
     pub tx_versions: &'static [u8],
     /// The interval the network holds between blocks, in seconds.
-    pub block_interval_secs: DecimalU64,
+    pub block_interval_seconds: DecimalU64,
     /// How far ahead of a node's clock a block's timestamp may be, in seconds.
-    pub max_future_timestamp_secs: DecimalU64,
+    pub max_future_timestamp_seconds: DecimalU64,
     /// The accounts a devnet's genesis funds, of all its schemes together, whose keys anyone
     /// can derive; `None` (JSON `null`) on a network that is not a devnet. The schemes take
     /// them in turn: with `k` schemes, index `i` of the scheme at position `j` of `schemes` is

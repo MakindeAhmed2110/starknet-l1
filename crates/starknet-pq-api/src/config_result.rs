@@ -31,7 +31,7 @@ impl From<&ConfigAtTip> for ConfigResult {
                     triplet_index: index,
                     proposed_config: PolicyRef::Stored(change.proposal()).into(),
                     requested_at: DecimalU64(change.requested_at()),
-                    own_due_time: DecimalU64(due(change.requested_at(), base.seconds())),
+                    own_due_at: DecimalU64(due(change.requested_at(), base.seconds())),
                     expected_activation_at: DecimalU64(*deadline),
                 }
             }),
@@ -49,7 +49,7 @@ pub struct PendingChangeResult {
     /// Inclusion time in Unix seconds.
     pub requested_at: DecimalU64,
     /// Base deadline in Unix seconds before watcher delays.
-    pub own_due_time: DecimalU64,
+    pub own_due_at: DecimalU64,
     /// Expected activation in Unix seconds given the alerts at the tip.
     pub expected_activation_at: DecimalU64,
 }

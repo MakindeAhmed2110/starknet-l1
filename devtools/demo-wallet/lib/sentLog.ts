@@ -236,9 +236,9 @@ export function sentState(sent: SentTransaction, sender?: Pick<AccountState, "no
           return {
             pill: "Delayed",
             inFlight: true,
-            where: `${where}, releases at ${utcTime(delayed.releaseTime)}`,
+            where: `${where}, releases at ${utcTime(delayed.releaseAt)}`,
             note: `The fee is paid. Its transfers wait for their release: the first block stamped ${utcTime(
-              delayed.releaseTime,
+              delayed.releaseAt,
             )} or later pays them. A config change of this account before then cancels them.`,
           };
         case "released":
@@ -246,7 +246,7 @@ export function sentState(sent: SentTransaction, sender?: Pick<AccountState, "no
             pill: "Released",
             inFlight: false,
             where,
-            note: `A block released its transfers at ${utcTime(delayed.releaseTime)} or later, and paid them.`,
+            note: `A block released its transfers at ${utcTime(delayed.releaseAt)} or later, and paid them.`,
           };
         case "dropped":
           return {

@@ -18,7 +18,7 @@ const policy: PolicyView = {
 const context: ChangeContext = {
   address: address(4), nonce: 4, policy, now: 1299,
   params: { maxAlertTip: "10", maxConfigChangeTip: "10" },
-  pending: { proposedConfig: policy, tripletIndex: 0, requestedAt: 1000, ownDueTime: 1600, expectedActivationAt: 8200 },
+  pending: { proposedConfig: policy, tripletIndex: 0, requestedAt: 1000, ownDueAt: 1600, expectedActivationAt: 8200 },
 };
 const draft: ChangeDraft = {
   proposedConfig: policy, signingMode: "owner", tripletIndex: 0, nonce: 4, priority: "1",

@@ -50,8 +50,8 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
         genesis_hash: hash,
         schemes: [2],
         tx_versions: [1],
-        block_interval_secs: "60",
-        max_future_timestamp_secs: "60",
+        block_interval_seconds: "60",
+        max_future_timestamp_seconds: "60",
         funded_accounts: "512",
         node_commit: "1697780",
         delay_params: { max_alert_tip: "10", max_config_change_tip: "1" },
@@ -62,8 +62,8 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       genesisHash: hash,
       schemes: ["SLH-BLAKE2s-128s"],
       txVersions: [1],
-      blockIntervalSecs: 60,
-      maxFutureTimestampSecs: 60,
+      blockIntervalSeconds: 60,
+      maxFutureTimestampSeconds: 60,
       fundedAccounts: 512,
       nodeCommit: "1697780",
       delayParams: { maxAlertTip: "10", maxConfigChangeTip: "1" },
@@ -130,9 +130,9 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
 
   it("leave out an optional 64-bit field that is not a canonical decimal string", () => {
     const network = { network_id: "1", tx_versions: [1], schemes: [2] };
-    expect(parseNetwork({ ...network, block_interval_secs: "60" }).blockIntervalSecs).toBe(60);
-    for (const block_interval_secs of [60, "060", "9007199254740993", null]) {
-      expect(parseNetwork({ ...network, block_interval_secs }).blockIntervalSecs).toBeUndefined();
+    expect(parseNetwork({ ...network, block_interval_seconds: "60" }).blockIntervalSeconds).toBe(60);
+    for (const block_interval_seconds of [60, "060", "9007199254740993", null]) {
+      expect(parseNetwork({ ...network, block_interval_seconds }).blockIntervalSeconds).toBeUndefined();
     }
     // So is the height of the tip an account was read at.
     expect(parseAccount("0x01", { exists: true, balance: "5", nonce: "1", tip: { hash, height: 1234 } }).tipHeight)
@@ -193,17 +193,17 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
 
   it("reads a delayed request and rejects inconsistent outcomes", () => {
     const inclusion = { hash, height: "12", position: 3, depth: "5" };
-    const delayed = { outcome: null, reason: null, release_time: "7", release_block: null };
+    const delayed = { outcome: null, reason: null, release_at: "7", release_block: null };
     const included = { kind: "included", blockHash: hash, height: 12, position: 3, depth: 5 };
     expect(parseStatus({ inclusion, delayed })).toEqual({
       ...included,
-      delayed: { state: "waiting", releaseTime: 7, reason: undefined },
+      delayed: { state: "waiting", releaseAt: 7, reason: undefined },
     });
     const release = { hash, height: "15", depth: "2" };
     const rejected = { ...delayed, outcome: "rejected", reason: "insufficient_funds", release_block: release };
     expect(parseStatus({ inclusion, delayed: rejected })).toEqual({
       ...included,
-      delayed: { state: "dropped", reason: "insufficient_funds", releaseTime: 7, blockHeight: 15 },
+      delayed: { state: "dropped", reason: "insufficient_funds", releaseAt: 7, blockHeight: 15 },
     });
     expect(() => parseStatus({ inclusion, delayed: { ...rejected, release_block: 7 } })).toThrow(
       "the node's release block is not an object",
@@ -212,8 +212,8 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       { ...rejected, release_block: { depth: "2" } },
       { ...rejected, release_block: { height: "-1" } },
       { ...rejected, release_block: { height: 15 } },
-      { ...rejected, release_time: 7 },
-      { ...rejected, release_time: "07" },
+      { ...rejected, release_at: 7 },
+      { ...rejected, release_at: "07" },
       { ...rejected, reason: null },
       { ...rejected, outcome: "accepted" },
       { ...rejected, release_block: null },
@@ -242,11 +242,11 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
   });
 
   it("reads a full pending proposal, its index and both deadlines", () => {
-    const pending = { triplet_index: 0, proposed_config: policy, requested_at: "100", own_due_time: "700", expected_activation_at: "7300" };
+    const pending = { triplet_index: 0, proposed_config: policy, requested_at: "100", own_due_at: "700", expected_activation_at: "7300" };
     const account = { exists: true, balance: "1", nonce: "1", config: { in_force: policy, pending_change: pending } };
     expect(parseAccount(hash, account).config).toEqual({
       inForce: parsePolicy(policy),
-      pendingChange: { tripletIndex: 0, proposedConfig: parsePolicy(policy), requestedAt: 100, ownDueTime: 700, expectedActivationAt: 7300 },
+      pendingChange: { tripletIndex: 0, proposedConfig: parsePolicy(policy), requestedAt: 100, ownDueAt: 700, expectedActivationAt: 7300 },
     });
     expect(() => parseAccount(hash, { ...account, config: { ...account.config, pending_change: { ...pending, proposed_config: { ...policy, keys: null } } } })).toThrow("missing proposed keys");
   });
@@ -326,13 +326,13 @@ describe("NodeApi", () => {
       code: "NONCE_EXPIRED",
     });
     const margin = nodeFetch(() => ({
-      error: { code: 26, message: "MARGIN_NOT_MET", data: { pool_tx: hash } },
+      error: { code: 26, message: "MARGIN_NOT_MET", data: { pool_tx_hash: hash } },
     }));
     expect(await new NodeApi(endpoint, margin.fetchImpl).submit("0x00")).toEqual({
       kind: "refused",
       reason: "the account already has a transaction in the pool, and this one does not outbid it (MARGIN_NOT_MET)",
       code: "MARGIN_NOT_MET",
-      poolTx: hash,
+      poolTxHash: hash,
     });
     const refusal = async (error: { code: number; message: string; data?: unknown }) =>
       new NodeApi(endpoint, nodeFetch(() => ({ error })).fetchImpl).submit("0x00");
@@ -417,7 +417,7 @@ describe("NodeApi", () => {
       result: {
         inclusion: { hash, height: "12", position: 0, depth: "20" },
         delayed: {
-          outcome: "accepted", reason: null, release_time: "1000",
+          outcome: "accepted", reason: null, release_at: "1000",
           release_block: { height: "30", depth: "2" },
         },
       },
@@ -425,7 +425,7 @@ describe("NodeApi", () => {
     const statuses = await new NodeApi(endpoint, fetchImpl).statuses([hash]);
     expect(statuses.get(hash)).toEqual({
       kind: "included", blockHash: hash, height: 12, position: 0, depth: 20,
-      delayed: { state: "released", releaseTime: 1_000, reason: undefined, blockHeight: 30 },
+      delayed: { state: "released", releaseAt: 1_000, reason: undefined, blockHeight: 30 },
     });
     expect(batches).toEqual([[expect.objectContaining({ method: "spq_getTransactionStatus" })]]);
   });
@@ -519,9 +519,9 @@ describe("NodeApi.submitSigned", () => {
       kind: "refused",
       reason: `${"x".repeat(MAX_NODE_TEXT)}…`,
     });
-    const replacement = nodeFetch(() => ({ error: { code: 27, message: "REPLACEMENT_NOT_ALLOWED", data: { pool_tx: longText } } }));
+    const replacement = nodeFetch(() => ({ error: { code: 27, message: "REPLACEMENT_NOT_ALLOWED", data: { pool_tx_hash: longText } } }));
     const outcome = await new NodeApi(endpoint, replacement.fetchImpl).submitSigned(raw, hash);
-    expect(outcome.kind === "refused" && outcome.poolTx).toBe("x".repeat(MAX_NODE_TEXT) + "…");
+    expect(outcome.kind === "refused" && outcome.poolTxHash).toBe("x".repeat(MAX_NODE_TEXT) + "…");
   });
 
   it("takes a lost answer as unconfirmed, since the node may hold the transaction", async () => {

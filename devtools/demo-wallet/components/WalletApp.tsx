@@ -864,7 +864,7 @@ export function WalletApp() {
   const ready = signer !== undefined && network !== undefined && tip !== undefined;
   const windowBlocks = useMemo(() => (tip === undefined ? [] : chainWindow(held, tip)), [held, tip]);
   const summary = useMemo(() => summarize(windowBlocks, blockGasLimit), [windowBlocks, blockGasLimit]);
-  const health = tipHealth(tip?.timestamp, now, network?.blockIntervalSecs, nodeError === undefined);
+  const health = tipHealth(tip?.timestamp, now, network?.blockIntervalSeconds, nodeError === undefined);
   const myHashes = useMemo(() => new Set(sent.map((entry) => entry.hash)), [sent]);
   const ownAddresses = useMemo(
     () => new Set([...ownAccounts.map((account) => account.address), ...(active === undefined ? [] : [active.address])]),
@@ -936,7 +936,7 @@ export function WalletApp() {
             summary={summary}
             window={windowBlocks}
             held={held}
-            targetSecs={network?.blockIntervalSecs}
+            targetSecs={network?.blockIntervalSeconds}
             blockGasLimit={blockGasLimit}
             selectedHeight={selection}
             onSelect={setSelectedHeight}
@@ -1128,7 +1128,7 @@ export function WalletApp() {
               <Fact label="Signature scheme" value={activeScheme} />
               <Fact
                 label="Target block time"
-                value={network?.blockIntervalSecs === undefined ? "–" : `${network.blockIntervalSecs} s`}
+                value={network?.blockIntervalSeconds === undefined ? "–" : `${network.blockIntervalSeconds} s`}
               />
               <div>
                 <span className="label large">
@@ -1186,7 +1186,7 @@ export function WalletApp() {
           networkId={network.networkId}
           schemes={network.schemes}
           faucetIndex={people.faucet}
-          blockIntervalSecs={network.blockIntervalSecs}
+          blockIntervalSeconds={network.blockIntervalSeconds}
           me={active}
           meExists={myAccount?.exists ?? false}
           onClose={() => setSheet(undefined)}

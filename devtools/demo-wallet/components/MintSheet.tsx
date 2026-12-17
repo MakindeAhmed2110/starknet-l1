@@ -20,7 +20,7 @@ interface MintSheetProps {
   /** The funded index of the faucet that pays the mint. */
   faucetIndex: number;
   /** The network's block interval in seconds, when the node reports it: how long to wait for a block. */
-  blockIntervalSecs: number | undefined;
+  blockIntervalSeconds: number | undefined;
   /** The network's transfer delays, when the node reports them. */
   /** The account that receives the mint. */
   me: ActiveAccount;
@@ -88,7 +88,7 @@ export function MintSheet(props: MintSheetProps) {
     if (faucet === undefined) {
       return;
     }
-    const blockMs = (props.blockIntervalSecs ?? 60) * 1_000;
+    const blockMs = (props.blockIntervalSeconds ?? 60) * 1_000;
     // Someone else's mint holds the faucet this block: say so, and wait for the next one.
     const waitForFaucet = async (tipHash: string, attempt: number) => {
       setStep({

@@ -130,7 +130,7 @@ function renderSheet(...args: Parameters<typeof sheetProps>) {
 }
 
 const pending = {
-  proposed_config: policyJson(null, 1), requested_at: "1000", own_due_time: "1600",
+  proposed_config: policyJson(null, 1), requested_at: "1000", own_due_at: "1600",
   triplet_index: 0, expected_activation_at: "8200",
 };
 

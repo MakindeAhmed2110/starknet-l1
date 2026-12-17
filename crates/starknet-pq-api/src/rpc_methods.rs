@@ -178,13 +178,13 @@ fn refusal_error(
     refusal: Refusal,
     action: PolicyAction,
     expected_nonce: Nonce,
-    pool_tx: Option<TxHash>,
+    pool_tx_hash: Option<TxHash>,
 ) -> ApiError {
     match refusal {
         Refusal::Expired => ApiError::NonceExpired { expected_nonce },
         Refusal::NonceAhead => ApiError::NonceAhead { expected_nonce },
-        Refusal::ReplacementNotAllowed => ApiError::ReplacementNotAllowed { pool_tx },
-        Refusal::MarginNotMet => ApiError::MarginNotMet { pool_tx },
+        Refusal::ReplacementNotAllowed => ApiError::ReplacementNotAllowed { pool_tx_hash },
+        Refusal::MarginNotMet => ApiError::MarginNotMet { pool_tx_hash },
         Refusal::BalanceNotCovered => ApiError::BalanceNotCovered,
         Refusal::PoolFull => ApiError::PoolFull,
         Refusal::WaitingFull => ApiError::WaitingFull,

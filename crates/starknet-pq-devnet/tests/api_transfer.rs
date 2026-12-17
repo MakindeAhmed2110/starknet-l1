@@ -341,8 +341,8 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "genesis_hash": genesis_hash,
             "schemes": [2],
             "tx_versions": [1],
-            "block_interval_secs": "10",
-            "max_future_timestamp_secs": "60",
+            "block_interval_seconds": "10",
+            "max_future_timestamp_seconds": "60",
             "funded_accounts": "8",
             "node_commit": NODE_COMMIT.filter(|commit| !commit.is_empty()),
             "delay_params": {
@@ -430,7 +430,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         (
             26,
             "MARGIN_NOT_MET".to_string(),
-            json!({"pool_tx": paid_hash})
+            json!({"pool_tx_hash": paid_hash})
         )
     );
     // The maximum fee overflows even though the price fits its own field.
@@ -1135,7 +1135,7 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
     assert_eq!(queued["tx_hash"], transfer_hash);
     assert_eq!(queued["effect"], "delayed");
     assert_eq!(queued["body"]["triplet_index"], 0);
-    assert!(queued["body"].get("release_time").is_none());
+    assert!(queued["body"].get("release_at").is_none());
     assert!(queued["body"].get("effect").is_none());
 
     miner.shutdown().await;
@@ -1144,7 +1144,7 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
     // `tx_execution_test.rs` follows a
     // transfer to its release, `release_outcome_test.rs` the commitment of a block's releases, and the API's
     // `method_results_test.rs` how a block lists its releases and a released transfer's status.
-    let waiting_status = json!({"outcome": null, "reason": null, "release_time": due_time.to_string(), "release_block": null});
+    let waiting_status = json!({"outcome": null, "reason": null, "release_at": due_time.to_string(), "release_block": null});
     assert_eq!(included["delayed"], waiting_status, "{included}");
     let status = result(
         api,

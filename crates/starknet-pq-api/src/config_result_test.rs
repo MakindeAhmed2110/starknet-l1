@@ -7,7 +7,7 @@ use serde_json::json;
 use super::*;
 
 const REQUESTED_AT: u64 = 1_764_750_000;
-const OWN_DUE_TIME: u64 = 1_764_836_400;
+const OWN_DUE_AT: u64 = 1_764_836_400;
 
 #[test]
 fn test_initial_policy_has_no_published_key_or_watcher_authority() {
@@ -20,25 +20,23 @@ fn test_initial_policy_has_no_published_key_or_watcher_authority() {
 
 #[test]
 fn test_pending_change_reports_the_authorizing_row_and_both_deadlines() {
-    let result = at(OWN_DUE_TIME - 1, &WatcherState::default());
+    let result = at(OWN_DUE_AT - 1, &WatcherState::default());
     let pending = result.pending_change.unwrap();
     assert_eq!(pending.triplet_index, 0);
     assert_eq!(pending.requested_at, DecimalU64(REQUESTED_AT));
-    assert_eq!(pending.own_due_time, DecimalU64(OWN_DUE_TIME));
-    assert_eq!(pending.expected_activation_at, DecimalU64(OWN_DUE_TIME));
+    assert_eq!(pending.own_due_at, DecimalU64(OWN_DUE_AT));
+    assert_eq!(pending.expected_activation_at, DecimalU64(OWN_DUE_AT));
     assert_eq!(result.in_force.change_config_triplets[0].delay, 5);
     assert_eq!(pending.proposed_config.change_config_triplets[0].delay, 0);
 }
 
 #[test]
-fn test_an_alert_that_holds_a_change_past_its_own_due_time_shows_until_when() {
+fn test_an_alert_that_holds_a_change_past_its_own_due_at_shows_until_when() {
     let mut watcher = WatcherState::default();
-    watcher
-        .transition(Delay::TwoDays, OWN_DUE_TIME - 1)
-        .unwrap();
-    let result = at(OWN_DUE_TIME, &watcher);
+    watcher.transition(Delay::TwoDays, OWN_DUE_AT - 1).unwrap();
+    let result = at(OWN_DUE_AT, &watcher);
     let pending = result.pending_change.unwrap();
-    assert_eq!(pending.own_due_time, DecimalU64(OWN_DUE_TIME));
+    assert_eq!(pending.own_due_at, DecimalU64(OWN_DUE_AT));
     assert_eq!(
         pending.expected_activation_at,
         DecimalU64(REQUESTED_AT + 172_800)
@@ -47,7 +45,7 @@ fn test_an_alert_that_holds_a_change_past_its_own_due_time_shows_until_when() {
 
 #[test]
 fn test_a_change_that_is_due_is_in_force_and_no_longer_pending() {
-    let result = at(OWN_DUE_TIME, &WatcherState::default());
+    let result = at(OWN_DUE_AT, &WatcherState::default());
     assert_eq!(result.pending_change, None);
     assert_eq!(
         result.in_force,

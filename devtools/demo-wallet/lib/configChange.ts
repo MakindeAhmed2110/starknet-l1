@@ -83,7 +83,7 @@ export function brokenChangeRule(draft: ChangeDraft, context: ChangeContext) {
   const pending = context.pending;
   if (pending) {
     const delay = DELAY_SECONDS[row.delay]!;
-    const previous = pending.ownDueTime - pending.requestedAt;
+    const previous = pending.ownDueAt - pending.requestedAt;
     if (delay > previous) {
       return { refusal: "CHANGE_DELAY_LONGER_THAN_PENDING", text: "A longer delay cannot replace the pending change." };
     }
@@ -140,7 +140,7 @@ function faultIndex(id: ChangeFaultId, context: ChangeContext): number | undefin
       return rows.findIndex((row) => row.guardianRequired && row.ownerThreshold === 1);
     case "longerDelay":
       return pending && rows.findIndex((row) =>
-        row.ownerThreshold === 1 && DELAY_SECONDS[row.delay]! > pending.ownDueTime - pending.requestedAt,
+        row.ownerThreshold === 1 && DELAY_SECONDS[row.delay]! > pending.ownDueAt - pending.requestedAt,
       );
     case "insideSpacing":
       return pending && context.now < pending.requestedAt + 300 ? pending.tripletIndex : undefined;

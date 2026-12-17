@@ -256,8 +256,8 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         genesis_hash: "0x" + "11".repeat(32),
         schemes: [2],
         tx_versions: txVersions,
-        block_interval_secs: "60",
-        max_future_timestamp_secs: "60",
+        block_interval_seconds: "60",
+        max_future_timestamp_seconds: "60",
         funded_accounts: String(fundedAccounts),
         node_commit: null,
         ...(delayParams === undefined ? {} : { delay_params: delayParams }),
@@ -279,7 +279,7 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
       };
     case "spq_getTransactionStatus":
       return delayedAt !== undefined && delayedStatus === "included" && params?.hash === delayedHash
-        ? { tip: { hash: tipHash, height: String(chainTip) }, inclusion: { hash: blockHash(delayedAt), height: String(delayedAt), position: 0, depth: String(chainTip - delayedAt + 1) }, delayed: { release_time: "1000", release_block: { height: String(releaseHeight ?? chainTip), hash: blockHash(releaseHeight ?? chainTip), depth: "1" }, outcome: "accepted", reason: null } }
+        ? { tip: { hash: tipHash, height: String(chainTip) }, inclusion: { hash: blockHash(delayedAt), height: String(delayedAt), position: 0, depth: String(chainTip - delayedAt + 1) }, delayed: { release_at: "1000", release_block: { height: String(releaseHeight ?? chainTip), hash: blockHash(releaseHeight ?? chainTip), depth: "1" }, outcome: "accepted", reason: null } }
         : { tip: { hash: tipHash, height: String(chainTip) }, inclusion: null };
     case "spq_getBlock": {
       // A height is asked for as its decimal string; a number is no block id.
@@ -452,7 +452,7 @@ describe("WalletApp", () => {
     const inclusion = (height: number) => ({ kind: "included", height, blockHash: blockHash(height), position: 0, depth: 1 });
     const receipt = state === "included" ? inclusion(10) : {
       ...inclusion(4),
-      delayed: { state, releaseTime: 1000, blockHeight: 10, reason: state === "dropped" ? "canceled" : undefined },
+      delayed: { state, releaseAt: 1000, blockHeight: 10, reason: state === "dropped" ? "canceled" : undefined },
     };
     const transfer = {
       kind: "transfer", hash: delayedHash, fromLabel: "Account 503", from: sender, nonce: 3,
@@ -567,7 +567,7 @@ describe("WalletApp", () => {
       triplet_index: 0,
       proposed_config: { ...policy, watchers: ["0x" + (504).toString(16).padStart(64, "0")] },
       requested_at: String(now),
-      own_due_time: String(now + 600),
+      own_due_at: String(now + 600),
       expected_activation_at: String(now + 600),
     };
     render(<WalletApp />);

@@ -80,7 +80,7 @@ function renderSheet(signer: Partial<SignerClient>, api: NodeApi, onMinted = vi.
       networkId={1}
       schemes={[scheme]}
       faucetIndex={511}
-      blockIntervalSecs={60}
+      blockIntervalSeconds={60}
       me={me}
       meExists={true}
       onClose={() => {}}

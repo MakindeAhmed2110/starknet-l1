@@ -64,7 +64,7 @@ describe("isOpen", () => {
     const included = { kind: "included", blockHash: "0xff", height: 12, position: 0, depth: 1 } as const;
     const delayed = (state: "waiting" | "released" | "dropped") =>
       sent("0x1", {
-        status: { ...included, delayed: { state, reason: undefined, releaseTime: 1_000 } },
+        status: { ...included, delayed: { state, reason: undefined, releaseAt: 1_000 } },
       });
     expect(isOpen(delayed("waiting"))).toBe(true);
     expect(holdsNonce(delayed("waiting"))).toBe(false);
@@ -272,7 +272,7 @@ describe("sentState", () => {
     // 1_796_972_178 is 2026-12-11 06:56:18 UTC.
     const delayed = (state: "waiting" | "released" | "dropped", reason?: "canceled" | "insufficient_funds") =>
       sent("0x1", {
-        status: { ...included, delayed: { state, reason, releaseTime: 1_796_972_178 } },
+        status: { ...included, delayed: { state, reason, releaseAt: 1_796_972_178 } },
       });
     expect(sentState(delayed("waiting"), { nonce: 4, tipHash: "0xaa" })).toEqual({
       pill: "Delayed",
@@ -339,7 +339,7 @@ describe("normalizeSentLog", () => {
 
   it("refreshes a cached release only when its block height is missing", () => {
     const tx = sent("0x1", { status: undefined });
-    const delayed = { state: "released", reason: undefined, releaseTime: 42 };
+    const delayed = { state: "released", reason: undefined, releaseAt: 42 };
     const status = { kind: "included", blockHash: "0xaa", height: 2, position: 0, depth: 3, delayed };
     const complete = { ...tx, status: { ...status, delayed: { ...delayed, blockHeight: 4 } } };
     expect(normalizeSentLog([{ ...tx, status }, complete])).toEqual([tx, complete]);

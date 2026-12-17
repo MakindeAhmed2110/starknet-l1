@@ -30,9 +30,9 @@ export interface NetworkInfo {
   /** The transaction versions the node accepts, in strictly increasing order. */
   txVersions: number[];
   /** The block interval the network targets, in seconds. */
-  blockIntervalSecs: number | undefined;
+  blockIntervalSeconds: number | undefined;
   /** How far ahead of a node's clock a block's timestamp may run, in seconds. */
-  maxFutureTimestampSecs: number | undefined;
+  maxFutureTimestampSeconds: number | undefined;
   /** How many accounts the devnet funds at genesis; `undefined` off a devnet. */
   fundedAccounts: number | undefined;
   delayParams: DelayParams | undefined;
@@ -100,7 +100,7 @@ export interface PendingChange {
   tripletIndex: number;
   proposedConfig: PolicyView;
   requestedAt: number;
-  ownDueTime: number;
+  ownDueAt: number;
   expectedActivationAt: number;
 }
 
@@ -110,7 +110,7 @@ export interface DelayedStatus {
   /** Why it was dropped: a config change canceled it, or the balance did not cover it at its release. */
   reason: "canceled" | "insufficient_funds" | undefined;
   /** The first block timestamp at which it may be (or for a dropped one could have been) released, in seconds. */
-  releaseTime: number;
+  releaseAt: number;
   /** Height of the release block. Absent while waiting. */
   blockHeight?: number;
 }
@@ -248,7 +248,7 @@ export type SubmitOutcome =
       /** The nonce the account is at, for NONCE_EXPIRED and NONCE_AHEAD. */
       expectedNonce?: number;
       /** The account's transaction in the pool, for MARGIN_NOT_MET. */
-      poolTx?: string;
+      poolTxHash?: string;
     };
 
 /** Canonical inclusion of a delayed transfer, or null if it left the chain. */
@@ -582,9 +582,9 @@ function refusal(error: NodeApiError): SubmitOutcome {
   if (expectedNonce !== undefined) {
     outcome.expectedNonce = expectedNonce;
   }
-  const poolTx = field(data, "poolTx");
-  if (typeof poolTx === "string") {
-    outcome.poolTx = capped(poolTx);
+  const poolTxHash = field(data, "poolTxHash");
+  if (typeof poolTxHash === "string") {
+    outcome.poolTxHash = capped(poolTxHash);
   }
   return outcome;
 }
@@ -792,8 +792,8 @@ export function parseNetwork(value: unknown): NetworkInfo {
     genesisHash: genesisHash === undefined || genesisHash === null ? undefined : asHex(genesisHash, "genesis hash"),
     schemes,
     txVersions,
-    blockIntervalSecs: optionalDecimalNumber(field(record, "blockIntervalSecs")),
-    maxFutureTimestampSecs: optionalDecimalNumber(field(record, "maxFutureTimestampSecs")),
+    blockIntervalSeconds: optionalDecimalNumber(field(record, "blockIntervalSeconds")),
+    maxFutureTimestampSeconds: optionalDecimalNumber(field(record, "maxFutureTimestampSeconds")),
     fundedAccounts: optionalDecimalNumber(field(record, "fundedAccounts")),
     nodeCommit: optionalString(field(record, "nodeCommit")),
     delayParams: parseDelayParams(field(record, "delayParams")),
@@ -871,7 +871,7 @@ function parsePendingChange(value: unknown): PendingChange {
     tripletIndex: asNumber(field(record, "tripletIndex"), "triplet index"),
     proposedConfig: { ...proposed, keys: proposed.keys },
     requestedAt: asDecimalNumber(field(record, "requestedAt"), "request time"),
-    ownDueTime: asDecimalNumber(field(record, "ownDueTime"), "base due time"),
+    ownDueAt: asDecimalNumber(field(record, "ownDueAt"), "base due time"),
     expectedActivationAt: asDecimalNumber(field(record, "expectedActivationAt"), "expected activation"),
   };
 }
@@ -924,10 +924,10 @@ export function parsePolicy(value: unknown): ActivePolicy {
 function parseDelayed(value: unknown): DelayedStatus | undefined {
   if (value === null) return undefined;
   const record = asRecord(value, "delayed transfer");
-  const releaseTime = asDecimalNumber(field(record, "releaseTime"), "release time");
+  const releaseAt = asDecimalNumber(field(record, "releaseAt"), "release time");
   const releaseBlock = field(record, "releaseBlock");
   if (record.outcome === null && record.reason === null && releaseBlock === null) {
-    return { state: "waiting", releaseTime, reason: undefined };
+    return { state: "waiting", releaseAt, reason: undefined };
   }
   const outcome = asName(record.outcome, RELEASE_OUTCOMES, "release outcome");
   const block = asRecord(releaseBlock, "release block");
@@ -939,7 +939,7 @@ function parseDelayed(value: unknown): DelayedStatus | undefined {
     reason: outcome === "rejected"
       ? asName(record.reason, ["canceled", "insufficient_funds"] as const, "rejection reason")
       : undefined,
-    releaseTime,
+    releaseAt,
     blockHeight: asDecimalNumber(block.height, "release height"),
   };
 }

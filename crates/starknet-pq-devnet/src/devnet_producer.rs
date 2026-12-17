@@ -502,8 +502,8 @@ pub fn api_network_info(params: &ChainParams, accounts: &FundedAccounts) -> Netw
         genesis_hash: params.genesis_header(accounts.genesis_accounts()).hash(),
         schemes: params.schemes.iter().map(SignatureScheme::tag).collect(),
         tx_versions: TX_VERSIONS,
-        block_interval_secs: DecimalU64(params.block_interval_secs),
-        max_future_timestamp_secs: DecimalU64(MAX_FUTURE_TIMESTAMP_SECS),
+        block_interval_seconds: DecimalU64(params.block_interval_secs),
+        max_future_timestamp_seconds: DecimalU64(MAX_FUTURE_TIMESTAMP_SECS),
         funded_accounts: Some(DecimalU64(params.num_funded_accounts)),
         // An empty value is a build that was given no commit.
         node_commit: NODE_COMMIT.filter(|commit| !commit.is_empty()),

@@ -28,7 +28,7 @@ fn a_refusal_carries_the_nonce_and_the_pool_transaction_of_the_turn_that_refused
             Some(TxHash(Digest([2; 32])))
         ),
         ApiError::MarginNotMet {
-            pool_tx: Some(TxHash(Digest([2; 32])))
+            pool_tx_hash: Some(TxHash(Digest([2; 32])))
         }
     );
 }

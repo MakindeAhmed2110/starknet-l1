@@ -18,8 +18,8 @@ let nextId = 1;
  * compare and add them, and the signer takes a network ID and a nonce as numbers.
  */
 const WIDE_FIELDS = new Set([
-  "network_id", "block_interval_secs", "max_future_timestamp_secs", "funded_accounts", "height", "timestamp",
-  "nonce", "depth", "gas_used", "release_time", "level_set_at", "requested_at", "own_due_time",
+  "network_id", "block_interval_seconds", "max_future_timestamp_seconds", "funded_accounts", "height", "timestamp",
+  "nonce", "depth", "gas_used", "release_at", "level_set_at", "requested_at", "own_due_at",
   "expected_activation_at", "block_release_gas_limit",
 ]);
 
@@ -163,12 +163,12 @@ async function coSignedPay(what, network, key, guardian, recipient, amount) {
   const { status, block } = await submitAndCheck(what, key, sender, request, signed, preview.gas, 0n);
   check(status.delayed?.outcome === null, `${what}: its delayed transfer is ${JSON.stringify(status.delayed)}`);
   check(
-    status.delayed.release_time > block.timestamp,
-    `${what}: it is released at ${status.delayed.release_time}, not after its block's ${block.timestamp}`,
+    status.delayed.release_at > block.timestamp,
+    `${what}: it is released at ${status.delayed.release_at}, not after its block's ${block.timestamp}`,
   );
   console.log(
     `ok  ${what}: nonce ${request.nonce}, gas ${preview.gas}, block ${status.inclusion.height}, ` +
-      `released at ${status.delayed.release_time}, ${status.delayed.release_time - block.timestamp} s after its block`,
+      `released at ${status.delayed.release_at}, ${status.delayed.release_at - block.timestamp} s after its block`,
   );
   return { preview, hash: signed.hash };
 }
@@ -288,7 +288,7 @@ const delayed = await coSignedPay(
 const cancel = await changeConfig("cancel the waiting transfer", network, odd, JSON.parse(odd.setupChange()));
 const canceled = (await call("spq_getTransactionStatus", { hash: delayed.hash })).delayed;
 check(
-  canceled?.release_time > cancel.block.timestamp &&
+  canceled?.release_at > cancel.block.timestamp &&
     ((canceled.outcome === null && canceled.reason === null && canceled.release_block === null) ||
       (canceled.outcome === "rejected" && canceled.reason === "canceled" && typeof canceled.release_block?.hash === "string")),
   `the canceled transfer is ${JSON.stringify(canceled)}`,
@@ -296,7 +296,7 @@ check(
 const pendingCancel = cancel.after.config.pending_change;
 check(pendingCancel?.triplet_index === 0, "missing pending cancellation");
 const delay = oddIndex % 4 === 3 ? 1800 : 600;
-check(pendingCancel.own_due_time === cancel.block.timestamp + delay, "unexpected config deadline");
+check(pendingCancel.own_due_at === cancel.block.timestamp + delay, "unexpected config deadline");
 
 const watcherSeed = webcrypto.getRandomValues(new Uint8Array(seedLength(schemes[0])));
 const watcher = WalletKey.fromSeed(schemes[0], "0x" + Buffer.from(watcherSeed).toString("hex"));
@@ -324,5 +324,5 @@ const followed = await sendAction("pay under an active alert", own, {
   action: { kind: "transfers", tripletIndex: 0, transfers: [{ recipient: faucet.address, amount: "1000" }] },
 }, { waits: true, basePrice: afterAlert.next_base_price, balance: changed.after.balance });
 const queued = followed.status.delayed;
-check(queued?.outcome === null && queued.release_time === followed.block.timestamp + 7200, "wrong follower release time");
+check(queued?.outcome === null && queued.release_at === followed.block.timestamp + 7200, "wrong follower release time");
 console.log("ok  fees match the signer preview and the follower waits exactly two hours");

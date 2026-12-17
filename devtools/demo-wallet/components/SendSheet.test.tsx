@@ -416,11 +416,11 @@ describe("SendSheet with the checks off", () => {
   });
 
   it("replaces a pool transaction without outbidding it, which the checks would stop", async () => {
-    const poolTx = "0x" + "ee".repeat(32);
+    const poolTxHash = "0x" + "ee".repeat(32);
     const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
     renderSheet(
       { previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview), signAction },
-      node(new Set(), { error: { code: 26, message: "MARGIN_NOT_MET", data: { pool_tx: poolTx } } }),
+      node(new Set(), { error: { code: 26, message: "MARGIN_NOT_MET", data: { pool_tx_hash: poolTxHash } } }),
       vi.fn(),
       true,
       { ...polled, nonce: 2 },

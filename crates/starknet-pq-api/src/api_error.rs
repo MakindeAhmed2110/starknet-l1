@@ -82,9 +82,9 @@ pub enum ApiError {
     /// The waiting cache has no room for the transaction.
     WaitingFull,
     /// The bid falls short of the fee increase required to replace a pooled transaction.
-    MarginNotMet { pool_tx: Option<TxHash> },
+    MarginNotMet { pool_tx_hash: Option<TxHash> },
     /// The competing action or delay has precedence under the pool replacement rules.
-    ReplacementNotAllowed { pool_tx: Option<TxHash> },
+    ReplacementNotAllowed { pool_tx_hash: Option<TxHash> },
     /// The requested tip no longer matches the current chain tip.
     TipMoved { tip: TipRef },
     /// A payment names its own sender.
@@ -213,8 +213,8 @@ impl ApiError {
             Self::AlertLoweringTooEarly {
                 lowering_allowed_at,
             } => Some(json!({"lowering_allowed_at":DecimalU64(*lowering_allowed_at)})),
-            Self::MarginNotMet { pool_tx } | Self::ReplacementNotAllowed { pool_tx } => {
-                Some(json!({"pool_tx":pool_tx}))
+            Self::MarginNotMet { pool_tx_hash } | Self::ReplacementNotAllowed { pool_tx_hash } => {
+                Some(json!({"pool_tx_hash":pool_tx_hash}))
             }
             Self::TipMoved { tip } => Some(json!({"tip":tip})),
             Self::MalformedTransaction

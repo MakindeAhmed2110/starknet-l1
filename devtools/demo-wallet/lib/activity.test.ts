@@ -83,7 +83,7 @@ describe("activityOf", () => {
 
     const delayed = sent({
       waits: false,
-      status: { ...inclusion, delayed: { state: "released", releaseTime: 1000, reason: undefined, blockHeight: 30 } },
+      status: { ...inclusion, delayed: { state: "released", releaseAt: 1000, reason: undefined, blockHeight: 30 } },
     });
     const release = change({ delta: "-700", heightBefore: 29, height: 30, nonceBefore: 4, nonceAfter: 4 });
     expect(activityOf(me, [delayed], [included, release])).toMatchObject([
@@ -102,7 +102,7 @@ describe("activityOf", () => {
         height: 12,
         position: 0,
         depth: 20,
-        delayed: { state: "released", reason: undefined, releaseTime: 1_000, blockHeight: 30 },
+        delayed: { state: "released", reason: undefined, releaseAt: 1_000, blockHeight: 30 },
       },
     });
     // One read spans both blocks: -500 - 1,000 + 2,000. A change that moves the nonce shows what
@@ -144,7 +144,7 @@ describe("activityOf", () => {
         height: 12,
         position: 0,
         depth: 20,
-        delayed: { state: "dropped", reason: "canceled", releaseTime: 1_000, blockHeight: 30 },
+        delayed: { state: "dropped", reason: "canceled", releaseAt: 1_000, blockHeight: 30 },
       },
     });
     expect(

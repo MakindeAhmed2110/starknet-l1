@@ -107,7 +107,7 @@ fn an_address_without_a_record_does_not_exist() {
     assert_eq!(result["exists"], json!(false));
     assert_eq!(result["balance"], json!("0"));
     assert_eq!(result["nonce"], json!("0"));
-    assert_eq!(result.get("pool_tx"), None);
+    assert_eq!(result.get("pool_tx_hash"), None);
     // A record with a nonce and no balance exists: the account spent all it had.
     let spent = AccountAtTip {
         record: AccountRecord {
@@ -239,7 +239,7 @@ fn test_an_included_transfer_that_waits_shows_where_it_stands() {
     let shown = [
         (
             DelayedState::Waiting,
-            json!({"outcome": null, "reason": null, "release_time": "1764750120",
+            json!({"outcome": null, "reason": null, "release_at": "1764750120",
                 "release_block": null}),
         ),
         (
@@ -247,7 +247,7 @@ fn test_an_included_transfer_that_waits_shows_where_it_stands() {
                 block_hash: BlockHash(Digest([9; 32])),
                 height: Height(9),
             },
-            json!({"outcome": "accepted", "reason": null, "release_time": "1764750120",
+            json!({"outcome": "accepted", "reason": null, "release_at": "1764750120",
                 "release_block": {"hash": hex_of(9), "height": "9", "depth": "2"}}),
         ),
         (
@@ -257,7 +257,7 @@ fn test_an_included_transfer_that_waits_shows_where_it_stands() {
                 height: Height(9),
             },
             json!({"outcome": "rejected", "reason": "insufficient_funds",
-                "release_time": "1764750120", "release_block": {"hash": hex_of(9), "height": "9", "depth": "2"}}),
+                "release_at": "1764750120", "release_block": {"hash": hex_of(9), "height": "9", "depth": "2"}}),
         ),
         (
             DelayedState::Dropped {
@@ -265,7 +265,7 @@ fn test_an_included_transfer_that_waits_shows_where_it_stands() {
                 block_hash: BlockHash(Digest([9; 32])),
                 height: Height(9),
             },
-            json!({"outcome": "rejected", "reason": "canceled", "release_time": "1764750120",
+            json!({"outcome": "rejected", "reason": "canceled", "release_at": "1764750120",
                 "release_block": {"hash": hex_of(9), "height": "9", "depth": "2"}}),
         ),
     ];
@@ -560,7 +560,7 @@ fn test_partial_bodies_keep_their_positions_in_both_forms() {
     let entries = &value["tx_entries"];
     assert_eq!(entries[0]["body"]["action"], "transfer");
     assert!(entries[0]["body"].get("effect").is_none());
-    assert!(entries[0]["body"].get("release_time").is_none());
+    assert!(entries[0]["body"].get("release_at").is_none());
     assert_eq!(entries[1].get("body"), Some(&Value::Null));
     assert_eq!(entries[0]["effect"], "paid");
     assert!(entries[1].get("effect").is_none());
@@ -1101,7 +1101,7 @@ const WIDE_FIELDS: [&str; 26] = [
     "amount",
     "balance",
     "base_price",
-    "block_interval_secs",
+    "block_interval_seconds",
     "block_release_gas_limit",
     "depth",
     "expected_activation_at",
@@ -1113,14 +1113,14 @@ const WIDE_FIELDS: [&str; 26] = [
     "lowering_allowed_at",
     "max_alert_tip",
     "max_config_change_tip",
-    "max_future_timestamp_secs",
+    "max_future_timestamp_seconds",
     "network_id",
     "next_base_price",
     "nonce",
-    "own_due_time",
+    "own_due_at",
     "price",
     "priority",
-    "release_time",
+    "release_at",
     "replacement_allowed_at",
     "requested_at",
     "timestamp",
@@ -1134,8 +1134,8 @@ fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
         genesis_hash: BlockHash(Digest([1; 32])),
         schemes: vec![2],
         tx_versions: &[1],
-        block_interval_secs: DecimalU64(60),
-        max_future_timestamp_secs: DecimalU64(7_200),
+        block_interval_seconds: DecimalU64(60),
+        max_future_timestamp_seconds: DecimalU64(7_200),
         funded_accounts: Some(DecimalU64(8)),
         node_commit: None,
         delay_params: DelayParamsInfo {
@@ -1174,7 +1174,7 @@ fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
         triplet_index: 0,
         proposed_config: PolicyRef::Stored(&proposed_policy).into(),
         requested_at: DecimalU64(1),
-        own_due_time: DecimalU64(2),
+        own_due_at: DecimalU64(2),
         expected_activation_at: DecimalU64(3),
     };
     let status = TxStatus {

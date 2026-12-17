@@ -190,11 +190,11 @@ the tip is another block. `spq_getNetwork` and `spq_getBlock` name no tip and ta
 
 | Method | Parameters | Result |
 |---|---|---|
-| `spq_getNetwork` | none | `api_version`, `network_id`, `genesis_hash`, `schemes`, `tx_versions`, `block_interval_secs`, `max_future_timestamp_secs`, `funded_accounts`, `node_commit` and `delay_params` |
+| `spq_getNetwork` | none | `api_version`, `network_id`, `genesis_hash`, `schemes`, `tx_versions`, `block_interval_seconds`, `max_future_timestamp_seconds`, `funded_accounts`, `node_commit` and `delay_params` |
 | `spq_getTip` | none | `hash`, `height`, `timestamp`, `next_base_price` |
 | `spq_getAccount` | `address`, optional `at` | `tip`, `address`, `exists`, `balance`, `nonce`, `config` and `alert` |
 | `spq_submitTransaction` | `transaction`: the canonical encoding, as hex | `hash`, and `status`: `pool`, `waiting` or `included` |
-| `spq_getTransactionStatus` | `hash`, `at` | `tip` and `inclusion`. A transaction outside the current chain returns `inclusion: null` and no other fields besides `tip`. An inclusion gives `hash`, `height`, zero-based `position` and `depth`. The separate `delayed` field is null unless this transaction requested a delayed transfer. Otherwise it gives `release_time`, `outcome`, `reason` and `release_block` as described below. |
+| `spq_getTransactionStatus` | `hash`, `at` | `tip` and `inclusion`. A transaction outside the current chain returns `inclusion: null` and no other fields besides `tip`. An inclusion gives `hash`, `height`, zero-based `position` and `depth`. The separate `delayed` field is null unless this transaction requested a delayed transfer. Otherwise it gives `release_at`, `outcome`, `reason` and `release_block` as described below. |
 | `spq_getBlock` | `block_id`, a string (hash, height in decimal or `"latest"`), optional `bodies`, `releases` and `raw` flags | `hash`, `height`, `parent_hash`, `timestamp`, `gas_used`, `base_price`, `reward_address`, `difficulty_target` (compact target as eight hex digits prefixed with `0x`), `tx_list_commitment`, `release_commitment` and `tx_entries`. An unknown block returns `null`. |
 
 **Network.** `schemes` and `tx_versions` give enabled IDs in ascending order.
@@ -215,7 +215,7 @@ and `public_key`. Initial keys are null. A triplet contains `guardian_required`,
 `owner_threshold` and `delay`. A null role threshold disables that role.
 
 A pending change blocks outgoing transfers. It has `triplet_index`, `proposed_config`,
-`requested_at`, `own_due_time` and `expected_activation_at`. The last field
+`requested_at`, `own_due_at` and `expected_activation_at`. The last field
 includes eligible watcher raises known at this tip. Once active, the proposal
 appears in `in_force` and `pending_change` is null. The account's own `alert` is
 null or contains `level` and `level_set_at`.
@@ -284,8 +284,8 @@ should check for inclusion after a submission returns an internal error.
 | 23 | `ALERT_LOWERING_TOO_EARLY` | `lowering_allowed_at` |
 | 24 | `POOL_FULL` |  |
 | 25 | `WAITING_FULL` |  |
-| 26 | `MARGIN_NOT_MET` | `pool_tx` |
-| 27 | `REPLACEMENT_NOT_ALLOWED` | `pool_tx` |
+| 26 | `MARGIN_NOT_MET` | `pool_tx_hash` |
+| 27 | `REPLACEMENT_NOT_ALLOWED` | `pool_tx_hash` |
 | 28 | `TIP_MOVED` | `tip` |
 | 29 | `SELF_TRANSFER` |  |
 | 30 | `DUPLICATE_RECIPIENT` |  |
@@ -307,7 +307,7 @@ A price below the next base price can
 leave the transaction in the pool. Submission reports placement at that moment. An absent
 inclusion cannot tell a client whether the node still holds the transaction.
 
-For delayed transfers, `release_time` is the last scheduled time in Unix seconds. While pending,
+For delayed transfers, `release_at` is the last scheduled time in Unix seconds. While pending,
 `outcome`, `reason` and `release_block` are null. After processing, `outcome` is `accepted`
 for payment or `rejected` with reason `canceled` or `insufficient_funds`. Only a rejected
 transfer has a non-null reason. The final `release_block` contains `hash`, `height` and

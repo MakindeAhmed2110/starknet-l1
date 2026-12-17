@@ -216,7 +216,7 @@ impl ConfirmedBlock {
 /// The last scheduled time in Unix seconds and any final outcome at this tip.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DelayedResult {
-    pub release_time: DecimalU64,
+    pub release_at: DecimalU64,
     /// Null until a release block decides the transfer. See ACCOUNT_TX_DESIGN.md §4.4.
     pub outcome: Option<ReleaseOutcomeName>,
     /// Null unless the release was rejected.
@@ -245,7 +245,7 @@ impl DelayedResult {
             ),
         };
         Ok(Self {
-            release_time: DecimalU64(status.release_time),
+            release_at: DecimalU64(status.release_time),
             outcome,
             reason,
             release_block,

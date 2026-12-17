@@ -18,7 +18,7 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
     let signature = Some(json!({"role":"owner","signature_index":2}));
     let role = Role::Owner;
     let signature_index = 2;
-    let pool_tx = Some(TxHash(Digest([2; 32])));
+    let pool_tx_hash = Some(TxHash(Digest([2; 32])));
     vec![
         (
             ApiError::MalformedTransaction,
@@ -173,16 +173,16 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
         (ApiError::PoolFull, 24, "POOL_FULL", None),
         (ApiError::WaitingFull, 25, "WAITING_FULL", None),
         (
-            ApiError::MarginNotMet { pool_tx },
+            ApiError::MarginNotMet { pool_tx_hash },
             26,
             "MARGIN_NOT_MET",
-            Some(json!({"pool_tx": format!("0x{}", "02".repeat(32))})),
+            Some(json!({"pool_tx_hash": format!("0x{}", "02".repeat(32))})),
         ),
         (
-            ApiError::ReplacementNotAllowed { pool_tx: None },
+            ApiError::ReplacementNotAllowed { pool_tx_hash: None },
             27,
             "REPLACEMENT_NOT_ALLOWED",
-            Some(json!({"pool_tx":null})),
+            Some(json!({"pool_tx_hash":null})),
         ),
         (
             ApiError::TipMoved { tip: tip_ref() },
