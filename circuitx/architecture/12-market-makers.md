@@ -172,7 +172,7 @@ As a market graduates, pool spreads widen so makers are the better quote. See [1
 
 | Control | Purpose |
 | --- | --- |
-| Session key scoped to quote / cancel | Bot trades without withdraw rights |
+| Session key scoped to quote / cancel | Bot trades without withdraw rights. Grant rules are in [02](./02-accounts-auth.md) |
 | Per-market size and notional caps | Contain a bad bot |
 | Cancel-all | Human or dead-man exit |
 | Withdraw delay vs open risk | Cannot pull margin that backs rests |

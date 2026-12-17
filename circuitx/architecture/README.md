@@ -14,7 +14,7 @@ Same product surface. Same vault, risk, and Starknet L1 settlement story. Differ
 | --- | --- |
 | [00 — Overview](./00-overview.md) | System map, layers, trust boundaries |
 | [01 — Market models](./01-market-models.md) | Peer-to-pool AMM → hybrid → onchain CLOB |
-| [02 — Accounts & auth](./02-accounts-auth.md) | Wallets, sessions, PQ authorization |
+| [02 — Accounts & auth](./02-accounts-auth.md) | Login, session grants, custody signatures, PQ authorization |
 | [03 — Collateral & vault](./03-collateral-vault.md) | Deposits, equity, PnL, custody |
 | [04 — Oracle & marks](./04-oracle-marks.md) | Feed choice, validation, mark confirmation, manipulation guards |
 | [13 — Pragma data feeds](./13-pragma-feeds.md) | Pragma median, response checks, TWAP, volatility, risk tiers |

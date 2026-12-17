@@ -125,6 +125,7 @@ The on-settlement design reuses CircuitX’s modular handler model, retargeted a
 | **DataStore** | Canonical exchange state: commitments, markets, OI, config |
 | **CollateralVault** | Holds collateral; credits/debits realized PnL and fees |
 | **Oracle adapter** | Validates Pragma and other feeds; mark moves only after confirmation. See [architecture/04-oracle-marks.md](./architecture/04-oracle-marks.md) and [architecture/13-pragma-feeds.md](./architecture/13-pragma-feeds.md) |
+| **Account authorization** | Session grants for orders; funds account for deposit, withdrawal, and forced exit. See [architecture/02-accounts-auth.md](./architecture/02-accounts-auth.md) |
 | **Privacy circuit (optional phase)** | Prove valid position transition without revealing size/side/margin |
 | **Settlement coordinator** | Off-chain service that batches deposits/withdrawals/settlements onto L1 |
 

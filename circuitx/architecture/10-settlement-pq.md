@@ -83,7 +83,7 @@ The proof attests that `new_root` follows from `prev_root` and this batch, and t
 
 It must show:
 
-1. **Authorization of trading actions.** Each order, cancel, and amend was signed by the account or by a session key that account granted. The grant itself was authorized by the account. A session signature cannot authorize a withdrawal.
+1. **Authorization of trading actions.** Each order, cancel, and amend was signed by the account or by a session key that account granted. The grant itself was authorized by the account, was unexpired, and was not revoked. A session signature cannot authorize a withdrawal. See [02](./02-accounts-auth.md).
 2. **Order validity.** Tick, lot, market state, reduce-only, post-only, and time-in-force rules held at accept time.
 3. **Risk at accept.** Initial margin, leverage cap, and collateral value after haircut allowed the order. The mark used was the committed mark, and that mark was valid if the order increased risk.
 4. **Matching.** Fills followed price-time priority. Fill price equals the resting order’s price. Filled size never exceeds accepted size. Self-trade prevention held.
