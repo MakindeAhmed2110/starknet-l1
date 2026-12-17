@@ -171,9 +171,10 @@ same transaction hash. The block entry commits the ordered public keys for both 
 Neither signature list contributes to it. The network ID takes no space on the wire.
 
 A full configuration change with metadata has a 1,181-byte body.
-The signed transaction has a fixed 1 MiB limit across schemes. The two
-signature lists carry up to 12 sender and 6 guardian entries. All current
-combinations also fit the default 1 MiB HTTP request after hex encoding.
+The two signature lists carry up to 12 sender and 6 guardian entries.
+With a one-byte count per list and up to 17,121 bytes per authorization,
+the largest signed transaction is 309,361 bytes. Its hex encoding fits
+the default 1 MiB HTTP request limit with the submission envelope.
 
 ### Signatures under an account policy
 

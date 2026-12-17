@@ -11,9 +11,10 @@ use crate::quantities::GAS_PRICE_BYTES;
 use crate::transaction::{NONCE_BYTES, TRANSFER_BYTES, have_positive_amounts};
 use crate::{
     AccountPolicy, Address, Authorization, DIGEST_LEN, Decode, DecodeError, Delay, Encode,
-    GasPrice, LedgerHash, LedgerHasher, METADATA_BYTES, Metadata, Nonce, PolicyAction, PolicyError,
-    PolicyRef, PublicKey, Reader, RoleListError, RoleLists, SchemeSet, SignatureScheme,
-    SignerError, Transfers, TripletIndex, TxHash, decode_option, encode_option,
+    GasPrice, LedgerHash, LedgerHasher, MAX_AUTHORIZATION_BYTES, MAX_SIGNATURES, METADATA_BYTES,
+    Metadata, Nonce, PolicyAction, PolicyError, PolicyRef, PublicKey, Reader, RoleListError,
+    RoleLists, SchemeSet, SignatureScheme, SignerError, Transfers, TripletIndex, TxHash,
+    decode_option, encode_option,
 };
 
 /// The version of a transaction's format: what its body's fields are and how they encode. Every
@@ -373,8 +374,9 @@ pub struct Transaction {
 }
 
 impl Transaction {
-    /// Wire limit for one signed transaction, independent of the enabled schemes.
-    pub const MAX_ENCODED_BYTES: usize = 1 << 20;
+    /// Largest signed transaction in bytes, including one count byte per role.
+    pub const MAX_ENCODED_BYTES: usize =
+        MAX_ACTION_BODY_BYTES + 2 + MAX_SIGNATURES as usize * MAX_AUTHORIZATION_BYTES;
 
     /// Only the body enters the signing digest.
     pub fn tx_hash(&self, network: NetworkId) -> TxHash {
@@ -445,7 +447,6 @@ impl Encode for Transaction {
 
 impl Decode for Transaction {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let before = reader.remaining_len();
         let body = ActionBody::decode_from(reader)?;
         let authorization = RoleLists::decode_from(reader).map_err(|error| match error {
             DecodeError::InvalidRoleList(error) => DecodeError::InvalidPolicySignatures {
@@ -454,17 +455,6 @@ impl Decode for Transaction {
             },
             other => other,
         })?;
-        // A peer reply can carry several transactions in the same reader.
-        let len = before
-            .checked_sub(reader.remaining_len())
-            .expect("decoding only consumes bytes");
-        if len > Self::MAX_ENCODED_BYTES {
-            return Err(DecodeError::LengthOverCap {
-                type_name: "Transaction",
-                len: u64::try_from(len).expect("a byte slice length fits in u64"),
-                cap: Self::MAX_ENCODED_BYTES,
-            });
-        }
         Ok(Self {
             body,
             authorization,

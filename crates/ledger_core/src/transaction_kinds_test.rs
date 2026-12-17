@@ -344,8 +344,11 @@ fn test_largest_policy_change_with_two_full_signature_lists() {
         authorization: RoleLists::new(list(role(12)), list(role(6))).unwrap(),
     };
     let wire = transaction.encode();
-    assert_eq!(Transaction::MAX_ENCODED_BYTES, 1_048_576);
-    assert!(wire.len() <= Transaction::MAX_ENCODED_BYTES);
+    assert_eq!(wire.len(), Transaction::MAX_ENCODED_BYTES);
+    assert!(
+        wire.len() <= 1 << 20,
+        "a signed transaction must fit in 1 MiB"
+    );
     assert_eq!(transaction.encoded_len(), wire.len());
     assert_eq!(transaction.body.encoded_len(), bytes.len());
     assert_eq!(decode_exact::<Transaction>(&wire), Ok(transaction));

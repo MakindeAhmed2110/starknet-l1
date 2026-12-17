@@ -300,11 +300,11 @@ through them (`Executor::apply_kinds`, item 34):
     metadata (item 36). A one-byte transfer count precedes up to 16 entries of 48 bytes each.
     The delayed row uses the same count. General lists and byte strings
     retain four-byte lengths. The largest body is a full proposal with metadata
-    (1,181 bytes). A signed transaction has a fixed 1 MiB wire limit
-    (`Transaction::MAX_ENCODED_BYTES`), independent of the signature schemes.
-    Each role has a one-byte count, with up to twelve sender and six guardian
-    authorizations. The current schemes fit the separate default 1 MiB HTTP
-    request limit even with hex encoding and the submission envelope.
+    (1,181 bytes). `Transaction::MAX_ENCODED_BYTES` adds two one-byte counts
+    and up to twelve sender and six guardian authorizations at the largest
+    supported size. A test checks that the resulting maximum fits in 1 MiB.
+    The current schemes fit the separate default 1 MiB HTTP request limit
+    even with hex encoding and the submission envelope.
     The Txs reply limit uses this same bound. A transaction's
     gas is at most `KIND_GAS_MAX` in every state, since every field it charges is capped; a network's
     `block_gas_limit` is at least that (a node refuses to start on a lower one, `ConfigError::BlockGasLimit`), so

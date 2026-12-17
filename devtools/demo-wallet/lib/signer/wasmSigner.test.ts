@@ -342,8 +342,8 @@ describe("the signer in WebAssembly", () => {
     );
   });
 
-  it("checks the 1 MiB signed transaction limit before decoding", () => {
-    const limit = 1 << 20;
+  it("rejects one byte beyond the largest signed transaction before decoding", () => {
+    const limit = 309_361;
     expect(() => signer.decodeTransaction("0x" + "00".repeat(limit + 1), 1n)).toThrow(
       `the hex is longer than ${limit} bytes`,
     );
