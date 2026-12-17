@@ -277,7 +277,6 @@ should check for inclusion after a submission returns an internal error.
 | 12 | `BALANCE_NOT_COVERED` |  |
 | 13 | `PRIORITY_ABOVE_CAP` | `priority`, `cap` |
 | 14 | `ARITHMETIC_OVERFLOW` |  |
-| 15 | `EMPTY_TRANSFER_LIST` |  |
 | 16 | `ZERO_TRANSFER_AMOUNT` |  |
 | 17 | `TRANSFER_BLOCKED` |  |
 | 18 | `INVALID_ACCOUNT_CONFIG` |  |
@@ -295,9 +294,11 @@ should check for inclusion after a submission returns an internal error.
 | 30 | `DUPLICATE_RECIPIENT` |  |
 | 31 | `INVALID_RECIPIENT_ORDER` |  |
 
-For transfers, combine amounts for the same address and sort by address bytes before signing.
-After checking for an empty list and zero amounts, the node rejects the sender anywhere in
-the list. It then reports the first adjacent pair that is equal (30) or descending (31).
+A transfer accepts zero to 16 recipients. Sign an empty list to advance the nonce
+without paying anyone. Inclusion still charges the fee and a delayed transfer still
+enters the queue. For payments, combine amounts for the same address and sort by
+address bytes before signing. The node checks for zero amounts (16), then the sender
+anywhere in the list (29), then the first adjacent pair that is equal (30) or descending (31).
 
 An empty data column means the error omits `data`. Roles are `owner`, `guardian`
 or `watcher`. Signature indices are zero-based within a role. A pool hash may be

@@ -346,7 +346,7 @@ describe("NodeApi", () => {
     });
     const refusal = async (error: { code: number; message: string; data?: unknown }) =>
       new NodeApi(endpoint, nodeFetch(() => ({ error })).fetchImpl).submit("0x00");
-    for (const [code, message] of [[14, "ARITHMETIC_OVERFLOW"], [15, "EMPTY_TRANSFER_LIST"], [16, "ZERO_TRANSFER_AMOUNT"]] as const) {
+    for (const [code, message] of [[14, "ARITHMETIC_OVERFLOW"], [16, "ZERO_TRANSFER_AMOUNT"]] as const) {
       expect(await refusal({ code, message })).toMatchObject({ kind: "refused", code: message });
     }
     for (const [code, message] of [

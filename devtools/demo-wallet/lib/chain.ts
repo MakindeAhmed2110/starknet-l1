@@ -210,7 +210,7 @@ export function txKindLabel(tx: BlockTx): string | undefined {
     case "alert":
       return "Alert";
     case "transfer":
-      return undefined;
+      return tx.transfers.length === 0 ? "No recipients" : undefined;
   }
 }
 

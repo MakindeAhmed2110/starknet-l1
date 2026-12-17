@@ -123,6 +123,7 @@ export function SendSheet(props: SendSheetProps) {
     nextBasePrice: props.nextBasePrice,
     hasPending: props.submission?.nonce === props.myAccount.nonce,
     hasGuardian: props.me.guardian !== undefined,
+    hasRecipient: rows.length > 0,
     transfersBlocked: props.myAccount.config.pendingChange !== undefined,
   };
 
@@ -234,6 +235,7 @@ export function SendSheet(props: SendSheetProps) {
         nextBasePrice: props.nextBasePrice,
         hasPending,
         hasGuardian: guardian !== undefined,
+        hasRecipient: transfers.length > 0,
         transfersBlocked: mine.config.pendingChange !== undefined,
       };
       const unavailable = faultUnavailable(fault, context);
@@ -351,6 +353,8 @@ export function SendSheet(props: SendSheetProps) {
                   A funded index or an address, then an amount in base units. Up to {MAX_TRANSFERS} lines.
                 </span>
               </div>
+            ) : rows.length === 0 ? (
+              <p className="note">No recipients. Inclusion advances the nonce and charges the fee.</p>
             ) : (
               rows.map((row, index) => (
                 <div key={index} className="transfer-row">
@@ -378,16 +382,18 @@ export function SendSheet(props: SendSheetProps) {
                       autoComplete="off"
                     />
                   </div>
-                  {rows.length > 1 && (
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label={`Remove transfer ${index + 1}`}
-                      onClick={() => setRows((previous) => previous.filter((_, at) => at !== index))}
-                    >
-                      <Icon name="x" size={14} />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={`Remove transfer ${index + 1}`}
+                    onClick={() => {
+                      setRows((previous) => previous.filter((_, at) => at !== index));
+                      setStep({ kind: "form", error: undefined, busy: false });
+                    }}
+                    disabled={step.busy}
+                  >
+                    <Icon name="x" size={14} />
+                  </button>
                 </div>
               ))
             )}
@@ -550,7 +556,9 @@ function ReviewStep(props: {
       <h2 id="send-title">Review</h2>
       <div className="step">Step 2 of 2</div>
       <div className="big-amount">{formatAmount(review.total)}</div>
-      {many ? (
+      {review.transfers.length === 0 ? (
+        <p>No recipients. Inclusion uses nonce {review.request.nonce} and charges the fee.</p>
+      ) : many ? (
         <ul className="review-transfers">
           {review.transfers.map((transfer, index) => (
             <li key={`${transfer.recipient}-${index}`}>
@@ -657,6 +665,7 @@ function ReviewStep(props: {
 function timingText(review: Review, many: boolean): string {
   const subject = many ? "These transfers" : "This transfer";
   if (!review.preview.waits) {
+    if (review.transfers.length === 0) return "There is no transfer delay.";
     return `${subject} ${many ? "are" : "is"} paid in the next block, in one transaction: this account has no transfer delay.`;
   }
   // The alert names the wait only when its step is longer than the transfer delay.
@@ -666,6 +675,7 @@ function timingText(review: Review, many: boolean): string {
       : review.transferDelaySeconds === undefined
         ? "its transfer delay"
         : `its transfer delay, ${formatDuration(review.transferDelaySeconds)}`;
+  if (review.transfers.length === 0) return `The transfer still waits out ${delay}. Release costs nothing extra.`;
   return `${subject} wait${many ? "" : "s"} out ${delay}. You pay the fee now. The account must cover the payment at release. A config change before then cancels ${many ? "them" : "it"}.`;
 }
 

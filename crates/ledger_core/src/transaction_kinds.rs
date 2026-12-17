@@ -113,7 +113,7 @@ pub const MAX_ACCOUNT_AUTHORIZATION_BYTES: usize =
 /// A transfer or configuration change signs exactly one row index. An alert has no index.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Pay the recipients in list order.
+    /// Pay the recipients in list order. The list may be empty.
     Transfer(TripletIndex, Transfers),
     /// Propose a complete replacement policy.
     ChangeConfig(TripletIndex, AccountPolicy),
@@ -227,11 +227,7 @@ impl ActionBody {
     pub fn check(&self, enabled: SchemeSet) -> Result<(), ActionBodyError> {
         match &self.payload {
             Action::Transfer(_, transfers) => {
-                let entries = transfers.as_slice();
-                if entries.is_empty() {
-                    return Err(ActionBodyError::EmptyTransferList);
-                }
-                if !have_positive_amounts(entries) {
+                if !have_positive_amounts(transfers.as_slice()) {
                     return Err(ActionBodyError::ZeroTransferAmount);
                 }
                 check_recipients(self.sender, transfers)
@@ -331,8 +327,6 @@ pub fn check_recipients(sender: Address, transfers: &Transfers) -> Result<(), Ac
 /// A decoded body that cannot be included under the network's rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionBodyError {
-    /// The transfer list has no recipients.
-    EmptyTransferList,
     /// At least one listed recipient would receive zero units.
     ZeroTransferAmount,
     /// The sender appears among the recipients.
@@ -350,7 +344,6 @@ pub enum ActionBodyError {
 impl fmt::Display for ActionBodyError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyTransferList => formatter.write_str("a transfer needs a recipient"),
             Self::ZeroTransferAmount => {
                 formatter.write_str("every transfer amount must be positive")
             }

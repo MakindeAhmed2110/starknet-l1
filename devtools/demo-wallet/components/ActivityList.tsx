@@ -261,13 +261,13 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
     state.pill === "Replaced" || state.pill === "Refused" || state.pill === "Dropped";
   const status = entry.status?.kind === "included" ? entry.status : undefined;
   const recipients = recipientsOf(entry);
-  const first = recipients[0] ?? "";
+  const first = recipients[0];
   const whom = recipients.length > 1 ? ` ${recipients.length} accounts` : "";
   if (entry.kind === "change" || entry.kind === "alert") return actionView(entry, state, void_, status, props);
   return {
     icon: state.pill === "Refused" ? "x" : void_ ? "undo" : state.inFlight ? "clock" : mint ? "plus" : "out",
     tone: state.pill === "Refused" ? "refused" : void_ ? "replaced" : state.inFlight ? "pending" : mint ? "mint" : "out",
-    title: setup ? "Guardian setup" : mint
+    title: setup ? "Guardian setup" : first === undefined ? "Transfer without recipients" : mint
       ? state.pill === "Refused"
         ? "Mint refused"
         : void_
@@ -276,12 +276,12 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
             ? "Minting from the faucet"
             : "Minted from the faucet"
       : `${state.pill === "Refused" ? "Not sent to" : state.inFlight ? "Sending to" : "Sent to"}${whom}`,
-    party: setup ? undefined : mint ? { value: entry.from, what: "faucet address" } : { value: first, what: "recipient address" },
-    more: mint || setup ? 0 : recipients.length - 1,
+    party: first === undefined ? undefined : mint ? { value: entry.from, what: "faucet address" } : { value: first, what: "recipient address" },
+    more: recipients.length > 1 ? recipients.length - 1 : 0,
     hash: entry.hash,
     where: state.where,
     at: entry.sentAt,
-    amount: setup ? "" : `${sign}${formatAmount(entry.amount)}`,
+    amount: first === undefined ? "" : `${sign}${formatAmount(entry.amount)}`,
     amountClass: void_ ? "void" : mint ? "plus" : "",
     pill: state.pill,
     pillClass: PILL_CLASS[state.pill],
@@ -294,7 +294,7 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
         <Cell wide label={mint ? `From the faucet (${entry.fromLabel.replace(/^Faucet \((.*)\)$/, "$1")})` : "From"}>
           <CopyFull value={entry.from} what={mint ? "faucet address" : "sender address"} />
         </Cell>
-        {entry.transfers.length === 1 ? (
+        {entry.transfers.length === 1 && first !== undefined ? (
           <Cell wide label="To">
             <CopyFull value={first} what="recipient address" />
           </Cell>

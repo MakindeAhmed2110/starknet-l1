@@ -594,7 +594,7 @@ fn arbitrary_seeded_row() -> impl Strategy<Value = SeededRow> {
         0usize..3,
         0u64..6,
         0u64..2,
-        proptest::collection::vec(1u128..600, 1..=16),
+        proptest::collection::vec(1u128..600, 0..=16),
         any::<proptest::sample::Index>(),
     )
         .prop_map(

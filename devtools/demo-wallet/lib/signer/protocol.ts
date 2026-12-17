@@ -15,10 +15,7 @@ export interface TransferRequest {
   price: string;
   priority: string;
   transfers: { recipient: string; amount: string }[];
-  /**
-   * Whether a transfer may move nothing; absent means no. The node never includes such a
-   * transaction, so the wallet sets it only to send one on purpose, with its checks off.
-   */
+  /** Exercise the node's rejection of a zero amount with checks off. */
   allowZeroAmounts?: boolean;
   /** Exercise node rejection with checks off. */
   allowSelfTransfer?: boolean;
@@ -35,7 +32,7 @@ export type ActionKindRequest =
       kind: "transfers";
       tripletIndex: number;
       transfers: { recipient: string; amount: string }[];
-      /** Whether a transfer may move nothing; absent means no. */
+      /** Exercise the node's rejection of a zero amount with checks off. */
       allowZeroAmounts?: boolean;
       allowSelfTransfer?: boolean;
     }

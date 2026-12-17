@@ -911,7 +911,7 @@ impl Wallet {
     ///
     /// # Errors
     ///
-    /// An empty payment, zero amount or self-payment returns [`OrderError::InvalidPayment`].
+    /// A zero amount or self-payment returns [`OrderError::InvalidPayment`].
     /// At nonce zero, a requested policy different from the one in force must be
     /// installed first ([`OrderError::SetupRequired`]) with [`Order::Configure`].
     /// Cancel requires a change row one owner can sign alone ([`OrderError::NoCancelRow`]).
@@ -1274,17 +1274,12 @@ impl Wallet {
 /// Combine amounts in address order before pricing and signing. The common single
 /// payment needs no allocation.
 fn combine_transfers(transfers: Transfers) -> Result<Transfers, OrderError> {
-    if transfers.is_empty() {
-        return Err(OrderError::InvalidPayment(
-            ActionBodyError::EmptyTransferList,
-        ));
-    }
     if !have_positive_amounts(transfers.as_slice()) {
         return Err(OrderError::InvalidPayment(
             ActionBodyError::ZeroTransferAmount,
         ));
     }
-    if transfers.len() == 1 {
+    if transfers.len() <= 1 {
         return Ok(transfers);
     }
     let mut totals = BTreeMap::new();

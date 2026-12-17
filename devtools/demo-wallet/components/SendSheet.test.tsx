@@ -303,6 +303,23 @@ describe("SendSheet", () => {
     expect(screen.getByText('Line 1 is not a recipient and an amount: "500".')).toBeDefined();
   });
 
+  it("signs an empty transfer only after the last row is removed", async () => {
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, totalAmount: "0" });
+    const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
+    const onSent = renderSheet({ previewAction, signAction }, node());
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    expect(screen.getByText("Enter an amount.")).toBeDefined();
+    expect(previewAction).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Remove transfer 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    await screen.findByText("No recipients. Inclusion uses nonce 2 and charges the fee.");
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+    expect(signAction.mock.calls[0]?.[1]).toEqual(
+      paymentAction({ network: 1, nonce: 2, price: "2", priority: "1", transfers: [] }),
+    );
+  });
+
   it("stops adding rows at the most a transaction holds", () => {
     renderSheet({}, node());
     const add = screen.getByRole("button", { name: "Add recipient" });

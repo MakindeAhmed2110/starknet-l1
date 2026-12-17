@@ -213,7 +213,6 @@ export const REFUSAL_NAMES: Readonly<Record<number, string>> = {
   12: "BALANCE_NOT_COVERED",
   13: "PRIORITY_ABOVE_CAP",
   14: "ARITHMETIC_OVERFLOW",
-  15: "EMPTY_TRANSFER_LIST",
   16: "ZERO_TRANSFER_AMOUNT",
   17: "TRANSFER_BLOCKED",
   18: "INVALID_ACCOUNT_CONFIG",
@@ -620,8 +619,6 @@ function refusalText(code: string | undefined, message: string, data: Record<str
       return `the signature does not verify for this account (${code})`;
     case "ARITHMETIC_OVERFLOW":
       return `a transaction calculation exceeds the protocol limit (${code})`;
-    case "EMPTY_TRANSFER_LIST":
-      return `the transfer list has no recipients (${code})`;
     case "SELF_TRANSFER":
       return `a transfer cannot pay its sender (${code})`;
     case "DUPLICATE_RECIPIENT":

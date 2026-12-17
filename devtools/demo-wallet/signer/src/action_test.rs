@@ -172,9 +172,9 @@ fn test_uses_the_same_sender_at_every_nonce() {
 }
 
 #[test]
-fn test_refuses_a_request_the_node_would_refuse() {
+fn test_transfer_list_limits_and_recipient_rules() {
     let body_of = |transfers: &[(u8, &str)]| action_body(sender(), &request(1, transfers));
-    assert_eq!(body_of(&[]), Err(ActionError::NoTransfers));
+    assert_eq!(body_of(&[]).map(|body| body.encoded_len()), Ok(77));
     assert_eq!(
         body_of(&[(2, "10"), (3, "0")]),
         Err(ActionError::ZeroAmount { index: 1 })

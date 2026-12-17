@@ -194,7 +194,9 @@ through them (`Executor::apply_kinds`, item 34):
     - **Deadlines.** All times use exact block seconds. For a transfer or change,
       add the larger of the row delay and the longest active watcher duration to
       the request timestamp. A zero wait takes effect in the same transaction.
-    - **Transfers.** Require 1–16 positive payments with a representable sum.
+    - **Transfers.** Allow 0–16 payments with a representable sum. Each amount
+      must be positive. An empty list lets the sender advance the nonce without
+      paying a recipient. The usual fee, delay and cancellation rules apply.
       Exclude the sender and require strictly increasing recipient address bytes.
       An immediate transfer must cover fees and amounts. A delayed request
       requires the fee alone and enters the queue with the current cancel count.
@@ -1256,8 +1258,8 @@ A block is valid when every rule below holds. The rules split by what they read:
 | **Work**: the target is the one the difficulty adjustment prescribes, and the header meets it | ancestor headers | stateless |
 | **Commitment**: the Merkle root of the transaction list (each transaction hash with its signer-list digest, item 35) equals the header's `tx_list_commitment`; no hash twice | header + list | stateless |
 | **Signer lists**. At most twelve distinct keys per role in canonical order. | committed transaction list | stateless |
-| **Amount**: every transfer has a positive amount | the block's transactions | stateless |
-| **Recipients**: 1–16 addresses in strictly increasing byte order, excluding the sender | the block's transactions | stateless |
+| **Amount**: every listed recipient receives a positive amount | the block's transactions | stateless |
+| **Recipients**: 0–16 addresses in strictly increasing byte order, excluding the sender | the block's transactions | stateless |
 | **Price**: `base_price` is the value computed from the parent header's base price and gas; every transaction has `price ≥ base_price` | parent header, the block's transactions | stateless |
 | **Height**: `height` is the parent header's plus one (item 37) | parent header | stateless |
 | **Timestamp**: `timestamp` is greater than the parent header's and at most `MAX_BLOCK_TIMESTAMP`. A timestamp more than `F` ahead of the local clock is not a rule of the block but of when a node accepts it (6.3) | parent header | stateless |
@@ -1297,7 +1299,7 @@ A block is valid when every rule below holds. The rules split by what they read:
   state: the sender's policy, and whether each recipient has a record, since a transfer that creates one
   pays for it. So the Gas rule is a state rule: it is checked when the block is applied, not when it is stored,
   and a side-branch block is stored with its `gas_used` unchecked.
-- **The amount of a transfer is positive** (Amount rule). The reason: an account exists as
+- **Each listed payment amount is positive** (Amount rule). The reason: an account exists as
   soon as its address receives a transfer or a reward, and whether it exists decides the gas of the
   transfers that pay it. With positive amounts and a positive reward, a record that was created holds a balance,
   and one that spent everything has a nonce above zero, so **a record exists exactly when its balance or its

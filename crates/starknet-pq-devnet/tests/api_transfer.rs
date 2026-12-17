@@ -442,11 +442,12 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         refused(api, &signed(&api_node, expensive)).await,
         (14, "ARITHMETIC_OVERFLOW".to_string(), Value::Null)
     );
-    // Stateless transfer failures take precedence over the pool conflict.
+    // A zero amount fails before the pool conflict.
     assert_eq!(
         refused(api, &transfer(&api_node, 0, recipient_address, 0)).await,
         (16, "ZERO_TRANSFER_AMOUNT".to_string(), Value::Null)
     );
+    // An empty list is valid and competes for the same nonce like any other transfer.
     let no_recipient = ActionBody {
         payload: Action::Transfer(
             TripletIndex::new(0).unwrap(),
@@ -456,7 +457,11 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     };
     assert_eq!(
         refused(api, &signed(&api_node, no_recipient)).await,
-        (15, "EMPTY_TRANSFER_LIST".to_string(), Value::Null)
+        (
+            26,
+            "MARGIN_NOT_MET".to_string(),
+            json!({"pool_tx_hash": paid_hash})
+        )
     );
     // The default policy disables alerts.
     let alert = ActionBody {

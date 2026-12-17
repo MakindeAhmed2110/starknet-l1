@@ -185,14 +185,11 @@ fn test_alert_has_only_a_level_and_triplet_indices_are_bounded() {
 }
 
 #[test]
-fn test_body_check_rejects_empty_transfers_zero_amounts_and_non_alert_durations() {
+fn test_body_check_allows_empty_transfers_but_rejects_zero_amounts_and_non_alert_durations() {
     let enabled = SchemeSet::single(SignatureScheme::SlhBlake2s128s);
     let index = TripletIndex::new(0).unwrap();
     let payment = |entries| body(Action::Transfer(index, list(entries)));
-    assert_eq!(
-        payment(vec![]).check(enabled),
-        Err(ActionBodyError::EmptyTransferList)
-    );
+    assert_eq!(payment(vec![]).check(enabled), Ok(()));
     let transfer = Transfer {
         recipient: [3; 32].into(),
         amount: Amount(0),

@@ -65,13 +65,11 @@ pub enum SigningMode {
     deny_unknown_fields
 )]
 pub enum ActionKindRequest {
-    /// Pays the recipients, in order: at least one and at most `MAX_RECIPIENTS`.
+    /// Pay up to `MAX_RECIPIENTS` recipients in order.
     Transfers {
         triplet_index: u8,
         transfers: Vec<TransferLine>,
-        /// Whether a transfer may move nothing. The node never includes such a transaction
-        /// (the Amount rule); the wallet sends one only with its checks off, to see the node
-        /// refuse it. Absent means false.
+        /// Exercise the node's rejection of a zero amount with checks off.
         #[serde(default)]
         allow_zero_amounts: bool,
         /// Exercise the node's rejection of a self-payment with checks off.
@@ -119,8 +117,6 @@ pub enum ActionError {
     /// The body's sender is not the signing key's own account, and the context does not give
     /// its policy: a recovery is priced by the policy of the account it recovers.
     NoSenderPolicy,
-    /// The request names no recipient.
-    NoTransfers,
     /// The signed recipient list violates a body rule.
     Recipients(ActionBodyError),
     /// The request has `num_transfers` transfers, above the 16 a body holds.
@@ -167,7 +163,6 @@ impl fmt::Display for ActionError {
                 "the sender's policy is needed: the sender is not this key's account"
             ),
             Self::Recipients(error) => error.fmt(formatter),
-            Self::NoTransfers => write!(formatter, "the transfer names no recipient"),
             Self::TooManyTransfers { num_transfers } => write!(
                 formatter,
                 "{num_transfers} transfers, above the {MAX_RECIPIENTS} a transaction holds"
@@ -266,9 +261,6 @@ fn transfer_list(
     lines: &[TransferLine],
     allow_zero_amounts: bool,
 ) -> Result<Transfers, ActionError> {
-    if lines.is_empty() {
-        return Err(ActionError::NoTransfers);
-    }
     // The cap before any line is parsed, so a long list from the page costs no parsing.
     if lines.len() > MAX_RECIPIENTS {
         return Err(ActionError::TooManyTransfers {

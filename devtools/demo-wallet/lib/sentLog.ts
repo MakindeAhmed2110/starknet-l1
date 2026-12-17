@@ -15,7 +15,7 @@ export interface SentTransfer {
 /** One transaction this browser sent. */
 export interface SentTransaction {
   /**
-   * A transaction from the person's account, paying one or more recipients; a mint: one
+   * A transaction from the person's account, paying up to 16 recipients; a mint: one
    * transfer from the faucet to them; a guardian setup, the owner-signed change at nonce 0 that
    * installs the account's guardian and delays; another change of the account's config; or a
    * watchtower's alert. The last three pay no one.
@@ -237,16 +237,16 @@ export function sentState(sent: SentTransaction, sender?: Pick<AccountState, "no
             pill: "Delayed",
             inFlight: true,
             where: `${where}, releases at ${utcTime(delayed.releaseAt)}`,
-            note: `The fee is paid. Its transfers wait for their release: the first block stamped ${utcTime(
+            note: `The fee is paid. This transfer is eligible for release at ${utcTime(
               delayed.releaseAt,
-            )} or later pays them. A config change of this account before then cancels them.`,
+            )}. A config change before release cancels it.`,
           };
         case "released":
           return {
             pill: "Released",
             inFlight: false,
             where,
-            note: `A block released its transfers at ${utcTime(delayed.releaseAt)} or later, and paid them.`,
+            note: `A block released this transfer at ${utcTime(delayed.releaseAt)} or later.`,
           };
         case "dropped":
           return {
@@ -256,7 +256,7 @@ export function sentState(sent: SentTransaction, sender?: Pick<AccountState, "no
             note:
               delayed.reason === "insufficient_funds"
                 ? "At its release the balance did not cover the amounts, so the transfers were dropped. The fee was paid; the amounts never left."
-                : "A config change of this account canceled its transfers. The fee was paid; the amounts never left.",
+                : "A config change canceled this transfer. Only the fee was charged.",
           };
       }
     }

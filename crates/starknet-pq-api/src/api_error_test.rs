@@ -127,7 +127,6 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             "ARITHMETIC_OVERFLOW",
             None,
         ),
-        (ApiError::EmptyTransferList, 15, "EMPTY_TRANSFER_LIST", None),
         (
             ApiError::ZeroTransferAmount,
             16,

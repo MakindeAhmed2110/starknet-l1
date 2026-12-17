@@ -40,6 +40,7 @@ export interface FaultContext {
   hasGuardian: boolean;
   /** Whether a config change of the sender waits and is not due, which blocks its transfers. */
   transfersBlocked: boolean;
+  hasRecipient: boolean;
 }
 
 export interface Fault {
@@ -78,6 +79,9 @@ export const FAULTS: readonly Fault[] = [
 
 /** Why `id` cannot apply to a transfer now; `undefined` when it can. */
 export function faultUnavailable(id: FaultId, context: FaultContext): string | undefined {
+  if (!context.hasRecipient && (id === "zeroAmount" || id === "amountAboveBalance")) {
+    return "Add a recipient to change the amount.";
+  }
   switch (id) {
     case "amountAboveBalance":
       return BigInt(context.balance) >= MAX_AMOUNT

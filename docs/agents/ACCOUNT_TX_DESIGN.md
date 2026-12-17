@@ -157,8 +157,8 @@ refer to a missing row. The decoder accepts all known delay tags. Only
 0 and 3–9 are valid alert levels. The final body field is a metadata
 flag, 0 for absent or 1 followed by 32 bytes.
 
-Before signature and state checks, call `ActionBody::check`. A transfer needs
-at least one recipient and every amount must be positive. The sender cannot
+Before signature and state checks, call `ActionBody::check`. A transfer can name
+zero to 16 recipients. Each amount must be positive. The sender cannot
 be a recipient. Addresses must be strictly increasing by their 32 bytes, so
 each recipient appears once. Wallets combine amounts and sort before signing.
 For other actions, check the alert level or validate the proposed policy
@@ -379,9 +379,9 @@ release (config reads, credits) is in no number.
 
 ### 2.5 What bounds the queue
 
-- **Gas.** At the current placeholder costs a delayed request to one existing
-  recipient with one signature and no metadata takes 73,000 gas. For example,
-  30,000,000 gas accommodates at most 410 such requests.
+- **Gas.** With one signature and no metadata, a delayed request costs
+  71,732 gas for zero recipients or 73,000 for one existing recipient.
+  A budget of 30,000,000 gas fits 418 of the former or 410 of the latter.
 - **Schedule.** The longest transfer row waits one week. A watcher can extend
   the deadline to at most two weeks after the original request, even across
   multiple increases. Rows that are already due can wait longer for the release
@@ -499,13 +499,14 @@ A triplet can require a guardian even when its delay is zero.
   `DELAYED_ROW_GAS + n × BALANCE_CHANGE_GAS + c × RECORD_CREATE_GAS`: 20,500 for one existing recipient,
   40,500 for one new one and 348,000 for 16 new ones, at the placeholder costs. `c` is in the row. `DELAYED_ROW_GAS` covers the row's write and deletion
   and the sender's debit at the release.
-- **A transfer names at least one recipient.** A transfer action with an empty list is refused with a
-  typed failure, whatever the account's delay: it would move nothing, and a row lighter than one
-  recipient's would raise the two bounds of 2.5 and of the limit below.
+- **Empty recipient list.** Inclusion charges the fee and advances the nonce.
+  A delayed request still enters the queue. With no recipient credits or records
+  to create, its weight is just the 20,000 gas for the row. Watcher extensions
+  and cancellation apply as usual.
 - **The request pays it.** The gas of a transfer that waits is the base plus exactly this weight, at the
   prices of the request's block. A release, a reschedule and a drop charge nothing.
 - **The limit is a budget of its own**, `block_release_gas_limit`, a consensus parameter equal to
-  `block_gas_limit`: at 30,000,000, up to 1,463 releases a block of the lightest transfer. A network is
+  `block_gas_limit`: at 30,000,000, up to 1,500 releases per block with zero recipients. A network is
   refused unless the limit is at least the weight of the heaviest transfer.
 - **The header's `gas_used` and `block_gas_limit` keep their meaning**: the gas of the block's transactions.
   Releases do not crowd transactions out of a block and do not move the base price.
@@ -684,8 +685,8 @@ guardian's own policy can change which keys the guardian must supply.
 - Check releases a second before the deadline and at the deadline on the same parent state.
   A change of timestamp alone can change the release commitment.
 - Differential: both `Storage` implementations on the ordered read.
-- A transfer with no recipient is refused with its typed failure and writes nothing; one with a single
-  recipient is accepted.
+- A transfer with zero recipients advances the nonce and pays the fee once,
+  even when an alert delays it. A listed recipient with a zero amount is refused.
 - The release phase stops at the first row that does not fit: with a heavy due row first and a lighter one
   behind it, on a budget below the heavy row's weight, nothing is released.
 - A due row whose sender cannot pay the amounts pays nothing. The commitment records

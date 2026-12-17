@@ -181,6 +181,7 @@ describe("a block with transactions that are not payments", () => {
   });
 
   it("names what is not a payment", () => {
+    expect(txKindLabel(tx("0x09", me, []))).toBe("No recipients");
     expect(mixed.transactions?.map((tx) => tx && txKindLabel(tx))).toEqual([undefined, "Alert", "Policy change", undefined]);
   });
 });

@@ -105,10 +105,6 @@ fn test_rule_failures_report_the_matching_rpc_error() {
             },
         ),
         (
-            TxFailure::Body(ActionBodyError::EmptyTransferList),
-            ApiError::EmptyTransferList,
-        ),
-        (
             TxFailure::Body(ActionBodyError::ZeroTransferAmount),
             ApiError::ZeroTransferAmount,
         ),

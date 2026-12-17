@@ -113,6 +113,21 @@ fn test_the_wallet_combines_and_sorts_before_signing_and_rejects_self_payment() 
 }
 
 #[test]
+fn test_wallet_signs_a_transfer_without_recipients() {
+    let mut wallet = configured_wallet(vec![account(1)], CONFIG);
+    wallet.observe(0, record(FUNDS, 0), 1_000);
+    let empty_payment = Payment {
+        transfers: Transfers::new(vec![]).unwrap(),
+        ..payment(1)
+    };
+    let signed_payment = wallet.send(0, empty_payment, 1_000).unwrap();
+    assert_eq!(
+        signed_payment.body.payload,
+        Action::Transfer(first(), Transfers::new(vec![]).unwrap())
+    );
+}
+
+#[test]
 fn test_a_payment_carries_the_metadata_it_names_and_none_otherwise() {
     let mut wallet = configured_wallet(vec![account(1), account(2), account(3)], CONFIG);
     for account in 0..3 {

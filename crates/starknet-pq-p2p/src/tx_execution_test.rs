@@ -1,5 +1,5 @@
 use crate::executor::StateFailure;
-use crate::release_outcome::ReleaseEffect;
+use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use crate::storage::StateStorage;
 use crate::test_world::{
     DAY, FUNDS, HOUR, PRODUCER, REWARD, START, TIP_CAP, TestAccount, Tx, World, alert, change, fee,
@@ -37,10 +37,6 @@ fn test_body_checks_precede_nonce_and_account_checks() {
     let mut world = World::new();
     let sender = plain(1);
     for (tx, error) in [
-        (
-            transfer(&sender, 42, &[]),
-            ActionBodyError::EmptyTransferList,
-        ),
         (
             transfer(&sender, 42, &[(fresh(44), 0)]),
             ActionBodyError::ZeroTransferAmount,
@@ -164,6 +160,49 @@ fn test_config_replacement_uses_base_delay_then_spacing() {
         Some(START + 300 + 2 * HOUR)
     );
     assert_eq!(world.nonce(alice.address), 4);
+}
+
+#[test]
+fn test_empty_transfers_spend_the_nonce_and_fee_at_inclusion_and_obey_alerts() {
+    let mut world = World::new();
+    let owner = watched();
+    let watcher = tower(2);
+    world.seed_configured(&owner);
+    world.seed_configured(&watcher);
+    let delayed_transfer = transfer(&owner, 2, &[]);
+    let delayed_hash = delayed_transfer.tx_hash();
+    let initial_balance = world.balance(owner.address);
+    let block = world
+        .apply(
+            START,
+            &[
+                transfer(&owner, 1, &[]),
+                alert(&watcher, 1, Delay::TwoHours),
+                delayed_transfer,
+            ],
+        )
+        .unwrap();
+    let [immediate_gas, _, delayed_gas] = block.gas.as_slice() else {
+        panic!("expected two transfers and an alert");
+    };
+    assert_eq!(*immediate_gas, GasAmount(51_732));
+    assert_eq!(*delayed_gas, GasAmount(71_732));
+    let balance_after_fees = initial_balance - fee(*immediate_gas) - fee(*delayed_gas);
+    assert_eq!(world.balance(owner.address), balance_after_fees);
+    assert_eq!(world.nonce(owner.address), 3);
+    let due = START + 2 * HOUR;
+    assert_eq!(release_times(&world), [due]);
+    let release = world.apply(due, &[]).unwrap();
+    assert_eq!(
+        release.releases,
+        [ReleaseListEntry {
+            tx_hash: delayed_hash,
+            effect: ReleaseEffect::Released,
+        }]
+    );
+    assert_eq!(world.balance(owner.address), balance_after_fees);
+    assert_eq!(world.nonce(owner.address), 3);
+    assert!(world.queue().is_empty());
 }
 
 #[test]

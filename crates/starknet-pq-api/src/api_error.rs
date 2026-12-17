@@ -59,8 +59,6 @@ pub enum ApiError {
     PriorityAboveCap { priority: GasPrice, cap: GasPrice },
     /// A transaction calculation exceeds its numeric range.
     ArithmeticOverflow,
-    /// A transfer must name at least one recipient.
-    EmptyTransferList,
     /// At least one recipient would receive zero.
     ZeroTransferAmount,
     /// A pending change prevents outgoing transfers.
@@ -115,7 +113,6 @@ impl ApiError {
             Self::BalanceNotCovered => 12,
             Self::PriorityAboveCap { .. } => 13,
             Self::ArithmeticOverflow => 14,
-            Self::EmptyTransferList => 15,
             Self::ZeroTransferAmount => 16,
             Self::TransferBlocked => 17,
             Self::InvalidAccountConfig => 18,
@@ -152,7 +149,6 @@ impl ApiError {
             Self::BalanceNotCovered => "BALANCE_NOT_COVERED",
             Self::PriorityAboveCap { .. } => "PRIORITY_ABOVE_CAP",
             Self::ArithmeticOverflow => "ARITHMETIC_OVERFLOW",
-            Self::EmptyTransferList => "EMPTY_TRANSFER_LIST",
             Self::ZeroTransferAmount => "ZERO_TRANSFER_AMOUNT",
             Self::TransferBlocked => "TRANSFER_BLOCKED",
             Self::InvalidAccountConfig => "INVALID_ACCOUNT_CONFIG",
@@ -221,7 +217,6 @@ impl ApiError {
             | Self::InvalidTripletIndex
             | Self::BalanceNotCovered
             | Self::ArithmeticOverflow
-            | Self::EmptyTransferList
             | Self::ZeroTransferAmount
             | Self::SelfTransfer
             | Self::DuplicateRecipient

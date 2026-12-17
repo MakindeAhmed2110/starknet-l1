@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { MAX_AMOUNT } from "./amounts";
 import {
+  FAULTS,
   type FaultContext,
   type FaultId,
   answerMatches,
@@ -34,6 +35,7 @@ const context: FaultContext = {
   hasPending: false,
   hasGuardian: false,
   transfersBlocked: false,
+  hasRecipient: true,
 };
 
 describe("applyFault", () => {
@@ -90,6 +92,18 @@ describe("tamperRaw", () => {
 });
 
 describe("faultUnavailable", () => {
+  it("requires a recipient only for faults that change the first amount", () => {
+    const withRecipient = { ...context, hasPending: true, hasGuardian: true };
+    const withoutRecipient = { ...withRecipient, hasRecipient: false };
+    for (const { id } of FAULTS) {
+      expect(faultUnavailable(id, withRecipient), id).toBeUndefined();
+      const expectedReason = ["zeroAmount", "amountAboveBalance"].includes(id)
+        ? "Add a recipient to change the amount."
+        : undefined;
+      expect(faultUnavailable(id, withoutRecipient), id).toBe(expectedReason);
+    }
+  });
+
   it("names why a fault cannot apply, and nothing when it can", () => {
     expect(faultUnavailable("spentNonce", { ...context, nonce: 0 })).toBe(
       "The account has sent nothing yet, so it has no spent nonce.",
