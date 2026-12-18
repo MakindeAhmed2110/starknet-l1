@@ -72,7 +72,7 @@ pub use hash::{
 };
 pub use height::Height;
 pub use logical_key::{LogicalKey, RepeatedHash};
-pub use lower_hex::{lower_hex_digit_value, push_lower_hex};
+pub use lower_hex::{HEX_PREFIX, lower_hex_digit_value, push_lower_hex, to_prefixed_hex};
 pub use metadata::{METADATA_BYTES, Metadata};
 pub use pending_policy_change::{PendingPolicyChange, PolicyChangeError};
 pub use policy_authorization::{PolicyAction, SignerError};

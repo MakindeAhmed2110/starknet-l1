@@ -613,3 +613,28 @@ fn crate_verifies<P: ParameterSet>(
         .try_verify_with_context(message, context, &signature)
         .is_ok()
 }
+
+#[cfg(feature = "serde")]
+#[test]
+fn test_a_public_key_writes_its_scheme_by_name_and_its_bytes_as_hex() {
+    let names = [
+        "slh_dsa_sha2_128s",
+        "slh_blake2s_128s",
+        "slh_blake2s_128f",
+        "slh_dsa_sha2_128f",
+    ];
+    for (scheme, name) in SignatureScheme::ALL.into_iter().zip(names) {
+        let bytes: Vec<u8> = (0..scheme.public_key_bytes())
+            .map(|index| u8::try_from(index).unwrap())
+            .collect();
+        let key = PublicKey::new(scheme, &bytes).unwrap();
+        let mut hex = String::from("0x");
+        for byte in &bytes {
+            hex.push_str(&format!("{byte:02x}"));
+        }
+        assert_eq!(
+            serde_json::to_value(&key).unwrap(),
+            serde_json::json!({"scheme": name, "public_key": hex})
+        );
+    }
+}

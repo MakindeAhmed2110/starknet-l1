@@ -14,7 +14,11 @@ pub const MAX_LOGICAL_KEYS: u16 = 12;
 /// One row, encoded as a guardian flag (0 or 1), an exact owner count and a delay tag.
 /// The containing policy checks that it has enough keys, a guardian if required, and a
 /// permitted delay for this action.
+///
+/// As JSON, `guardian_required`, `owner_threshold` and `delay`, the delay by name
+/// (`"ten_minutes"`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Triplet {
     guardian_required: bool,
     owner_threshold: u8,
@@ -129,6 +133,7 @@ impl std::error::Error for TripletError {}
 
 /// A zero-based position. Execution must also check that the active action list has that row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize), serde(transparent))]
 pub struct TripletIndex(u8);
 
 impl TripletIndex {

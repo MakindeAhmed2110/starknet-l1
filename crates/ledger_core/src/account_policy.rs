@@ -18,7 +18,10 @@ pub const MAX_GUARDIAN_SIGNATURES: u16 = 6;
 
 /// The order of keys is canonical. The order of the two triplet lists and of each key's
 /// slots belongs to the policy, so construction never sorts them.
+///
+/// As JSON, its fields by name.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct AccountPolicy {
     keys: BoundedVec<LogicalKey, MAX_LOGICAL_KEYS>,
     transfer_triplets: BoundedVec<Triplet, MAX_TRIPLETS>,

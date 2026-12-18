@@ -17,6 +17,12 @@ fn test_push_lower_hex_appends_two_digits_a_byte() {
 }
 
 #[test]
+fn test_to_prefixed_hex_writes_0x_and_two_digits_a_byte() {
+    assert_eq!(to_prefixed_hex(&[]), "0x");
+    assert_eq!(to_prefixed_hex(&[0x00, 0x0f, 0xa0, 0xff]), "0x000fa0ff");
+}
+
+#[test]
 fn test_every_byte_writes_digits_that_read_back() {
     for byte in 0..=u8::MAX {
         let mut hex = String::new();

@@ -1,13 +1,14 @@
 //! What the methods take, by name. A parameter the method does not know is refused, so a
 //! misspelled `at` cannot silently read the head.
 
+use ledger_core::HEX_PREFIX;
 use serde::Deserialize;
 use serde::de::{Deserializer, Error as _};
 use starknet_pq_net::service::BlockSelector;
 use starknet_pq_p2p::units::Height;
 
 use crate::decimal_u64::u64_from_decimal;
-use crate::hex_param::{DigestParam, HEX_PREFIX, digest_from_hex};
+use crate::hex_param::{DigestParam, digest_from_hex};
 
 /// The parameters of `spq_getAccount`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

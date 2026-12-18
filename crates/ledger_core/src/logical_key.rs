@@ -7,7 +7,10 @@ use crate::{Decode, DecodeError, Encode, PublicKey, Reader, SchemeSet, Signature
 
 /// Both slots together can contribute only one signature to a threshold.
 /// The first slot is also the key's position in the policy's canonical order.
+///
+/// As JSON, `first` and `second`, `null` for none.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct LogicalKey {
     first: PublicKey,
     second: Option<PublicKey>,

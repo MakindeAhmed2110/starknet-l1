@@ -41,6 +41,8 @@ use slh_dsa::{ParameterSet, Sha2_128f, Sha2_128s};
 use crate::domain_tags::ADDRESS_TAG;
 use crate::encoding::{Decode, DecodeError, Encode, Reader};
 use crate::hash::hash_encoded;
+#[cfg(feature = "serde")]
+use crate::lower_hex::serialize_prefixed_hex;
 use crate::slh_blake2s::Blake2sSlh;
 use crate::slh_dsa as slh;
 use crate::transaction::{Address, KeyHash, TxHash};
@@ -52,17 +54,27 @@ pub const TX_AUTHORIZATION_CONTEXT: &[u8] = b"SNPQ/TX-AUTHORIZATION/v0";
 /// SLH-DSA-SHA2-128s, 2 for SLH-BLAKE2s-128s, 3 for SLH-BLAKE2s-128f, 4 for SLH-DSA-SHA2-128f.
 /// Tag 0 was a scheme since removed, and is not given to another: an encoding that carries it
 /// does not decode.
+///
+/// As JSON, its name in snake case: `"slh_dsa_sha2_128s"`, `"slh_blake2s_128s"`,
+/// `"slh_blake2s_128f"` or `"slh_dsa_sha2_128f"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum SignatureScheme {
     /// SLH-DSA-SHA2-128s (FIPS 205): the SHA-256 instantiation at NIST category 1, with small
     /// signatures and slow signing.
     SlhDsaSha2_128s,
     /// SLH-BLAKE2s-128s: SLH-DSA's algorithms at the 128s parameters with BLAKE2s (see the
     /// `slh_blake2s` module).
+    #[cfg_attr(feature = "serde", serde(rename = "slh_blake2s_128s"))]
     SlhBlake2s128s,
     /// SLH-BLAKE2s-128f: SLH-DSA's algorithms at the 128f parameters with BLAKE2s (see the
     /// `slh_blake2s` module). Larger signatures (17,088 bytes) and faster signing than 128s; its
     /// `H_msg` is MGF1-BLAKE2s.
+    #[cfg_attr(feature = "serde", serde(rename = "slh_blake2s_128f"))]
     SlhBlake2s128f,
     /// SLH-DSA-SHA2-128f (FIPS 205): the SHA-256 instantiation at the 128f parameters, NIST
     /// category 1, with larger signatures (17,088 bytes) and faster signing than 128s.
@@ -207,9 +219,17 @@ impl std::error::Error for SchemeLengthError {}
 ///
 /// Encoded as the scheme's tag, then the key's bytes.
 /// Ordering follows the wire order of the scheme tag, then the public key bytes.
+///
+/// As JSON, `scheme`, and `public_key`: the key's bytes without the scheme's tag, as `0x` and
+/// lowercase hex.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct PublicKey {
     scheme: SignatureScheme,
+    #[cfg_attr(
+        feature = "serde",
+        serde(rename = "public_key", serialize_with = "serialize_prefixed_hex")
+    )]
     bytes: Box<[u8]>,
 }
 

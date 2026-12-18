@@ -4,6 +4,11 @@ use std::str::FromStr;
 use proptest::prelude::{any, prop_assert, prop_assert_eq, proptest};
 use proptest::{collection, option, sample};
 use serde_json::Value;
+#[cfg(feature = "serde")]
+use serde_json::json;
+
+#[cfg(feature = "serde")]
+use crate::to_prefixed_hex;
 
 use super::*;
 use crate::{
@@ -1252,4 +1257,88 @@ fn test_positive_amounts_rejects_a_zero_transfer() {
             "{with_a_zero:?}"
         );
     }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn test_a_body_writes_the_name_of_its_action_beside_the_fields_of_the_action() {
+    let hex = |byte: u8| to_prefixed_hex(&[byte; 32]);
+    let with_action = |action: Value| {
+        let mut fields = json!({
+            "version": 1, "sender": hex(0x11), "nonce": "7", "price": "5", "priority": "3",
+            "metadata": null
+        });
+        fields
+            .as_object_mut()
+            .unwrap()
+            .extend(action.as_object().unwrap().clone());
+        fields
+    };
+    let transfer = body(Action::Transfer {
+        triplet_index: TripletIndex::new(1).unwrap(),
+        transfers: list(transfers_of(&[u128::MAX, 1])),
+    });
+    assert_eq!(
+        serde_json::to_value(&transfer).unwrap(),
+        with_action(json!({
+            "action": "transfer",
+            "triplet_index": 1,
+            "transfers": [
+                {"recipient": hex(0x33), "amount": u128::MAX.to_string()},
+                {"recipient": hex(0x33), "amount": "1"}
+            ]
+        }))
+    );
+    let policy = AccountPolicy::single_key(
+        PublicKey::new(SignatureScheme::SlhBlake2s128f, &[0x22; 32]).unwrap(),
+    );
+    let change = body(Action::ChangePolicy {
+        triplet_index: TripletIndex::new(0).unwrap(),
+        proposed_policy: policy.clone(),
+    });
+    assert_eq!(
+        serde_json::to_value(&change).unwrap(),
+        with_action(json!({
+            "action": "change_policy",
+            "triplet_index": 0,
+            "proposed_policy": serde_json::to_value(&policy).unwrap()
+        }))
+    );
+    let alert = body(Action::Alert {
+        level: Delay::SixHours,
+    });
+    assert_eq!(
+        serde_json::to_value(&alert).unwrap(),
+        with_action(json!({"action": "alert", "level": "six_hours"}))
+    );
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn test_a_body_writes_its_metadata_as_hex_in_byte_order_and_none_as_null() {
+    let alert = body(Action::Alert {
+        level: Delay::TwoHours,
+    });
+    assert_eq!(
+        serde_json::to_value(&alert).unwrap()["metadata"],
+        Value::Null
+    );
+    let metadata_bytes: [u8; METADATA_BYTES] =
+        core::array::from_fn(|index| 0x40 + u8::try_from(index).unwrap());
+    let with_metadata = |metadata| {
+        serde_json::to_value(TxBody {
+            metadata: Some(Metadata(metadata)),
+            ..alert.clone()
+        })
+        .unwrap()["metadata"]
+            .clone()
+    };
+    assert_eq!(
+        with_metadata([0; METADATA_BYTES]),
+        format!("0x{}", "00".repeat(METADATA_BYTES))
+    );
+    assert_eq!(
+        with_metadata(metadata_bytes),
+        "0x404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
+    );
 }

@@ -3,7 +3,7 @@
 
 use ledger_core::{
     Action, Amount, Digest, Encode, GasAmount, GasPrice, Metadata, Nonce, PolicyRef,
-    TransactionVersion, Transfer,
+    TransactionVersion, Transfer, to_prefixed_hex,
 };
 use serde::Serialize;
 use starknet_pq_net::service::{
@@ -22,7 +22,6 @@ use starknet_pq_pow::compact_target::CompactTarget;
 
 use crate::api_error::ApiError;
 use crate::decimal_u64::DecimalU64;
-use crate::hex_param::to_hex;
 use crate::policy_state_result::{KeyResult, PolicyResult, PolicyStateResult};
 
 /// The head a read was made at.
@@ -155,7 +154,7 @@ impl TxStatusResult {
         let delayed = status.delayed.map_err(|error| ApiError::Internal {
             reason: format!(
                 "the delayed transfer of {}: {error}",
-                to_hex(tx_hash.as_bytes())
+                to_prefixed_hex(tx_hash.as_bytes())
             ),
         })?;
         let Some(entry) = status.inclusion else {
@@ -564,21 +563,21 @@ impl BlockResult {
             return Err(ApiError::Internal {
                 reason: format!(
                     "block {} at height {} is stored {} an AuxPoW",
-                    to_hex(block.hash.as_bytes()),
+                    to_prefixed_hex(block.hash.as_bytes()),
                     block.stored.height.0,
                     if is_genesis { "with" } else { "without" },
                 ),
             });
         }
         Ok(Self {
-            raw_header: Some(to_hex(&block.stored.header.encode())),
+            raw_header: Some(to_prefixed_hex(&block.stored.header.encode())),
             raw_bodies: Some(block.bodies.as_ref().map(|bodies| {
                 bodies
                     .iter()
-                    .map(|body| body.as_ref().map(|b| to_hex(&b.body.encode())))
+                    .map(|body| body.as_ref().map(|b| to_prefixed_hex(&b.body.encode())))
                     .collect()
             })),
-            raw_aux_pow: Some(aux_pow.map(|aux_pow| to_hex(&aux_pow.encode()))),
+            raw_aux_pow: Some(aux_pow.map(|aux_pow| to_prefixed_hex(&aux_pow.encode()))),
             ..self
         })
     }

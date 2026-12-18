@@ -3,7 +3,14 @@
 use crate::{Decode, DecodeError, Encode, Reader};
 
 /// Wire tags increase with duration. A change of policy permits every delay.
+///
+/// As JSON, its name in snake case: `"two_hours"`, not its tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "snake_case")
+)]
 #[repr(u8)]
 pub enum Delay {
     Zero = 0,

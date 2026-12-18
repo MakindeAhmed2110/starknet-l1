@@ -416,7 +416,7 @@ fn test_a_body_shows_its_metadata_as_hex_and_none_as_null() {
         let result = BodyResult::from(&with(action, Some(Metadata(metadata_bytes))));
         assert_eq!(
             serde_json::to_value(&result).unwrap()["metadata"],
-            json!(to_hex(&metadata_bytes)),
+            json!(to_prefixed_hex(&metadata_bytes)),
             "{:?}",
             result.action
         );
@@ -478,7 +478,7 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
             keys: RoleLists::from_single_signers(Some(block_key(0xc1)), Some(block_key(0xc2))),
         }])
     };
-    let tx_hash = to_hex(body.tx_hash(NetworkId(1)).as_bytes());
+    let tx_hash = to_prefixed_hex(body.tx_hash(NetworkId(1)).as_bytes());
     let without = json!({
         "hash": hex_of(0xbb),
         "height": "12",
@@ -572,10 +572,10 @@ fn test_partial_bodies_keep_their_positions_in_both_forms() {
     assert_eq!(
         value["raw_bodies"],
         json!([
-            to_hex(&body().encode()),
+            to_prefixed_hex(&body().encode()),
             null,
-            to_hex(&body().encode()),
-            to_hex(&alert.encode())
+            to_prefixed_hex(&body().encode()),
+            to_prefixed_hex(&alert.encode())
         ])
     );
 }
@@ -759,7 +759,10 @@ fn the_raw_form_alone_has_the_bodies_bytes_and_no_decoded_transactions() {
     assert_eq!(entry.get("body"), None);
     assert_eq!(entry["sender_signers"][0]["public_key"], hex_of(0xc1));
     assert!(entry.get("signer_keys_hash").is_none());
-    assert_eq!(raw_alone["raw_bodies"], json!([to_hex(&body().encode())]));
+    assert_eq!(
+        raw_alone["raw_bodies"],
+        json!([to_prefixed_hex(&body().encode())])
+    );
     // A block of no transaction has an empty list, not `null`.
     let empty = block_of(header(), Vec::new());
     assert_eq!(
@@ -794,7 +797,7 @@ fn the_raw_bodies_are_null_and_the_raw_header_is_there_when_the_node_holds_no_bo
     assert_eq!(header_of_raw(&result), header());
     assert_eq!(
         result["tx_entries"][0]["tx_hash"],
-        json!(to_hex(body().tx_hash(NetworkId(1)).as_bytes()))
+        json!(to_prefixed_hex(body().tx_hash(NetworkId(1)).as_bytes()))
     );
 }
 
@@ -809,7 +812,10 @@ fn the_raw_aux_pow_is_the_stored_one_and_null_for_genesis() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(result["raw_aux_pow"], json!(to_hex(&aux_pow.encode())));
+    assert_eq!(
+        result["raw_aux_pow"],
+        json!(to_prefixed_hex(&aux_pow.encode()))
+    );
 
     let genesis = genesis_of(contents);
     let of_genesis = serde_json::to_value(
@@ -832,7 +838,7 @@ fn a_block_past_genesis_stored_without_an_aux_pow_is_a_broken_state() {
         Err(ApiError::Internal {
             reason: format!(
                 "block {} at height 12 is stored without an AuxPoW",
-                to_hex(contents.hash.as_bytes())
+                to_prefixed_hex(contents.hash.as_bytes())
             ),
         })
     );
@@ -847,7 +853,7 @@ fn a_genesis_block_stored_with_an_aux_pow_is_a_broken_state() {
         Err(ApiError::Internal {
             reason: format!(
                 "block {} at height 0 is stored with an AuxPoW",
-                to_hex(genesis.hash.as_bytes())
+                to_prefixed_hex(genesis.hash.as_bytes())
             ),
         })
     );
@@ -948,7 +954,10 @@ fn bodies_of_raw(result: &Value) -> Vec<TxBody> {
 /// a header of these tests may name a target its AuxPoW was not ground for.
 fn assert_raw_form_hashes_to_the_decoded_one(result: &Value) {
     let block_hash = LedgerHasher::hash(BLOCK_HASH_TAG, &bytes_of_hex(&result["raw_header"]));
-    assert_eq!(json!(to_hex(block_hash.as_bytes())), result["hash"]);
+    assert_eq!(
+        json!(to_prefixed_hex(block_hash.as_bytes())),
+        result["hash"]
+    );
     let aux_pow: AuxPow = decoded_hex(&result["raw_aux_pow"]);
     assert_eq!(
         aux_pow.check_commitment(&BlockHash(block_hash), CHAIN_ID),
@@ -959,7 +968,7 @@ fn assert_raw_form_hashes_to_the_decoded_one(result: &Value) {
         .unwrap()
         .iter()
         .map(|raw_body| {
-            json!(to_hex(
+            json!(to_prefixed_hex(
                 LedgerHasher::hash(
                     TX_HASH_TAG,
                     &[1u64.to_le_bytes().as_slice(), &bytes_of_hex(raw_body)].concat(),

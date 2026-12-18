@@ -110,7 +110,15 @@ pub const MAX_TX_BODY_BYTES: usize = 1
     + METADATA_BYTES;
 
 /// The operation requested by a transaction. Transfers and policy changes select a policy row.
+///
+/// As JSON, flattened into its body: `action` names the variant in snake case, beside the
+/// variant's fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(Serialize),
+    serde(tag = "action", rename_all = "snake_case")
+)]
 pub enum Action {
     /// Pay the listed recipients as one batch. The list may be empty.
     Transfer {
@@ -194,7 +202,11 @@ impl Decode for Action {
 }
 
 /// The bytes signed by both roles after prefixing the network ID.
+///
+/// As JSON, its fields by name, with the action's fields beside them (see [`Action`]) and
+/// `metadata` `null` for none.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 pub struct TxBody {
     /// The first byte of the signed body.
     pub version: TransactionVersion,
@@ -207,6 +219,7 @@ pub struct TxBody {
     /// Maximum part of the price per unit of gas paid to the producer.
     pub priority: GasPrice,
     /// The action and any selected triplet index.
+    #[cfg_attr(feature = "serde", serde(flatten))]
     pub action: Action,
     /// Optional signed bytes with no execution effect. All zeros differs from absence.
     pub metadata: Option<Metadata>,

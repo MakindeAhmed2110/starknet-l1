@@ -1,3 +1,9 @@
+#[cfg(feature = "serde")]
+use serde_json::json;
+
+#[cfg(feature = "serde")]
+use crate::to_prefixed_hex;
+
 use crate::{
     AccountPolicy, Address, BoundedVec, DecodeError, Delay, Encode, LogicalKey, PolicyError,
     PolicyRef, PublicKey, SchemeSet, SignatureScheme, Triplet, decode_exact,
@@ -232,6 +238,46 @@ fn test_initial_policy_has_no_watcher_authority_and_an_explicit_absence_disables
     let stored = PolicyRef::Stored(&configured);
     assert_eq!(stored.threshold_as_guardian(), None);
     assert_eq!(stored.threshold_as_watcher(), Some(1));
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn test_a_policy_writes_each_key_first_then_second_and_every_field_by_name() {
+    let stored = AccountPolicy::new(
+        list(vec![key(1, Some(2)), key(3, None)]),
+        list(vec![Triplet::new(true, 2, Delay::TenMinutes).unwrap()]),
+        list(vec![
+            owner(),
+            Triplet::new(false, 2, Delay::OneWeek).unwrap(),
+        ]),
+        Some(Address::from([4; 32])),
+        list(vec![Address::from([5; 32])]),
+        Some(2),
+        Some(1),
+    )
+    .unwrap();
+    let hex = |byte: u8| to_prefixed_hex(&[byte; 32]);
+    let expected = json!({
+        "keys": [
+            {
+                "first": {"scheme": "slh_dsa_sha2_128s", "public_key": hex(1)},
+                "second": {"scheme": "slh_blake2s_128s", "public_key": hex(2)}
+            },
+            {"first": {"scheme": "slh_dsa_sha2_128s", "public_key": hex(3)}, "second": null}
+        ],
+        "transfer_triplets": [
+            {"guardian_required": true, "owner_threshold": 2, "delay": "ten_minutes"}
+        ],
+        "change_policy_triplets": [
+            {"guardian_required": false, "owner_threshold": 1, "delay": "zero"},
+            {"guardian_required": false, "owner_threshold": 2, "delay": "one_week"}
+        ],
+        "guardian": hex(4),
+        "watchers": [hex(5)],
+        "threshold_as_guardian": 2,
+        "threshold_as_watcher": 1
+    });
+    assert_eq!(serde_json::to_value(&stored).unwrap(), expected);
 }
 
 fn key(byte: u8, second: Option<u8>) -> LogicalKey {

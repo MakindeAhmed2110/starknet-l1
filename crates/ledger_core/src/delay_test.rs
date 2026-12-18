@@ -36,3 +36,26 @@ fn test_delay_tags_pin_durations_and_action_limits() {
         }
     }
 }
+
+#[cfg(feature = "serde")]
+#[test]
+fn test_a_delay_writes_its_name_in_tag_order() {
+    let names = [
+        "zero",
+        "ten_minutes",
+        "thirty_minutes",
+        "two_hours",
+        "six_hours",
+        "one_day",
+        "two_days",
+        "four_days",
+        "one_week",
+        "two_weeks",
+        "four_weeks",
+        "eight_weeks",
+    ];
+    for (tag, name) in (0..).zip(names) {
+        let delay = decode_exact::<Delay>(&[tag]).unwrap();
+        assert_eq!(serde_json::to_value(delay).unwrap(), name, "{delay:?}");
+    }
+}

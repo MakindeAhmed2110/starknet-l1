@@ -57,13 +57,16 @@ fn test_a_change_that_is_due_is_in_force_and_no_longer_pending() {
 fn test_proposal_reports_the_entire_policy_including_cleared_fields() {
     let result = at(REQUESTED_AT, &WatcherState::default());
     let value = serde_json::to_value(result).unwrap();
-    assert_eq!(value["in_force"]["guardian"], to_hex(&[3; 32]));
-    assert_eq!(value["in_force"]["watchers"], json!([to_hex(&[4; 32])]));
+    assert_eq!(value["in_force"]["guardian"], to_prefixed_hex(&[3; 32]));
+    assert_eq!(
+        value["in_force"]["watchers"],
+        json!([to_prefixed_hex(&[4; 32])])
+    );
     let initial = json!([{"guardian_required":false,"owner_threshold":1,"delay":0}]);
     assert_eq!(
         value["pending_change"]["proposed_policy"],
         json!({
-           "keys":[{"slots":[{"scheme_type":2,"public_key":to_hex(&[2;32])}]}],
+           "keys":[{"slots":[{"scheme_type":2,"public_key":to_prefixed_hex(&[2;32])}]}],
            "transfer_triplets":initial,"change_policy_triplets":initial,"guardian":null,
            "watchers":[],"threshold_as_guardian":1,"threshold_as_watcher":null
         })

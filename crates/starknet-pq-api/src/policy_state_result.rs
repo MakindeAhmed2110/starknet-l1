@@ -1,11 +1,10 @@
 //! The account and change proposal share one policy representation.
 
-use ledger_core::{Address, PolicyRef, PublicKey, Triplet, due};
+use ledger_core::{Address, PolicyRef, PublicKey, Triplet, due, to_prefixed_hex};
 use serde::Serialize;
 use starknet_pq_p2p::node::PolicyStateAtHead;
 
 use crate::decimal_u64::DecimalU64;
-use crate::hex_param::to_hex;
 
 /// Policy state of an account at the requested head.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -146,7 +145,7 @@ impl From<&PublicKey> for KeyResult {
     fn from(key: &PublicKey) -> Self {
         Self {
             scheme_type: key.scheme().tag(),
-            public_key: to_hex(key.as_bytes()),
+            public_key: to_prefixed_hex(key.as_bytes()),
         }
     }
 }

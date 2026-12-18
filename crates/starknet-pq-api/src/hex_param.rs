@@ -3,12 +3,9 @@
 
 use core::fmt;
 
-use ledger_core::{lower_hex_digit_value, push_lower_hex};
+use ledger_core::{HEX_PREFIX, lower_hex_digit_value};
 use serde::de::{Deserialize, Deserializer, Error as _};
 use starknet_pq_p2p::hash::{Address, BlockHash, DIGEST_BYTES, Digest, TxHash};
-
-/// The prefix of every hex string.
-pub const HEX_PREFIX: &str = "0x";
 
 /// Why a string is not the hex of some bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,14 +42,6 @@ impl fmt::Display for HexError {
 }
 
 impl std::error::Error for HexError {}
-
-/// `bytes` as `0x` and lowercase hex.
-pub fn to_hex(bytes: &[u8]) -> String {
-    let mut hex = String::with_capacity(HEX_PREFIX.len() + 2 * bytes.len());
-    hex.push_str(HEX_PREFIX);
-    push_lower_hex(bytes, &mut hex);
-    hex
-}
 
 /// The bytes `hex` encodes, at most `max_bytes` of them. The length is checked before any
 /// byte is decoded, so a long string costs nothing.

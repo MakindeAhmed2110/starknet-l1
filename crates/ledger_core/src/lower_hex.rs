@@ -20,6 +20,26 @@ pub fn push_lower_hex(bytes: &[u8], hex: &mut String) {
     }
 }
 
+/// The prefix of a byte string's text form.
+pub const HEX_PREFIX: &str = "0x";
+
+/// `bytes` as [`HEX_PREFIX`] and their lowercase hex, the text form of a byte string.
+pub fn to_prefixed_hex(bytes: &[u8]) -> String {
+    let mut hex = String::with_capacity(HEX_PREFIX.len() + 2 * bytes.len());
+    hex.push_str(HEX_PREFIX);
+    push_lower_hex(bytes, &mut hex);
+    hex
+}
+
+/// Serializes `bytes` as [`to_prefixed_hex`] writes them.
+#[cfg(feature = "serde")]
+pub(crate) fn serialize_prefixed_hex<S: serde::Serializer>(
+    bytes: &[u8],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&to_prefixed_hex(bytes))
+}
+
 #[cfg(test)]
 #[path = "lower_hex_test.rs"]
 mod lower_hex_test;
