@@ -435,7 +435,7 @@ struct TxContents {
 #[derive(Debug, PartialEq, Eq)]
 struct BlockRows {
     block_hash: BlockHash,
-    header: Option<StoredHeader>,
+    header: StoredHeader,
     aux_pow: Option<AuxPow>,
     tx_list: Option<Vec<TxListEntry>>,
 }
@@ -535,7 +535,7 @@ fn contents(storage: &impl Storage) -> Contents {
             assert_eq!(storage.header(block_hash), Some(stored));
             BlockRows {
                 block_hash,
-                header: storage.header(block_hash),
+                header: stored,
                 aux_pow: storage.aux_pow(block_hash),
                 tx_list: storage.block_txs(block_hash),
             }

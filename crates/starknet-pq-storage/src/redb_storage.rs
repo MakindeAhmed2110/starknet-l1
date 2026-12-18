@@ -656,14 +656,14 @@ impl RedbStorage {
                 .is_some())
     }
 
-    fn try_headers(&self) -> Result<Vec<(BlockHash, Vec<u8>)>, redb::Error> {
+    fn try_headers(&self) -> Result<Vec<(BlockHash, StoredHeader)>, redb::Error> {
         let table = self.database.begin_read()?.open_table(HEADERS)?;
         let mut rows = Vec::new();
         for row in table.iter()? {
             let (block_hash, stored) = row?;
             rows.push((
                 BlockHash::from(*block_hash.value()),
-                stored.value().to_vec(),
+                decoded("headers", stored.value(), decode_stored_header),
             ));
         }
         Ok(rows)
@@ -930,11 +930,6 @@ impl Storage for RedbStorage {
 
     fn headers(&self) -> Vec<(BlockHash, StoredHeader)> {
         or_abort("headers", self.try_headers())
-            .into_iter()
-            .map(|(block_hash, bytes)| {
-                (block_hash, decoded("headers", &bytes, decode_stored_header))
-            })
-            .collect()
     }
 
     fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>> {

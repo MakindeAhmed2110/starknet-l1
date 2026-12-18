@@ -98,7 +98,7 @@ impl ChainWatch {
     /// # Panics
     ///
     /// If `main_chain` is empty: a chain has at least its genesis block.
-    pub fn from_main_chain(main_chain: Vec<ChainBlock>) -> Self {
+    pub fn from_main_chain(main_chain: impl IntoIterator<Item = ChainBlock>) -> Self {
         let mut blocks = main_chain.into_iter();
         let genesis = blocks.next().expect("a chain has a genesis block");
         let mut chain_watch = Self::on_genesis(genesis);

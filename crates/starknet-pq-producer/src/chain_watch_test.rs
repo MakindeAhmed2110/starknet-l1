@@ -252,7 +252,7 @@ async fn a_watch_started_on_a_stored_chain_reports_it_and_continues_from_its_hea
             timestamp: header.timestamp,
         }
     };
-    let mut watch = ChainWatch::from_main_chain(vec![block(genesis.hash()), block(a1), block(a2)]);
+    let mut watch = ChainWatch::from_main_chain([genesis.hash(), a1, a2].into_iter().map(block));
     assert_eq!(watch.height(), Height(2));
     assert_eq!(watch.head().hash, a2);
     assert_eq!(watch.blocks_by(Address::from([2; 32])), 1);
@@ -341,7 +341,7 @@ fn a_watch_started_on_a_stored_chain_has_measured_no_interval() {
         gas_used: GasAmount(0),
         timestamp,
     };
-    let watch = ChainWatch::from_main_chain(vec![block(1), block(11), block(21)]);
+    let watch = ChainWatch::from_main_chain([block(1), block(11), block(21)]);
     assert_eq!(watch.block_intervals().count(), 0);
     assert_eq!(
         watch.block_intervals().cumulative_counts().last(),
@@ -465,7 +465,7 @@ proptest! {
             prop_assert_eq!(watch.blocks_dropped(), blocks_dropped);
 
             // A watch started on this chain reports the same totals.
-            let started = ChainWatch::from_main_chain(chain.clone());
+            let started = ChainWatch::from_main_chain(chain.iter().copied());
             prop_assert_eq!(started.gas_used, watch.gas_used);
             prop_assert_eq!(started.num_blocks_with_txs, watch.num_blocks_with_txs);
             prop_assert_eq!(&started.num_blocks_by, &watch.num_blocks_by);

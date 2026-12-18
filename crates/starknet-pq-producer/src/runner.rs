@@ -222,30 +222,28 @@ where
     // Read before the service starts: where the storage left the chain, nothing synced yet.
     // The watch starts on that chain, so the status is right before the first new block.
     let start_head = node.head();
-    let stored_chain = (0..=start_head.height.0)
-        .map(|height| {
-            let chain = node.chain();
-            let hash = chain
-                .main_chain_at(Height(height))
-                .expect("the main chain has a block at every height up to the head");
-            let header = chain
-                .get(hash)
-                .expect("a main-chain block is stored")
-                .header;
-            ChainBlock {
-                hash,
-                reward_address: header.reward_address,
-                gas_used: header.gas_used,
-                timestamp: header.timestamp,
-            }
-        })
-        .collect();
+    let chain = node.chain();
+    let stored_chain = (0..=start_head.height.0).map(|height| {
+        let hash = chain
+            .main_chain_at(Height(height))
+            .expect("the main chain has a block at every height up to the head");
+        let header = chain
+            .get(hash)
+            .expect("a main-chain block is stored")
+            .header;
+        ChainBlock {
+            hash,
+            reward_address: header.reward_address,
+            gas_used: header.gas_used,
+            timestamp: header.timestamp,
+        }
+    });
+    let chain_watch = Arc::new(Mutex::new(ChainWatch::from_main_chain(stored_chain)));
     let service_config = ServiceConfig::new(network, Some(run.listen));
     let (handle, service_task) = start(node, service_config, NoSessionAuth).await?;
     for peer in &run.peers {
         handle.add_static_peer(*peer).await?;
     }
-    let chain_watch = Arc::new(Mutex::new(ChainWatch::from_main_chain(stored_chain)));
     let mut tasks = vec![
         service_task,
         spawn_event_log(handle.clone(), Arc::clone(&chain_watch), reward_address),
