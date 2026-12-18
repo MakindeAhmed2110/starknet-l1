@@ -4,7 +4,7 @@ use crate::action::{
 };
 use crate::hex_bytes::{from_hex, to_hex};
 use crate::wallet_account::WalletAccount;
-use ledger_core::transaction_kinds::Transaction;
+use ledger_core::transaction::Transaction;
 use ledger_core::{
     Action, ActionBody, Delay, Encode, Metadata, NetworkId, RoleLists, SignatureScheme, SigningKey,
     TripletIndex, decode_exact,

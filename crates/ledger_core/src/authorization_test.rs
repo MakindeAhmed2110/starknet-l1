@@ -10,8 +10,8 @@ use crate::slh_dsa as slh;
 use slh_dsa::{ParameterSet, Sha2_128f, Sha2_128s};
 
 use crate::authorization::{
-    Authorization, AuthorizationError, MAX_AUTHORIZATION_BYTES, PublicKey, SchemeLengthError,
-    SchemeMismatch, Signature, SignatureScheme, SigningKey, slh_blake2s_params,
+    Authorization, MAX_AUTHORIZATION_BYTES, PublicKey, SchemeLengthError, SchemeMismatch,
+    Signature, SignatureScheme, SigningKey, slh_blake2s_params,
 };
 use crate::{
     Address, DecodeError, Digest, DomainTag, Encode, KeyHash, LedgerHash, LedgerHasher, TxHash,
@@ -241,7 +241,6 @@ fn test_from_seed_checks_the_seed_length_of_the_scheme() {
 fn test_tx_authorizations_sign_the_hash_under_their_context() {
     for scheme in SignatureScheme::ALL {
         let signing_key = key(scheme, 1);
-        let address = signing_key.address();
         let tx_authorization = signing_key
             .authorize_tx(&TxHash(Digest([0x42; 32])))
             .expect("signs");
@@ -251,14 +250,13 @@ fn test_tx_authorizations_sign_the_hash_under_their_context() {
             scheme_verifies(&tx_authorization, &[0x42; 32], b"SNPQ/TX-AUTHORIZATION/v0"),
             "{scheme}"
         );
-        assert_eq!(
-            tx_authorization.verify_tx(&address, &TxHash(Digest([0x42; 32]))),
-            Ok(())
+        assert!(
+            tx_authorization.is_valid_signature(&TxHash(Digest([0x42; 32]))),
+            "{scheme}"
         );
         // Nor does it verify for another transaction.
-        assert_eq!(
-            tx_authorization.verify_tx(&address, &TxHash(Digest([0x43; 32]))),
-            Err(AuthorizationError::InvalidSignature),
+        assert!(
+            !tx_authorization.is_valid_signature(&TxHash(Digest([0x43; 32]))),
             "{scheme}"
         );
     }
@@ -379,25 +377,6 @@ fn test_keys_addresses_and_authorizations_of_fixed_seeds_are_pinned() {
 }
 
 #[test]
-fn test_key_of_another_account_is_a_mismatch_before_any_signature_check() {
-    for scheme in SignatureScheme::ALL {
-        let signing_key = key(scheme, 1);
-        let other = key(scheme, 2);
-        let tx_hash = TxHash(Digest([0x48; 32]));
-        let authorization = signing_key.authorize_tx(&tx_hash).expect("signs");
-        // A tampered signature too: the key is checked first, so the mismatch is what is reported.
-        let authorization = with_signature_bytes(&authorization, |bytes| bytes.fill(0xff));
-        assert_eq!(
-            authorization.verify_tx(&other.address(), &tx_hash),
-            Err(AuthorizationError::KeyMismatch {
-                key_address: signing_key.address()
-            }),
-            "{scheme}"
-        );
-    }
-}
-
-#[test]
 fn test_tampered_signature_is_invalid() {
     for scheme in SignatureScheme::ALL {
         let signing_key = key(scheme, 1);
@@ -405,11 +384,7 @@ fn test_tampered_signature_is_invalid() {
         let authorization = signing_key.authorize_tx(&tx_hash).expect("signs");
         // SLH-DSA's randomizer R, which is any 16 bytes.
         let tampered = with_signature_bytes(&authorization, |bytes| bytes[0] ^= 1);
-        assert_eq!(
-            tampered.verify_tx(&signing_key.address(), &tx_hash),
-            Err(AuthorizationError::InvalidSignature),
-            "{scheme}"
-        );
+        assert!(!tampered.is_valid_signature(&tx_hash), "{scheme}");
     }
 }
 
@@ -422,11 +397,7 @@ fn test_all_ones_is_a_signature_of_nothing() {
         let tx_hash = TxHash(Digest([0x4a; 32]));
         let authorization = signing_key.authorize_tx(&tx_hash).expect("signs");
         let all_ones = with_signature_bytes(&authorization, |bytes| bytes.fill(0xff));
-        assert_eq!(
-            all_ones.verify_tx(&signing_key.address(), &tx_hash),
-            Err(AuthorizationError::InvalidSignature),
-            "{scheme}"
-        );
+        assert!(!all_ones.is_valid_signature(&tx_hash), "{scheme}");
     }
 }
 
@@ -565,19 +536,6 @@ fn test_debug_shows_schemes_and_addresses_never_key_material() {
             Signature::new(SLH_BLAKE2S, &signature_bytes).expect("7,856 bytes")
         ),
         "Signature(SLH-BLAKE2s-128s, 00010203a4b5c6d7…)"
-    );
-}
-
-#[test]
-fn test_authorization_error_messages() {
-    let key_address = Address(Digest([0xab; 32]));
-    assert_eq!(
-        AuthorizationError::KeyMismatch { key_address }.to_string(),
-        format!("the public key belongs to {key_address}")
-    );
-    assert_eq!(
-        AuthorizationError::InvalidSignature.to_string(),
-        "invalid signature"
     );
 }
 

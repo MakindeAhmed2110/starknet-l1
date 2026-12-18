@@ -4,7 +4,7 @@ their hashes.
 
 A second implementation of the body's encoding and hash, apart from `ledger_core`: it shares no
 code with it and uses Python's `hashlib` alone. `ledger_core`'s tests read the file and hold the
-crate to it (`crates/ledger_core/src/transaction_kinds_test.rs`), so the two agree only if both
+crate to it (`crates/ledger_core/src/transaction_test.rs`), so the two agree only if both
 read the format the same way.
 
 Usage: python3 docs/transaction_vectors.py > docs/transaction_vectors.json

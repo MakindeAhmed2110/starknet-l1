@@ -8,7 +8,7 @@
 //! decimal strings (a `u128` does not fit a JavaScript number), hashes, addresses and byte
 //! strings as `0x` and lowercase hex.
 //!
-//! It builds version 1 transactions with `ledger_core::transaction_kinds`.
+//! It builds version 1 transactions with `ledger_core::transaction`.
 
 mod action;
 mod decimal_amount;

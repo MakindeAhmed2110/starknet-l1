@@ -5,7 +5,7 @@ bytes `spq_submitTransaction` is given.
 A second implementation of a signed transaction, apart from `ledger_core`: the body and the
 transaction's hash come from `transaction_vectors.py`, beside this file, and the keys and
 signatures from the `openssl` command (3.5 or later, which has SLH-DSA). `ledger_core`'s tests
-read the file and hold the crate to it (`crates/ledger_core/src/transaction_kinds_test.rs`).
+read the file and hold the crate to it (`crates/ledger_core/src/transaction_test.rs`).
 
 Every key is of an SLH-DSA-SHA2 scheme, the two `openssl` has. SLH-BLAKE2s is this repository's
 own, so nothing apart from it signs with it; an SLH-BLAKE2s authorization is framed the same

@@ -2,7 +2,7 @@
 //! builds a circuit.
 
 use fakes::{FAKE_NETWORK, FakeTxGenerator};
-use ledger_core::{Authorization, AuthorizationError, Signature, SignatureScheme};
+use ledger_core::{Authorization, Signature, SignatureScheme};
 
 use crate::authorization_prover::{ProveError, check_signatures};
 use crate::tx_signature::TxSignature;
@@ -46,10 +46,7 @@ fn test_a_tampered_signature_is_refused() {
     .expect("same scheme");
     assert_eq!(
         check_signatures(&signatures),
-        Err(ProveError::InvalidSignature {
-            signature_index: 1,
-            error: AuthorizationError::InvalidSignature,
-        })
+        Err(ProveError::InvalidSignature { signature_index: 1 })
     );
 }
 
@@ -60,10 +57,7 @@ fn test_a_signature_on_another_transaction_is_refused() {
     signatures[1].tx_hash = signatures[0].tx_hash;
     assert_eq!(
         check_signatures(&signatures),
-        Err(ProveError::InvalidSignature {
-            signature_index: 1,
-            error: AuthorizationError::InvalidSignature,
-        })
+        Err(ProveError::InvalidSignature { signature_index: 1 })
     );
 }
 

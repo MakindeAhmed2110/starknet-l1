@@ -1,5 +1,5 @@
 use fakes::funded_account::funded_seed;
-use ledger_core::transaction_kinds::Transaction;
+use ledger_core::transaction::Transaction;
 use ledger_core::{
     AccountPolicy, Delay, NetworkId, PolicyRef, RoleLists, SchemeSet, SignatureScheme, SigningKey,
     Triplet, decode_exact,

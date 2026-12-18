@@ -12,7 +12,7 @@ docs/signed_transaction_vectors.json ledger_core
 # starting with `../` must be listed here (`test_selection.py check-inputs` fails otherwise), and
 # every file it reads outside its crate must be listed above. Each line: `source`, then the file.
 source crates/ledger_core/src/slh_dsa_test.rs
-source crates/ledger_core/src/transaction_kinds_test.rs
+source crates/ledger_core/src/transaction_test.rs
 source crates/starknet-pq-devnet/src/metrics_endpoint_test.rs
 source crates/starknet-pq-devnet/tests/k8s_entrypoint.rs
 source crates/starknet-pq-devnet/tests/k8s_move_to_namespace.rs

@@ -34,7 +34,6 @@ pub mod scheme_set;
 pub mod slh_blake2s;
 pub mod slh_dsa;
 pub mod transaction;
-pub mod transaction_kinds;
 pub mod triplet;
 pub mod watcher_alert;
 pub mod watcher_history;
@@ -46,8 +45,8 @@ pub use account_policy::{
 };
 pub use account_policy_state::{AccountPolicyState, CancelCount, PolicyInForce};
 pub use authorization::{
-    Authorization, AuthorizationError, MAX_AUTHORIZATION_BYTES, PublicKey, SchemeLengthError,
-    SchemeMismatch, Signature, SignatureScheme, SigningError, SigningKey,
+    Authorization, MAX_AUTHORIZATION_BYTES, PublicKey, SchemeLengthError, SchemeMismatch,
+    Signature, SignatureScheme, SigningError, SigningKey,
 };
 pub use block_hash::BlockHash;
 pub use block_time::{MAX_BLOCK_TIMESTAMP, due, read_block_timestamp};
@@ -84,11 +83,8 @@ pub use quantities::{GasAmount, GasPrice, NonZeroGasPrice};
 pub use role_lists::{MAX_SIGNATURES, RoleListError, RoleLists, SignaturePosition};
 pub use scheme_set::{SchemeSet, SchemeSetError};
 pub use transaction::{
-    Address, Amount, KeyHash, Nonce, Transfer, Transfers, TxHash, UNIT_DECIMALS,
-};
-pub use transaction_kinds::{
-    Action, ActionBody, ActionBodyError, NetworkId, Transaction, TransactionError,
-    TransactionVersion,
+    Action, ActionBody, ActionBodyError, Address, Amount, KeyHash, NetworkId, Nonce, Transaction,
+    TransactionVersion, Transfer, Transfers, TxHash, UNIT_DECIMALS,
 };
 pub use triplet::{MAX_LOGICAL_KEYS, MAX_TRIPLETS, Triplet, TripletError, TripletIndex};
 pub use watcher_alert::{AlertTransitionError, WatcherAlert};

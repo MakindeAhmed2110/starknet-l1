@@ -109,9 +109,9 @@ impl RoleLists<Authorization> {
     ) -> Result<(), RoleListError> {
         self.check_schemes(enabled)?;
         for (position, entry) in self.entries() {
-            entry
-                .verify_tx_signature(tx_hash)
-                .map_err(|_| RoleListError::InvalidSignature(position))?;
+            if !entry.is_valid_signature(tx_hash) {
+                return Err(RoleListError::InvalidSignature(position));
+            }
         }
         Ok(())
     }

@@ -16,8 +16,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ledger_core::transaction::{have_positive_amounts, total_amount};
-use ledger_core::transaction_kinds::{ActionBodyError, Transaction, check_recipients};
+use ledger_core::transaction::{
+    ActionBodyError, Transaction, check_recipients, have_positive_amounts, total_amount,
+};
 use ledger_core::{
     AccountPolicy, AccountRecord, Action, ActionBody, Address, Amount, Delay, GasPrice, KeyHash,
     Metadata, NetworkId, Nonce, PolicyRef, RoleLists, SigningError, SigningKey, TransactionVersion,

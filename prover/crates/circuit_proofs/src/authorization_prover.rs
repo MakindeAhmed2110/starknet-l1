@@ -5,7 +5,7 @@
 use core::fmt;
 
 use circuit_prover::prover::{BaseColumnPool, SimdBackend};
-use ledger_core::{AuthorizationError, Digest, SignatureScheme};
+use ledger_core::{Digest, SignatureScheme};
 use starknet_pq_proof_verifier::authorization_tree::TreeBuilder;
 use starknet_pq_proof_verifier::{AuthorizationProofConfig, AuthorizationVerifier, VerifyError};
 
@@ -28,10 +28,7 @@ pub enum ProveError {
     },
     /// The signature at `signature_index` does not verify on its transaction hash under its key,
     /// so the statement is false.
-    InvalidSignature {
-        signature_index: usize,
-        error: AuthorizationError,
-    },
+    InvalidSignature { signature_index: usize },
     /// A circuit did not hold, or the proving backend failed, on a true statement: a fault of
     /// this crate or of the backend.
     ProvingFailed,
@@ -54,13 +51,9 @@ impl fmt::Display for ProveError {
                 "signature {signature_index} is of {}, which the circuit does not verify",
                 scheme.name()
             ),
-            Self::InvalidSignature {
-                signature_index,
-                error,
-            } => write!(
-                formatter,
-                "signature {signature_index} does not verify: {error}"
-            ),
+            Self::InvalidSignature { signature_index } => {
+                write!(formatter, "signature {signature_index} does not verify")
+            }
             Self::ProvingFailed => write!(formatter, "the proving backend failed"),
             Self::MalformedProof { side } => {
                 write!(formatter, "the {} proof is malformed", side.name())
@@ -410,13 +403,13 @@ fn check_signature(signature_index: usize, signature: &TxSignature) -> Result<()
             scheme,
         });
     }
-    signature
+    if !signature
         .authorization
-        .verify_tx_signature(&signature.tx_hash)
-        .map_err(|error| ProveError::InvalidSignature {
-            signature_index,
-            error,
-        })
+        .is_valid_signature(&signature.tx_hash)
+    {
+        return Err(ProveError::InvalidSignature { signature_index });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

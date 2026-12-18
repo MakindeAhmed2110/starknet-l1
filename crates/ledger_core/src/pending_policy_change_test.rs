@@ -144,21 +144,22 @@ fn test_replay_follows_the_moving_deadline_and_a_raise_cannot_revive_a_due_chang
             &second
         }
     };
-    assert!(!pending.is_due(699, active, |_| panic!(
-        "no history needed before the initial deadline"
-    )));
     assert_eq!(pending.pending_deadline(100, active, history), Some(7_300));
     assert_eq!(
         pending.pending_deadline(7_299, active, history),
         Some(21_700)
     );
-    assert!(!pending.is_due(21_699, active, history));
-    assert!(pending.is_due(21_700, active, history));
-    assert!(pending.is_due(100_000, active, history));
-    assert!(
-        pending.is_due(100 + Delay::TwoWeeks.seconds(), active, |_| panic!(
+    assert_eq!(
+        pending.pending_deadline(21_699, active, history),
+        Some(21_700)
+    );
+    assert_eq!(pending.pending_deadline(21_700, active, history), None);
+    assert_eq!(pending.pending_deadline(100_000, active, history), None);
+    assert_eq!(
+        pending.pending_deadline(100 + Delay::TwoWeeks.seconds(), active, |_| panic!(
             "past the maximum watcher delay"
-        ))
+        )),
+        None
     );
     let replaced = PendingPolicyChange::schedule(
         active,

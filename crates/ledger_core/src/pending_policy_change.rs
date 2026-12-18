@@ -136,20 +136,6 @@ impl PendingPolicyChange {
         due(self.requested_at, self.initial_effective_delay.seconds())
     }
 
-    /// Whether this proposal takes effect by block `timestamp` (Unix seconds).
-    /// Supply the active policy that
-    /// authorized it and each watcher's history as of this point in execution.
-    /// The initial deadline alone rules out early activation.
-    pub fn is_due<'a>(
-        &self,
-        timestamp: u64,
-        active: PolicyRef<'_>,
-        history: impl FnMut(Address) -> &'a WatcherHistory,
-    ) -> bool {
-        timestamp >= self.initial_deadline()
-            && self.pending_deadline(timestamp, active, history).is_none()
-    }
-
     /// The expected deadline in Unix seconds at block `timestamp`, or `None` once in force.
     /// Use the authorizing policy and its watcher histories at that point. Include
     /// increases already visible in the request block. Later increases can

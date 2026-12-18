@@ -140,9 +140,7 @@ pub fn view_transaction(raw: &[u8], network: NetworkId) -> Result<TransactionVie
         sender_signers: auth.sender().iter().map(signer_view).collect(),
         guardian_signers: auth.guardian().iter().map(signer_view).collect(),
         signatures_verify: tx.num_signatures() > 0
-            && auth
-                .entries()
-                .all(|(_, sig)| sig.verify_tx_signature(&hash).is_ok()),
+            && auth.entries().all(|(_, sig)| sig.is_valid_signature(&hash)),
         body_bytes: body.encoded_len(),
         transaction_bytes: raw.len(),
     })

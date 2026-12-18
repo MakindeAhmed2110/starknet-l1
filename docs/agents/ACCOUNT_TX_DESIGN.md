@@ -82,10 +82,9 @@ raises commute because only the largest eligible extension matters.
 A watcher cannot lower a raise until its duration has elapsed, by which
 time the extension it imposed on an earlier request has also elapsed.
 
-`is_due` skips histories before the initial deadline. `pending_deadline`
-includes eligible raises even before that deadline. Both skip histories once
-two weeks have elapsed since the request or when the initial wait is zero
-or at least two weeks.
+`pending_deadline` includes eligible raises even before the initial deadline.
+It skips histories once two weeks have elapsed since the request or when the
+initial wait is zero or at least two weeks.
 
 Only a strict increase prunes entries older than 14 days, retaining the
 exact cutoff, and appends the new entry. Lowering and clearing leave the
@@ -187,10 +186,12 @@ action because every valid rule requires at least one signature.
 
 Within each list, require strictly increasing pairs of numeric scheme
 tag and unsigned public key bytes. Signature bytes never break a tie.
-`Transaction::verify_stateless` checks the body, derives the transaction hash
-with the caller's network ID and verifies each supplied signature against
-it. Check the sender before the guardian and stop at the first disabled
-scheme or invalid signature. Positions start at zero in each list.
+A node checks the body (`ActionBody::check`), derives the transaction hash with
+its own network ID and verifies each supplied signature against it
+(`RoleLists::verify_signatures`). The API does so before reading any account; a
+transaction from a peer has its state checked first unless a pending block lists
+it (`WORKING_DESIGN.md` gives the admission steps). Check the sender before the
+guardian and stop at the first disabled scheme or invalid signature. Positions start at zero in each list.
 The signer lists omit signature bytes and preserve both roles and order.
 
 `ActionBody::authorize` reads the sender's active policy and looks up

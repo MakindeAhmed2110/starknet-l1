@@ -12,8 +12,9 @@ use crate::gas::{
     action_max_gas, delayed_transfer_weight, num_required_signatures,
 };
 use crate::metadata::{METADATA_BYTES, Metadata};
-use crate::transaction::{MAX_RECIPIENTS, TxHash};
-use crate::transaction_kinds::{Action, ActionBody, MAX_ACTION_BODY_BYTES, TransactionVersion};
+use crate::transaction::{
+    Action, ActionBody, MAX_ACTION_BODY_BYTES, MAX_RECIPIENTS, TransactionVersion, TxHash,
+};
 use crate::{
     AccountPolicy, Delay, LogicalKey, MAX_SIGNATURES, PublicKey, RoleLists, SignatureScheme,
     Triplet, TripletIndex,

@@ -381,60 +381,44 @@ impl Authorization {
         self.public_key.scheme.authorization_bytes()
     }
 
-    /// Whether this authorizes the transaction with hash `tx_hash` for `sender` under the default
-    /// policy: the key's address is `sender`, and the signature verifies on `tx_hash` under
-    /// [`TX_AUTHORIZATION_CONTEXT`].
-    pub fn verify_tx(&self, sender: &Address, tx_hash: &TxHash) -> Result<(), AuthorizationError> {
-        self.verify(sender, tx_hash.as_bytes(), TX_AUTHORIZATION_CONTEXT)
-    }
-
-    /// Whether the signature verifies on `tx_hash` under [`TX_AUTHORIZATION_CONTEXT`] for the
+    /// True when the signature verifies on `tx_hash` under [`TX_AUTHORIZATION_CONTEXT`] for the
     /// authorization's own key. It says nothing about whose key that is: the caller checks the
     /// key against the account's policy ([`Self::public_key`]).
-    pub fn verify_tx_signature(&self, tx_hash: &TxHash) -> Result<(), AuthorizationError> {
-        self.verify_signature(tx_hash.as_bytes(), TX_AUTHORIZATION_CONTEXT)
+    #[must_use]
+    pub fn is_valid_signature(&self, tx_hash: &TxHash) -> bool {
+        self.is_valid_signature_on(tx_hash.as_bytes(), TX_AUTHORIZATION_CONTEXT)
     }
 
-    fn verify(
-        &self,
-        account: &Address,
-        message: &[u8],
-        context: &[u8],
-    ) -> Result<(), AuthorizationError> {
-        let key_address = self.public_key.address();
-        if key_address != *account {
-            return Err(AuthorizationError::KeyMismatch { key_address });
-        }
-        self.verify_signature(message, context)
-    }
-
-    fn verify_signature(&self, message: &[u8], context: &[u8]) -> Result<(), AuthorizationError> {
+    fn is_valid_signature_on(&self, message: &[u8], context: &[u8]) -> bool {
         let key_bytes = self.public_key.as_bytes();
         let signature_bytes = self.signature.as_bytes();
         match self.scheme() {
-            SignatureScheme::SlhDsaSha2_128s => {
-                verify_slh_dsa::<Sha2_128s>(key_bytes, signature_bytes, message, context)?;
-            }
-            SignatureScheme::SlhDsaSha2_128f => {
-                verify_slh_dsa::<Sha2_128f>(key_bytes, signature_bytes, message, context)?;
-            }
+            SignatureScheme::SlhDsaSha2_128s => is_valid_slh_dsa_signature::<Sha2_128s>(
+                key_bytes,
+                signature_bytes,
+                message,
+                context,
+            ),
+            SignatureScheme::SlhDsaSha2_128f => is_valid_slh_dsa_signature::<Sha2_128f>(
+                key_bytes,
+                signature_bytes,
+                message,
+                context,
+            ),
             scheme @ (SignatureScheme::SlhBlake2s128s | SignatureScheme::SlhBlake2s128f) => {
                 let params = slh_blake2s_params(scheme);
                 let (pk_seed, pk_root) = key_bytes.split_at(slh::N);
                 let message =
                     slh::pure_message(context, message).expect("both contexts are under 256 bytes");
-                if !slh::verify_internal::<Blake2sSlh>(
+                slh::verify_internal::<Blake2sSlh>(
                     params,
                     &message,
                     signature_bytes,
                     pk_seed.try_into().expect("half of a 32-byte key"),
                     pk_root.try_into().expect("half of a 32-byte key"),
-                ) {
-                    return Err(AuthorizationError::InvalidSignature);
-                }
+                )
             }
         }
-        Ok(())
     }
 }
 
@@ -484,28 +468,6 @@ impl fmt::Display for SchemeMismatch {
 }
 
 impl std::error::Error for SchemeMismatch {}
-
-/// Why an authorization does not authorize.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AuthorizationError {
-    /// The public key is the key of `key_address`, not of the account that must authorize.
-    KeyMismatch { key_address: Address },
-    /// The signature does not verify for this key, message and context.
-    InvalidSignature,
-}
-
-impl fmt::Display for AuthorizationError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::KeyMismatch { key_address } => {
-                write!(formatter, "the public key belongs to {key_address}")
-            }
-            Self::InvalidSignature => write!(formatter, "invalid signature"),
-        }
-    }
-}
-
-impl std::error::Error for AuthorizationError {}
 
 /// Signing failed. The `slh-dsa` crate refuses a context string over 255 bytes; the contexts
 /// signed here are constants under that, so no key of any scheme reports it today.
@@ -699,22 +661,22 @@ const fn slh_blake2s_params(scheme: SignatureScheme) -> &'static slh::Params {
     }
 }
 
-/// Checks an `slh-dsa` signature of parameter set `P` on `message` under `context`.
+/// Whether an `slh-dsa` signature of parameter set `P` verifies on `message` under `context`.
 /// Both lengths are already the scheme's: the constructors and the decoders check them.
-fn verify_slh_dsa<P: ParameterSet>(
+fn is_valid_slh_dsa_signature<P: ParameterSet>(
     key_bytes: &[u8],
     signature_bytes: &[u8],
     message: &[u8],
     context: &[u8],
-) -> Result<(), AuthorizationError> {
+) -> bool {
     let verifying_key = slh_dsa::VerifyingKey::<P>::try_from(key_bytes)
         .expect("a PublicKey has its scheme's key size");
     // The crate's decoder refuses only another length, which `Signature` rules out.
-    let signature = slh_dsa::Signature::<P>::try_from(signature_bytes)
-        .map_err(|_| AuthorizationError::InvalidSignature)?;
-    verifying_key
-        .try_verify_with_context(message, context, &signature)
-        .map_err(|_| AuthorizationError::InvalidSignature)
+    slh_dsa::Signature::<P>::try_from(signature_bytes).is_ok_and(|signature| {
+        verifying_key
+            .try_verify_with_context(message, context, &signature)
+            .is_ok()
+    })
 }
 
 /// Signs `message` under `context` with an `slh-dsa` key, deterministically: no `opt_rand`, so

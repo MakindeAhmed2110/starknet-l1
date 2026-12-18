@@ -20,7 +20,7 @@ use std::net::IpAddr;
 use std::path::Path;
 
 use ledger_core::encoding::{Decode, DecodeError, Encode, Reader, decode_exact};
-use ledger_core::transaction_kinds::Transaction;
+use ledger_core::transaction::Transaction;
 use ledger_core::{
     AccountPolicyState, AccountRecord, ActionBody, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer,
     DelayedTransferKey, PublicKey, RoleLists, WatcherState,

@@ -38,7 +38,7 @@ fn test_sha2_128s_matches_a_native_transaction_signature_and_rejects_a_changed_p
     let signer = SigningKey::slh_dsa_sha2_128s(&[1; 48]);
     let tx_hash = TxHash::from([7; 32]);
     let authorization = signer.authorize_tx(&tx_hash).unwrap();
-    authorization.verify_tx_signature(&tx_hash).unwrap();
+    assert!(authorization.is_valid_signature(&tx_hash));
     let mut signature = node_words(authorization.signature().as_bytes());
     let message = slh_dsa::pure_message(TX_AUTHORIZATION_CONTEXT, tx_hash.as_bytes()).unwrap();
     let key = authorization.public_key().as_bytes();

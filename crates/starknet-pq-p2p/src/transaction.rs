@@ -1,8 +1,7 @@
 //! The canonical action body and both ordered lists of authorizations.
 //! A block commits the signing keys separately from the network-bound transaction hash.
 
-pub use ledger_core::transaction::have_positive_amounts;
-pub use ledger_core::transaction_kinds::{MAX_ACTION_BODY_BYTES, Transaction};
+pub use ledger_core::transaction::{MAX_ACTION_BODY_BYTES, Transaction, have_positive_amounts};
 pub use ledger_core::{
     Action, ActionBody, Amount, Nonce, SignatureScheme, Transfer, Transfers, action_least_gas,
 };

@@ -22,9 +22,7 @@ use circuit_proofs::{
     ProofFormat, ProveError, TxSignature, VerifyError, circuit_keys,
 };
 use fakes::{FAKE_NETWORK, FakeTxGenerator, proof_vector_inputs};
-use ledger_core::{
-    Authorization, AuthorizationError, Digest, KeyHash, Signature, SignatureScheme, TxHash,
-};
+use ledger_core::{Authorization, Digest, KeyHash, Signature, SignatureScheme, TxHash};
 use starknet_pq_authorization_proof::AuthorizationEntry;
 
 /// The first byte after the 16-byte channel salt, where the serializer writes the trace
@@ -147,10 +145,7 @@ fn test_a_proof_pushed_as_transactions_arrive_is_the_same_proof_and_another_conf
     .expect("same scheme");
     assert_eq!(
         proof.push(&tampered),
-        Err(ProveError::InvalidSignature {
-            signature_index: 0,
-            error: AuthorizationError::InvalidSignature,
-        })
+        Err(ProveError::InvalidSignature { signature_index: 0 })
     );
     proof.push(&signatures[0]).expect("authorized");
     let slh_dsa_sha2 = TxSignature::of_transaction(

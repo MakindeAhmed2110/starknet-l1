@@ -154,7 +154,7 @@ For the undo record (sections 4.2 and 5.1):
     alone, is handed it by the node.
 
 The [account design](ACCOUNT_TX_DESIGN.md) details the rules implemented in
-`ledger_core::transaction_kinds` and `ledger_core::account_policy`.
+`ledger_core::transaction` and `ledger_core::account_policy`.
 
 28. **Accounts, actions and signatures.** A funded address starts with the
     [initial policy](ACCOUNT_TX_DESIGN.md#complete-account-policy). Its owner can

@@ -3,8 +3,9 @@
 
 use std::fmt;
 
-use ledger_core::transaction::{MAX_RECIPIENTS, total_amount};
-use ledger_core::transaction_kinds::{ActionBodyError, Transaction, check_recipients};
+use ledger_core::transaction::{
+    ActionBodyError, MAX_RECIPIENTS, Transaction, check_recipients, total_amount,
+};
 use ledger_core::{
     Action, ActionBody, Address, Amount, BalanceError, Delay, DelayedTransfer, Encode, GasEffect,
     GasPrice, Metadata, NetworkId, Nonce, PolicyRef, RoleLists, SigningError, SigningKey,

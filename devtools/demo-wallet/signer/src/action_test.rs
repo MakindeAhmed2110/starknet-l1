@@ -1,4 +1,4 @@
-use ledger_core::transaction_kinds::Transaction;
+use ledger_core::transaction::Transaction;
 use ledger_core::{
     Action, ActionBody, ActionBodyError, Address, Amount, Delay, Digest, Encode, GasPrice,
     Metadata, NetworkId, Nonce, RoleListError, RoleLists, SchemeSet, SignaturePosition,
