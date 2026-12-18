@@ -73,14 +73,21 @@ fn test_accounts_sign_with_the_generators_scheme() {
 }
 
 #[test]
-fn test_generated_bodies_stay_within_the_documented_ranges() {
+fn test_generated_bodies_cover_the_documented_ranges() {
     let mut generator = FakeTxGenerator::new(8);
     let account = generator.account();
+    let mut nonces = BTreeSet::new();
+    let mut transfer_counts = BTreeSet::new();
+    let mut prices = BTreeSet::new();
+    let mut priorities = BTreeSet::new();
+    let (mut num_changes, mut num_transfer_actions) = (0, 0);
     for _ in 0..200 {
         let body = generator.action_body(&account);
+        nonces.insert(*body.nonce);
+        prices.insert(body.price.0);
+        priorities.insert(body.priority.0);
         assert_eq!(body.version, TransactionVersion::V1);
         assert_eq!(body.sender, account.address());
-        assert!(*body.nonce <= 3, "nonce {}", body.nonce);
         assert_eq!(body.check(SchemeSet::single(generator.scheme())), Ok(()));
         assert!(
             (MIN_FAKE_PRICE..=MAX_FAKE_PRICE).contains(&body.price),
@@ -95,37 +102,16 @@ fn test_generated_bodies_stay_within_the_documented_ranges() {
         );
         match &body.payload {
             Action::Transfer(_, transfers) => {
-                assert!(transfers.len() <= 3, "{} transfers", transfers.len());
+                transfer_counts.insert(transfers.len());
+                num_transfer_actions += 1;
                 for transfer in transfers.as_slice() {
                     assert!((1..=10_000).contains(&*transfer.amount), "{transfer:?}");
                 }
             }
-            Action::ChangePolicy(_, policy) => assert_eq!(policy, account.policy()),
-            Action::Alert(level) => panic!("no alert is generated, found {level:?}"),
-        }
-    }
-}
-
-#[test]
-fn test_generator_produces_every_shape_it_documents() {
-    let mut generator = FakeTxGenerator::new(8);
-    let account = generator.account();
-    let mut nonces = BTreeSet::new();
-    let mut transfer_counts = BTreeSet::new();
-    let mut prices = BTreeSet::new();
-    let mut priorities = BTreeSet::new();
-    let (mut num_changes, mut num_transfer_actions) = (0, 0);
-    for _ in 0..200 {
-        let body = generator.action_body(&account);
-        nonces.insert(*body.nonce);
-        prices.insert(body.price.0);
-        priorities.insert(body.priority.0);
-        match body.payload {
-            Action::Transfer(_, transfers) => {
-                transfer_counts.insert(transfers.len());
-                num_transfer_actions += 1;
+            Action::ChangePolicy(_, policy) => {
+                num_changes += 1;
+                assert_eq!(policy, account.policy());
             }
-            Action::ChangePolicy(_, _) => num_changes += 1,
             Action::Alert(level) => panic!("no alert is generated, found {level:?}"),
         }
     }
@@ -159,20 +145,13 @@ fn test_every_transaction_comes_from_a_fresh_account() {
 
 #[test]
 fn test_same_seed_reproduces_and_another_seed_differs() {
-    let first: Vec<_> = (0..3)
-        .map({
-            let mut generator = FakeTxGenerator::new(8);
-            move |_| generator.action_transaction().expect("signs")
-        })
-        .collect();
-    let again: Vec<_> = (0..3)
-        .map({
-            let mut generator = FakeTxGenerator::new(8);
-            move |_| generator.action_transaction().expect("signs")
-        })
-        .collect();
+    let sequence = || {
+        let mut generator = FakeTxGenerator::new(8);
+        std::array::from_fn::<_, 3, _>(|_| generator.action_transaction().expect("signs"))
+    };
+    let first = sequence();
     let other = FakeTxGenerator::new(9).action_transaction().expect("signs");
-    assert_eq!(first, again);
+    assert_eq!(first, sequence());
     assert_ne!(
         first[0].transaction.body.sender,
         other.transaction.body.sender

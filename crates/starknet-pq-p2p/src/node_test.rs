@@ -2616,122 +2616,15 @@ fn a_node_behind_a_peer_without_a_pool_follows_the_blocks_that_peer_forwards() {
 #[test]
 #[should_panic(expected = "disconnect: a block of the current chain has an undo record")]
 fn leaving_a_block_whose_undo_record_is_gone_panics() {
-    /// [`MemoryStorage`] that keeps no undo record: it drops each one it is given.
-    struct NoUndoStorage(MemoryStorage);
-    impl StateStorage for NoUndoStorage {
-        fn account(&self, address: Address) -> AccountRecord {
-            self.0.account(address)
-        }
-        fn account_policy_state(&self, address: Address) -> Option<AccountPolicyState> {
-            self.0.account_policy_state(address)
-        }
-        fn watcher(&self, address: Address) -> WatcherState {
-            self.0.watcher(address)
-        }
-        fn first_delayed_transfer(
-            &self,
-            from: DelayedTransferKey,
-        ) -> Option<(DelayedTransferKey, DelayedTransfer)> {
-            self.0.first_delayed_transfer(from)
-        }
-        fn next_delayed_sequence_number(&self) -> u64 {
-            self.0.next_delayed_sequence_number()
-        }
-    }
-    impl Storage for NoUndoStorage {
-        fn write(&mut self, ops: Vec<WriteOp>) {
-            self.0.write(
-                ops.into_iter()
-                    .filter(|op| !matches!(op, WriteOp::PutBlockUndo { .. }))
-                    .collect(),
-            );
-        }
-        fn tx(&self, tx_hash: TxHash) -> Option<Transaction> {
-            self.0.tx(tx_hash)
-        }
-        fn tx_body(&self, tx_hash: TxHash) -> Option<ActionBody> {
-            self.0.tx_body(tx_hash)
-        }
-        fn has_tx(&self, tx_hash: TxHash) -> bool {
-            self.0.has_tx(tx_hash)
-        }
-        fn proven_by(&self, tx_hash: TxHash) -> Option<BlockHash> {
-            self.0.proven_by(tx_hash)
-        }
-        fn proven_signers(&self, tx_hash: TxHash) -> Option<RecordSigners> {
-            self.0.proven_signers(tx_hash)
-        }
-        fn pool_members(&self) -> Vec<(TxHash, u64)> {
-            self.0.pool_members()
-        }
-        fn tx_hashes(&self) -> Vec<TxHash> {
-            self.0.tx_hashes()
-        }
-        fn header(&self, block_hash: BlockHash) -> Option<StoredHeader> {
-            self.0.header(block_hash)
-        }
-        fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow> {
-            self.0.aux_pow(block_hash)
-        }
-        fn headers(&self) -> Vec<(BlockHash, StoredHeader)> {
-            self.0.headers()
-        }
-        fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>> {
-            self.0.block_txs(block_hash)
-        }
-        fn blocks_including(&self, tx_hash: TxHash) -> Vec<(BlockHash, u32)> {
-            self.0.blocks_including(tx_hash)
-        }
-        fn main_chain_at(&self, height: Height) -> Option<BlockHash> {
-            self.0.main_chain_at(height)
-        }
-        fn head(&self) -> Option<ChainHead> {
-            self.0.head()
-        }
-        fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo> {
-            self.0.block_undo(block_hash)
-        }
-        fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>> {
-            self.0.block_signer_keys(block_hash)
-        }
-        fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>> {
-            self.0.block_releases(block_hash)
-        }
-        fn transfer_status(&self, tx_hash: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
-            self.0.transfer_status(tx_hash)
-        }
-        fn bans(&self) -> Vec<(IpAddr, u64)> {
-            self.0.bans()
-        }
-        fn proven_range(&self, after: BlockHash) -> Option<ProvenRange> {
-            self.0.proven_range(after)
-        }
-        fn block_records(&self, block_hash: BlockHash) -> Option<Vec<AuthorizationRecord>> {
-            self.0.block_records(block_hash)
-        }
-        fn checkpoint(&self, last_height: Height) -> Option<ChainProof> {
-            self.0.checkpoint(last_height)
-        }
-        fn checkpoint_heights(&self) -> Vec<Height> {
-            self.0.checkpoint_heights()
-        }
-        fn chain_proof(&self) -> Option<ChainProof> {
-            self.0.chain_proof()
-        }
-    }
-
-    let mut node = Node::new(
-        funded(&[(1, FUNDS)]),
-        NoUndoStorage(MemoryStorage::new()),
-        rules(),
-        NOW,
-    );
-    node.drain_actions();
+    let mut node = node_with(funded(&[(1, FUNDS)]));
     let peer = pool_peer(&mut node, 1);
     let genesis = node.head().hash;
     announce(&mut node, peer, &block_on(genesis, &[], 1));
-    // A heavier branch off genesis: the node must revert its head, which it cannot do from
-    // the transactions alone.
+    let block_hash = node.head().hash;
+    node.storage
+        .write(vec![WriteOp::DeleteBlockUndo { block_hash }]);
+
+    // The heavier branch forces the node to undo this block.
     let side_a = block_on(genesis, &[], 11);
     let side_b = block_on(side_a.hash(), &[], 12);
     announce(&mut node, peer, &side_a);
