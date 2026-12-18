@@ -248,7 +248,6 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     let pool_node = spawn_node(true, false).await;
     let observer = spawn_node(false, false).await;
     let producer_addr = producer.local_addr().unwrap();
-    let mut producer_events = producer.subscribe();
 
     pool_node.add_candidate(producer_addr).await.unwrap();
     observer.add_candidate(producer_addr).await.unwrap();
@@ -307,19 +306,24 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
         SubmitOutcome::Refused(Refusal::ReplacementUnderpriced)
     );
 
-    // The producer's template picks the transaction up; a proof of work for a candidate of it
-    // (every AuxPoW meets the easiest target) yields a block announced to both peers, which
-    // validate and apply it.
-    let template = loop {
-        match producer_events.recv().await.unwrap() {
-            NodeEvent::Template(Some(template))
-                if listed_tx_hashes(&template.tx_list) == vec![tx_hash] =>
-            {
-                break template;
-            }
-            _ => {}
-        }
+    let mut producer_events = producer.subscribe();
+    wait_for("a template containing the payment", || async {
+        producer
+            .template()
+            .await
+            .unwrap()
+            .is_some_and(|template| listed_tx_hashes(&template.tx_list) == [tx_hash])
+    })
+    .await;
+    let NodeEvent::Template(Some(template)) = tokio::time::timeout(WAIT, producer_events.recv())
+        .await
+        .expect("the refresh emits a template")
+        .unwrap()
+    else {
+        panic!("expected a template for the payment");
     };
+    assert_eq!(listed_tx_hashes(&template.tx_list), vec![tx_hash]);
+
     // The candidate that pays the configured address is the template's block, as the template
     // stands when the call is answered: a later second may have stamped it anew.
     let candidate = producer
@@ -1050,7 +1054,6 @@ async fn test_a_block_of_the_current_chain_without_its_list_of_releases_is_a_bro
     // of releases, which is empty.
     let now = now_secs();
     let mut node = Node::new(node_config(true, true), MemoryStorage::new(), rules(), now);
-    node.tick(now);
     let candidate = node
         .candidate_for(Address::from([7; 32]), now)
         .expect("a synced producer has a template");

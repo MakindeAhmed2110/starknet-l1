@@ -460,6 +460,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
         }
         self.start_deferred_syncs(now);
+        // The peer may have disconnected while its proof was being checked.
+        self.resume_production(now);
     }
 
     /// Starts the sync from each peer that holds more work than the node, or announced a

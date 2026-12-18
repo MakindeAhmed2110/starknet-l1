@@ -862,7 +862,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// The current template, if the node is producing blocks.
+    /// The last template emitted, if production is active.
     pub fn template(&self) -> Option<&Template> {
         self.producer
             .as_ref()
@@ -973,7 +973,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.forget_past_held_cap(now);
     }
 
-    /// Runs timeouts, pool expiry and template refresh.
+    /// Runs timeouts, pool expiry and sync maintenance.
     pub fn tick(&mut self, now: u64) {
         // A peer that owes a sync reply keeps the node from producing blocks (design §3.7), so it is
         // given up on, in the order of the peer IDs.
@@ -1032,13 +1032,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.proven_ranges_tick(now);
         self.replace_signatures_tick();
 
-        if let Some(producer) = &self.producer
-            && let Some(producer_config) = self.config.producer
-            && now.saturating_sub(producer.last_rebuild) >= producer_config.rebuild_interval_secs
-            && self.is_synced()
-        {
-            self.rebuild_template(now, producer.template.is_some());
-        }
         // Last: aging the pool can move transactions a pending block lists into `held`.
         self.forget_past_held_cap(now);
     }
@@ -1215,7 +1208,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.forget_proven_ranges_peer(peer);
         self.interval_attempts.forget(peer);
         self.forget_interval_sync_peer(peer, now);
-        if self.producer.is_some() && self.is_synced() {
+        self.resume_production(now);
+    }
+
+    fn resume_production(&mut self, now: u64) {
+        if self.producer.is_some() && self.template().is_none() && self.is_synced() {
             self.rebuild_template(now, false);
         }
     }

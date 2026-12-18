@@ -110,7 +110,7 @@ const ACCOUNT_CACHE_SIZE: usize = 100_000;
 const INBOUND_TX_REQUEST_DELAY_MS: u64 = 300;
 /// Transactions are eligible for the first template built after admission.
 const MATURITY_SECS: u64 = 0;
-/// Minimum interval between clock-driven template refreshes, in seconds.
+/// Minimum interval between on-demand template refreshes, in seconds.
 const REBUILD_INTERVAL_SECS: u64 = 1;
 
 /// A development network's id, initial difficulty, minimum gas price, signature schemes,

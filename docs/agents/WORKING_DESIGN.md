@@ -1511,7 +1511,7 @@ below.
 7. **Forward** newly admitted transactions to pool peers that do not already know
    them (`TxAnnounce`, 2.2). Transactions held only for block validation travel
    with their block (2.5).
-8. A producer picks up pool changes on its next eligible clock tick (6.5).
+8. The producer picks up pool changes at the next template rebuild (6.5).
 
 A refusal in step 4 or by the pool in step 5 is never a violation: the peer may be on another head.
 
@@ -1614,8 +1614,9 @@ Steps in the agreed order (2.5), with the local work.
      loses one ends when a transaction list it asked for finds the parent gone (3.5 step 4), and the peer's next
      announcement starts another. Syncs fetch up to `max_blocks_in_flight_per_peer` blocks each at once, so the
      cap should fit what the expected number of syncing peers fetch, or their syncs lose their far ends.
-   - The node checks once it has handled each message, tick, local submission and own block (the steps that can
-     hold more), so between checks the map can pass the cap by what one of those brings.
+   - The node checks the cap after each message, tick, local submission and own block.
+     A template or candidate request that rebuilds the template also checks the cap,
+     since dropping a pool transaction can leave its signed copy held for a pending block.
 9. **Stateless validation completes** once the parent is stored and each entry is
    available in `txs` or `held_for_pending` (step 5). Check the Amount rule and the
    second half of the Price rule over the whole block. The Gas rule waits for state validation.
@@ -2296,24 +2297,20 @@ After a reorg the node rechecks spends against the new balances and drops any it
 
 ### 6.5 When the template is rebuilt, and who mines it
 
-A producer builds templates and mines none (item 24). A **block candidate** is a header of one of its
-templates, made for the reward address a miner names in `createauxblock` (6.8); it carries the timestamp of its
-template, fixed when the template was built. A rebuild below makes no candidate: a call makes one, from the
-template of that moment, and 6.8 ("In the code") says which candidates the producer remembers and when a
-call gets a new one in place of the one it had. A proof for a remembered candidate is the only way a
-producer's block is made: a template that no call made a candidate of is not remembered. A head change, or a
-sync that stops block production, forgets every candidate.
+A producer builds templates. A miner requests a **block candidate** with `createauxblock`
+(6.8), naming the reward address. The candidate keeps the exact timestamp used to
+simulate its template, including the release phase. A refresh can change the template
+while a miner continues working on an earlier candidate.
 
-The search is memoryless, so restarting costs nothing. Events refer to section 5.3.
+| Event | Producer action |
+|---|---|
+| New head, including a fork switch (E6) | Rebuild immediately on the final head when synced. |
+| Sync starts or ends (3.7) | Withdraw the template during sync and rebuild when caught up. |
+| Template or candidate request | Refresh before answering if the rebuild interval has elapsed or a transaction in the template has left the pool. |
+| Admission or an idle clock tick | No template simulation or template event. |
 
-| Event | Changes | Rebuild |
-|---|---|---|
-| New head: own or another's block (E6) | parent, base price, target, state, pool | always |
-| Switch to a fork (4.6) | same; transactions of abandoned blocks are in the pool again | always, after the switch completes |
-| Clock tick | mature pool transactions, timestamp, releases, policy activation | A synced producer refreshes the template once the configured interval has elapsed. Admission never starts a refresh. |
-| A miner requests a candidate after a transaction in the template left the pool | transaction list, gas | Rebuild before serving the request, even within the interval. |
-| A pending block arrives | nothing | no: never build on a pending block |
-| A competing block at the same height | nothing, unless fork choice switches | only on a switch |
+A head change or a pause in production invalidates all outstanding candidates.
+On the same head, the producer can still accept a proof for a remembered candidate (6.8).
 
 **Own block found** (a proof for a remembered candidate, 2.7): the AuxPoW is checked like any other
 (6.1); the rest of stateless validation holds by construction; store it (E3), apply it (E4, E6), announce it to
@@ -2525,24 +2522,21 @@ own, and `connections_in` and `connections_out`, those the peers opened and thos
 turn of the node so that they add up to `connections`. No other field is answered and none is made up. The node has
 no value for `localservices`, `localservicesnames`, `timeoffset`, `networkactive`, `networks`, `relayfee`,
 `incrementalfee`, `localaddresses` and `warnings`. `localrelay` is not published: the node's `relay_txs` says it
-keeps a transaction pool and wants announcements, which is not shown to mean what Bitcoin Core's field does. A producer keeps what the
-candidates of its template share, and the candidate of a reward address is that with the address: one header
-hash, with no transaction chosen or executed again. Every candidate of a template carries the template's
-timestamp, not the time it was made: what a block releases and what its transactions do depend on its time
-(item 30), so a candidate stamped later would need the release phase and the transactions run again. The
-template's timestamp stays acceptable while the head stands: it must only be later than its parent's (6.3),
-which changes only with a new head, and the bound on how far ahead of a node's clock it may be loosens as the
-clock moves. The answer holds the block hash, the
-header, the height and what the block credits the address, the block reward and the priority fees of the
-template's transactions (6.4). While a head stands, an address is answered with the candidate it was answered
-with before, unless the refresh time passed since that candidate was made (*policy*, 60 s by default whatever
-the block interval, from 1 s to an hour) and the template's transactions are no longer the candidate's, or a transaction of the
-candidate left the pool (6.5). In the latter case the template is
-rebuilt at that call if it still holds the transaction, and the address gets a new candidate without waiting
-for the refresh time. In both cases the earlier candidates stay remembered. The clock alone makes none. A head change, or a sync that stops block
-production, forgets them all. The node refuses the call while it is syncing or
-has no template, and where the block reward and the priority fees pass the largest amount together, which
-makes the block invalid (4.2). Candidates are remembered by block hash, up to a cap (*policy*, 1,000 by default, at most
+keeps a transaction pool and wants announcements, which is not shown to mean what Bitcoin Core's field does.
+
+After any template refresh (6.5), making a new candidate for a reward address costs
+one header hash. Candidates of the same template share its transactions and timestamp.
+The answer includes the block hash, header, height and credit to the address (6.4).
+
+On the same head, the producer returns the previous candidate for an address unless
+a transaction in that candidate has left the pool, or **both** the candidate refresh
+interval has elapsed and the template's transaction list differs. The candidate
+interval runs from the time the candidate was made and defaults to 60 s (range 1 s
+to 1 hour). A candidate's timestamp stays valid as the clock advances on that head (6.3).
+
+The node refuses the call during sync, when it has no template or when the combined
+block reward and priority fees exceed the largest amount (4.2).
+Candidates are remembered by block hash, up to a cap (*policy*, 1,000 by default, at most
 10,000): at the cap the oldest is forgotten and the answer says so, for the caller to log a warning. The same cap
 bounds the signed transactions kept for candidates (6.5). The producer releases each
 copy when it forgets the last candidate that needs it.

@@ -30,8 +30,7 @@ pub struct ProducerConfig {
     /// A transaction is mature, and so goes into a template, this many seconds after it
     /// entered the pool (design §6.2).
     pub maturity_secs: u64,
-    /// Templates are rebuilt for new transactions at most once per this many seconds, and the
-    /// timestamp is refreshed at least this often (design §6.5).
+    /// Minimum interval between requested refreshes while the template remains usable (§6.5).
     pub rebuild_interval_secs: u64,
     /// How long the candidate of a reward address stands before new transactions give the
     /// address a new one ([`crate::node::Node::candidate_for`], design §6.8).

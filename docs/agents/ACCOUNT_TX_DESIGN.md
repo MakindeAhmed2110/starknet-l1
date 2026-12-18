@@ -644,6 +644,8 @@ These rules govern local node policy.
 - Admission checks against the head without running the next release phase.
   A release can change the sender's funds in either direction. The block
   timestamp can also activate a new policy. Recheck candidates at execution.
+  On a stable, synced head, the producer refreshes the template on request
+  ([working design §6.5](WORKING_DESIGN.md#65-when-the-template-is-rebuilt-and-who-mines-it)).
 - Same-nonce competition follows the [pool rule](#configurable-policy-replacement-in-the-pool).
 - **A pool transaction that fails in a template is dropped**, unless it failed only because it did not fit
   the block's gas.

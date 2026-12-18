@@ -100,7 +100,10 @@ JSON object with `method`, positional `params` and `id`; its `jsonrpc` member ma
 `"1.0"`, anything else or absent, and a batch is refused. The answer always has `result`, `error` and `id`.
 
 - `createauxblock(address)`: a block candidate that pays `address`, written `0x` and 64
-  lowercase hex digits. The result has `hash`, `chainid`, `previousblockhash`, `coinbasevalue`,
+  lowercase hex digits. On a stable head the producer refreshes its template on
+  request after one second, or sooner if a selected transaction leaves the pool.
+  A miner may still receive its previous candidate (design section 6.8).
+  The result has `hash`, `chainid`, `previousblockhash`, `coinbasevalue`,
   `bits`, `height` and `target`, and `coinbasevaluebaseunits`, a field of this port's own. A
   hash is the hex of its bytes in reversed order and `target`
   the hex of the full target, least significant byte first, both without a prefix.
@@ -423,7 +426,7 @@ mining RPC" above:
 | `block producer started … height=H` | the process is up; `H` > 0 means it continued from its data directory |
 | `new head height=H added=N txs=T producer=…` | the chain grew by `N` blocks (more than 1 after a sync); `producer=own` for its own block |
 | `reorg … dropped=D added=N` | `D` blocks left the chain for a branch with more work |
-| `block production paused: no template` / `block production resumed` | the producer is catching up, then announcing candidates again |
+| `block production paused: no template` / `block production resumed` | the producer has no template to serve (for example, during sync), then has one again |
 | `peer connected` / `peer disconnected … peers=N` | a connection opened or closed, with the count after it |
 | `configured peer unreachable … attempts=N` (warning) | a `--peer` address refuses connections; it is dialed again every 5 s |
 | `no peer: payments paused` (warning) / `connected: payments running` | the transaction simulator lost or regained its producers |

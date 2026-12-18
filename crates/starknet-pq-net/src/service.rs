@@ -530,6 +530,7 @@ impl NodeHandle {
         self.ask(Command::SyncState).await
     }
 
+    /// Requests the current template, refreshing it if due. Returns `None` while production is stopped.
     pub async fn template(&self) -> Result<Option<Template>, ServiceStopped> {
         self.ask(Command::Template).await
     }
@@ -1161,7 +1162,7 @@ where
                 });
             }
             Command::Template(reply) => {
-                let _ = reply.send(self.node.template().cloned());
+                let _ = reply.send(self.node.request_template(now).cloned());
             }
             Command::Header(block_hash, reply) => {
                 let _ = reply.send(self.node.chain().get(block_hash).copied());

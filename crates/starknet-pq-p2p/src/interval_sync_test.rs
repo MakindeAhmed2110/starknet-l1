@@ -25,7 +25,7 @@ use crate::node::interval_sync::{
 };
 use crate::node::tests::{
     FUNDS, NOW, TestNode, announce, balance, block_on, connect_with_work, deliver, deliver_listed,
-    disconnects, funded, messages_to, node_with, pool_peer,
+    disconnects, funded, messages_to, node_with, pool_peer, with_producer,
 };
 use crate::node::{Action, DisconnectReason, ExtendProvenChainError};
 use crate::proof_check::ProofCheckId;
@@ -61,7 +61,10 @@ fn lister() -> (TestNode, Vec<BlockHash>, Vec<Transaction>) {
 /// A new node with the verifier, on the lister's genesis, that has just met the lister: its
 /// first messages to it are not yet delivered.
 fn syncer_meeting(lister: &TestNode) -> (TestNode, Vec<Action>) {
-    let mut syncer = node_with(funded(&FUNDED_ACCOUNTS));
+    meet_lister(node_with(funded(&FUNDED_ACCOUNTS)), lister)
+}
+
+fn meet_lister(mut syncer: TestNode, lister: &TestNode) -> (TestNode, Vec<Action>) {
     syncer.set_proof_verifier(Box::new(HashingVerifier));
     let actions = connect_with_work(&mut syncer, LISTER.0, true, lister.head().total_work);
     (syncer, actions)
@@ -1322,7 +1325,8 @@ fn lister_proven_to_block_3() -> (TestNode, Vec<BlockHash>, Vec<Transaction>) {
 /// height.
 fn syncer_awaiting_the_verdict() -> (TestNode, TestNode, Vec<BlockHash>, ProofCheckId) {
     let (mut lister, hashes, _) = lister_proven_to_block_3();
-    let (mut syncer, first) = syncer_meeting(&lister);
+    let (mut syncer, first) =
+        meet_lister(node_with(with_producer(funded(&FUNDED_ACCOUNTS))), &lister);
     let exchange = exchange_draining(&mut syncer, &mut lister, first, TestNode::drain_actions);
     assert_eq!(exchange.disconnected, vec![]);
     assert_eq!(count(&exchange.asked, "GetBodies"), 1);
@@ -1374,11 +1378,18 @@ fn the_verdict_of_an_interval_whose_peer_left_commits_it_if_it_verifies_and_disc
         assert_eq!(syncer.drain_actions(), vec![]);
         // The interval is all held: it still waits for the verdict.
         assert!(!syncer.is_synced());
+        assert!(syncer.template().is_none());
         assert_eq!(syncer.proof_verified(check, verifies, NOW), None);
         assert_eq!(disconnects(&syncer.drain_actions()), vec![]);
         assert!(syncer.is_synced());
         let head = if verifies { hashes[3] } else { hashes[0] };
         assert_eq!(syncer.head().hash, head, "verifies: {verifies}");
+        assert_eq!(
+            syncer
+                .template()
+                .map(|template| template.header.parent_hash),
+            Some(head)
+        );
         assert_eq!(syncer.proven_head().end, head, "verifies: {verifies}");
     }
 }

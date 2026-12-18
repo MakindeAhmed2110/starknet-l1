@@ -24,39 +24,37 @@ use crate::node::{
 };
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
-    /// The block candidate that pays `reward_address`, for a caller that mines it (design
-    /// §6.8); `now` is in seconds since the Unix epoch. It is a header of the producer's
-    /// template for that address, stamped at the template's time, so it costs one header
-    /// hash: no transaction is chosen or executed for it. The time is the template's because
-    /// what the block releases and what its transactions do depend on it.
+    /// Requests a mining template at Unix time `now`. A missing pool transaction
+    /// makes the current template unusable even within the refresh interval (§6.5).
+    pub fn request_template(&mut self, now: u64) -> Option<&Template> {
+        let config = self.config.producer?;
+        let producer = self.producer.as_ref()?;
+        if !self.is_synced() {
+            return None;
+        }
+        if now.saturating_sub(producer.last_rebuild) >= config.rebuild_interval_secs
+            || producer
+                .shared_template()
+                .is_some_and(|shared| !shared.all_in_pool(&self.pool))
+        {
+            self.rebuild_template(now, producer.template.is_some());
+            self.forget_past_held_cap(now);
+        }
+        self.template()
+    }
+
+    /// Requests work for `reward_address` at Unix time `now` (§6.8).
     ///
-    /// While a head stands, an address is answered with the candidate it was answered with
-    /// before, timestamp included, unless one of two things happened. At least the refresh
-    /// time ([`crate::config::ProducerConfig::candidate_refresh`]) passed since that
-    /// candidate was made and the template's transactions are no longer the candidate's; or
-    /// a transaction of the candidate left the pool (design §6.5).
-    /// The address then gets a new candidate, and the
-    /// earlier ones stay remembered, since a proof of work may still come for them. The
-    /// clock alone makes no new candidate. A new head, or block production that stops,
-    /// forgets every candidate.
+    /// On the same head a candidate keeps its timestamp until a transaction leaves
+    /// the pool or the transaction list changes and the address refresh interval
+    /// has elapsed. Earlier candidates can still receive proofs until forgotten.
     pub fn candidate_for(
         &mut self,
         reward_address: Address,
         now: u64,
     ) -> Result<AddressCandidate, CandidateRefusal> {
-        if !self.is_synced() {
-            return Err(CandidateRefusal::NoTemplate);
-        }
-        // A template that holds a transaction the pool lost is rebuilt before a candidate
-        // is made of it, without waiting for the next tick.
-        if self
-            .producer
-            .as_ref()
-            .and_then(ProducerState::shared_template)
-            .is_some_and(|shared| !shared.all_in_pool(&self.pool))
-        {
-            self.rebuild_template(now, false);
-        }
+        self.request_template(now)
+            .ok_or(CandidateRefusal::NoTemplate)?;
         let (Some(producer_config), Some(producer)) =
             (self.config.producer, self.producer.as_ref())
         else {

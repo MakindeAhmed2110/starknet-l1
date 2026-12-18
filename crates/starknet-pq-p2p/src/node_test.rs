@@ -106,7 +106,7 @@ fn new_node() -> TestNode {
     node_with(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]))
 }
 
-fn with_producer(mut config: NodeConfig) -> NodeConfig {
+pub(super) fn with_producer(mut config: NodeConfig) -> NodeConfig {
     config.producer = Some(ProducerConfig {
         reward_address: address(PRODUCER),
         maturity_secs: 0,
@@ -999,8 +999,7 @@ fn a_network_of_two_schemes_admits_both_and_puts_them_in_one_block() {
 
     // Both pay the same priority; the template takes both, and the block mined on it joins
     // the chain.
-    node.tick(NOW + 1);
-    let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
+    let template = node.request_template(NOW + 1).unwrap().clone();
     let mut tx_hashes = listed_tx_hashes(&template.tx_list);
     tx_hashes.sort();
     let mut expected = vec![
@@ -1013,7 +1012,7 @@ fn a_network_of_two_schemes_admits_both_and_puts_them_in_one_block() {
         template.header.gas_used,
         GasAmount(2 * one_transfer_gas().0)
     );
-    let candidate = mine_candidate(&mut node, address(PRODUCER), NOW + 2);
+    let candidate = mine_candidate(&mut node, address(PRODUCER), NOW + 1);
     assert_eq!(candidate.header, template.header);
     assert_eq!(balance(&node, 3), FUNDS + 200);
 }
@@ -2812,16 +2811,12 @@ fn test_a_template_is_built_from_storage_again_only_for_another_block_or_another
         rules(),
         NOW,
     );
-    node.tick(NOW);
     node.drain_actions();
     let peer = pool_peer(&mut node, 1);
     deliver(&mut node, peer, &transaction(1, 0, 2, 2, 100));
     deliver(&mut node, peer, &transaction(2, 0, 3, 1, 100));
-    node.tick(NOW + 1);
-    let built = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("a template with the two transactions");
+    let built = node.request_template(NOW + 1).unwrap().clone();
+    node.drain_actions();
     assert_eq!(built.tx_list.len(), 2);
     let num_tx_reads = node.storage().num_tx_reads.get();
     let at = |timestamp: u64| {
@@ -2835,12 +2830,12 @@ fn test_a_template_is_built_from_storage_again_only_for_another_block_or_another
     };
 
     // One second can change a deadline, so execute both transactions again.
-    node.tick(NOW + 2);
+    node.request_template(NOW + 2);
     assert_eq!(templates(&node.drain_actions()), vec![at(NOW + 2)]);
     assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads + 2);
     // The same time again: the same block, and nothing is read.
     let num_tx_reads = node.storage().num_tx_reads.get();
-    node.tick(NOW + 2);
+    node.request_template(NOW + 2);
     assert_eq!(templates(&node.drain_actions()), vec![]);
     assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
 
@@ -2859,11 +2854,7 @@ fn test_a_template_is_built_from_storage_again_only_for_another_block_or_another
     let third = transaction(3, 0, 4, 1, 100);
     deliver(&mut node, peer, &third);
     let num_tx_reads = node.storage().num_tx_reads.get();
-    node.tick(NOW + 41 + timeout);
-    let rebuilt = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("a template with the three transactions");
+    let rebuilt = node.request_template(NOW + 41 + timeout).unwrap();
     assert_eq!(rebuilt.tx_list.len(), 3);
     assert_eq!(rebuilt.tx_list[0].tx_hash, third.tx_hash(TEST_NETWORK));
     assert_eq!(
@@ -4361,7 +4352,6 @@ fn test_the_canonical_blocks_copy_replaces_the_pools_other_valid_copy() {
 #[test]
 fn test_multiple_sender_keys_are_authorized_and_relayed() {
     let mut node = node_with_two_owner_keys(2);
-    node.tick(NOW);
     node.drain_actions();
     let mut tx = transaction(1, 0, 2, 2, 100);
     let other = signed_by(2, tx.body.clone());
@@ -4379,8 +4369,7 @@ fn test_multiple_sender_keys_are_authorized_and_relayed() {
         node.submit_transaction(tx.clone(), NOW),
         SubmitOutcome::Pool
     );
-    node.tick(NOW + 1);
-    let template = templates(&node.drain_actions()).pop().flatten().unwrap();
+    let template = node.request_template(NOW + 1).unwrap().clone();
     assert_eq!(
         template.tx_list,
         vec![TxListEntry::of_transaction(&tx, TEST_NETWORK)]
@@ -5726,9 +5715,8 @@ fn a_template_on_a_head_stamped_ahead_of_the_clock_is_stamped_after_the_head() {
     assert_eq!(templates(&actions).last(), Some(&None));
 
     let stamped = |node: &mut TestNode, now: u64| {
-        node.tick(now);
-        let template = templates(&node.drain_actions()).pop().flatten();
-        template.map(|template| template.header.timestamp)
+        node.request_template(now)
+            .map(|template| template.header.timestamp)
     };
     // Until the clock passes the head the block is stamped a second after the head; from then on
     // it carries the clock.
@@ -5919,7 +5907,7 @@ fn headers_hash_lists_and_transactions_are_served_from_the_chain() {
 fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
     // An empty genesis state: nobody can pay, so block 1 holds no transaction.
     let mut node = Node::new(with_producer(config()), MemoryStorage::new(), rules(), NOW);
-    let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
+    let template = node.request_template(NOW + 1).unwrap().clone();
     assert_eq!(template.height, Height(1));
     assert!(template.tx_list.is_empty());
     assert_eq!(template.header.gas_used, GasAmount(0));
@@ -5938,8 +5926,7 @@ fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
         node.submit_transaction(spend.clone(), NOW + 2),
         SubmitOutcome::Pool
     );
-    node.tick(NOW + 2);
-    let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
+    let template = node.request_template(NOW + 3).unwrap().clone();
     // Listed with the key of the copy the template executed.
     assert_eq!(
         template.tx_list,
@@ -5970,8 +5957,7 @@ fn a_template_takes_pool_transactions_by_price_and_an_own_block_goes_to_all_peer
     for tx in [&low, &high, &at_minimum, &cheaper] {
         node.submit_transaction((*tx).clone(), NOW);
     }
-    node.tick(NOW + 1);
-    let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
+    let template = node.request_template(NOW + 1).unwrap().clone();
     // Only the two bids that cover this block's base price compete, highest tip first.
     assert_eq!(
         listed_tx_hashes(&template.tx_list),
@@ -5990,7 +5976,7 @@ fn a_template_takes_pool_transactions_by_price_and_an_own_block_goes_to_all_peer
 
     // The candidate that pays the configured address is the template's block, stamped at the
     // template's time whenever it is asked for.
-    let candidate = mine_candidate(&mut node, address(PRODUCER), NOW + 2);
+    let candidate = mine_candidate(&mut node, address(PRODUCER), NOW + 1);
     let (mined, block_hash) = (candidate.header, candidate.block_hash);
     assert_eq!(mined, template.header);
     let actions = node.drain_actions();
@@ -6017,11 +6003,9 @@ fn a_transaction_enters_a_template_only_once_mature() {
     let mut node = node_with(config);
     let tx = transaction(1, 0, 2, 2, 100);
     node.submit_transaction(tx.clone(), NOW);
-    node.tick(NOW + 4);
-    let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
+    let template = node.request_template(NOW + 4).unwrap();
     assert!(template.tx_list.is_empty());
-    node.tick(NOW + 5);
-    let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
+    let template = node.request_template(NOW + 5).unwrap();
     assert_eq!(
         listed_tx_hashes(&template.tx_list),
         vec![tx.tx_hash(TEST_NETWORK)]
@@ -6033,8 +6017,7 @@ fn a_node_that_is_not_a_producer_has_no_template() {
     let mut node = new_node();
     assert!(node.template().is_none());
     assert_eq!(templates(&node.drain_actions()), vec![]);
-    node.tick(NOW + 1);
-    assert!(node.template().is_none());
+    assert!(node.request_template(NOW + 1).is_none());
     assert_eq!(templates(&node.drain_actions()), vec![]);
 }
 
@@ -7003,10 +6986,10 @@ fn another_valid_aux_pow_of_a_held_block_changes_nothing() {
 #[test]
 fn an_own_block_needs_an_aux_pow_of_its_header_with_the_work() {
     let mut node = Node::new(with_producer(config()), MemoryStorage::new(), rules(), NOW);
-    let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
     let genesis = node.head().hash;
     let candidate = node.candidate_for(address(PRODUCER), NOW + 1).unwrap();
-    assert_eq!(candidate.header, template.header);
+    assert_eq!(candidate.header.timestamp, NOW + 1);
+    assert_eq!(candidate.header, node.template().unwrap().header);
 
     let of_another_block = aux_pow(&header(genesis, 99));
     assert_eq!(
@@ -7026,7 +7009,7 @@ fn an_own_block_needs_an_aux_pow_of_its_header_with_the_work() {
     assert_eq!(node.head().hash, candidate.block_hash);
     assert_eq!(
         node.storage().aux_pow(candidate.block_hash),
-        Some(aux_pow(&template.header))
+        Some(aux_pow(&candidate.header))
     );
     // Genesis has no AuxPoW.
     assert_eq!(node.storage().aux_pow(genesis), None);
@@ -7421,10 +7404,8 @@ fn a_producer_whose_rule_knows_no_target_offers_no_template() {
         KnowsNoTarget(rules()),
         NOW,
     );
-    node.tick(NOW);
-    node.tick(NOW + 1);
     assert!(node.is_synced());
-    assert_eq!(node.template(), None);
+    assert_eq!(node.request_template(NOW + 1), None);
     let offered: Vec<Template> = templates(&node.drain_actions())
         .into_iter()
         .flatten()
@@ -7634,12 +7615,10 @@ fn an_address_is_answered_with_the_same_candidate_while_the_head_and_the_transac
     assert_eq!(node.drain_actions(), vec![]);
     assert_eq!(node.candidate_for(address(50), NOW), Ok(first));
 
-    // The clock alone makes no new candidate, however long: the template the node
-    // emits is stamped anew at every tick, the address's candidate is not.
+    // Each request refreshes the template, but the same transactions keep the candidate.
     for seconds in [1, REFRESH_SECS - 1, REFRESH_SECS, 10 * REFRESH_SECS] {
-        node.tick(NOW + seconds);
-        assert_eq!(node.template().unwrap().header.timestamp, NOW + seconds);
         assert_eq!(node.candidate_for(address(50), NOW + seconds), Ok(first));
+        assert_eq!(node.template().unwrap().header.timestamp, NOW + seconds);
     }
     assert_eq!(
         node.address_candidate(first.block_hash)
@@ -7661,8 +7640,7 @@ fn two_addresses_get_two_candidates_of_one_template_that_differ_in_the_address_a
     // not, so the gas in the block is not the sum of the gas at the head.
     deliver(&mut node, peer, &transaction(1, 0, 2, 7, 5));
     deliver(&mut node, peer, &transaction(2, 0, 3, 7, 5));
-    node.tick(NOW + 1);
-    let template = node.template().unwrap().clone();
+    let template = node.request_template(NOW + 1).unwrap().clone();
     assert_eq!(template.tx_list.len(), 2);
     node.drain_actions();
     let num_tx_reads = node.storage().num_tx_reads.get();
@@ -7744,8 +7722,7 @@ fn new_transactions_give_an_address_a_new_candidate_only_once_the_refresh_time_p
     // The template takes a transaction a second later.
     let tx = transaction(1, 0, 2, 2, 100);
     deliver(&mut node, peer, &tx);
-    node.tick(NOW + 1);
-    let with_tx = node.template().unwrap().clone();
+    let with_tx = node.request_template(NOW + 1).unwrap().clone();
     assert_eq!(
         listed_tx_hashes(&with_tx.tx_list),
         vec![tx.tx_hash(TEST_NETWORK)]
@@ -7758,13 +7735,11 @@ fn new_transactions_give_an_address_a_new_candidate_only_once_the_refresh_time_p
     );
 
     // The last second before the refresh time: the address's candidate stands.
-    node.tick(NOW + REFRESH_SECS - 1);
     assert_eq!(
         node.candidate_for(address(50), NOW + REFRESH_SECS - 1),
         Ok(first)
     );
     // The first second at it: a new candidate, of the template as it is now, stamped now.
-    node.tick(NOW + REFRESH_SECS);
     let refreshed = node.candidate_for(address(50), NOW + REFRESH_SECS).unwrap();
     assert_eq!(
         refreshed,
@@ -7805,7 +7780,6 @@ fn a_candidate_whose_transaction_left_the_pool_is_replaced_at_once() {
     let peer = pool_peer(&mut node, 1);
     let replaced = transaction(1, 0, 2, 2, 100);
     deliver(&mut node, peer, &replaced);
-    node.tick(NOW + 1);
     let first = node.candidate_for(address(50), NOW + 1).unwrap();
     assert_eq!(
         first.header.tx_list_commitment,
@@ -7899,7 +7873,6 @@ fn a_full_book_of_candidates_forgets_the_oldest_says_so_and_still_answers() {
     );
     // The address whose candidate was forgotten gets one made now, which forgets the next
     // oldest.
-    node.tick(NOW + 5);
     let again = node.candidate_for(address(50), NOW + 5).unwrap();
     assert_eq!(again.forgotten, Some(second.block_hash));
     assert_eq!(again.header.timestamp, NOW + 5);
@@ -7950,8 +7923,7 @@ fn a_candidate_whose_income_passes_the_largest_amount_is_refused() {
     // template with the transaction yet, so it is another address that asks.
     let peer = pool_peer(&mut node, 1);
     deliver(&mut node, peer, &transaction(1, 0, 2, 2, 100));
-    node.tick(NOW + 1);
-    assert_eq!(node.template().unwrap().tx_list.len(), 1);
+    assert_eq!(node.request_template(NOW + 1).unwrap().tx_list.len(), 1);
     assert_eq!(
         node.candidate_for(address(51), NOW + 1),
         Err(CandidateRefusal::IncomeOverflows)
@@ -8035,7 +8007,6 @@ fn a_proof_for_a_candidate_stores_its_block_which_pays_the_address_of_the_call()
     let peer = pool_peer(&mut node, 1);
     let payment = transaction(1, 0, 2, 7, 5);
     deliver(&mut node, peer, &payment);
-    node.tick(NOW + 1);
     let first = node.candidate_for(address(50), NOW + 1).unwrap();
     let second = node.candidate_for(address(51), NOW + 1).unwrap();
     node.drain_actions();
@@ -8331,7 +8302,6 @@ fn a_proof_for_an_earlier_candidate_is_taken_while_its_transactions_are_held() {
     node.drain_actions();
     let (cheap, dear) = (transaction(1, 0, 10, 2, 5), transaction(1, 0, 12, 2, 5));
     node.submit_transaction(cheap.clone(), NOW);
-    node.tick(NOW + 1);
     let earlier = node.candidate_for(address(50), NOW + 1).unwrap();
 
     // A dearer transaction of the same nonce replaces the candidate's in the pool, and the
@@ -8361,7 +8331,6 @@ fn a_winning_candidate_restores_its_signers_after_a_different_copy_is_resubmitte
     let hash = original.tx_hash(TEST_NETWORK);
     let other = signed_by(2, original.body.clone());
     node.submit_transaction(original.clone(), NOW);
-    node.tick(NOW + 1);
     let candidate = node.candidate_for(address(50), NOW + 1).unwrap();
 
     // The replacement expires, then the sender resubmits the same body under another key.
@@ -8392,7 +8361,6 @@ fn a_proof_for_an_outstanding_candidate_survives_pool_expiry() {
     let mut node = node_with(config);
     let cheap = transaction(1, 0, 10, 2, 5);
     node.submit_transaction(cheap.clone(), NOW);
-    node.tick(NOW + 1);
     let earlier = node.candidate_for(address(50), NOW + 1).unwrap();
     node.tick(NOW + 10);
     let hash = cheap.tx_hash(TEST_NETWORK);
@@ -8638,8 +8606,6 @@ fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outc
     let mut config = with_producer(funded(&[]));
     config.genesis_accounts = vec![(sender, FUNDS)];
     let mut node = node_with_policy(config, 1, policy);
-    node.tick(NOW);
-    node.drain_actions();
     let peer = pool_peer(&mut node, 1);
     let delayed = signed_by(
         1,
@@ -8653,77 +8619,70 @@ fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outc
 
     // The block that holds the request: nothing is due, so it commits to no outcome, and the
     // recipient is not paid.
-    node.tick(NOW + 1);
-    let requesting = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("a template with the request");
+    let request_block = requested_block(&mut node, NOW + 1);
     assert_eq!(
-        listed_tx_hashes(&requesting.tx_list),
+        listed_tx_hashes(&request_block.tx_list),
         vec![delayed.tx_hash(TEST_NETWORK)]
     );
     assert_eq!(
-        requesting.header.release_commitment,
+        request_block.header.release_commitment,
         release_commitment(&[])
     );
-    let requested_at = requesting.header.timestamp;
-    let request_block = relayed(requesting.header, requesting.tx_list);
-    node.handle_message(peer, Message::BlockAnnounce(request_block.clone()), NOW + 1);
-    node.drain_actions();
-    assert_eq!(node.head().hash, request_block.hash());
+    let requested_at = request_block.header.timestamp;
+    let request_block_hash = announce_as_head(&mut node, peer, request_block);
     assert_eq!(balance(&node, 9), 0);
     assert_eq!(node.metrics().state_invalid_blocks, 0);
 
     let due_time = requested_at + DELAY_SECS;
     // A block a second before it releases nothing.
-    node.tick(due_time - 1);
-    let early = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("an empty template");
+    let early = node.request_template(due_time - 1).unwrap();
     assert_eq!(early.header.timestamp, due_time - 1);
     assert_eq!(early.header.release_commitment, release_commitment(&[]));
 
     // At the due time the node's template commits to the release.
-    node.tick(due_time);
-    let releasing = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("a template that releases");
-    assert_eq!(releasing.header.timestamp, due_time);
-    assert_eq!(listed_tx_hashes(&releasing.tx_list), vec![]);
+    let release_block = requested_block(&mut node, due_time);
+    assert_eq!(release_block.header.timestamp, due_time);
+    assert_eq!(listed_tx_hashes(&release_block.tx_list), vec![]);
     let released = release_commitment(&[FinalRelease {
         tx_hash: delayed.tx_hash(TEST_NETWORK),
         outcome: ReleaseOutcome::Released,
     }]);
-    assert_eq!(releasing.header.release_commitment, released);
+    assert_eq!(release_block.header.release_commitment, released);
 
     // A block at that time that commits to no outcome is invalid; the template's is applied,
     // and pays the recipient.
     let silent = relayed(
         BlockHeader {
             release_commitment: release_commitment(&[]),
-            ..releasing.header
+            ..release_block.header
         },
         vec![],
     );
     node.handle_message(peer, Message::BlockAnnounce(silent), due_time);
     node.drain_actions();
     assert_eq!(node.metrics().state_invalid_blocks, 1);
-    assert_eq!(node.head().hash, request_block.hash());
-    let release_block = relayed(releasing.header, vec![]);
-    node.handle_message(
-        peer,
-        Message::BlockAnnounce(release_block.clone()),
-        due_time,
-    );
-    node.drain_actions();
-    assert_eq!(node.head().hash, release_block.hash());
+    assert_eq!(node.head().hash, request_block_hash);
+    announce_as_head(&mut node, peer, release_block);
     assert_eq!(node.metrics().state_invalid_blocks, 1);
     assert_eq!(balance(&node, 9), AMOUNT);
 }
 
-/// The delay of the account of [`node_with_a_waiting_transfer`]: a minute.
+fn requested_block(node: &mut TestNode, now: u64) -> RelayedBlock {
+    let template = node.request_template(now).unwrap();
+    relayed(template.header, template.tx_list.clone())
+}
+
+/// Announce the block at its timestamp and check that the node adopts it.
+fn announce_as_head(node: &mut TestNode, peer: PeerId, block: RelayedBlock) -> BlockHash {
+    let block_hash = block.hash();
+    let timestamp = block.header.timestamp;
+    node.handle_message(peer, Message::BlockAnnounce(block), timestamp);
+    node.drain_actions();
+    assert_eq!(node.head().hash, block_hash);
+    block_hash
+}
+
+/// The delay of the account of [`node_with_a_waiting_transfer`].
 const WAITING_TRANSFER_DELAY_SECS: u64 = Delay::TenMinutes.seconds();
 /// The amount of the transfer of [`node_with_a_waiting_transfer`].
 const WAITING_TRANSFER_AMOUNT: u128 = 6_000_000;
@@ -8771,8 +8730,6 @@ fn node_with_a_waiting_transfer_and_candidate_cap(
         .expect("a producer's config")
         .candidate_cap = candidate_cap;
     let mut node = node_with_policy(config, 1, policy);
-    node.tick(NOW);
-    node.drain_actions();
     let peer = pool_peer(&mut node, 1);
     let first = signed_by(
         1,
@@ -8782,16 +8739,9 @@ fn node_with_a_waiting_transfer_and_candidate_cap(
         },
     );
     deliver(&mut node, peer, &first);
-    node.tick(NOW + 1);
-    let requesting = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("a template with the request");
-    let requested_at = requesting.header.timestamp;
-    let request_block = relayed(requesting.header, requesting.tx_list);
-    node.handle_message(peer, Message::BlockAnnounce(request_block.clone()), NOW + 1);
-    node.drain_actions();
-    assert_eq!(node.head().hash, request_block.hash());
+    let request_block = requested_block(&mut node, NOW + 1);
+    let requested_at = request_block.header.timestamp;
+    announce_as_head(&mut node, peer, request_block);
     assert_eq!(
         *node.account(sender).balance,
         WAITING_TRANSFER_AMOUNT + balance_left_by_the_release()
@@ -8824,9 +8774,13 @@ fn admission_keeps_the_transaction_until_the_producer_checks_releases() {
         SubmitOutcome::Pool
     );
     assert_eq!(node.pool().of_sender(first.body.sender), Some(hash));
-    assert_eq!(templates(&node.drain_actions()), vec![]);
 
     node.tick(due_time);
+    assert_eq!(node.pool().of_sender(first.body.sender), Some(hash));
+    assert_eq!(templates(&node.drain_actions()), vec![]);
+
+    let template = node.request_template(due_time).unwrap();
+    assert_eq!(template.header.timestamp, due_time);
     assert!(!node.pool().contains(hash));
     assert_eq!(node.metrics().txs_dropped_in_template, 1);
 }
@@ -8841,11 +8795,7 @@ fn test_admission_reads_the_head_alone_and_a_transaction_that_fails_in_a_templat
     let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
     deliver(&mut node, peer, &second);
     assert!(node.pool().contains(second.tx_hash(TEST_NETWORK)));
-    node.tick(due_time - 1);
-    let before_release = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("a template with the second transfer");
+    let before_release = node.request_template(due_time - 1).unwrap();
     assert_eq!(before_release.header.timestamp, due_time - 1);
     assert_eq!(
         listed_tx_hashes(&before_release.tx_list),
@@ -8866,15 +8816,11 @@ fn test_admission_reads_the_head_alone_and_a_transaction_that_fails_in_a_templat
     // The block stamped at the release time releases the first transfer, which leaves the
     // second one's fee uncovered: it fails in the template, and is dropped from the pool and
     // from the tables.
-    node.tick(due_time);
-    let releasing = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("a template that releases");
-    assert_eq!(releasing.header.timestamp, due_time);
-    assert_eq!(listed_tx_hashes(&releasing.tx_list), vec![]);
+    let release_block = requested_block(&mut node, due_time);
+    assert_eq!(release_block.header.timestamp, due_time);
+    assert_eq!(listed_tx_hashes(&release_block.tx_list), vec![]);
     assert_eq!(
-        releasing.header.release_commitment,
+        release_block.header.release_commitment,
         release_commitment(&[FinalRelease {
             tx_hash: first.tx_hash(TEST_NETWORK),
             outcome: ReleaseOutcome::Released,
@@ -8885,19 +8831,12 @@ fn test_admission_reads_the_head_alone_and_a_transaction_that_fails_in_a_templat
     assert!(!node.storage().has_tx(second.tx_hash(TEST_NETWORK)));
     assert_eq!(node.metrics().txs_dropped_in_template, 1);
     // The next template has nothing to drop.
-    node.tick(due_time + 1);
+    node.request_template(due_time + 1).unwrap();
     node.drain_actions();
     assert_eq!(node.metrics().txs_dropped_in_template, 1);
 
     // Once a block has released the transfer, the recipient's transaction is covered.
-    let release_block = relayed(releasing.header, vec![]);
-    node.handle_message(
-        peer,
-        Message::BlockAnnounce(release_block.clone()),
-        due_time,
-    );
-    node.drain_actions();
-    assert_eq!(node.head().hash, release_block.hash());
+    announce_as_head(&mut node, peer, release_block);
     assert_eq!(balance(&node, 9), WAITING_TRANSFER_AMOUNT);
     assert_eq!(
         node.submit_transaction(by_recipient, due_time),
@@ -8910,21 +8849,18 @@ fn test_a_candidate_that_lists_a_transaction_a_later_template_dropped_is_still_m
     let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
     let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
     deliver(&mut node, peer, &second);
-    node.tick(due_time - 1);
-    let before_release = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("a template with the second transfer");
+    let before_release = node.request_template(due_time - 1).unwrap();
     assert_eq!(
         listed_tx_hashes(&before_release.tx_list),
         vec![second.tx_hash(TEST_NETWORK)]
     );
-    // The candidate of that template for the configured address is the template's block.
+    // The configured reward address gives the same header as the template.
+    let header = before_release.header;
     let candidate = node.candidate_for(address(PRODUCER), due_time - 1).unwrap();
-    assert_eq!(candidate.header, before_release.header);
+    assert_eq!(candidate.header, header);
     // The template that releases the first transfer drops the second, which it leaves
     // uncovered.
-    node.tick(due_time);
+    node.request_template(due_time).unwrap();
     node.drain_actions();
     assert!(!node.pool().contains(second.tx_hash(TEST_NETWORK)));
     assert!(!node.storage().has_tx(second.tx_hash(TEST_NETWORK)));
@@ -8961,7 +8897,6 @@ fn test_a_proof_for_a_candidate_many_templates_old_stores_its_block_with_a_dropp
     let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
     let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
     deliver(&mut node, peer, &second);
-    node.tick(due_time - 1);
     let candidate = node.candidate_for(address(50), due_time - 1).unwrap();
     assert_eq!(
         candidate.header.tx_list_commitment,
@@ -8969,23 +8904,13 @@ fn test_a_proof_for_a_candidate_many_templates_old_stores_its_block_with_a_dropp
     );
     node.drain_actions();
 
-    // The template that releases the first transfer drops the second, and a new template
-    // follows at every second after it: none of them lists the dropped transaction.
-    let mut later_templates = Vec::new();
+    // Only the first request drops the transaction. Each one emits an empty template.
     for now in due_time..=due_time + NUM_LATER_TEMPLATES {
-        node.tick(now);
-        later_templates.extend(templates(&node.drain_actions()).into_iter().flatten());
+        let template = node.request_template(now).unwrap().clone();
+        assert_eq!(template.header.timestamp, now);
+        assert_eq!(template.tx_list, vec![]);
+        assert_eq!(templates(&node.drain_actions()), vec![Some(template)]);
     }
-    assert_eq!(
-        later_templates
-            .iter()
-            .map(|template| (template.header.timestamp, template.tx_list.len()))
-            .collect::<Vec<_>>(),
-        (due_time..=due_time + NUM_LATER_TEMPLATES)
-            .map(|timestamp| (timestamp, 0))
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(later_templates.len(), 18);
     assert!(!node.pool().contains(second.tx_hash(TEST_NETWORK)));
     assert!(!node.storage().has_tx(second.tx_hash(TEST_NETWORK)));
     assert_eq!(node.metrics().txs_dropped_in_template, 1);
@@ -9032,7 +8957,6 @@ fn test_a_dropped_transaction_is_kept_until_the_book_forgets_the_last_candidate_
         node_with_a_waiting_transfer_and_candidate_cap(CandidateCap::new(2).unwrap());
     let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
     deliver(&mut node, peer, &second);
-    node.tick(due_time - 1);
     // A full book: both candidates list the second transfer.
     let listing = [50, 51].map(|seed| node.candidate_for(address(seed), due_time - 1).unwrap());
     for candidate in &listing {
@@ -9046,7 +8970,7 @@ fn test_a_dropped_transaction_is_kept_until_the_book_forgets_the_last_candidate_
     assert_eq!(kept_candidate_txs(&node), vec![]);
 
     // The template that releases the first transfer drops the second: its body is kept.
-    node.tick(due_time);
+    node.request_template(due_time).unwrap();
     assert!(!node.pool().contains(second.tx_hash(TEST_NETWORK)));
     assert!(!node.storage().has_tx(second.tx_hash(TEST_NETWORK)));
     let kept = vec![(second.tx_hash(TEST_NETWORK), second.clone())];
@@ -9059,7 +8983,7 @@ fn test_a_dropped_transaction_is_kept_until_the_book_forgets_the_last_candidate_
     assert_eq!(third.header.tx_list_commitment, tx_list_root(&[]));
     assert_eq!(kept_candidate_txs(&node), kept);
     // A later template changes nothing of that.
-    node.tick(due_time + 1);
+    node.request_template(due_time + 1).unwrap();
     assert_eq!(kept_candidate_txs(&node), kept);
 
     // The next one forgets the last candidate that lists it, and the body goes with it.
@@ -9079,9 +9003,8 @@ fn test_a_failed_switch_to_a_fork_keeps_the_candidates_of_the_head_and_their_tra
     let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
     let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
     deliver(&mut node, peer, &second);
-    node.tick(due_time - 1);
     let candidate = node.candidate_for(address(50), due_time - 1).unwrap();
-    node.tick(due_time);
+    node.request_template(due_time).unwrap();
     node.drain_actions();
     let kept = vec![(second.tx_hash(TEST_NETWORK), second.clone())];
     assert_eq!(kept_candidate_txs(&node), kept);
@@ -9130,11 +9053,7 @@ fn test_a_dropped_transaction_that_no_candidate_lists_is_not_kept() {
     let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
     deliver(&mut node, peer, &second);
     // A template lists the second transfer, and no candidate is made of it.
-    node.tick(due_time - 1);
-    let before_release = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("a template with the second transfer");
+    let before_release = node.request_template(due_time - 1).unwrap();
     assert_eq!(
         listed_tx_hashes(&before_release.tx_list),
         vec![second.tx_hash(TEST_NETWORK)]
@@ -9143,7 +9062,7 @@ fn test_a_dropped_transaction_that_no_candidate_lists_is_not_kept() {
 
     // The template that releases the first transfer drops the second: its body is kept for
     // no candidate, so it is held nowhere.
-    node.tick(due_time);
+    node.request_template(due_time).unwrap();
     node.drain_actions();
     assert_eq!(node.metrics().txs_dropped_in_template, 1);
     assert!(!node.pool().contains(second.tx_hash(TEST_NETWORK)));
@@ -9161,15 +9080,10 @@ fn test_a_head_change_forgets_every_transaction_kept_for_a_candidate() {
     let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
     let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
     deliver(&mut node, peer, &second);
-    node.tick(due_time - 1);
     let candidate = node.candidate_for(address(50), due_time - 1).unwrap();
     node.drain_actions();
-    node.tick(due_time);
-    let releasing = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("a template that releases");
-    assert_eq!(listed_tx_hashes(&releasing.tx_list), vec![]);
+    let release_block = requested_block(&mut node, due_time);
+    assert_eq!(listed_tx_hashes(&release_block.tx_list), vec![]);
     assert_eq!(
         kept_candidate_txs(&node),
         vec![(second.tx_hash(TEST_NETWORK), second.clone())]
@@ -9177,9 +9091,7 @@ fn test_a_head_change_forgets_every_transaction_kept_for_a_candidate() {
 
     // Another producer's block becomes the head: the candidates of the old head are forgotten,
     // and the bodies kept for them with them.
-    let block = relayed(releasing.header, vec![]);
-    node.handle_message(peer, Message::BlockAnnounce(block.clone()), due_time);
-    assert_eq!(node.head().hash, block.hash());
+    announce_as_head(&mut node, peer, release_block);
     assert_eq!(node.address_candidate(candidate.block_hash), None);
     assert_eq!(node.producer.as_ref().unwrap().candidates.len(), 0);
     assert_eq!(kept_candidate_txs(&node), vec![]);
@@ -9203,7 +9115,7 @@ fn a_displaced_payment_does_not_return_when_its_replacement_fails() {
     }
     assert!(node.pool().contains(uncovered.tx_hash(TEST_NETWORK)));
     assert!(!node.storage().has_tx(covered.tx_hash(TEST_NETWORK)));
-    node.tick(due_time);
+    node.request_template(due_time).unwrap();
     assert_eq!(node.metrics().txs_dropped_in_template, 1);
     assert_eq!(node.pool().of_sender(covered.sender()), None);
     assert_eq!(
@@ -9221,8 +9133,6 @@ fn test_admission_judges_a_transaction_at_the_heads_timestamp_and_not_at_the_clo
     let mut config = with_producer(funded(&[]));
     config.genesis_accounts = vec![(sender, FUNDS)];
     let mut node = node_with_policy(config, 1, policy);
-    node.tick(NOW);
-    node.drain_actions();
     let peer = pool_peer(&mut node, 1);
     let change = signed_by(
         1,
@@ -9236,20 +9146,13 @@ fn test_admission_judges_a_transaction_at_the_heads_timestamp_and_not_at_the_clo
         },
     );
     deliver(&mut node, peer, &change);
-    node.tick(NOW + 1);
-    let requesting = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("a template with the change");
+    let request_block = requested_block(&mut node, NOW + 1);
     assert_eq!(
-        listed_tx_hashes(&requesting.tx_list),
+        listed_tx_hashes(&request_block.tx_list),
         vec![change.tx_hash(TEST_NETWORK)]
     );
-    let requested_at = requesting.header.timestamp;
-    let request_block = relayed(requesting.header, requesting.tx_list);
-    node.handle_message(peer, Message::BlockAnnounce(request_block.clone()), NOW + 1);
-    node.drain_actions();
-    assert_eq!(node.head().hash, request_block.hash());
+    let requested_at = request_block.header.timestamp;
+    announce_as_head(&mut node, peer, request_block);
     let due_time = requested_at + DELAY_SECS;
 
     // The clock has passed the time the change is due, and the head has not: on the head the
@@ -9272,16 +9175,9 @@ fn test_admission_judges_a_transaction_at_the_heads_timestamp_and_not_at_the_clo
 
     // A block stamped at the due time joins the chain: offered again, the transfer is
     // admitted.
-    node.tick(due_time);
-    let at_due_time = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("an empty template");
-    assert_eq!(at_due_time.header.timestamp, due_time);
-    let due_block = relayed(at_due_time.header, vec![]);
-    node.handle_message(peer, Message::BlockAnnounce(due_block.clone()), due_time);
-    node.drain_actions();
-    assert_eq!(node.head().hash, due_block.hash());
+    let due_block = requested_block(&mut node, due_time);
+    assert_eq!(due_block.header.timestamp, due_time);
+    announce_as_head(&mut node, peer, due_block);
     assert_eq!(
         node.submit_transaction(transfer.clone(), due_time),
         SubmitOutcome::Pool
@@ -9314,8 +9210,6 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
     config.network = FAKE_NETWORK;
     config.genesis_accounts = vec![(owner_address, FUNDS), (guardian_address, FUNDS)];
     let mut node = node_with(config);
-    node.tick(NOW);
-    node.drain_actions();
     let peer = pool_peer(&mut node, 1);
     node.storage
         .write(vec![WriteOp::PutStateRow(StateRow::AccountPolicyState(
@@ -9339,23 +9233,12 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
         )))
         .expect("signs");
     deliver(&mut node, peer, &guardian_first);
-    node.tick(NOW + 1);
-    let guardian_template = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("a template with the guardian's transaction");
+    let guardian_block = requested_block(&mut node, NOW + 1);
     assert_eq!(
-        listed_tx_hashes(&guardian_template.tx_list),
+        listed_tx_hashes(&guardian_block.tx_list),
         vec![guardian_first.tx_hash(FAKE_NETWORK)]
     );
-    let guardian_block = relayed(guardian_template.header, guardian_template.tx_list);
-    node.handle_message(
-        peer,
-        Message::BlockAnnounce(guardian_block.clone()),
-        NOW + 1,
-    );
-    node.drain_actions();
-    assert_eq!(node.head().hash, guardian_block.hash());
+    announce_as_head(&mut node, peer, guardian_block);
 
     // The guarded account's first transaction: a transfer, which the guardian co-signs and
     // which waits.
@@ -9372,25 +9255,18 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
         .expect("signs");
     deliver(&mut node, peer, &delayed);
     assert!(node.pool().contains(delayed.tx_hash(FAKE_NETWORK)));
-    node.tick(NOW + 2);
-    let requesting = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("a template with the request");
+    let request_block = requested_block(&mut node, NOW + 2);
     assert_eq!(
-        listed_tx_hashes(&requesting.tx_list),
+        listed_tx_hashes(&request_block.tx_list),
         vec![delayed.tx_hash(FAKE_NETWORK)]
     );
-    let requested_at = requesting.header.timestamp;
-    let request_block = relayed(requesting.header, requesting.tx_list);
-    node.handle_message(peer, Message::BlockAnnounce(request_block.clone()), NOW + 2);
-    node.drain_actions();
-    assert_eq!(node.head().hash, request_block.hash());
+    let requested_at = request_block.header.timestamp;
+    let request_block_hash = announce_as_head(&mut node, peer, request_block);
     assert_eq!(node.metrics().state_invalid_blocks, 0);
     // The block keeps the keys that signed it: the first of the account's and of the
     // guardian's.
     assert_eq!(
-        node.storage.block_signer_keys(request_block.hash()),
+        node.storage.block_signer_keys(request_block_hash),
         Some(vec![SignerKeys {
             owner_keys: KeyBits::from_byte(1),
             custody_keys: KeyBits::from_byte(1),
@@ -9403,32 +9279,17 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
 
     // Released by the first block at the due time, which commits to it, and not before.
     let due_time = requested_at + DELAY_SECS;
-    node.tick(due_time - 1);
-    let early = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("an empty template");
+    let early = node.request_template(due_time - 1).unwrap();
     assert_eq!(early.header.release_commitment, release_commitment(&[]));
-    node.tick(due_time);
-    let releasing = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("a template that releases");
+    let release_block = requested_block(&mut node, due_time);
     assert_eq!(
-        releasing.header.release_commitment,
+        release_block.header.release_commitment,
         release_commitment(&[FinalRelease {
             tx_hash: delayed.tx_hash(FAKE_NETWORK),
             outcome: ReleaseOutcome::Released,
         }])
     );
-    let release_block = relayed(releasing.header, vec![]);
-    node.handle_message(
-        peer,
-        Message::BlockAnnounce(release_block.clone()),
-        due_time,
-    );
-    node.drain_actions();
-    assert_eq!(node.head().hash, release_block.hash());
+    announce_as_head(&mut node, peer, release_block);
     assert_eq!(node.metrics().state_invalid_blocks, 0);
     let total: u128 = transfers
         .as_slice()
@@ -9677,23 +9538,12 @@ fn test_cancellation_is_reported_only_while_the_drop_block_is_canonical() {
     deliver(&mut node, peer, &change);
     let change_time = node.chain().get(node.head().hash).unwrap().header.timestamp + 1;
     assert!(change_time < due_time);
-    node.tick(change_time);
-    let changing = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("a template with the change");
+    let change_block = requested_block(&mut node, change_time);
     assert_eq!(
-        listed_tx_hashes(&changing.tx_list),
+        listed_tx_hashes(&change_block.tx_list),
         vec![change.tx_hash(TEST_NETWORK)]
     );
-    let change_block = relayed(changing.header, changing.tx_list);
-    node.handle_message(
-        peer,
-        Message::BlockAnnounce(change_block.clone()),
-        change_time,
-    );
-    node.drain_actions();
-    assert_eq!(node.head().hash, change_block.hash());
+    let change_block_hash = announce_as_head(&mut node, peer, change_block);
     let waiting = Ok(Some(DelayedStatus {
         state: DelayedState::Waiting,
         release_time: due_time,
@@ -9708,7 +9558,7 @@ fn test_cancellation_is_reported_only_while_the_drop_block_is_canonical() {
     );
 
     // Replace only the drop block. The policy change still prevents payment.
-    let first = block_on(change_block.hash(), &[], change_time + 1 - NOW);
+    let first = block_on(change_block_hash, &[], change_time + 1 - NOW);
     let second = block_on(first.hash(), &[], change_time + 2 - NOW);
     announce(&mut node, peer, &first);
     announce(&mut node, peer, &second);
@@ -9815,23 +9665,10 @@ fn announce_both(
     );
 }
 
-/// Ticks `node` to `due_time` and announces from `peer` the block of the node's template
-/// then, which releases what is due. Returns the block's hash, which is the head.
+/// Announces the block that releases transfers due at `due_time` and returns its hash.
 fn release_at(node: &mut TestNode, peer: PeerId, due_time: u64) -> BlockHash {
-    node.tick(due_time);
-    let releasing = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("a template that releases");
-    let release_block = relayed(releasing.header, releasing.tx_list);
-    node.handle_message(
-        peer,
-        Message::BlockAnnounce(release_block.clone()),
-        due_time,
-    );
-    node.drain_actions();
-    assert_eq!(node.head().hash, release_block.hash());
-    release_block.hash()
+    let release_block = requested_block(node, due_time);
+    announce_as_head(node, peer, release_block)
 }
 
 #[test]
