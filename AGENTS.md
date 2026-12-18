@@ -37,6 +37,10 @@ moves one updates the list.
   description (checklist row 11).
 - PR titles are conventional commits (`type(scope): description`) of at most 20 words; the
   squash commit uses the PR title. Types: `feat fix perf refactor test docs build ci chore revert`.
+- **Pre-release rule, expires January 1, 2027.** Change formats and APIs in place.
+  Do not add backward-compatibility code or bump project, protocol, transaction, API,
+  storage or wallet versions. Update callers and fixtures together. Explain any breaking
+  change and required reset in the PR (checklist row 13).
 - `docs/agents/WORKING_DESIGN.md` and `docs/agents/ACCOUNT_TX_DESIGN.md` describe the protocol
   as implemented. Update the affected sections in the same PR as the behavior change. Distinguish
   what a library supports from what the node uses. Keep proposals and rollout plans in separate
