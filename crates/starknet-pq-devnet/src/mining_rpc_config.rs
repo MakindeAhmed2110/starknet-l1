@@ -20,7 +20,7 @@ use starknet_pq_api::mining_credential::{
 use zeroize::Zeroizing;
 
 /// The cookie file's name in a data directory, as in Bitcoin Core.
-pub const COOKIE_FILE_NAME: &str = ".cookie";
+const COOKIE_FILE_NAME: &str = ".cookie";
 
 /// A password from the command line. It is not formatted, and is wiped when dropped. It is
 /// `Clone` and comparable because the process's configuration is; no request is compared

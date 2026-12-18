@@ -25,24 +25,24 @@ use crate::worker_protocol::{
 };
 
 /// What a connection gets to greet as a worker before the prover closes it.
-const GREETING_DEADLINE: Duration = Duration::from_secs(30);
+const GREETING_TIMEOUT: Duration = Duration::from_secs(30);
 /// What a worker gets to prove a range before the prover gives the range to another: this, and
-/// [`JOB_DEADLINE_PER_SIGNATURE`] for each of its signatures.
-const JOB_DEADLINE_BASE: Duration = Duration::from_secs(600);
-/// See [`JOB_DEADLINE_BASE`]. A signature takes about 2 seconds on 32 cores.
-const JOB_DEADLINE_PER_SIGNATURE: Duration = Duration::from_secs(30);
+/// [`JOB_TIMEOUT_PER_SIGNATURE`] for each of its signatures.
+const JOB_TIMEOUT_BASE: Duration = Duration::from_secs(600);
+/// See [`JOB_TIMEOUT_BASE`]. A signature takes about 2 seconds on 32 cores.
+const JOB_TIMEOUT_PER_SIGNATURE: Duration = Duration::from_secs(30);
 
 /// What a worker gets to take a job off the wire before the prover closes its connection and
 /// gives the job to another: a worker that stops reading must not hold a job it never took.
-const JOB_WRITE_DEADLINE: Duration = Duration::from_secs(60);
+const JOB_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a worker may wait for a job with nothing said before the prover closes its
 /// connection. A worker dials again ([`crate::worker_process`]), so an honest one that sat
 /// through a quiet stretch loses nothing; a connection that greeted and went away is not kept.
-const IDLE_DEADLINE: Duration = Duration::from_secs(600);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 /// Most connections the pool holds at once, greeted or not. One past it is closed as it is
 /// accepted, so that a flood of connections to the workers' address cannot take the file
 /// descriptors of the node the prover runs beside.
-pub const MAX_WORKER_CONNECTIONS: usize = 64;
+const MAX_WORKER_CONNECTIONS: usize = 64;
 
 /// The first number of the jobs that combine proofs. They are numbered apart from the ranges,
 /// far above them, so that abandoning ranges, which is by number, never abandons one: a
@@ -259,9 +259,9 @@ impl WorkerPool {
 }
 
 /// The time a worker gets for `num_signatures` signatures.
-fn job_deadline(num_signatures: usize) -> Duration {
-    JOB_DEADLINE_BASE
-        + JOB_DEADLINE_PER_SIGNATURE
+fn job_timeout(num_signatures: usize) -> Duration {
+    JOB_TIMEOUT_BASE
+        + JOB_TIMEOUT_PER_SIGNATURE
             .saturating_mul(u32::try_from(num_signatures).unwrap_or(u32::MAX))
 }
 
@@ -282,7 +282,7 @@ async fn serve_worker(shared: Arc<Shared>, stream: TcpStream, addr: SocketAddr) 
             }
         }
     });
-    let greeting = tokio::time::timeout(GREETING_DEADLINE, received.recv()).await;
+    let greeting = tokio::time::timeout(GREETING_TIMEOUT, received.recv()).await;
     match greeting {
         Ok(Some(Ok(WorkerMessage::Hello { format }))) if format == shared.format => {
             shared.num_workers.fetch_add(1, Ordering::Relaxed);
@@ -323,7 +323,7 @@ async fn give_jobs(
         let job = tokio::select! {
             job = shared.next_job() => job,
             _ = received.recv() => return None,
-            () = tokio::time::sleep(IDLE_DEADLINE) => return None,
+            () = tokio::time::sleep(IDLE_TIMEOUT) => return None,
         };
         if job.id.0 < *first_live_job.borrow_and_update() {
             continue;
@@ -335,7 +335,7 @@ async fn give_jobs(
                     job: job.id,
                     signatures: signatures.clone(),
                 },
-                job_deadline(signatures.len()),
+                job_timeout(signatures.len()),
             ),
             JobWork::Combine { first, next } => (
                 ProverMessage::Combine {
@@ -343,12 +343,12 @@ async fn give_jobs(
                     first: first.clone(),
                     next: next.clone(),
                 },
-                JOB_DEADLINE_BASE,
+                JOB_TIMEOUT_BASE,
             ),
         };
         // The write has a deadline of its own: a worker that does not read would otherwise
         // hold the job before its deadline even started.
-        let written = tokio::time::timeout(JOB_WRITE_DEADLINE, write_message(writer, &prove)).await;
+        let written = tokio::time::timeout(JOB_WRITE_TIMEOUT, write_message(writer, &prove)).await;
         if !matches!(written, Ok(Ok(()))) {
             return Some(job);
         }

@@ -28,42 +28,43 @@ use starknet_pq_wallet::wallet::WalletAccount;
 use crate::devnet_rules::DevnetRules;
 use crate::difficulty_adjustment::DifficultyAdjustment;
 
-/// Domain tag of the seed of the key a recovery of [`RECOVERED_ACCOUNT_INDEX`] installs,
-/// `H(tag, network id, index, counter)` as a funded account's key seed is under
-/// [`FUNDED_KEY_TAG`], so that anyone can derive it too.
-pub const RECOVERY_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-RECOVERY-KEY/v0");
+// The rules of a devnet and the bounds of its parameters, which every node of a network holds
+// the same: in the order of the fields of `NodeConfig`, then of `DevnetRules`.
 
-/// The devnets' slot in a miner's aux Merkle tree ("SP"). No other merge-mined chain is known
-/// to use it.
-pub const CHAIN_ID: ChainId = ChainId(0x5350);
 /// The one version of the peer protocol a devnet node speaks.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V1;
-/// The reward minted per block, on top of the priority fees of its transactions.
-pub const BLOCK_REWARD: u128 = 1_000_000;
-pub const MAX_TXS_PER_BLOCK: usize = 1_024;
-/// The least difficulty of a network, in expected hashes per block: about what the easiest
-/// target a header may hold takes, which just under half of all hashes meet.
-pub const MIN_DIFFICULTY: u64 = 2;
-
+/// The most a policy change names as its priority fee per unit of gas, in base units: the
+/// network's [`TipCaps::max_policy_change_tip`]. A placeholder: the production value is open.
+pub const MAX_POLICY_CHANGE_TIP: GasPrice = GasPrice(1_000);
+/// The most an alert names as its priority fee per unit of gas, in base units: the network's
+/// [`TipCaps::max_alert_tip`]. A placeholder: the production value is open.
+const MAX_ALERT_TIP: GasPrice = GasPrice(1_000);
+/// The most transactions a block holds (`max_txs_per_block`, design §4.5 step 3).
+const MAX_TXS_PER_BLOCK: usize = 1_024;
 /// The block interval of a network that names none, in seconds.
 pub const DEFAULT_BLOCK_INTERVAL_SECS: u64 = 10;
 /// The longest block interval a network can have, in seconds: a day.
 pub const MAX_BLOCK_INTERVAL_SECS: u64 = 86_400;
-/// Blocks per difficulty adjustment: an hour of blocks a minute apart. Bitcoin's 2016 are two
-/// weeks of its blocks; a devnet is watched for hours.
-pub const DIFFICULTY_PERIOD_BLOCKS: u64 = 60;
-pub const GENESIS_TIMESTAMP: u64 = 1_762_000_000;
-
 /// How far ahead of a node's clock a block's timestamp may be, in seconds. A placeholder: it
 /// must cover the clock disagreement between honest producers, which is not measured yet, and
 /// every delay measured in block timestamps must be well above it.
 pub const MAX_FUTURE_TIMESTAMP_SECS: u64 = 60;
-/// The most a policy change names as its priority fee per unit of gas, in base units
-/// (`MAX_POLICY_CHANGE_TIP`). A placeholder: the production value is open.
-pub const MAX_POLICY_CHANGE_TIP: GasPrice = GasPrice(1_000);
-/// The most an alert names as its priority fee per unit of gas, in base units
-/// (`MAX_ALERT_TIP`). A placeholder: the production value is open.
-pub const MAX_ALERT_TIP: GasPrice = GasPrice(1_000);
+/// The devnets' slot in a miner's aux Merkle tree ("SP"). No other merge-mined chain is known
+/// to use it.
+pub const CHAIN_ID: ChainId = ChainId(0x5350);
+/// The least difficulty of a network, in expected hashes per block: about what the easiest
+/// target a header may hold takes, which just under half of all hashes meet.
+pub const MIN_DIFFICULTY: u64 = 2;
+/// Blocks per difficulty adjustment: an hour of blocks a minute apart. Bitcoin's 2016 are two
+/// weeks of its blocks; a devnet is watched for hours.
+pub const DIFFICULTY_PERIOD_BLOCKS: u64 = 60;
+/// The reward minted per block, on top of the priority fees of its transactions.
+pub const BLOCK_REWARD: Amount = Amount(1_000_000);
+
+// The genesis block and state of a devnet.
+
+/// The timestamp of every devnet's genesis header, in seconds since the Unix epoch.
+pub const GENESIS_TIMESTAMP: u64 = 1_762_000_000;
 /// Accounts the genesis state funds when a network names no number, so that transactions can
 /// be sent from the first block.
 pub const DEFAULT_NUM_FUNDED_ACCOUNTS: u64 = 256;
@@ -73,32 +74,49 @@ pub const MIN_FUNDED_ACCOUNTS: u64 = 2;
 /// derives every key before it listens, about 45 ms of one core per key under
 /// SLH-BLAKE2s-128s, and a pod that takes minutes to listen fails its liveness probe.
 pub const MAX_FUNDED_ACCOUNTS: u64 = 1_024;
-pub const FUNDED_BALANCE: u128 = 1_000_000_000_000_000;
-pub const POOL_MAX_TXS: usize = 10_000;
-pub const POOL_MAX_BYTES: usize = 1 << 27;
+/// What each funded account holds after genesis.
+pub const FUNDED_BALANCE: Amount = Amount(1_000_000_000_000_000);
+/// Domain tag of the seed of the key a recovery of [`RECOVERED_ACCOUNT_INDEX`] installs,
+/// `H(tag, network id, index, counter)` as a funded account's key seed is under
+/// [`FUNDED_KEY_TAG`], so that anyone can derive it too.
+pub const RECOVERY_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-RECOVERY-KEY/v0");
+
+// What a devnet node chooses for itself, which other nodes need not share: in the order of
+// the fields of `NodeConfig`, then of `ProducerConfig`.
+
 /// The most bytes of transactions held for pending blocks alone: 256 MiB. A full block is about
 /// 565 fake payments under [`BLOCK_GAS_LIMIT`], about 4.5 MB signed under SLH-BLAKE2s-128s
 /// (7,856-byte signatures), and a header sync fetches up to 16 (`max_blocks_in_flight_per_peer`)
 /// blocks at once, about 72 MB of full ones: room for three syncing peers and the announced
 /// pending blocks besides. Past it a sync can lose its far end and end early (design §4.5
 /// step 8). Within the producer pods' 2 GiB beside the pool and redb's cache.
-pub const HELD_MAX_BYTES: usize = 1 << 28;
+const HELD_MAX_BYTES: usize = 1 << 28;
+/// The most transactions the pool holds.
+const POOL_MAX_TXS: usize = 10_000;
+/// The most bytes of transactions the pool holds: 128 MiB.
+const POOL_MAX_BYTES: usize = 1 << 27;
 /// A transaction stays in the pool for an hour at least.
-pub const POOL_TX_TTL_SECS: u64 = 3_600;
+const POOL_TX_TTL_SECS: u64 = 3_600;
 /// And for this many block intervals at least, so that a network of long intervals does not
 /// drop a transaction before a block is likely to take it.
-pub const POOL_TX_TTL_INTERVALS: u64 = 60;
-pub const REPLACE_BUMP_PERCENT: u64 = 10;
-pub const WAITING_MAX_TXS: usize = 10_000;
+const POOL_TX_TTL_INTERVALS: u64 = 60;
+/// A transaction that ranks with the sender's pooled one (the same kind of action, and for a
+/// transfer or a policy change the same delay) replaces it only if both its price and its
+/// priority are higher by at least this many percent. One that outranks it needs no bump.
+const REPLACE_BUMP_PERCENT: u64 = 10;
+/// The most transactions the waiting cache holds.
+const WAITING_MAX_TXS: usize = 10_000;
 /// A transaction stays in the waiting cache for this many block intervals: a few.
-pub const WAITING_TTL_INTERVALS: u64 = 3;
-pub const ACCOUNT_CACHE_SIZE: usize = 100_000;
+const WAITING_TTL_INTERVALS: u64 = 3;
+/// Records the executor's account cache holds.
+const ACCOUNT_CACHE_SIZE: usize = 100_000;
 /// An inbound peer is asked for a transaction this long after it announced it (design §2.2
 /// step 3). A placeholder: Bitcoin waits 2 seconds.
-pub const INBOUND_TX_REQUEST_DELAY_MS: u64 = 300;
+const INBOUND_TX_REQUEST_DELAY_MS: u64 = 300;
 /// Transactions enter a template as soon as they arrive.
-pub const MATURITY_SECS: u64 = 0;
-pub const REBUILD_INTERVAL_SECS: u64 = 1;
+const MATURITY_SECS: u64 = 0;
+/// A producer rebuilds its template for new transactions at most once a second.
+const REBUILD_INTERVAL_SECS: u64 = 1;
 
 /// A development network's id, initial difficulty, minimum gas price, signature schemes,
 /// funded account count, block interval and difficulty adjustment.
@@ -218,7 +236,7 @@ impl ChainParams {
             start_target: self.target(),
             difficulty_adjustment: self.difficulty_adjustment(),
             base_price: BasePriceRule::constant(self.min_price),
-            reward: Amount(BLOCK_REWARD),
+            reward: BLOCK_REWARD,
         }
     }
 
@@ -449,7 +467,7 @@ impl FundedAccounts {
     pub fn genesis_accounts(&self) -> Vec<(Address, u128)> {
         self.keys
             .iter()
-            .map(|key| (key.address(), FUNDED_BALANCE))
+            .map(|key| (key.address(), *FUNDED_BALANCE))
             .collect()
     }
 }

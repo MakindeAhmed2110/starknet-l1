@@ -19,7 +19,7 @@ use crate::hashing_thread::{AuxWork, ExtraNonceRun, HashingThread, StepOutcome};
 
 /// Proofs that wait for the receiver before a thread that found another waits too. A proof is
 /// never dropped: a thread whose proof has no room stops hashing until there is room.
-pub const FOUND_PROOFS_CAPACITY: usize = 16;
+const FOUND_PROOFS_CAPACITY: usize = 16;
 
 /// What a pool hashes with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

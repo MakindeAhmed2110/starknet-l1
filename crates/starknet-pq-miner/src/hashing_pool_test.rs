@@ -16,7 +16,7 @@ fn one_in_16() -> CompactTarget {
 /// No header meets it in the time a test runs: one in 2^192 does.
 const NEVER_MET: CompactTarget = CompactTarget::HARDEST;
 /// How long a test waits for the threads before it fails.
-const DEADLINE: Duration = Duration::from_secs(30);
+const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a test watches to see that the threads did nothing.
 const QUIET_TIME: Duration = Duration::from_millis(200);
 
@@ -59,9 +59,9 @@ fn pool(num_threads: u16) -> (HashingPool, Receiver<FoundProof>, Arc<HashingStat
 
 /// The next proof, or `None` when the threads ended.
 async fn next_proof(found: &mut Receiver<FoundProof>) -> Option<FoundProof> {
-    tokio::time::timeout(DEADLINE, found.recv())
+    tokio::time::timeout(TEST_TIMEOUT, found.recv())
         .await
-        .unwrap_or_else(|_| panic!("no proof and no end of the threads within {DEADLINE:?}"))
+        .unwrap_or_else(|_| panic!("no proof and no end of the threads within {TEST_TIMEOUT:?}"))
 }
 
 /// The first proof the thread on `extra_nonces` finds for `work`.
@@ -148,7 +148,7 @@ async fn taking_the_work_away_stops_the_threads() {
     pool.set_work(None);
     // Each thread finishes the batch it is on; the count then stands still. The proofs are
     // taken as they come, so that no thread waits for room.
-    let hashes_once_idle = tokio::time::timeout(DEADLINE, async {
+    let hashes_once_idle = tokio::time::timeout(TEST_TIMEOUT, async {
         loop {
             let hashes_before = stats.hashes.load(Ordering::Relaxed);
             tokio::time::sleep(QUIET_TIME).await;
@@ -204,7 +204,7 @@ async fn dropping_the_pool_ends_idle_threads() {
 
 /// Waits until the threads have hashed something.
 async fn threads_hashing(stats: &HashingStats) {
-    tokio::time::timeout(DEADLINE, async {
+    tokio::time::timeout(TEST_TIMEOUT, async {
         while stats.hashes.load(Ordering::Relaxed) == 0 {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
@@ -222,7 +222,7 @@ async fn dropping_the_receiver_ends_threads_that_find_no_proof() {
     drop(found);
     // The pool is still held, so only the dropped receiver ends the threads: the count
     // then stands still.
-    tokio::time::timeout(DEADLINE, async {
+    tokio::time::timeout(TEST_TIMEOUT, async {
         loop {
             let hashes_before = stats.hashes.load(Ordering::Relaxed);
             tokio::time::sleep(QUIET_TIME).await;
@@ -257,7 +257,7 @@ async fn a_full_queue_of_proofs_makes_the_threads_wait_and_loses_none() {
         .last()
         .expect("the queue holds a proof or more");
     let num_hashes_before_waiting = u64::from(last_proof_nonce) + 1;
-    tokio::time::timeout(DEADLINE, async {
+    tokio::time::timeout(TEST_TIMEOUT, async {
         while stats.hashes.load(Ordering::Relaxed) < num_hashes_before_waiting {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }

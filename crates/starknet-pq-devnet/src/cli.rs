@@ -26,17 +26,17 @@ use crate::mining_rpc_config::{MiningFlags, MiningFlagsError, MiningPassword};
 /// Expected hashes per block at the start when `--difficulty` is not given: about 10 seconds
 /// for one miner of 9 million SHA-256d hashes per second (about what one optimized thread
 /// does). Producers do not hash, so their number does not count.
-pub const DEFAULT_DIFFICULTY: u64 = 90_000_000;
-pub const DEFAULT_NETWORK: NetworkId = NetworkId(1);
+const DEFAULT_DIFFICULTY: u64 = 90_000_000;
+const DEFAULT_NETWORK: NetworkId = NetworkId(1);
 /// Hash-based, like the rest of the design.
-pub const DEFAULT_SCHEME: SignatureScheme = SignatureScheme::SlhBlake2s128s;
-pub const DEFAULT_SEED: u64 = 2026;
+const DEFAULT_SCHEME: SignatureScheme = SignatureScheme::SlhBlake2s128s;
+const DEFAULT_SEED: u64 = 2026;
 pub const DEFAULT_STATUS_SECS: u64 = 5;
 pub const MAX_STATUS_SECS: u64 = 3_600;
 
 /// Payments the transaction simulator sends per block interval when `--txs-per-block` is not
 /// given.
-pub const DEFAULT_TX_SIMULATOR_TXS_PER_BLOCK: u64 = 5;
+const DEFAULT_TX_SIMULATOR_TXS_PER_BLOCK: u64 = 5;
 
 /// The usage text.
 pub const USAGE: &str = "\

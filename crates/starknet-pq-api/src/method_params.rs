@@ -38,7 +38,7 @@ pub struct StatusParams {
 }
 
 /// The word that names the head as a `block_id`.
-pub const LATEST: &str = "latest";
+const LATEST: &str = "latest";
 
 /// A `block_id`, always a string: a block's hash as `0x` and 64 lowercase hex digits; a height
 /// on the current chain as the API writes one, in decimal digits alone, with no sign and no

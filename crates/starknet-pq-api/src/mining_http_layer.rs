@@ -31,9 +31,9 @@ use crate::mining_counters::{MiningCounters, RequestRefusal};
 use crate::mining_credential::{MAX_USER_COLON_PASSWORD_BYTES, MiningAuth};
 
 /// The path of the mining calls: the root, where pool software sends them.
-pub const MINING_RPC_PATH: &str = "/";
+const MINING_RPC_PATH: &str = "/";
 /// The challenge of a 401, with Bitcoin Core's realm.
-pub const BASIC_CHALLENGE: &str = "Basic realm=\"jsonrpc\"";
+const BASIC_CHALLENGE: &str = "Basic realm=\"jsonrpc\"";
 /// How long a caller that presented a wrong credential waits for its 401.
 pub const WRONG_CREDENTIAL_DELAY: Duration = Duration::from_millis(250);
 /// The prefix of an `Authorization` header that carries HTTP basic authentication.

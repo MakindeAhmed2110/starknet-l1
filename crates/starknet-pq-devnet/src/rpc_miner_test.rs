@@ -13,7 +13,7 @@ use super::*;
 use crate::rpc_miner_config::RpcMinerCredential;
 
 /// How long a test waits for the miner before it fails.
-const DEADLINE: Duration = Duration::from_secs(30);
+const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// `__cookie__:ab12` in base64.
 const COOKIE_AUTHORIZATION: &str = "Basic X19jb29raWVfXzphYjEy";
 
@@ -140,7 +140,7 @@ fn header_of(head: &str, name: &str) -> Option<String> {
 
 /// The value `condition` gives, once it gives one.
 async fn eventually<T>(waited_for: &str, condition: impl Fn() -> Option<T>) -> T {
-    tokio::time::timeout(DEADLINE, async {
+    tokio::time::timeout(TEST_TIMEOUT, async {
         loop {
             if let Some(value) = condition() {
                 return value;
@@ -149,7 +149,7 @@ async fn eventually<T>(waited_for: &str, condition: impl Fn() -> Option<T>) -> T
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("{waited_for}: not within {DEADLINE:?}"))
+    .unwrap_or_else(|_| panic!("{waited_for}: not within {TEST_TIMEOUT:?}"))
 }
 
 #[tokio::test]
@@ -347,7 +347,7 @@ async fn a_run_with_a_metrics_address_answers_scrapes_with_its_figures() {
     let producer = StubProducer::start(CompactTarget::EASIEST).await;
     let mut config = producer.config(RpcMinerCredential::None);
     config.metrics_listen = Some(SocketAddr::from(([127, 0, 0, 1], 0)));
-    config.run_for = Some(DEADLINE);
+    config.run_for = Some(TEST_TIMEOUT);
     let out = SharedOut::default();
     let mut run_out = out.clone();
     let running = tokio::spawn(async move { run(config, &mut run_out).await });
@@ -360,7 +360,7 @@ async fn a_run_with_a_metrics_address_answers_scrapes_with_its_figures() {
     .await;
     let accepted = "spq_miner_proofs_total{outcome=\"accepted\"}";
     // Scraped again until the producer accepted a proof: then the counts have moved.
-    let answer = tokio::time::timeout(DEADLINE, async {
+    let answer = tokio::time::timeout(TEST_TIMEOUT, async {
         loop {
             let answer = scrape(&metrics_addr).await;
             if sample_value(&answer, accepted) >= 1 {

@@ -26,9 +26,9 @@ use starknet_pq_p2p::units::Height;
 use tower::{Layer, Service};
 
 /// The path of the JSON-RPC methods. Its number is the API's major version.
-pub const RPC_PATH: &str = "/v0";
+const RPC_PATH: &str = "/v0";
 /// The path of the health check.
-pub const HEALTH_PATH: &str = "/health";
+const HEALTH_PATH: &str = "/health";
 /// How long a browser may reuse a preflight's answer, in seconds.
 const PREFLIGHT_MAX_AGE_SECS: &str = "86400";
 const ANY_ORIGIN: HeaderValue = HeaderValue::from_static("*");
@@ -50,7 +50,7 @@ pub const STATUS_HEAD_BEHIND: &str = "head_behind";
 
 /// The whole body of a 503 from a node whose service has stopped, as it shuts down: there is
 /// no head or peer count left to read.
-pub const STOPPED_BODY: &str = "{\"status\":\"stopped\"}";
+const STOPPED_BODY: &str = "{\"status\":\"stopped\"}";
 
 /// The body of the health check's answer from a running node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

@@ -124,7 +124,7 @@ fn funded_accounts_are_distinct_reproducible_and_differ_per_network() {
     assert!(
         genesis
             .iter()
-            .all(|(_, balance)| *balance == FUNDED_BALANCE)
+            .all(|(_, balance)| *balance == *FUNDED_BALANCE)
     );
     assert_eq!(genesis[3].0, accounts.address(3));
     assert_eq!(accounts.key(3).address(), accounts.address(3));
@@ -186,7 +186,7 @@ fn the_pinned_addresses_are_the_ones_the_genesis_state_funds() {
     let pinned: Vec<(String, u128)> = PINNED_FUNDED_ADDRESSES
         .iter()
         .filter(|&&(network, scheme, index, _)| network == 1 && scheme == SLH_BLAKE2S && index < 4)
-        .map(|&(_, _, _, address_hex)| (address_hex.to_owned(), FUNDED_BALANCE))
+        .map(|&(_, _, _, address_hex)| (address_hex.to_owned(), *FUNDED_BALANCE))
         .collect();
     assert_eq!(funded, pinned);
 }
@@ -517,7 +517,7 @@ fn the_rules_are_the_network_s_target_adjustment_base_price_and_reward() {
             start_target: compact(0x2019_9999),
             difficulty_adjustment: None,
             base_price: BasePriceRule::constant(NonZeroGasPrice::MIN),
-            reward: Amount(BLOCK_REWARD),
+            reward: BLOCK_REWARD,
         }
     );
     let adjusted = ChainParams {

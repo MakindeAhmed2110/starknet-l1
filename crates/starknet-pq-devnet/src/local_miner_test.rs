@@ -93,7 +93,7 @@ async fn a_local_miner_makes_a_producer_s_blocks_and_is_paid_for_them() {
         .unwrap();
     assert_eq!(
         *at_head.record.balance,
-        BLOCK_REWARD * u128::from(at_head.head.height.0)
+        *BLOCK_REWARD * u128::from(at_head.head.height.0)
     );
     let producer_s_own = producer.handle().account(reward_address(1)).await.unwrap();
     assert_eq!(*producer_s_own.balance, 0);

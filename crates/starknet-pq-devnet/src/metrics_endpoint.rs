@@ -31,7 +31,7 @@ use crate::devnet_producer::DevnetStatus;
 use crate::rpc_miner::RpcMinerStatus;
 
 /// The path a scrape asks for.
-pub const METRICS_PATH: &str = "/metrics";
+const METRICS_PATH: &str = "/metrics";
 /// The most bytes of a request that are read. A scrape's request is a few hundred bytes.
 pub const MAX_REQUEST_BYTES: usize = 8 * 1024;
 /// How long a connection has to send its request and take the answer.

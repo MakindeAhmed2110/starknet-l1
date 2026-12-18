@@ -24,7 +24,7 @@ pub struct ServedMethod {
 }
 
 /// The usage line of `help`.
-pub const HELP_USAGE: &str = "help ( \"command\" )";
+const HELP_USAGE: &str = "help ( \"command\" )";
 
 /// Every method the port serves, in the order `help` lists them: by category, then by name.
 pub const SERVED_METHODS: [ServedMethod; 4] = [

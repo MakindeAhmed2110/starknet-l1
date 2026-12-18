@@ -200,7 +200,7 @@ async fn producers_make_blocks_only_with_miners_which_are_paid_for_them() {
     // payments in them on top; the producers, whose candidates these were, nothing.
     for (address, num_blocks) in miner_addresses.into_iter().zip(num_blocks_of) {
         let record = producer_0.handle().account(address).await.unwrap();
-        assert!(*record.balance >= BLOCK_REWARD * u128::from(num_blocks));
+        assert!(*record.balance >= *BLOCK_REWARD * u128::from(num_blocks));
         assert_eq!(*record.balance == 0, num_blocks == 0);
     }
     for producer_id in 1..=3 {

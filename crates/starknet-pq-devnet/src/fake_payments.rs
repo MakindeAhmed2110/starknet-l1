@@ -28,16 +28,16 @@ use crate::chain_params::{
 };
 
 /// Amounts are drawn from `1..=MAX_PAYMENT_AMOUNT`.
-pub const MAX_PAYMENT_AMOUNT: u64 = 100;
+const MAX_PAYMENT_AMOUNT: Amount = Amount(100);
 /// Priorities per unit of gas are drawn from `1..=MAX_PAYMENT_PRIORITY`.
-pub const MAX_PAYMENT_PRIORITY: u64 = 20;
+const MAX_PAYMENT_PRIORITY: GasPrice = GasPrice(20);
 // A change, a recovery included, takes the priority of the payment it stands in place of, so
 // the cap of a change holds every priority drawn.
-const _: () = assert!(MAX_PAYMENT_PRIORITY as u128 <= MAX_POLICY_CHANGE_TIP.0);
+const _: () = assert!(MAX_PAYMENT_PRIORITY.0 <= MAX_POLICY_CHANGE_TIP.0);
 /// A millionth of a funded balance. At the default price this far exceeds the fees on a
 /// payment, so paying it leaves the following overdraft short unless another payment
 /// covers the difference. At higher prices the unused fee budget can cover it too.
-pub const OVERDRAWN_AMOUNT: u128 = 1_000_000_000;
+pub const OVERDRAWN_AMOUNT: Amount = Amount(1_000_000_000);
 /// The least time between two payments of the transaction simulator: 6000 a minute.
 pub const MIN_PAYMENT_INTERVAL: Duration = Duration::from_millis(10);
 /// The nonce of the one recovery of [`RECOVERED_ACCOUNT_INDEX`] ([`Order::Recover`]): the one
@@ -52,7 +52,7 @@ pub const RECOVERY_NONCE: Nonce = Nonce(1);
 /// recipient. The body's encoding is fixed-width, so the network, the sender, the recipient,
 /// the nonce, the amount and the priority do not change it.
 pub fn fake_payment_gas() -> GasAmount {
-    action_least_gas(&sample_payment(GasPrice(u128::from(MAX_PAYMENT_PRIORITY))))
+    action_least_gas(&sample_payment(MAX_PAYMENT_PRIORITY))
 }
 
 /// One transfer at the maximum priority, reserving the amount promised before an overdraft.
@@ -62,12 +62,12 @@ fn sample_payment(price: GasPrice) -> ActionBody {
         sender: Address::default(),
         nonce: Nonce(1),
         price,
-        priority: GasPrice(u128::from(MAX_PAYMENT_PRIORITY)),
+        priority: MAX_PAYMENT_PRIORITY,
         payload: Action::Transfer(
             TripletIndex::new(0).expect("the initial transfer row"),
             Transfers::new(vec![Transfer {
                 recipient: Address::from([1; 32]),
-                amount: Amount(OVERDRAWN_AMOUNT),
+                amount: OVERDRAWN_AMOUNT,
             }])
             .expect("one transfer is within the limit"),
         ),
@@ -108,7 +108,7 @@ impl FakePayments {
             accounts.len()
         );
         let max_base_price = min_price.get().checked_add(min_price.get())?;
-        let price = max_base_price.checked_add(GasPrice(u128::from(MAX_PAYMENT_PRIORITY)))?;
+        let price = max_base_price.checked_add(MAX_PAYMENT_PRIORITY)?;
         // Budget every range for the longest startup sequence. The guardian-signed transfer
         // costs more gas than the simulator's single-key policy changes. Before the overdraft,
         // setup, payment, cancellation and the next payment have paid at most the fixed
@@ -119,7 +119,7 @@ impl FakePayments {
         let fee = gas.checked_mul(min_price.get().checked_add(body.priority)?)?;
         let previous_fees = Amount(fee.0.checked_mul(4)?);
         let budget = previous_fees.checked_add(action_max_cost(&body, gas)?)?;
-        if budget >= Amount(FUNDED_BALANCE) {
+        if budget >= FUNDED_BALANCE {
             return None;
         }
         Some(Self {
@@ -140,21 +140,21 @@ impl FakePayments {
                 ^ sender.wrapping_mul(0x9E37_79B9_7F4A_7C15)
                 ^ nonce.wrapping_mul(0xBF58_476D_1CE4_E5B9),
         );
-        let offset = generator.in_range(1, account_index(num_accounts - 1));
+        let offset = generator.in_range(1, u128::from(account_index(num_accounts - 1)));
         let offset = usize::try_from(offset).expect("below the account count");
         let recipient = self.paying_accounts.start + (account + offset) % num_accounts;
-        let priority = u128::from(generator.in_range(1, MAX_PAYMENT_PRIORITY));
+        let priority = GasPrice(generator.in_range(1, MAX_PAYMENT_PRIORITY.0));
         Payment {
             transfers: Transfers::new(vec![Transfer {
                 recipient: self.accounts.address(recipient),
-                amount: Amount(u128::from(generator.in_range(1, MAX_PAYMENT_AMOUNT))),
+                amount: Amount(generator.in_range(1, *MAX_PAYMENT_AMOUNT)),
             }])
             .expect("one transfer is within the limit"),
             price: self
                 .max_base_price
-                .checked_add(GasPrice(priority))
+                .checked_add(priority)
                 .expect("the maximum priority fits at construction"),
-            priority: GasPrice(priority),
+            priority,
             // The simulator has nothing to say to a reader of its payments.
             metadata: None,
         }
@@ -203,7 +203,7 @@ impl FakePayments {
             3 => {
                 payment.transfers = Transfers::new(vec![Transfer {
                     recipient,
-                    amount: Amount(OVERDRAWN_AMOUNT),
+                    amount: OVERDRAWN_AMOUNT,
                 }])
                 .expect("one transfer is within the limit");
                 Order::Pay(payment)
@@ -258,8 +258,8 @@ impl SplitMix64 {
 
     /// A value in `min..=max`, with a slight bias towards low values that does not matter
     /// here.
-    const fn in_range(&mut self, min: u64, max: u64) -> u64 {
-        min + self.next_u64() % (max - min + 1)
+    fn in_range(&mut self, min: u128, max: u128) -> u128 {
+        min + u128::from(self.next_u64()) % (max - min + 1)
     }
 }
 

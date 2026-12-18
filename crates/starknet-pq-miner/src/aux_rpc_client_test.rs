@@ -136,24 +136,26 @@ fn aux_block_answer() -> Value {
 
 /// How long a test waits on a socket. An exchange with the stub takes milliseconds; a test
 /// that waits this long fails and says what it waited for, where it would hang.
-const SOCKET_DEADLINE: Duration = Duration::from_secs(30);
+const SOCKET_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// What `exchange` gives, within [`SOCKET_DEADLINE`].
-async fn within_deadline<T>(waited_for: &str, exchange: impl Future<Output = T>) -> T {
-    tokio::time::timeout(SOCKET_DEADLINE, exchange)
+/// What `exchange` gives, within [`SOCKET_TIMEOUT`].
+async fn within_socket_timeout<T>(waited_for: &str, exchange: impl Future<Output = T>) -> T {
+    tokio::time::timeout(SOCKET_TIMEOUT, exchange)
         .await
-        .unwrap_or_else(|_| panic!("{waited_for} did not finish within {SOCKET_DEADLINE:?}"))
+        .unwrap_or_else(|_| panic!("{waited_for} did not finish within {SOCKET_TIMEOUT:?}"))
 }
 
 /// The request the stub `server` read.
 async fn request_read_by(server: JoinHandle<ReceivedRequest>) -> ReceivedRequest {
-    within_deadline("the stub server", server).await.unwrap()
+    within_socket_timeout("the stub server", server)
+        .await
+        .unwrap()
 }
 
 /// What `create_aux_block` returns when the stub answers with `response`.
 async fn create_against(response: Vec<u8>) -> Result<AuxBlock, AuxRpcError> {
     let (host_and_port, server) = stub_server(response).await;
-    let result = within_deadline(
+    let result = within_socket_timeout(
         "the call",
         client(&host_and_port).create_aux_block(&reward_address()),
     )
@@ -165,7 +167,7 @@ async fn create_against(response: Vec<u8>) -> Result<AuxBlock, AuxRpcError> {
 /// What `submit_aux_block` returns when the stub answers with `response`.
 async fn submit_against(response: Vec<u8>) -> Result<bool, AuxRpcError> {
     let (host_and_port, server) = stub_server(response).await;
-    let result = within_deadline(
+    let result = within_socket_timeout(
         "the call",
         client(&host_and_port).submit_aux_block(&block_hash(), &[0x01, 0xab, 0xff]),
     )
@@ -177,7 +179,7 @@ async fn submit_against(response: Vec<u8>) -> Result<bool, AuxRpcError> {
 #[tokio::test]
 async fn create_aux_block_sends_the_call_and_parses_the_answer() {
     let (host_and_port, server) = stub_server(result_response(&aux_block_answer())).await;
-    let aux_block = within_deadline(
+    let aux_block = within_socket_timeout(
         "the call",
         client(&host_and_port).create_aux_block(&reward_address()),
     )
@@ -226,7 +228,7 @@ async fn create_aux_block_sends_the_call_and_parses_the_answer() {
 async fn submit_aux_block_sends_the_call_and_returns_the_producers_verdict() {
     for verdict in [true, false] {
         let (host_and_port, server) = stub_server(result_response(&json!(verdict))).await;
-        let accepted = within_deadline(
+        let accepted = within_socket_timeout(
             "the call",
             client(&host_and_port).submit_aux_block(&block_hash(), &[0x01, 0xab, 0xff]),
         )
@@ -255,7 +257,7 @@ async fn submit_aux_block_sends_the_call_and_returns_the_producers_verdict() {
 async fn a_client_without_credentials_sends_no_authorization_and_the_urls_path_is_used() {
     let (host_and_port, server) = stub_server(result_response(&json!(true))).await;
     let endpoint = AuxRpcEndpoint::from_url(&format!("http://{host_and_port}/mining?x=1")).unwrap();
-    let accepted = within_deadline(
+    let accepted = within_socket_timeout(
         "the call",
         AuxRpcClient::new(endpoint, None).submit_aux_block(&block_hash(), &[]),
     )
@@ -487,7 +489,7 @@ async fn a_producer_that_does_not_listen_is_a_transport_failure() {
     let host_and_port = listener.local_addr().unwrap().to_string();
     drop(listener);
     assert_eq!(
-        within_deadline(
+        within_socket_timeout(
             "the call",
             client(&host_and_port).create_aux_block(&reward_address())
         )

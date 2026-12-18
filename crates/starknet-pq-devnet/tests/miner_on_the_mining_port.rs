@@ -240,7 +240,7 @@ async fn a_miner_on_the_mining_port_mines_blocks_a_second_node_accepts_and_is_pa
         .unwrap();
     assert_eq!(
         *at_head.record.balance,
-        BLOCK_REWARD * u128::from(at_head.head.height.0),
+        *BLOCK_REWARD * u128::from(at_head.head.height.0),
         "the miner's balance at height {}",
         at_head.head.height.0
     );

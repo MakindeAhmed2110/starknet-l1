@@ -28,17 +28,17 @@ use crate::method_results::{
 use crate::network_info::NetworkInfo;
 
 /// The network's parameters and the build.
-pub const GET_NETWORK: &str = "spq_getNetwork";
+const GET_NETWORK: &str = "spq_getNetwork";
 /// The head and the next block's base price.
-pub const GET_HEAD: &str = "spq_getHead";
+const GET_HEAD: &str = "spq_getHead";
 /// An account's record and policy state at one head.
-pub const GET_ACCOUNT: &str = "spq_getAccount";
+const GET_ACCOUNT: &str = "spq_getAccount";
 /// Hands the node a transaction.
-pub const SUBMIT_TRANSACTION: &str = "spq_submitTransaction";
+const SUBMIT_TRANSACTION: &str = "spq_submitTransaction";
 /// Where the node holds a transaction.
-pub const GET_TRANSACTION_STATUS: &str = "spq_getTransactionStatus";
+const GET_TRANSACTION_STATUS: &str = "spq_getTransactionStatus";
 /// A stored block's header and transaction list.
-pub const GET_BLOCK: &str = "spq_getBlock";
+const GET_BLOCK: &str = "spq_getBlock";
 
 /// What every method works on.
 pub struct ApiContext {

@@ -9097,7 +9097,7 @@ const WAITING_TRANSFER_PRIORITY: u128 = 2;
 /// transfer that pays in its block: [`gas_creating`] before the release, which creates the
 /// recipient's record, and [`gas`] after it.
 fn waiting_transfer_fee(priority: u128, transfer_gas: u128) -> u128 {
-    (1 + priority) * (transfer_gas + u128::from(DELAYED_ROW_GAS))
+    (1 + priority) * (transfer_gas + u128::from(DELAYED_ROW_GAS.0))
 }
 
 /// What the release of the transfer of [`node_with_a_waiting_transfer`] leaves its account: a

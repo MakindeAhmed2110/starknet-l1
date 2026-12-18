@@ -23,11 +23,11 @@ use crate::{Address, Amount, Digest, GasAmount, GasPrice, Nonce, Transfer, Trans
 
 #[test]
 fn test_costs_are_the_documented_placeholders() {
-    assert_eq!(SIGNATURE_VERIFICATION_GAS, 50_000);
-    assert_eq!(BALANCE_CHANGE_GAS, 500);
-    assert_eq!(BODY_BYTE_GAS, 16);
-    assert_eq!(RECORD_CREATE_GAS, 20_000);
-    assert_eq!(POLICY_BYTE_GAS, 64);
+    assert_eq!(SIGNATURE_VERIFICATION_GAS, GasAmount(50_000));
+    assert_eq!(BALANCE_CHANGE_GAS, GasAmount(500));
+    assert_eq!(BODY_BYTE_GAS, GasAmount(16));
+    assert_eq!(RECORD_CREATE_GAS, GasAmount(20_000));
+    assert_eq!(POLICY_BYTE_GAS, GasAmount(64));
     assert_eq!(BLOCK_GAS_LIMIT, GasAmount(30_000_000));
 }
 
@@ -94,7 +94,7 @@ fn transfers(num_transfers: usize) -> Transfers {
 
 #[test]
 fn test_a_waiting_row_costs_what_a_new_record_costs() {
-    assert_eq!(DELAYED_ROW_GAS, 20_000);
+    assert_eq!(DELAYED_ROW_GAS, GasAmount(20_000));
 }
 
 /// A transfer that waits in the queue, of `num_transfers` transfers, whose request paid to

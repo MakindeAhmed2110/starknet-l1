@@ -24,22 +24,22 @@ use crate::{AccountPolicy, MAX_SIGNATURES, RoleLists};
 
 /// Authorization gas per entry across the sender and guardian lists. Signature length
 /// does not change the charge.
-pub const SIGNATURE_VERIFICATION_GAS: u64 = 50_000;
+pub const SIGNATURE_VERIFICATION_GAS: GasAmount = GasAmount(50_000);
 /// Execution gas per balance change: the sender's debit and each recipient's credit.
-pub const BALANCE_CHANGE_GAS: u64 = 500;
+pub const BALANCE_CHANGE_GAS: GasAmount = GasAmount(500);
 /// Transaction-data gas per byte of the encoded body.
-pub const BODY_BYTE_GAS: u64 = 16;
+pub const BODY_BYTE_GAS: GasAmount = GasAmount(16);
 /// State-diff gas per account record the transaction creates.
-pub const RECORD_CREATE_GAS: u64 = 20_000;
+pub const RECORD_CREATE_GAS: GasAmount = GasAmount(20_000);
 /// State-diff gas per byte of a new policy.
-pub const POLICY_BYTE_GAS: u64 = 64;
+pub const POLICY_BYTE_GAS: GasAmount = GasAmount(64);
 
 /// The most gas one block holds, `block_gas_limit`.
 pub const BLOCK_GAS_LIMIT: GasAmount = GasAmount(30_000_000);
 
 /// State-diff gas of the row a transfer that waits adds to the queue of delayed transfers
 /// (`docs/agents/WORKING_DESIGN.md`, item 30). Set to the gas of creating an account record.
-pub const DELAYED_ROW_GAS: u64 = 20_000;
+pub const DELAYED_ROW_GAS: GasAmount = GasAmount(20_000);
 
 /// The weight of `delayed_transfer` (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.2): what examining
 /// it costs the block that reads it as ready, and what its request pays for beside the gas of
@@ -57,15 +57,16 @@ pub fn delayed_transfer_weight(delayed_transfer: &DelayedTransfer) -> GasAmount 
 /// [`MAX_RECIPIENTS`] transfers, each to a recipient the request paid to create. A network's
 /// limit on the weight a block releases is at least this, so that every transfer can be
 /// released.
-pub const MAX_DELAYED_TRANSFER_WEIGHT: GasAmount =
-    GasAmount(DELAYED_ROW_GAS + MAX_RECIPIENTS as u64 * (BALANCE_CHANGE_GAS + RECORD_CREATE_GAS));
+pub const MAX_DELAYED_TRANSFER_WEIGHT: GasAmount = GasAmount(
+    DELAYED_ROW_GAS.0 + MAX_RECIPIENTS as u64 * (BALANCE_CHANGE_GAS.0 + RECORD_CREATE_GAS.0),
+);
 
 /// The gas of the dearest [`GasEffect`]: the larger of the heaviest delayed transfer and the
 /// longest policy written.
-const MAX_EFFECT_GAS: u64 = {
-    let writes = AccountPolicy::MAX_ENCODED_BYTES as u64 * POLICY_BYTE_GAS;
-    if MAX_DELAYED_TRANSFER_WEIGHT.0 > writes {
-        MAX_DELAYED_TRANSFER_WEIGHT.0
+const MAX_EFFECT_GAS: GasAmount = {
+    let writes = GasAmount(AccountPolicy::MAX_ENCODED_BYTES as u64 * POLICY_BYTE_GAS.0);
+    if MAX_DELAYED_TRANSFER_WEIGHT.0 > writes.0 {
+        MAX_DELAYED_TRANSFER_WEIGHT
     } else {
         writes
     }
@@ -77,10 +78,10 @@ const MAX_EFFECT_GAS: u64 = {
 /// field is capped. A network's block gas limit is at least it, so every transaction
 /// fits a block of its own.
 pub const KIND_GAS_MAX: GasAmount = GasAmount(
-    MAX_SIGNATURES as u64 * SIGNATURE_VERIFICATION_GAS
-        + MAX_ACTION_BODY_BYTES as u64 * BODY_BYTE_GAS
-        + BALANCE_CHANGE_GAS
-        + MAX_EFFECT_GAS,
+    MAX_SIGNATURES as u64 * SIGNATURE_VERIFICATION_GAS.0
+        + MAX_ACTION_BODY_BYTES as u64 * BODY_BYTE_GAS.0
+        + BALANCE_CHANGE_GAS.0
+        + MAX_EFFECT_GAS.0,
 );
 const _: () = assert!(
     KIND_GAS_MAX.0 <= BLOCK_GAS_LIMIT.0,
@@ -105,9 +106,10 @@ const _: () = assert!(
     "the length of every body of the account design fits a u16"
 );
 const _: () = assert!(
-    u16::MAX as u128 * (SIGNATURE_VERIFICATION_GAS + BODY_BYTE_GAS + 2 * POLICY_BYTE_GAS) as u128
-        + u8::MAX as u128 * (BALANCE_CHANGE_GAS + RECORD_CREATE_GAS) as u128
-        + (BALANCE_CHANGE_GAS + DELAYED_ROW_GAS) as u128
+    u16::MAX as u128
+        * (SIGNATURE_VERIFICATION_GAS.0 + BODY_BYTE_GAS.0 + 2 * POLICY_BYTE_GAS.0) as u128
+        + u8::MAX as u128 * (BALANCE_CHANGE_GAS.0 + RECORD_CREATE_GAS.0) as u128
+        + (BALANCE_CHANGE_GAS.0 + DELAYED_ROW_GAS.0) as u128
         <= u64::MAX as u128,
     "the gas of the widest counts the types hold fits a u64"
 );
@@ -206,19 +208,19 @@ impl GasEffect {
                 num_transfers,
                 num_records_paid_for,
             } => {
-                DELAYED_ROW_GAS
-                    + u64::from(num_transfers) * BALANCE_CHANGE_GAS
-                    + u64::from(num_records_paid_for) * RECORD_CREATE_GAS
+                DELAYED_ROW_GAS.0
+                    + u64::from(num_transfers) * BALANCE_CHANGE_GAS.0
+                    + u64::from(num_records_paid_for) * RECORD_CREATE_GAS.0
             }
             Effect::PaysTransfers {
                 num_transfers,
                 num_created_records,
             } => {
-                u64::from(num_transfers) * BALANCE_CHANGE_GAS
-                    + u64::from(num_created_records) * RECORD_CREATE_GAS
+                u64::from(num_transfers) * BALANCE_CHANGE_GAS.0
+                    + u64::from(num_created_records) * RECORD_CREATE_GAS.0
             }
             Effect::WritesPolicy { num_policy_bytes } => {
-                u64::from(num_policy_bytes) * POLICY_BYTE_GAS
+                u64::from(num_policy_bytes) * POLICY_BYTE_GAS.0
             }
         }
     }
@@ -262,9 +264,9 @@ pub fn action_gas(
 /// verifications, the `num_body_bytes` of its encoded body, and the balance change of the
 /// account that pays its fee.
 fn base_gas(num_signatures: u16, num_body_bytes: u16) -> u64 {
-    u64::from(num_signatures) * SIGNATURE_VERIFICATION_GAS
-        + u64::from(num_body_bytes) * BODY_BYTE_GAS
-        + BALANCE_CHANGE_GAS
+    u64::from(num_signatures) * SIGNATURE_VERIFICATION_GAS.0
+        + u64::from(num_body_bytes) * BODY_BYTE_GAS.0
+        + BALANCE_CHANGE_GAS.0
 }
 
 /// A valid action needs at least one signature. Even a delayed transfer

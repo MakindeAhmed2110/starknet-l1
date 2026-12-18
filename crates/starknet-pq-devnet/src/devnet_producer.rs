@@ -53,10 +53,10 @@ use crate::mining_rpc_config::MiningRpcConfig;
 
 /// The transaction simulator announces a transaction again if it is not included after this many
 /// block intervals.
-pub const REBROADCAST_AFTER_INTERVALS: u64 = 6;
+const REBROADCAST_AFTER_INTERVALS: u64 = 6;
 /// The transaction simulator remembers the transactions it sent this many nonces back, for
 /// reorgs.
-pub const TX_SIMULATOR_KEEP_NONCES: u64 = 16;
+const TX_SIMULATOR_KEEP_NONCES: u64 = 16;
 /// The database file inside a process's data directory.
 pub const STORAGE_FILE_NAME: &str = "chain.redb";
 

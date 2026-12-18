@@ -770,7 +770,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "head": head_ref,
             "address": payer,
             "exists": true,
-            "balance": (FUNDED_BALANCE - AMOUNT - fee).to_string(),
+            "balance": (*FUNDED_BALANCE - AMOUNT - fee).to_string(),
             "nonce": "1",
             "policy_state": initial_policy_state(),
             "alert": null,
@@ -806,7 +806,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(
         refused(
             api,
-            &transfer(&api_node, 1, recipient_address, FUNDED_BALANCE)
+            &transfer(&api_node, 1, recipient_address, *FUNDED_BALANCE)
         )
         .await,
         (12, "INSUFFICIENT_FUNDS".to_string(), Value::Null)

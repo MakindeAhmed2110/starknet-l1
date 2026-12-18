@@ -30,7 +30,7 @@ use crate::rpc_miner_config::{CookieFileError, MAX_RUN_SECS, RpcMinerConfig};
 
 /// Header nonces a thread hashes before it looks for other work: a few milliseconds of one
 /// thread, so new work is taken up well within the second between two polls.
-pub const HASHES_PER_BATCH: NonZeroU32 = NonZeroU32::new(1 << 16).expect("65,536 is not zero");
+const HASHES_PER_BATCH: NonZeroU32 = NonZeroU32::new(1 << 16).expect("65,536 is not zero");
 
 /// Why a miner did not start, or stopped.
 #[derive(Debug)]

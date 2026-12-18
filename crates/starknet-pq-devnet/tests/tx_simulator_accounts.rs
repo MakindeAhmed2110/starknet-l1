@@ -13,7 +13,7 @@ use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::AccountRecord;
-use starknet_pq_p2p::transaction::{Amount, Nonce, SignatureScheme};
+use starknet_pq_p2p::transaction::{Nonce, SignatureScheme};
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_producer::runner::RunError;
 
@@ -136,7 +136,7 @@ async fn two_tx_simulators_of_their_own_accounts_leave_the_others_untouched() {
         assert_eq!(
             producer.handle().account(address).await.unwrap(),
             AccountRecord {
-                balance: Amount(FUNDED_BALANCE),
+                balance: FUNDED_BALANCE,
                 nonce: Nonce(0),
             },
             "funded account {index} is outside both transaction simulators'"

@@ -19,7 +19,7 @@ use crate::worker_process::{DEFAULT_REDIAL_INTERVAL, WorkerConfig};
 
 /// The deepest a prover can be told to wait before it takes a block into a range, and the
 /// most blocks back it can be told to keep chain proofs for.
-pub const MAX_RANGE_DEPTH: u64 = 10_000;
+const MAX_RANGE_DEPTH: u64 = 10_000;
 
 /// The usage text.
 pub const USAGE: &str = "\

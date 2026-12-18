@@ -21,7 +21,7 @@ use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::AccountRecord;
-use starknet_pq_p2p::transaction::{Amount, Nonce, SignatureScheme};
+use starknet_pq_p2p::transaction::{Nonce, SignatureScheme};
 use starknet_pq_p2p::units::{Height, NetworkId};
 
 /// Expected hashes per block per producer; see `three_producers.rs`.
@@ -153,7 +153,7 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
         .await
         .unwrap();
     // The constant reward for every block, and the heads of the transactions on top.
-    assert!(*first_reward.balance > BLOCK_REWARD * u128::from(stale_height.0));
+    assert!(*first_reward.balance > *BLOCK_REWARD * u128::from(stale_height.0));
 
     // The second producer mines a heavier chain on its own, without transactions.
     let second_producer = launch(&config(vec![], Some(SECOND_PRODUCER)))
@@ -192,7 +192,7 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
     // funded account is back at its genesis record, and the first producer's rewards are gone.
     // The new chain holds no transaction, and nothing announces returned ones, so it stays so.
     let genesis_record = AccountRecord {
-        balance: Amount(FUNDED_BALANCE),
+        balance: FUNDED_BALANCE,
         nonce: Nonce(0),
     };
     assert!(

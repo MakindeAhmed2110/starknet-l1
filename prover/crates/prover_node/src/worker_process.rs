@@ -27,7 +27,7 @@ pub const DEFAULT_REDIAL_INTERVAL: Duration = Duration::from_secs(5);
 /// address whose machine is gone, such as a restarted pod's old address that the name still
 /// gave, drops the dial without an answer, and the operating system would retry it for about
 /// two minutes. A prover on a working network answers in milliseconds.
-pub const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Everything a proving worker takes.
 #[derive(Clone, Debug, PartialEq, Eq)]

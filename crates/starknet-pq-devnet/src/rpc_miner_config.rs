@@ -53,7 +53,7 @@ on a simulated Bitcoin block header, and hands in each proof it finds. Its block
   --verbose             log at debug level";
 
 /// The flag that names the mining RPC the miner is given its work by. Required.
-pub const MINING_RPC_FLAG: &str = "--mining-rpc";
+const MINING_RPC_FLAG: &str = "--mining-rpc";
 
 /// The longest `--run-secs`: a year. It keeps the time the run ends within what a clock holds.
 pub const MAX_RUN_SECS: u64 = 365 * 24 * 60 * 60;

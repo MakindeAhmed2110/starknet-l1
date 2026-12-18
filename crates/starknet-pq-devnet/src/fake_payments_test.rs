@@ -70,12 +70,12 @@ fn payments_are_within_the_fake_limits_and_go_to_another_funded_account() {
     for account in 0..accounts.len() {
         for nonce in 0..4 {
             let payment = payments.payment(account, Nonce(nonce));
-            assert!((1..=u128::from(MAX_PAYMENT_PRIORITY)).contains(&payment.priority.0));
+            assert!((1..=MAX_PAYMENT_PRIORITY.0).contains(&payment.priority.0));
             // The price leaves room for the whole priority at the highest base price.
             assert_eq!(payment.price.0, 14 + payment.priority.0);
             assert_eq!(payment.transfers.len(), 1);
             let transfer = payment.transfers.as_slice()[0];
-            assert!((1..=u128::from(MAX_PAYMENT_AMOUNT)).contains(&*transfer.amount));
+            assert!((1..=*MAX_PAYMENT_AMOUNT).contains(&*transfer.amount));
             assert_ne!(
                 transfer.recipient,
                 accounts.address(account),
@@ -189,7 +189,7 @@ fn test_an_account_with_a_long_delay_cancels_a_payment_and_overdraws_another() {
                 2 => Order::Pay(Payment {
                     transfers: Transfers::new(vec![Transfer {
                         recipient,
-                        amount: Amount(OVERDRAWN_AMOUNT),
+                        amount: OVERDRAWN_AMOUNT,
                     }])
                     .unwrap(),
                     ..payment
@@ -245,7 +245,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
         },
     );
     let record = |nonce: u64| AccountRecord {
-        balance: Amount(FUNDED_BALANCE),
+        balance: FUNDED_BALANCE,
         nonce: Nonce(nonce),
     };
     let in_force = |policy| PolicyStateAtHead {
@@ -315,7 +315,7 @@ fn test_the_overdrawn_amount_exceeds_fees_at_the_default_price() {
         },
     );
     let balance = ledger_core::AccountRecord {
-        balance: Amount(FUNDED_BALANCE),
+        balance: FUNDED_BALANCE,
         nonce: Nonce(5),
     };
     wallet.observe(0, balance.clone(), 1_000);
@@ -327,14 +327,14 @@ fn test_the_overdrawn_amount_exceeds_fees_at_the_default_price() {
             ..PolicyStateAtHead::default()
         },
     );
-    let highest_price = 2 + u128::from(MAX_PAYMENT_PRIORITY);
+    let highest_price = 2 + MAX_PAYMENT_PRIORITY.0;
     let overdraft = wallet
         .send(
             3,
             Order::Overdraw {
                 recipient: accounts.address(0),
                 price: GasPrice(highest_price),
-                priority: GasPrice(u128::from(MAX_PAYMENT_PRIORITY)),
+                priority: MAX_PAYMENT_PRIORITY,
             },
             1_000,
         )
@@ -342,10 +342,10 @@ fn test_the_overdrawn_amount_exceeds_fees_at_the_default_price() {
     let Action::Transfer(_, transfers) = &overdraft.body.payload else {
         panic!("an overdraft is a transfer");
     };
-    let most_fees = FUNDED_BALANCE - *transfers.as_slice()[0].amount;
+    let most_fees = *FUNDED_BALANCE - *transfers.as_slice()[0].amount;
     assert_eq!(most_fees % highest_price, 0);
     assert!(
-        OVERDRAWN_AMOUNT >= 100 * most_fees,
+        *OVERDRAWN_AMOUNT >= 100 * most_fees,
         "{OVERDRAWN_AMOUNT} against fees of at most {most_fees}"
     );
 }
@@ -440,7 +440,7 @@ fn a_range_from_zero_pays_as_the_whole_set_of_paying_accounts_of_that_size_did()
                 4 ^ sender.wrapping_mul(0x9E37_79B9_7F4A_7C15)
                     ^ nonce.wrapping_mul(0xBF58_476D_1CE4_E5B9),
             );
-            let recipient = (sender + generator.in_range(1, 7)) % 8;
+            let recipient = (u128::from(sender) + generator.in_range(1, 7)) % 8;
             assert_eq!(
                 payment.transfers.as_slice()[0].recipient,
                 accounts.address(usize::try_from(recipient).unwrap())
