@@ -2,7 +2,7 @@
 //! candidates it makes for the reward addresses miners name, and storing its own block once a
 //! proof of work comes for one.
 
-use ledger_core::GasPrice;
+use ledger_core::{GasPrice, priority_fee_per_gas};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -10,7 +10,6 @@ use crate::candidate_book::Candidate;
 use crate::executor::SignedBody;
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::merkle::tx_list_root;
-use crate::pool::priority_fee;
 use crate::producer::{
     BlockContent, BuiltBlock, SharedTemplate, Template, TemplateCandidate, select_transactions,
 };
@@ -394,7 +393,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     .iter()
                     .filter(|(_, entry)| entry.first_seen <= mature_before)
                     .filter_map(|(tx_hash, entry)| {
-                        let priority_fee = priority_fee(entry.price, entry.priority, base_price)?;
+                        let priority_fee =
+                            priority_fee_per_gas(entry.price, entry.priority, base_price)?;
                         Some(TemplateCandidate {
                             tx_hash: *tx_hash,
                             gas: entry.gas,

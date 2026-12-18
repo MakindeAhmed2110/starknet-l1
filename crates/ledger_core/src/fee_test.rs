@@ -4,25 +4,20 @@ use super::*;
 
 #[test]
 fn the_priority_fee_is_what_the_price_leaves_up_to_the_priority() {
-    // The price leaves 5 above the base price, more than the priority of 3.
-    assert_eq!(
-        priority_fee_per_gas(GasPrice(10), GasPrice(3), GasPrice(5)),
-        Some(GasPrice(3))
-    );
-    // The price leaves 1, less than the priority.
-    assert_eq!(
-        priority_fee_per_gas(GasPrice(6), GasPrice(3), GasPrice(5)),
-        Some(GasPrice(1))
-    );
-    // A price at the base price leaves nothing for the producer.
-    assert_eq!(
-        priority_fee_per_gas(GasPrice(5), GasPrice(3), GasPrice(5)),
-        Some(GasPrice(0))
-    );
-    assert_eq!(
-        priority_fee_per_gas(GasPrice(10), GasPrice(0), GasPrice(5)),
-        Some(GasPrice(0))
-    );
+    for (price, priority, base, expected) in [
+        (10, 3, 0, 3),
+        (10, 3, 5, 3),
+        (8, 3, 5, 3),
+        (6, 3, 5, 1),
+        (5, 3, 5, 0),
+        (10, 0, 5, 0),
+    ] {
+        assert_eq!(
+            priority_fee_per_gas(GasPrice(price), GasPrice(priority), GasPrice(base)),
+            Some(GasPrice(expected)),
+            "price {price}, priority {priority}, base {base}"
+        );
+    }
 }
 
 #[test]

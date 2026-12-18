@@ -90,51 +90,35 @@ fn room_is_made_by_evicting_strictly_lower_priority_fees_only() {
 }
 
 #[test]
-fn the_priority_fee_is_capped_by_what_the_price_leaves_above_the_base_price() {
-    // price 10, priority 4.
-    assert_eq!(
-        priority_fee(GasPrice(10), GasPrice(4), GasPrice(0)),
-        Some(GasPrice(4))
-    );
-    assert_eq!(
-        priority_fee(GasPrice(10), GasPrice(4), GasPrice(6)),
-        Some(GasPrice(4))
-    );
-    assert_eq!(
-        priority_fee(GasPrice(10), GasPrice(4), GasPrice(7)),
-        Some(GasPrice(3))
-    );
-    assert_eq!(
-        priority_fee(GasPrice(10), GasPrice(4), GasPrice(10)),
-        Some(GasPrice(0))
-    );
-    assert_eq!(priority_fee(GasPrice(10), GasPrice(4), GasPrice(11)), None);
-}
-
-#[test]
 fn the_order_follows_the_priority_fee_at_the_next_blocks_base_price() {
     let mut pool = pool(2, 1_000);
     // Prices 8 and 6, priorities 5 and 3.
     pool.insert(tx_hash(1), entry(1, 5, 100, 0));
     pool.insert(tx_hash(2), entry(2, 3, 100, 0));
     assert_eq!(pool.base_price(), GasPrice(0));
-    assert_eq!(pool.eligible_priority_fee(tx_hash(1)), Some(GasPrice(5)));
-    assert_eq!(pool.eligible_priority_fee(tx_hash(2)), Some(GasPrice(3)));
+    assert_eq!(
+        pool.by_priority_fee,
+        BTreeSet::from([(GasPrice(3), tx_hash(2)), (GasPrice(5), tx_hash(1))])
+    );
     // The lowest-paying one is evicted first.
     assert_eq!(pool.room_for(100, GasPrice(4)), Some(vec![tx_hash(2)]));
 
     // At a base price of 5 the fees are 3 and 1.
     pool.set_base_price(GasPrice(5));
-    assert_eq!(pool.eligible_priority_fee(tx_hash(1)), Some(GasPrice(3)));
-    assert_eq!(pool.eligible_priority_fee(tx_hash(2)), Some(GasPrice(1)));
+    assert_eq!(
+        pool.by_priority_fee,
+        BTreeSet::from([(GasPrice(1), tx_hash(2)), (GasPrice(3), tx_hash(1))])
+    );
     assert_eq!(pool.priority_fee(GasPrice(8), GasPrice(5)), GasPrice(3));
     assert_eq!(pool.room_for(100, GasPrice(2)), Some(vec![tx_hash(2)]));
     assert_eq!(pool.room_for(100, GasPrice(1)), None);
 
     // At a base price of 7 the second is not eligible and pays nothing; the first pays 1.
     pool.set_base_price(GasPrice(7));
-    assert_eq!(pool.eligible_priority_fee(tx_hash(1)), Some(GasPrice(1)));
-    assert_eq!(pool.eligible_priority_fee(tx_hash(2)), None);
+    assert_eq!(
+        pool.by_priority_fee,
+        BTreeSet::from([(GasPrice(0), tx_hash(2)), (GasPrice(1), tx_hash(1))])
+    );
     assert_eq!(pool.priority_fee(GasPrice(6), GasPrice(3)), GasPrice(0));
     assert_eq!(pool.room_for(100, GasPrice(1)), Some(vec![tx_hash(2)]));
     // Removal finds the entry under its fee at the current base price.
@@ -158,8 +142,10 @@ fn the_last_evicted_fee_moves_with_the_base_price() {
 
     // At a base price of 6 the members would pay 6 and 3, and the evicted one 2.
     pool.set_base_price(GasPrice(6));
-    assert_eq!(pool.eligible_priority_fee(tx_hash(2)), Some(GasPrice(6)));
-    assert_eq!(pool.eligible_priority_fee(tx_hash(3)), Some(GasPrice(3)));
+    assert_eq!(
+        pool.by_priority_fee,
+        BTreeSet::from([(GasPrice(3), tx_hash(3)), (GasPrice(6), tx_hash(2))])
+    );
     assert_eq!(pool.last_evicted_priority_fee(), Some(GasPrice(2)));
     // A newcomer paying 4 is above a member and above what the evicted one would pay now: it
     // enters, although 4 is below the 5 the evicted one paid at the old base price.

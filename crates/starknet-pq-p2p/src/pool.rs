@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ledger_core::{GasAmount, GasPrice, Nonce};
+use ledger_core::{GasAmount, GasPrice, Nonce, priority_fee_per_gas};
 
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::pool_replacement::ReplacementBid;
@@ -46,13 +46,6 @@ pub(crate) struct CheckedBid {
     pub head: BlockHash,
     /// A stale incumbent yields to any valid offer.
     pub bid: Option<ReplacementBid>,
-}
-
-/// The priority fee per unit of gas a transaction with `price` and `priority` pays in a block
-/// at `base_price`: what `price` leaves above the base price, up to `priority`. `None` if the
-/// transaction is not eligible for that block: `price` is below `base_price`.
-pub fn priority_fee(price: GasPrice, priority: GasPrice, base_price: GasPrice) -> Option<GasPrice> {
-    Some(price.checked_sub(base_price)?.min(priority))
 }
 
 /// The pool's size limits (design §5.5: values provisional).
@@ -160,8 +153,7 @@ impl TxPool {
             .entries
             .iter()
             .map(|(tx_hash, entry)| {
-                let fee =
-                    priority_fee(entry.price, entry.priority, base_price).unwrap_or(GasPrice(0));
+                let fee = self.priority_fee(entry.price, entry.priority);
                 (fee, *tx_hash)
             })
             .collect();
@@ -170,15 +162,7 @@ impl TxPool {
     /// The priority fee per unit of gas a transaction with `price` and `priority` would pay in
     /// the next block: the pool's order. Zero if it is not eligible for that block.
     pub fn priority_fee(&self, price: GasPrice, priority: GasPrice) -> GasPrice {
-        priority_fee(price, priority, self.base_price).unwrap_or(GasPrice(0))
-    }
-
-    /// The priority fee of a pool transaction in the next block, or `None` if it is not
-    /// eligible for it.
-    #[cfg(test)]
-    fn eligible_priority_fee(&self, tx_hash: TxHash) -> Option<GasPrice> {
-        let entry = self.entries.get(&tx_hash)?;
-        priority_fee(entry.price, entry.priority, self.base_price)
+        priority_fee_per_gas(price, priority, self.base_price).unwrap_or(GasPrice(0))
     }
 
     /// The priority fee the transaction most recently evicted for lack of room would pay in
