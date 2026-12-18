@@ -564,10 +564,7 @@ fn test_a_copy_signed_by_other_keys_than_a_row_of_its_body_alone_is_pooled_in_it
     );
 
     // Submitted locally, either copy finds it in the pool.
-    assert_eq!(
-        node.submit_transaction(tx, NOW),
-        SubmitOutcome::Placed(Placement::Pool)
-    );
+    assert_eq!(node.submit_transaction(tx, NOW), SubmitOutcome::Pool);
     assert_eq!(node.storage().tx(tx_hash), Some(other_copy));
 }
 
@@ -937,10 +934,7 @@ fn a_bid_below_the_minimum_cannot_compete_or_trigger_signature_verification() {
     let mut node = Node::new(config, MemoryStorage::new(), rules, NOW);
     let incumbent = bid(1, 2, 7);
     let hash = incumbent.tx_hash(TEST_NETWORK);
-    assert_eq!(
-        node.submit_transaction(incumbent, NOW),
-        SubmitOutcome::Placed(Placement::Pool)
-    );
+    assert_eq!(node.submit_transaction(incumbent, NOW), SubmitOutcome::Pool);
     let underpriced = bid(1, 2, 6);
     assert_eq!(
         node.submit_transaction(underpriced, NOW),
@@ -948,7 +942,6 @@ fn a_bid_below_the_minimum_cannot_compete_or_trigger_signature_verification() {
     );
     assert_eq!(node.metrics().signatures_verified, 1);
     assert!(node.pool().get(hash).unwrap().checked_bid.is_none());
-    assert!(node.waiting().is_empty());
 }
 
 #[test]
@@ -1000,7 +993,7 @@ fn a_network_of_two_schemes_admits_both_and_puts_them_in_one_block() {
     for tx in [&blake2s_tx, &sha2_tx] {
         assert!(matches!(
             node.submit_transaction(tx.clone(), NOW),
-            SubmitOutcome::Placed(_)
+            SubmitOutcome::Pool
         ));
     }
 
@@ -1042,7 +1035,6 @@ fn transactions_not_valid_on_the_state_are_refused_without_penalty() {
         let actions = deliver(&mut node, peer, tx);
         assert!(actions.is_empty(), "no penalty, nothing forwarded");
         assert!(!node.pool().contains(tx.tx_hash(TEST_NETWORK)));
-        assert!(!node.waiting().contains(tx.tx_hash(TEST_NETWORK)));
         assert!(!node.storage().has_tx(tx.tx_hash(TEST_NETWORK)));
     }
     assert_eq!(node.metrics().txs_refused, 4);
@@ -1079,7 +1071,6 @@ fn an_account_has_a_single_live_transaction() {
     let actions = deliver(&mut node, peer, &second);
     assert!(actions.is_empty());
     assert!(!node.pool().contains(second.tx_hash(TEST_NETWORK)));
-    assert!(!node.waiting().contains(second.tx_hash(TEST_NETWORK)));
     assert!(!node.storage().has_tx(second.tx_hash(TEST_NETWORK)));
     assert_eq!(node.num_peers(), 2);
 
@@ -1097,32 +1088,6 @@ fn an_account_has_a_single_live_transaction() {
 }
 
 #[test]
-fn a_waiting_transaction_is_served_and_not_fetched_again() {
-    let mut node = new_node();
-    let (peer, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-    let (cheap, dear) = (transaction(1, 0, 2, 2, 100), transaction(1, 0, 5, 2, 100));
-    deliver(&mut node, peer, &cheap);
-    // The dearer one replaces it in the pool, and it waits.
-    deliver(&mut node, peer, &dear);
-    assert!(node.waiting().contains(cheap.tx_hash(TEST_NETWORK)));
-    node.handle_message(
-        other,
-        Message::GetTxs(vec![cheap.tx_hash(TEST_NETWORK)]),
-        NOW,
-    );
-    assert_eq!(
-        messages_to(&node.drain_actions(), other),
-        vec![txs_reply(&[&cheap])]
-    );
-    node.handle_message(
-        other,
-        Message::TxAnnounce(vec![cheap.tx_hash(TEST_NETWORK)]),
-        NOW,
-    );
-    assert!(node.drain_actions().is_empty());
-}
-
-#[test]
 fn a_same_nonce_transaction_that_misses_the_margin_is_refused_before_its_authorization() {
     let mut node = new_node();
     let (peer, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
@@ -1137,7 +1102,6 @@ fn a_same_nonce_transaction_that_misses_the_margin_is_refused_before_its_authori
     let actions = deliver(&mut node, peer, &rival);
     assert_eq!(node.metrics().signatures_verified, signatures_verified);
     assert_eq!(node.metrics().txs_refused, txs_refused + 1);
-    assert!(!node.waiting().contains(rival.tx_hash(TEST_NETWORK)));
     assert!(!node.storage().has_tx(rival.tx_hash(TEST_NETWORK)));
     assert_eq!(messages_to(&actions, other), vec![]);
     // It is not held, so the node answers a request for it with "not found".
@@ -1162,11 +1126,10 @@ fn a_same_nonce_transaction_that_misses_the_margin_is_refused_before_its_authori
     // A local submission is refused the same way.
     assert_eq!(
         node.submit_transaction(transaction(1, 0, 10, 3, 1_002), NOW),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::ReplacementUnderpriced))
+        SubmitOutcome::Refused(Refusal::ReplacementUnderpriced)
     );
     assert_eq!(node.metrics().signatures_verified, signatures_verified);
     assert_eq!(node.metrics().txs_refused, txs_refused + 3);
-    assert!(node.waiting().is_empty());
 
     // One that meets the margin is verified and takes the pool slot.
     let dear = transaction(1, 0, 12, 2, 100);
@@ -1176,65 +1139,6 @@ fn a_same_nonce_transaction_that_misses_the_margin_is_refused_before_its_authori
         node.pool().of_sender(address(1)),
         Some(dear.tx_hash(TEST_NETWORK))
     );
-}
-
-#[test]
-fn a_verified_transaction_that_does_not_replace_is_refused_when_waiting_is_full() {
-    let mut config = funded(&[(1, FUNDS), (3, FUNDS)]);
-    config.waiting_limits.max_txs = 2;
-    let mut node = node_with(config);
-    let peer = pool_peer(&mut node, 1);
-    // Two replacements in the pool: the two replaced transactions fill `waiting`.
-    let (first, second, third) = (
-        transaction(1, 0, 10, 2, 100),
-        transaction(1, 0, 12, 2, 100),
-        transaction(1, 0, 14, 2, 100),
-    );
-    for tx in [&first, &second, &third] {
-        deliver(&mut node, peer, tx);
-    }
-    assert_eq!(
-        node.pool().of_sender(address(1)),
-        Some(third.tx_hash(TEST_NETWORK))
-    );
-    assert!(node.waiting().contains(first.tx_hash(TEST_NETWORK)));
-    assert!(node.waiting().contains(second.tx_hash(TEST_NETWORK)));
-
-    // A pending block lists another transaction with that nonce, so it is verified whatever
-    // the margin says. It does not replace the pool's, and `waiting` has no room for it.
-    let rival = transaction(1, 0, 14, 3, 100);
-    let never_arrives = transaction(3, 0, 2, 2, 1);
-    let pending = block_on(node.head().hash, &[&rival, &never_arrives], 1);
-    announce(&mut node, peer, &pending);
-    assert_eq!(
-        node.submit_transaction(rival.clone(), NOW),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::WaitingFull))
-    );
-    assert_eq!(
-        node.pool().of_sender(address(1)),
-        Some(third.tx_hash(TEST_NETWORK))
-    );
-    assert!(!node.waiting().contains(rival.tx_hash(TEST_NETWORK)));
-    assert_eq!(node.waiting().len(), 2);
-    // It is still held for the block that lists it, in memory.
-    assert!(node.pending().holds(rival.tx_hash(TEST_NETWORK)));
-    assert!(!node.storage().has_tx(rival.tx_hash(TEST_NETWORK)));
-    assert!(node.pending().contains(pending.hash()));
-
-    // A full `waiting` does not stand in the way of a replacement: a transaction that meets
-    // the margin goes to the pool, not to `waiting`.
-    let replacement = transaction(1, 0, 17, 2, 100);
-    let signatures_verified = node.metrics().signatures_verified;
-    deliver(&mut node, peer, &replacement);
-    assert_eq!(node.metrics().signatures_verified, signatures_verified + 1);
-    assert_eq!(
-        node.pool().of_sender(address(1)),
-        Some(replacement.tx_hash(TEST_NETWORK))
-    );
-    assert!(!node.waiting().contains(replacement.tx_hash(TEST_NETWORK)));
-    assert!(node.waiting().contains(first.tx_hash(TEST_NETWORK)));
-    assert!(node.waiting().contains(second.tx_hash(TEST_NETWORK)));
-    assert_eq!(node.waiting().len(), 2);
 }
 
 #[test]
@@ -1272,10 +1176,7 @@ fn test_replacement_and_eviction_each_persist_in_one_write() {
     ] {
         let hash = tx.tx_hash(TEST_NETWORK);
         let before = node.storage().num_writes;
-        assert_eq!(
-            node.submit_transaction(tx, NOW),
-            SubmitOutcome::Placed(Placement::Pool)
-        );
+        assert_eq!(node.submit_transaction(tx, NOW), SubmitOutcome::Pool);
         assert_eq!(node.storage().num_writes, before + 1);
         assert_eq!(node.storage().pool_members(), vec![(hash, NOW)]);
         assert_eq!(node.storage().tx_hashes(), vec![hash]);
@@ -1407,7 +1308,7 @@ fn the_next_block_is_stamped_now_or_a_second_after_a_head_that_is_not_before_now
 }
 
 #[test]
-fn a_higher_price_replaces_the_pool_transaction_and_the_other_waits() {
+fn a_sufficient_bid_replaces_and_discards_the_old_transaction() {
     let mut node = new_node();
     let (peer, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let cheap = transaction(1, 0, 10, 2, 100);
@@ -1432,19 +1333,17 @@ fn a_higher_price_replaces_the_pool_transaction_and_the_other_waits() {
             node.pool().of_sender(address(1)),
             Some(cheap.tx_hash(TEST_NETWORK))
         );
-        assert!(!node.waiting().contains(refused.tx_hash(TEST_NETWORK)));
         assert!(!node.storage().has_tx(refused.tx_hash(TEST_NETWORK)));
     }
     assert_eq!(node.metrics().txs_refused, 4);
     // Both up by the margin (the price 13 to 15, the priority 10 to 12): it takes the pool
-    // slot; the replaced one waits and leaves the tables.
+    // slot and removes the old transaction.
     let dear = transaction(1, 0, 12, 2, 100);
     let actions = deliver(&mut node, peer, &dear);
     assert_eq!(
         node.pool().of_sender(address(1)),
         Some(dear.tx_hash(TEST_NETWORK))
     );
-    assert!(node.waiting().contains(cheap.tx_hash(TEST_NETWORK)));
     assert!(!node.storage().has_tx(cheap.tx_hash(TEST_NETWORK)));
     assert_eq!(node.storage().pool_members().len(), 1);
     assert_eq!(
@@ -1452,18 +1351,15 @@ fn a_higher_price_replaces_the_pool_transaction_and_the_other_waits() {
         vec![Message::TxAnnounce(vec![dear.tx_hash(TEST_NETWORK)])]
     );
     assert_eq!(node.pool().len(), 1);
-    assert_eq!(node.waiting().len(), 1);
 }
 
 #[test]
-fn a_head_change_keeps_the_pool_transaction_over_a_waiting_one_that_does_not_meet_the_margin() {
+fn a_transaction_held_only_for_a_pending_block_does_not_compete_on_head_change() {
     let mut node = new_node();
     let (peer, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let pooled = transaction(1, 0, 10, 2, 100);
     deliver(&mut node, peer, &pooled);
-    // A higher priority under the same price does not replace the pool's. On its own it would
-    // be refused; a pending block lists it, so it is fetched for the block, verified, and
-    // waits beside the pool's transaction.
+    // The rival raises only priority. The pending block still needs the refused copy.
     let rival = signed_by(
         1,
         TxBody {
@@ -1488,21 +1384,22 @@ fn a_head_change_keeps_the_pool_transaction_over_a_waiting_one_that_does_not_mee
         node.pool().of_sender(address(1)),
         Some(pooled.tx_hash(TEST_NETWORK))
     );
-    assert!(node.waiting().contains(rival.tx_hash(TEST_NETWORK)));
-    // A block pays account 1, so its transactions are placed again; nothing else about the
-    // account changes, and the rival is no closer to the margin than it was.
+    assert!(node.pending().holds(rival.tx_hash(TEST_NETWORK)));
+    assert_eq!(node.metrics().txs_refused, 1);
+
+    // Paying the sender triggers a recheck. Offering the rival again would count a second refusal.
     let payment = transaction(2, 0, 2, 1, 5);
     deliver(&mut node, peer, &payment);
     let block = block_on(node.head().hash, &[&payment], 1);
     let actions = announce(&mut node, peer, &block);
     assert_eq!(node.head().hash, block.hash());
     assert_eq!(balance(&node, 1), FUNDS + 5);
+    assert_eq!(node.metrics().txs_refused, 1);
     assert_eq!(
         node.pool().of_sender(address(1)),
         Some(pooled.tx_hash(TEST_NETWORK))
     );
-    assert!(node.waiting().contains(rival.tx_hash(TEST_NETWORK)));
-    assert!(!node.waiting().contains(pooled.tx_hash(TEST_NETWORK)));
+    assert!(node.pending().holds(rival.tx_hash(TEST_NETWORK)));
     assert_eq!(
         node.storage().pool_members(),
         vec![(pooled.tx_hash(TEST_NETWORK), NOW)]
@@ -1528,12 +1425,11 @@ fn a_full_pool_admits_only_a_price_above_its_lowest() {
     deliver(&mut node, peer, &equal);
     assert!(!node.pool().contains(equal.tx_hash(TEST_NETWORK)));
     assert!(node.pool().contains(low.tx_hash(TEST_NETWORK)));
-    // Above the lowest: the lowest is evicted and dropped, not moved to `waiting`.
+    // Above the lowest: the lowest is evicted.
     let high = transaction(3, 0, 6, 9, 1);
     deliver(&mut node, peer, &high);
     assert!(node.pool().contains(high.tx_hash(TEST_NETWORK)));
     assert!(!node.pool().contains(low.tx_hash(TEST_NETWORK)));
-    assert!(!node.waiting().contains(low.tx_hash(TEST_NETWORK)));
     assert!(!node.storage().has_tx(low.tx_hash(TEST_NETWORK)));
     // Below the last evicted priority fee: refused.
     let cheap = transaction(4, 0, 4, 9, 1);
@@ -1985,27 +1881,24 @@ fn a_local_submission_is_placed_and_announced() {
     let tx = transaction(1, 0, 2, 2, 100);
     assert_eq!(
         node.submit_transaction(tx.clone(), NOW),
-        SubmitOutcome::Placed(Placement::Pool)
+        SubmitOutcome::Pool
     );
     assert_eq!(
         messages_to(&node.drain_actions(), peer),
         vec![Message::TxAnnounce(vec![tx.tx_hash(TEST_NETWORK)])]
     );
-    assert_eq!(
-        node.submit_transaction(tx, NOW),
-        SubmitOutcome::Placed(Placement::Pool)
-    );
+    assert_eq!(node.submit_transaction(tx, NOW), SubmitOutcome::Pool);
     assert_eq!(
         node.submit_transaction(transaction(1, 0, 1, 2, 100), NOW),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::ReplacementUnderpriced))
+        SubmitOutcome::Refused(Refusal::ReplacementUnderpriced)
     );
     assert_eq!(
         node.submit_transaction(transaction(1, 1, 2, 2, 100), NOW),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::NonceTooHigh))
+        SubmitOutcome::Refused(Refusal::NonceTooHigh)
     );
     assert_eq!(
         node.submit_transaction(transaction(1, 0, 2, 2, FUNDS), NOW),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::InsufficientFunds))
+        SubmitOutcome::Refused(Refusal::InsufficientFunds)
     );
     let forged = forged(3, body(3, 0, 2, 2, 100));
     assert_eq!(
@@ -2024,14 +1917,14 @@ fn the_checks_before_authorization_answer_as_submitting_does() {
     let verified = node.metrics().signatures_verified;
     let refused = node.metrics().txs_refused;
     let cases = [
-        (tx, SubmitOutcome::Placed(Placement::Pool)),
+        (tx, SubmitOutcome::Pool),
         (
             transaction(1, 1, 2, 2, 100),
-            SubmitOutcome::Placed(Placement::Refused(Refusal::NonceTooHigh)),
+            SubmitOutcome::Refused(Refusal::NonceTooHigh),
         ),
         (
             transaction(2, 0, 2, 3, FUNDS),
-            SubmitOutcome::Placed(Placement::Refused(Refusal::InsufficientFunds)),
+            SubmitOutcome::Refused(Refusal::InsufficientFunds),
         ),
     ];
     for (offered, outcome) in &cases {
@@ -2050,7 +1943,7 @@ fn the_checks_before_authorization_answer_as_submitting_does() {
     }
     assert_eq!(
         node.submit_transaction(underpriced, NOW),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::ReplacementUnderpriced))
+        SubmitOutcome::Refused(Refusal::ReplacementUnderpriced)
     );
     assert_eq!(node.metrics().txs_refused, refused + 5);
 }
@@ -2062,9 +1955,7 @@ fn a_forged_submission_the_state_refuses_is_refused_before_its_signature_is_chec
     let unfunded = forged(9, body(9, 0, 2, 2, 100));
     assert_eq!(
         node.outcome_before_authorization(&unfunded),
-        Some(SubmitOutcome::Placed(Placement::Refused(
-            Refusal::InsufficientFunds
-        )))
+        Some(SubmitOutcome::Refused(Refusal::InsufficientFunds))
     );
     // A forged one that passes the state checks is left to its authorization.
     let funded = forged(1, body(1, 0, 2, 2, 100));
@@ -2092,7 +1983,7 @@ fn the_checks_before_authorization_report_an_included_transaction() {
     // Another copy of the same nonce is spent.
     assert_eq!(
         node.outcome_before_authorization(&transaction(1, 0, 2, 2, 101)),
-        Some(SubmitOutcome::Placed(Placement::Refused(Refusal::Expired)))
+        Some(SubmitOutcome::Refused(Refusal::Expired))
     );
 }
 
@@ -2111,7 +2002,7 @@ fn an_originator_can_announce_its_transaction_to_one_peer_only() {
         // The second call finds it in the pool and repeats the announcement.
         assert_eq!(
             node.submit_transaction_to(tx.clone(), second, NOW),
-            SubmitOutcome::Placed(Placement::Pool)
+            SubmitOutcome::Pool
         );
         let actions = node.drain_actions();
         assert_eq!(messages_to(&actions, second), vec![announce.clone()]);
@@ -2150,21 +2041,12 @@ fn the_originator_can_announce_its_pool_transaction_again() {
 }
 
 #[test]
-fn the_time_limits_drop_waiting_and_pool_transactions() {
+fn pool_expiry_drops_only_transactions_older_than_the_limit() {
     let mut node = new_node();
     let peer = pool_peer(&mut node, 1);
-    let (waiting, pooled) = (transaction(1, 0, 1, 2, 100), transaction(1, 0, 2, 2, 100));
-    // The second replaces the first in the pool, and the first waits.
-    deliver(&mut node, peer, &waiting);
+    let pooled = transaction(1, 0, 2, 2, 100);
     deliver(&mut node, peer, &pooled);
-    let waiting_ttl = node.config().waiting_limits.ttl_secs;
-    node.tick(NOW + waiting_ttl);
-    assert!(
-        node.waiting().contains(waiting.tx_hash(TEST_NETWORK)),
-        "not older than the limit yet"
-    );
-    node.tick(NOW + waiting_ttl + 1);
-    assert!(!node.waiting().contains(waiting.tx_hash(TEST_NETWORK)));
+    node.tick(NOW + node.config().pool_tx_ttl_secs);
     assert!(node.pool().contains(pooled.tx_hash(TEST_NETWORK)));
     node.tick(NOW + node.config().pool_tx_ttl_secs + 1);
     assert!(!node.pool().contains(pooled.tx_hash(TEST_NETWORK)));
@@ -2603,7 +2485,7 @@ fn a_node_behind_a_peer_without_a_pool_follows_the_blocks_that_peer_forwards() {
     for tx in [&first, &last] {
         assert_eq!(
             line.producer.submit_transaction(tx.clone(), NOW),
-            SubmitOutcome::Placed(Placement::Pool)
+            SubmitOutcome::Pool
         );
     }
     let miner = pool_peer(&mut line.producer, 9);
@@ -2823,14 +2705,6 @@ fn an_announcement_reads_storage_only_for_what_memory_does_not_account_for() {
         reads_and_reply_on_announcement(&mut node, second, &pooled),
         (0, vec![])
     );
-    // In `waiting`: a dearer transaction with the same nonce replaces it in the pool.
-    deliver(&mut node, first, &transaction(1, 0, 12, 2, 100));
-    assert!(node.waiting().contains(pooled.tx_hash(TEST_NETWORK)));
-    assert_eq!(
-        reads_and_reply_on_announcement(&mut node, second, &pooled),
-        (0, vec![])
-    );
-
     // In a block of the current chain: one read says it is stored, one finds its block.
     let included = transaction(2, 0, 2, 3, 5);
     deliver(&mut node, first, &included);
@@ -3672,7 +3546,7 @@ fn test_an_unauthorized_copy_stored_with_an_invalid_block_gives_way_to_a_submitt
     let num_refused = node.metrics().txs_refused;
     assert_eq!(
         node.submit_transaction(second.clone(), NOW),
-        SubmitOutcome::Placed(Placement::Pool)
+        SubmitOutcome::Pool
     );
     assert_eq!(
         node.storage().tx(second.tx_hash(TEST_NETWORK)),
@@ -3769,7 +3643,7 @@ fn test_a_submitted_copy_of_other_keys_leaves_the_request_for_a_pending_blocks_c
     // The account's own copy is submitted while the peer is asked for the block's.
     assert_eq!(
         node.submit_transaction(second.clone(), NOW),
-        SubmitOutcome::Placed(Placement::Pool)
+        SubmitOutcome::Pool
     );
     node.drain_actions();
 
@@ -3784,50 +3658,21 @@ fn test_a_submitted_copy_of_other_keys_leaves_the_request_for_a_pending_blocks_c
 }
 
 #[test]
-fn a_waiting_transaction_counts_as_held_for_a_block() {
+fn a_block_can_include_a_displaced_transaction_after_fetching_it_again() {
     let mut node = new_node();
     let peer = pool_peer(&mut node, 1);
     let (cheap, dear) = (transaction(1, 0, 5, 2, 100), transaction(1, 0, 11, 2, 100));
-    // The dearer one replaces the cheaper in the pool, and the cheaper waits.
     deliver(&mut node, peer, &cheap);
     deliver(&mut node, peer, &dear);
-    assert!(node.waiting().contains(cheap.tx_hash(TEST_NETWORK)));
     assert!(!node.storage().has_tx(cheap.tx_hash(TEST_NETWORK)));
-    // Another producer included the cheaper one: nothing is fetched, the block is applied,
-    // and the pool's transaction with the same nonce is expired.
     let block = block_on(node.head().hash, &[&cheap], 1);
     let actions = announce(&mut node, peer, &block);
-    assert!(messages_to(&actions, peer).is_empty());
+    assert_eq!(messages_to(&actions, peer), vec![listed_request(&[&cheap])]);
+    node.handle_message(peer, txs_reply(&[&cheap]), NOW);
     assert_eq!(node.head().hash, block.hash());
     assert!(node.storage().has_tx(cheap.tx_hash(TEST_NETWORK)));
     assert!(node.pool().is_empty());
-    assert!(node.waiting().is_empty());
     assert!(!node.storage().has_tx(dear.tx_hash(TEST_NETWORK)));
-}
-
-#[test]
-fn test_a_waiting_copy_of_other_keys_than_a_block_lists_is_not_the_blocks() {
-    let mut node = new_node();
-    let peer = pool_peer(&mut node, 1);
-    let (cheap, dear) = (transaction(1, 0, 5, 2, 100), transaction(1, 0, 11, 2, 100));
-    deliver(&mut node, peer, &cheap);
-    deliver(&mut node, peer, &dear);
-    assert!(node.waiting().contains(cheap.tx_hash(TEST_NETWORK)));
-
-    // The block lists the cheaper one signed by account 9's key: the copy in `waiting` is not
-    // the block's, so the block waits for its own.
-    let by_other_key = signed_by(9, cheap.body.clone());
-    let block = block_on(node.head().hash, &[&by_other_key], 1);
-    let actions = announce(&mut node, peer, &block);
-    assert_eq!(
-        messages_to(&actions, peer),
-        vec![listed_request(&[&by_other_key])]
-    );
-    assert_eq!(
-        node.pending().get(block.hash()).unwrap().missing,
-        BTreeSet::from([cheap.tx_hash(TEST_NETWORK)])
-    );
-    assert!(!node.pending().holds(cheap.tx_hash(TEST_NETWORK)));
 }
 
 #[test]
@@ -3967,37 +3812,28 @@ fn a_wrong_key_payload_is_not_held_for_a_block_and_the_real_transaction_validate
 }
 
 #[test]
-fn test_resubmission_checks_changed_signatures_in_the_pool_and_waiting() {
+fn resubmission_checks_changed_signatures_for_a_pooled_body() {
     let mut node = new_node();
     let tx = transaction(1, 0, 5, 2, 100);
     let mut unsigned = tx.clone();
     unsigned.authorization = RoleLists::from_single_signers(None, None);
     assert_eq!(
         node.submit_transaction(tx.clone(), NOW),
-        SubmitOutcome::Placed(Placement::Pool)
+        SubmitOutcome::Pool
     );
-    for placement in [Placement::Pool, Placement::Waiting] {
-        if placement == Placement::Waiting {
-            let dear = transaction(1, 0, 11, 2, 100);
-            assert_eq!(
-                node.submit_transaction(dear, NOW),
-                SubmitOutcome::Placed(Placement::Pool)
-            );
-        }
-        assert_eq!(
-            node.submit_transaction(unsigned.clone(), NOW),
-            SubmitOutcome::Placed(Placement::Refused(Refusal::RuleNotMet(
-                TxFailure::Preparation(PreparationError::Signers(SignerError::SenderCount {
-                    expected: 1,
-                    actual: 0,
-                }))
-            )))
-        );
-        assert_eq!(
-            node.submit_transaction(tx.clone(), NOW),
-            SubmitOutcome::Placed(placement)
-        );
-    }
+    assert_eq!(
+        node.submit_transaction(unsigned, NOW),
+        SubmitOutcome::Refused(Refusal::RuleNotMet(TxFailure::Preparation(
+            PreparationError::Signers(SignerError::SenderCount {
+                expected: 1,
+                actual: 0,
+            })
+        )))
+    );
+    assert_eq!(
+        node.submit_transaction(tx.clone(), NOW),
+        SubmitOutcome::Pool
+    );
 }
 
 fn guarded_transfer_policy() -> AccountPolicy {
@@ -4029,110 +3865,27 @@ fn test_replacement_byte_limit_counts_only_the_new_copy_and_other_senders() {
         for tx in [&other, &original] {
             assert_eq!(
                 node.submit_transaction(tx.clone(), NOW),
-                SubmitOutcome::Placed(Placement::Pool)
+                SubmitOutcome::Pool
             );
         }
         let result = node.submit_transaction(replacement.clone(), NOW + 1);
         if limit == exact {
-            assert_eq!(result, SubmitOutcome::Placed(Placement::Pool));
+            assert_eq!(result, SubmitOutcome::Pool);
             assert_eq!(
                 node.pool().of_sender(address(1)),
                 Some(replacement.tx_hash(TEST_NETWORK))
             );
-            assert_eq!(node.waiting().get(hash), Some(&original));
+            assert!(!node.storage().has_tx(hash));
         } else {
-            assert_eq!(
-                result,
-                SubmitOutcome::Placed(Placement::Refused(Refusal::PoolFull))
-            );
+            assert_eq!(result, SubmitOutcome::Refused(Refusal::PoolFull));
             assert_eq!(node.pool().of_sender(address(1)), Some(hash));
             assert_eq!(node.storage().tx(hash).as_ref(), Some(&original));
-            assert!(node.waiting().is_empty());
         }
         assert_eq!(
             node.pool().of_sender(address(3)),
             Some(other.tx_hash(TEST_NETWORK))
         );
     }
-}
-
-#[test]
-fn test_replacement_too_large_on_a_head_change_stays_in_waiting() {
-    let pooled = transaction(1, 0, 2, 2, 100);
-    let other = transaction(3, 0, 1, 2, 100);
-    let mut larger = body(1, 0, 20, 2, 100);
-    larger.metadata = Some(Metadata([7; 32]));
-    let waiting = signed_by(1, larger);
-    let hash = waiting.tx_hash(TEST_NETWORK);
-    let mut config = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
-    config.pool_limits.max_bytes = size_bytes(&pooled) + size_bytes(&other);
-    let mut node = node_with(config);
-    for tx in [&other, &pooled] {
-        assert_eq!(
-            node.submit_transaction(tx.clone(), NOW),
-            SubmitOutcome::Placed(Placement::Pool)
-        );
-    }
-    // A previously waiting offer now wins the bid but cannot fit alongside the other sender.
-    assert!(node.waiting.insert(hash, waiting.clone(), address(1), NOW));
-    node.place_again(address(1), Vec::new(), NOW + 1);
-    assert_eq!(node.waiting().get(hash), Some(&waiting));
-    assert_eq!(
-        node.pool().of_sender(address(1)),
-        Some(pooled.tx_hash(TEST_NETWORK))
-    );
-    assert_eq!(
-        node.pool().of_sender(address(3)),
-        Some(other.tx_hash(TEST_NETWORK))
-    );
-    assert_eq!(node.waiting.remove(hash).unwrap().received, NOW);
-}
-
-#[test]
-fn test_replacement_byte_limit_preserves_a_waiting_copy_and_its_competitor() {
-    let original = transaction(1, 0, 2, 2, 100);
-    let competing = transaction(1, 0, 20, 2, 101);
-    let other = transaction(3, 0, 1, 2, 100);
-    let hash = original.tx_hash(TEST_NETWORK);
-    let mut config = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
-    config.pool_limits.max_bytes = size_bytes(&competing) + size_bytes(&other);
-    let mut node = node_with(config);
-    for tx in [&other, &original, &competing] {
-        assert_eq!(
-            node.submit_transaction(tx.clone(), NOW),
-            SubmitOutcome::Placed(Placement::Pool)
-        );
-    }
-    assert_eq!(node.waiting().get(hash), Some(&original));
-
-    // Both previous copies need another signature under the new policy.
-    node.storage
-        .write(vec![WriteOp::PutStateRow(StateRow::AccountPolicyState(
-            address(1),
-            Some(configured(guarded_transfer_policy())),
-        ))]);
-    let replacement = Transaction {
-        body: original.body.clone(),
-        authorization: RoleLists::from_single_signers(
-            Some(signing_key(1).authorize_tx(&hash).unwrap()),
-            Some(signing_key(2).authorize_tx(&hash).unwrap()),
-        ),
-    };
-    let members = node.storage().pool_members();
-    assert_eq!(
-        node.submit_transaction(replacement, NOW + 1),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::PoolFull))
-    );
-    assert_eq!(node.storage().pool_members(), members);
-    assert_eq!(
-        node.pool().of_sender(address(1)),
-        Some(competing.tx_hash(TEST_NETWORK))
-    );
-    assert_eq!(
-        node.pool().of_sender(address(3)),
-        Some(other.tx_hash(TEST_NETWORK))
-    );
-    assert_eq!(node.waiting().get(hash), Some(&original));
 }
 
 #[test]
@@ -4145,11 +3898,11 @@ fn test_resubmission_keeps_the_original_copy_when_the_new_authorization_does_not
     let mut node = node_with(config);
     assert_eq!(
         node.submit_transaction(other.clone(), NOW),
-        SubmitOutcome::Placed(Placement::Pool)
+        SubmitOutcome::Pool
     );
     assert_eq!(
         node.submit_transaction(original.clone(), NOW),
-        SubmitOutcome::Placed(Placement::Pool)
+        SubmitOutcome::Pool
     );
     // The same body now needs a guardian too, but only the smaller copy fits.
     node.storage
@@ -4166,7 +3919,7 @@ fn test_resubmission_keeps_the_original_copy_when_the_new_authorization_does_not
     };
     assert_eq!(
         node.submit_transaction(larger.clone(), NOW + 1),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::PoolFull))
+        SubmitOutcome::Refused(Refusal::PoolFull)
     );
     assert_eq!(node.pool().of_sender(address(1)), Some(hash));
     assert_eq!(
@@ -4176,26 +3929,12 @@ fn test_resubmission_keeps_the_original_copy_when_the_new_authorization_does_not
     assert_eq!(node.storage().pool_members().len(), 2);
     assert!(node.storage().pool_members().contains(&(hash, NOW)));
     assert_eq!(node.storage().tx(hash), Some(original.clone()));
-
-    // A copy waiting outside the pool can meet the same capacity refusal.
-    node.remove_from_pool(hash);
-    assert!(node.waiting.insert(hash, original.clone(), address(1), NOW));
-    assert_eq!(
-        node.submit_transaction(larger, NOW + 1),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::PoolFull))
-    );
-    assert_eq!(node.waiting().get(hash), Some(&original));
-    assert_eq!(node.pool().of_sender(address(1)), None);
-    assert_eq!(
-        node.pool().of_sender(address(2)),
-        Some(other.tx_hash(TEST_NETWORK))
-    );
 }
 
 #[test]
 fn test_resubmission_replaces_stale_guardian_signatures() {
     let mut node = node_with_policy(
-        funded(&[(1, FUNDS), (2, FUNDS)]),
+        with_producer(funded(&[(1, FUNDS), (2, FUNDS)])),
         1,
         guarded_transfer_policy(),
     );
@@ -4208,10 +3947,13 @@ fn test_resubmission_replaces_stale_guardian_signatures() {
             Some(signing_key(guardian).authorize_tx(&hash).unwrap()),
         ),
     };
+    let original = co_signed(2);
     assert_eq!(
-        node.submit_transaction(co_signed(2), NOW),
-        SubmitOutcome::Placed(Placement::Pool)
+        node.submit_transaction(original.clone(), NOW),
+        SubmitOutcome::Pool
     );
+    node.tick(NOW + 1);
+    node.candidate_for(address(PRODUCER), NOW + 1).unwrap();
     // The guardian rotated its key without spending the sender's nonce.
     node.storage
         .write(vec![WriteOp::PutStateRow(StateRow::AccountPolicyState(
@@ -4220,10 +3962,11 @@ fn test_resubmission_replaces_stale_guardian_signatures() {
         ))]);
     let replacement = co_signed(3);
     assert_eq!(
-        node.submit_transaction(replacement.clone(), NOW),
-        SubmitOutcome::Placed(Placement::Pool)
+        node.submit_transaction(replacement.clone(), NOW + 1),
+        SubmitOutcome::Pool
     );
     assert_eq!(node.storage().tx(hash), Some(replacement));
+    assert_eq!(kept_candidate_txs(&node), vec![(hash, original)]);
 }
 
 #[test]
@@ -4241,7 +3984,7 @@ fn test_submission_reports_inclusion_when_it_completes_a_pending_block() {
     assert_eq!(node.head().hash, block.hash());
     assert_eq!(
         node.submit_transaction(transaction(1, 0, 2, 2, 101), NOW),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::Expired))
+        SubmitOutcome::Refused(Refusal::Expired)
     );
 }
 
@@ -4256,10 +3999,8 @@ fn a_wrong_key_local_submission_is_refused_and_not_held() {
     // The body names no key: the state says that key 77 is not the account's.
     assert_eq!(
         node.submit_transaction(wrong_key, NOW),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::RuleNotMet(
-            TxFailure::Preparation(PreparationError::Signers(SignerError::UnauthorizedKey(
-                SignaturePosition::Sender(0)
-            )))
+        SubmitOutcome::Refused(Refusal::RuleNotMet(TxFailure::Preparation(
+            PreparationError::Signers(SignerError::UnauthorizedKey(SignaturePosition::Sender(0)))
         )))
     );
     assert!(!node.storage().has_tx(tx.tx_hash(TEST_NETWORK)));
@@ -4636,7 +4377,7 @@ fn test_multiple_sender_keys_are_authorized_and_relayed() {
     .unwrap();
     assert_eq!(
         node.submit_transaction(tx.clone(), NOW),
-        SubmitOutcome::Placed(Placement::Pool)
+        SubmitOutcome::Pool
     );
     node.tick(NOW + 1);
     let template = templates(&node.drain_actions()).pop().flatten().unwrap();
@@ -5588,10 +5329,8 @@ fn after_a_reorg_returning_transactions_are_placed_again_against_the_new_state()
         node.pool().of_sender(address(1)),
         Some(funding.tx_hash(TEST_NETWORK))
     );
-    assert!(!node.waiting().contains(next.tx_hash(TEST_NETWORK)));
     assert!(!node.storage().has_tx(next.tx_hash(TEST_NETWORK)));
     assert!(!node.pool().contains(spend.tx_hash(TEST_NETWORK)));
-    assert!(!node.waiting().contains(spend.tx_hash(TEST_NETWORK)));
     assert!(!node.storage().has_tx(spend.tx_hash(TEST_NETWORK)));
     assert!(
         !messages_to(&actions, other)
@@ -6197,7 +5936,7 @@ fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
     let spend = transaction(PRODUCER, 0, 2, 1, 400);
     assert_eq!(
         node.submit_transaction(spend.clone(), NOW + 2),
-        SubmitOutcome::Placed(Placement::Pool)
+        SubmitOutcome::Pool
     );
     node.tick(NOW + 2);
     let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
@@ -6234,7 +5973,6 @@ fn a_template_takes_pool_transactions_by_price_and_an_own_block_goes_to_all_peer
     node.tick(NOW + 1);
     let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
     // Only the two bids that cover this block's base price compete, highest tip first.
-    // The waiting copy never competes.
     assert_eq!(
         listed_tx_hashes(&template.tx_list),
         vec![high.tx_hash(TEST_NETWORK), low.tx_hash(TEST_NETWORK)]
@@ -6265,13 +6003,11 @@ fn a_template_takes_pool_transactions_by_price_and_an_own_block_goes_to_all_peer
         balance(&node, PRODUCER),
         REWARD + 5 * gas_creating() + 2 * gas()
     );
-    // The block used the waiting transaction's nonce. The bid at the minimum
-    // stays in the pool while the base price remains higher.
+    // The bid at the minimum stays in the pool while the base price remains higher.
     let next_template = templates(&actions).pop().unwrap().unwrap();
     assert_eq!(next_template.header.parent_hash, block_hash);
     assert!(next_template.tx_list.is_empty());
     assert!(node.pool().contains(at_minimum.tx_hash(TEST_NETWORK)));
-    assert!(node.waiting().is_empty());
 }
 
 #[test]
@@ -6313,14 +6049,13 @@ fn a_restart_loads_the_state_the_chain_and_the_pool_from_storage() {
     deliver(&mut node, peer, &included);
     let block = block_on(genesis, &[&included], 1);
     announce(&mut node, peer, &block);
-    // A block that failed state validation, a pool transaction and a waiting one.
+    // A block that failed state validation, a pool transaction.
     let bad = transaction(3, 5, 2, 2, 100);
     let invalid = block_on(block.hash(), &[&bad], 2);
     announce(&mut node, peer, &invalid);
     node.handle_message(peer, txs_reply(&[&bad]), NOW);
-    let (pooled, waiting) = (transaction(2, 0, 2, 3, 10), transaction(2, 0, 1, 3, 10));
+    let pooled = transaction(2, 0, 2, 3, 10);
     deliver(&mut node, peer, &pooled);
-    deliver(&mut node, peer, &waiting);
     let head = node.head();
     let accounts: Vec<AccountRecord> = (1..=3).map(|seed| node.account(address(seed))).collect();
 
@@ -6339,7 +6074,7 @@ fn a_restart_loads_the_state_the_chain_and_the_pool_from_storage() {
         .collect();
     assert_eq!(reloaded, accounts);
     assert_eq!(restarted.metrics().signatures_verified, 0);
-    // The pool is back; the waiting cache was memory only; the invalid mark is permanent.
+    // The pool is back and the invalid mark is permanent.
     assert!(restarted.pool().contains(pooled.tx_hash(TEST_NETWORK)));
     assert_eq!(
         restarted
@@ -6349,7 +6084,6 @@ fn a_restart_loads_the_state_the_chain_and_the_pool_from_storage() {
             .first_seen,
         NOW
     );
-    assert!(restarted.waiting().is_empty());
     assert!(restarted.chain().is_invalid(invalid.hash()));
     assert!(restarted.chain().is_on_main_chain(block.hash()));
     assert!(restarted.storage().has_tx(included.tx_hash(TEST_NETWORK)));
@@ -6394,55 +6128,10 @@ fn sorted_tx_hashes(tx_hashes: impl IntoIterator<Item = TxHash>) -> Vec<TxHash> 
 }
 
 #[test]
-fn a_transaction_held_from_waiting_reaches_txs_only_with_its_block() {
-    let mut node = new_node();
-    let peer = pool_peer(&mut node, 1);
-    // `replaced` waits: `replacing` took its place in the pool, and its row went.
-    let (replaced, replacing) = (transaction(1, 0, 10, 2, 100), transaction(1, 0, 12, 2, 100));
-    deliver(&mut node, peer, &replaced);
-    deliver(&mut node, peer, &replacing);
-    assert!(node.waiting().contains(replaced.tx_hash(TEST_NETWORK)));
-    assert!(!node.storage().has_tx(replaced.tx_hash(TEST_NETWORK)));
-
-    // A block lists it and a transaction the node lacks: step 5 holds it for the block, in
-    // memory, and writes nothing.
-    let other = transaction(2, 0, 2, 3, 5);
-    let block = block_on(node.head().hash, &[&replaced, &other], 1);
-    let asked = announce(&mut node, peer, &block);
-    assert_eq!(messages_to(&asked, peer), vec![listed_request(&[&other])]);
-    assert!(node.pending().holds(replaced.tx_hash(TEST_NETWORK)));
-    assert!(!node.storage().has_tx(replaced.tx_hash(TEST_NETWORK)));
-    assert_eq!(
-        node.metrics().held_bytes,
-        u64::try_from(size_bytes(&replaced)).unwrap()
-    );
-
-    // The other arrives: the block is stored, and the held transaction with it.
-    node.handle_message(peer, txs_reply(&[&other]), NOW);
-    node.drain_actions();
-    assert_eq!(node.head().hash, block.hash());
-    assert!(!node.pending().holds(replaced.tx_hash(TEST_NETWORK)));
-    assert_eq!(node.metrics().held_bytes, 0);
-    assert_eq!(
-        node.storage().tx(replaced.tx_hash(TEST_NETWORK)),
-        Some(replaced.clone())
-    );
-    assert_eq!(
-        node.storage()
-            .blocks_including(replaced.tx_hash(TEST_NETWORK)),
-        vec![(block.hash(), 0)]
-    );
-    // `replacing` spent no nonce on this chain and left the pool as expired, so `txs` holds
-    // exactly the block's two transactions.
-    assert_eq!(
-        sorted_tx_hashes(node.storage().tx_hashes()),
-        sorted_tx_hashes([replaced.tx_hash(TEST_NETWORK), other.tx_hash(TEST_NETWORK)])
-    );
-}
-
-#[test]
-fn a_pool_transaction_a_pending_block_lists_moves_to_memory_when_it_leaves_the_pool() {
-    let mut node = new_node();
+fn a_replaced_transaction_is_kept_only_until_its_pending_block_expires() {
+    let mut config = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
+    config.pool_tx_ttl_secs = 5;
+    let mut node = node_with(config);
     let peer = pool_peer(&mut node, 1);
     let pooled = transaction(1, 0, 10, 2, 100);
     deliver(&mut node, peer, &pooled);
@@ -6477,18 +6166,16 @@ fn a_pool_transaction_a_pending_block_lists_moves_to_memory_when_it_leaves_the_p
         vec![txs_reply(&[&pooled])]
     );
 
-    // The block is forgotten: offered to the pool, where `replacing` stays, it is not
-    // pooled; it is no longer held, and was never written again.
+    // The replacement expires first. Forgetting the block must leave the sender's slot empty.
+    node.tick(NOW + 6);
+    assert!(node.pool().of_sender(address(1)).is_none());
+    assert!(node.pending().holds(pooled.tx_hash(TEST_NETWORK)));
     let forget = node.config().pending_forget_intervals * node.config().block_interval_secs;
     node.tick(NOW + forget + 1);
     assert!(node.pending().is_empty());
     assert!(!node.pending().holds(pooled.tx_hash(TEST_NETWORK)));
-    assert!(!node.pool().contains(pooled.tx_hash(TEST_NETWORK)));
+    assert!(node.pool().of_sender(address(1)).is_none());
     assert!(!node.storage().has_tx(pooled.tx_hash(TEST_NETWORK)));
-    assert_eq!(
-        sorted_tx_hashes(node.storage().tx_hashes()),
-        vec![replacing.tx_hash(TEST_NETWORK)]
-    );
 }
 
 #[test]
@@ -6557,8 +6244,7 @@ mod held_for_pending_property {
 
     use super::*;
 
-    /// Three accounts, each with a transaction at nonce 0, a replacement of it, and one at
-    /// nonce 1: enough for the pool to replace, refuse and wait.
+    /// Each sender has two competing bids at nonce 0 and one transaction at nonce 1.
     fn universe() -> Vec<Transaction> {
         let mut txs = Vec::new();
         for from in 1..=3_u8 {
@@ -7057,47 +6743,6 @@ fn past_the_held_bytes_cap_a_deeper_pending_block_goes_before_an_older_shallow_o
 }
 
 #[test]
-fn a_transaction_held_from_waiting_outlives_waiting_ttl_while_its_block_is_pending() {
-    let mut config = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
-    // `waiting` forgets before the pending block is forgotten.
-    config.waiting_limits.ttl_secs = 5;
-    let mut node = node_with(config);
-    let peer = pool_peer(&mut node, 1);
-    // `replaced` waits: `replacing` took its place in the pool.
-    let (replaced, replacing) = (transaction(1, 0, 10, 2, 100), transaction(1, 0, 12, 2, 100));
-    deliver(&mut node, peer, &replaced);
-    deliver(&mut node, peer, &replacing);
-    assert!(node.waiting().contains(replaced.tx_hash(TEST_NETWORK)));
-    let other = transaction(2, 0, 2, 3, 5);
-    let block = block_on(node.head().hash, &[&replaced, &other], 1);
-    announce(&mut node, peer, &block);
-    assert!(node.pending().holds(replaced.tx_hash(TEST_NETWORK)));
-
-    // Past `waiting_ttl`: `waiting` drops it, the block still holds it.
-    node.tick(NOW + 10);
-    node.drain_actions();
-    assert!(!node.waiting().contains(replaced.tx_hash(TEST_NETWORK)));
-    assert!(node.pending().contains(block.hash()));
-    assert!(node.pending().holds(replaced.tx_hash(TEST_NETWORK)));
-
-    // The other arrives (asked for again: the first request timed out): the block is stored
-    // with the held transaction.
-    node.handle_message(
-        peer,
-        Message::TxAnnounce(vec![other.tx_hash(TEST_NETWORK)]),
-        NOW + 10,
-    );
-    node.handle_message(peer, txs_reply(&[&other]), NOW + 10);
-    node.drain_actions();
-    assert_eq!(node.head().hash, block.hash());
-    assert_eq!(
-        node.storage().tx(replaced.tx_hash(TEST_NETWORK)),
-        Some(replaced.clone())
-    );
-    assert_eq!(node.metrics().held_bytes, 0);
-}
-
-#[test]
 fn a_header_sync_whose_blocks_age_out_ends_and_the_node_mines_again() {
     let mut config = with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]));
     config.max_headers_per_reply = 4;
@@ -7499,12 +7144,10 @@ fn a_page_in_flight_when_queued_headers_lose_their_parent_is_dropped_and_the_pee
 }
 
 #[test]
-fn a_sweep_that_evicts_a_pool_transaction_into_held_goes_over_the_order_again() {
-    let (pooled, ahead, first_nonce) = (
-        transaction(2, 0, 2, 3, 5),
-        transaction(1, 1, 20, 2, 5),
-        transaction(1, 0, 2, 2, 5),
-    );
+fn forgetting_a_block_over_the_held_cap_cannot_evict_a_pool_transaction() {
+    let pooled = transaction(2, 0, 2, 3, 5);
+    let ahead = transaction(1, 1, 20, 2, 5);
+    let first_nonce = transaction(1, 0, 2, 2, 5);
     let mut config = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
     config.pool_limits.max_txs = 1;
     config.max_held_bytes = size_bytes(&ahead) - 1;
@@ -7512,26 +7155,18 @@ fn a_sweep_that_evicts_a_pool_transaction_into_held_goes_over_the_order_again() 
     let genesis = node.head().hash;
     let peer = pool_peer(&mut node, 1);
     deliver(&mut node, peer, &pooled);
-    assert!(node.pool().contains(pooled.tx_hash(TEST_NETWORK)));
-    // The oldest block lists the pooled transaction, so it holds nothing; the next lists one
-    // ahead of its account's nonce, which only it holds; the newest lists that account's
-    // first nonce. The first two also wait for transactions that never come.
-    let lists_pooled = block_on(genesis, &[&pooled, &transaction(3, 5, 2, 1, 5)], 1);
     let lists_ahead = block_on(genesis, &[&ahead, &transaction(3, 6, 2, 1, 5)], 2);
     let head_candidate = block_on(genesis, &[&first_nonce], 3);
-    for block in [&lists_pooled, &lists_ahead, &head_candidate] {
-        announce(&mut node, peer, block);
-    }
+    announce(&mut node, peer, &lists_ahead);
+    announce(&mut node, peer, &head_candidate);
 
-    // One reply brings both: the newest block is stored, and holding the other passes the
-    // cap. Forgetting its block offers it to the pool, which now takes it and evicts the
-    // pooled one into `held` for the oldest block, which the first pass went by. The sweep
-    // reads the order again and ends within the cap.
+    // The first copy arrives too early for the pool. By the time the cap is checked
+    // the new head makes it eligible, and its higher bid would evict `pooled`.
     node.handle_message(peer, txs_reply(&[&ahead, &first_nonce]), NOW);
-    node.drain_actions();
     assert_eq!(node.head().hash, head_candidate.hash());
-    assert!(node.pending().held_bytes() <= node.config().max_held_bytes);
-    assert!(!node.pending().contains(lists_pooled.hash()));
+    assert!(!node.pending().contains(lists_ahead.hash()));
+    assert_eq!(node.pending().held_bytes(), 0);
+    assert!(node.pool().contains(pooled.tx_hash(TEST_NETWORK)));
 }
 
 /// A long chain of pending blocks behind one that waits for a transaction is stored in one go
@@ -7811,13 +7446,13 @@ fn only_canonical_inclusion_has_a_position() {
 
     deliver(&mut node, peer, &cheap);
     assert_eq!(node.tx_inclusion(cheap.tx_hash(TEST_NETWORK)), None);
-    // A dearer transaction of the same nonce takes the pool's place; the first one waits.
+    // A dearer transaction of the same nonce takes the pool's place; the first is discarded.
     deliver(&mut node, peer, &dear);
     assert_eq!(node.tx_inclusion(cheap.tx_hash(TEST_NETWORK)), None);
     // Even a pooled transaction below the base price has no inclusion.
     assert_eq!(
         node.submit_transaction(at_minimum.clone(), NOW),
-        SubmitOutcome::Placed(Placement::Pool)
+        SubmitOutcome::Pool
     );
     // Its announcement to the peer, which the next delivery does not expect.
     node.drain_actions();
@@ -8700,14 +8335,13 @@ fn a_proof_for_an_earlier_candidate_is_taken_while_its_transactions_are_held() {
     let earlier = node.candidate_for(address(50), NOW + 1).unwrap();
 
     // A dearer transaction of the same nonce replaces the candidate's in the pool, and the
-    // address gets a new candidate; the earlier one stays, and its transaction waits.
+    // address gets a new candidate; the earlier one still has its transaction.
     node.submit_transaction(dear.clone(), NOW + 1);
     let later = node.candidate_for(address(50), NOW + 1).unwrap();
     assert_eq!(
         later.header.tx_list_commitment,
         tx_list_root(&[TxListEntry::of_transaction(&dear, TEST_NETWORK)])
     );
-    assert!(node.waiting().contains(cheap.tx_hash(TEST_NETWORK)));
     assert!(!node.storage().has_tx(cheap.tx_hash(TEST_NETWORK)));
 
     // The pool's miners were still on the earlier candidate: its proof makes its block.
@@ -8721,28 +8355,54 @@ fn a_proof_for_an_earlier_candidate_is_taken_while_its_transactions_are_held() {
 }
 
 #[test]
-fn a_proof_for_a_candidate_whose_transaction_is_held_nowhere_stores_no_block() {
-    let mut config = with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]));
-    config.waiting_limits.ttl_secs = 5;
+fn a_winning_candidate_restores_its_signers_after_a_different_copy_is_resubmitted() {
+    let mut node = node_with_two_owner_keys(1);
+    let original = transaction(1, 0, 10, 2, 5);
+    let hash = original.tx_hash(TEST_NETWORK);
+    let other = signed_by(2, original.body.clone());
+    node.submit_transaction(original.clone(), NOW);
+    node.tick(NOW + 1);
+    let candidate = node.candidate_for(address(50), NOW + 1).unwrap();
+
+    // The replacement expires, then the sender resubmits the same body under another key.
+    let replacement = transaction(1, 0, 12, 2, 5);
+    assert_eq!(
+        node.submit_transaction(replacement, NOW + 1),
+        SubmitOutcome::Pool
+    );
+    let later = NOW + 2 + node.config().pool_tx_ttl_secs;
+    node.tick(later);
+    assert_eq!(
+        node.submit_transaction(other.clone(), later),
+        SubmitOutcome::Pool
+    );
+    assert_eq!(node.storage().tx(hash), Some(other));
+
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), later),
+        Ok(candidate.block_hash)
+    );
+    assert_eq!(node.storage().tx(hash), Some(original));
+}
+
+#[test]
+fn a_proof_for_an_outstanding_candidate_survives_pool_expiry() {
+    let mut config = with_producer(funded(&[(1, FUNDS)]));
+    config.pool_tx_ttl_secs = 5;
     let mut node = node_with(config);
-    let (cheap, dear) = (transaction(1, 0, 10, 2, 5), transaction(1, 0, 12, 2, 5));
+    let cheap = transaction(1, 0, 10, 2, 5);
     node.submit_transaction(cheap.clone(), NOW);
     node.tick(NOW + 1);
     let earlier = node.candidate_for(address(50), NOW + 1).unwrap();
-    node.submit_transaction(dear, NOW + 1);
-    // `waiting` drops the replaced one too: it is held nowhere.
     node.tick(NOW + 10);
-    node.drain_actions();
-    assert!(!node.waiting().contains(cheap.tx_hash(TEST_NETWORK)));
-    let head = node.head().hash;
-
+    let hash = cheap.tx_hash(TEST_NETWORK);
+    assert!(!node.pool().contains(hash));
+    assert!(!node.storage().has_tx(hash));
     assert_eq!(
         node.aux_proof_submitted(earlier.block_hash, &proof_of(&earlier), NOW + 10),
-        Err(AuxProofRefusal::TransactionGone)
+        Ok(earlier.block_hash)
     );
-    assert_eq!(node.head().hash, head);
-    assert_eq!(node.storage().aux_pow(earlier.block_hash), None);
-    assert_eq!(node.drain_actions(), vec![]);
+    assert_eq!(node.storage().tx(hash), Some(cheap));
 }
 
 #[test]
@@ -8800,7 +8460,7 @@ fn test_a_later_transaction_signed_by_a_key_that_is_not_the_accounts_is_refused_
     )));
     assert_eq!(
         node.submit_transaction(wrong_key.clone(), NOW),
-        SubmitOutcome::Placed(Placement::Refused(refusal))
+        SubmitOutcome::Refused(refusal)
     );
     let actions = deliver(&mut node, peer, &wrong_key);
     assert!(disconnects(&actions).is_empty());
@@ -8813,7 +8473,7 @@ fn test_a_later_transaction_signed_by_a_key_that_is_not_the_accounts_is_refused_
     let rightly_signed = signed_by(1, body(1, 1, 2, 2, 100));
     assert_eq!(
         node.submit_transaction(rightly_signed, NOW),
-        SubmitOutcome::Placed(Placement::Pool)
+        SubmitOutcome::Pool
     );
 }
 
@@ -8962,14 +8622,8 @@ fn test_shorter_triplet_replaces_an_expensive_transfer() {
     *index = TripletIndex::new(1).unwrap();
     let cheaper = signed_by(1, lower);
     let next = cheaper.tx_hash(TEST_NETWORK);
-    assert_eq!(
-        node.submit_transaction(expensive, NOW),
-        SubmitOutcome::Placed(Placement::Pool)
-    );
-    assert_eq!(
-        node.submit_transaction(cheaper, NOW),
-        SubmitOutcome::Placed(Placement::Pool)
-    );
+    assert_eq!(node.submit_transaction(expensive, NOW), SubmitOutcome::Pool);
+    assert_eq!(node.submit_transaction(cheaper, NOW), SubmitOutcome::Pool);
     assert!(node.pool().contains(next));
 }
 
@@ -9167,7 +8821,7 @@ fn admission_keeps_the_transaction_until_the_producer_checks_releases() {
 
     assert_eq!(
         node.submit_transaction(second, due_time),
-        SubmitOutcome::Placed(Placement::Pool)
+        SubmitOutcome::Pool
     );
     assert_eq!(node.pool().of_sender(first.body.sender), Some(hash));
     assert_eq!(templates(&node.drain_actions()), vec![]);
@@ -9206,7 +8860,7 @@ fn test_admission_reads_the_head_alone_and_a_transaction_that_fails_in_a_templat
     let by_recipient = transaction(9, 0, 2, 2, 1_000);
     assert_eq!(
         node.submit_transaction(by_recipient.clone(), due_time),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::InsufficientFunds))
+        SubmitOutcome::Refused(Refusal::InsufficientFunds)
     );
 
     // The block stamped at the release time releases the first transfer, which leaves the
@@ -9247,7 +8901,7 @@ fn test_admission_reads_the_head_alone_and_a_transaction_that_fails_in_a_templat
     assert_eq!(balance(&node, 9), WAITING_TRANSFER_AMOUNT);
     assert_eq!(
         node.submit_transaction(by_recipient, due_time),
-        SubmitOutcome::Placed(Placement::Pool)
+        SubmitOutcome::Pool
     );
 }
 
@@ -9333,7 +8987,6 @@ fn test_a_proof_for_a_candidate_many_templates_old_stores_its_block_with_a_dropp
     );
     assert_eq!(later_templates.len(), 18);
     assert!(!node.pool().contains(second.tx_hash(TEST_NETWORK)));
-    assert!(!node.waiting().contains(second.tx_hash(TEST_NETWORK)));
     assert!(!node.storage().has_tx(second.tx_hash(TEST_NETWORK)));
     assert_eq!(node.metrics().txs_dropped_in_template, 1);
 
@@ -9367,7 +9020,7 @@ fn kept_candidate_txs(node: &TestNode) -> Vec<(TxHash, Transaction)> {
         .expect("a producer")
         .candidate_txs
         .iter()
-        .map(|(tx_hash, transaction)| (*tx_hash, transaction.clone()))
+        .map(|(entry, transaction)| (entry.tx_hash, transaction.clone()))
         .collect();
     kept.sort_by_key(|(tx_hash, _)| *tx_hash);
     kept
@@ -9537,37 +9190,25 @@ fn test_a_head_change_forgets_every_transaction_kept_for_a_candidate() {
 }
 
 #[test]
-fn test_a_waiting_transaction_takes_the_place_of_one_dropped_in_a_template() {
+fn a_displaced_payment_does_not_return_when_its_replacement_fails() {
     let (mut node, _, first, due_time) = node_with_a_waiting_transfer();
-    // A transfer whose fee the release leaves covered is replaced in the pool by one of a
-    // higher priority whose fee it leaves uncovered, and waits, a second before the release.
+    // After the release the sender can afford only the original fee.
     let covered = next_transfer(&first, WAITING_TRANSFER_PRIORITY - 1);
     let uncovered = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
     for transaction in [&covered, &uncovered] {
         assert_eq!(
             node.submit_transaction(transaction.clone(), due_time - 1),
-            SubmitOutcome::Placed(Placement::Pool)
+            SubmitOutcome::Pool
         );
     }
     assert!(node.pool().contains(uncovered.tx_hash(TEST_NETWORK)));
-    assert!(node.waiting.contains(covered.tx_hash(TEST_NETWORK)));
-
-    // The template that releases the first transfer drops the uncovered one, and the waiting
-    // one takes the account's place in the pool at once: the next template holds it.
+    assert!(!node.storage().has_tx(covered.tx_hash(TEST_NETWORK)));
     node.tick(due_time);
-    node.drain_actions();
     assert_eq!(node.metrics().txs_dropped_in_template, 1);
-    assert!(!node.pool().contains(uncovered.tx_hash(TEST_NETWORK)));
-    assert!(node.pool().contains(covered.tx_hash(TEST_NETWORK)));
-    assert!(!node.waiting.contains(covered.tx_hash(TEST_NETWORK)));
-    node.tick(due_time + 1);
-    let template = templates(&node.drain_actions())
-        .pop()
-        .flatten()
-        .expect("a template with the waiting transfer");
+    assert_eq!(node.pool().of_sender(covered.sender()), None);
     assert_eq!(
-        listed_tx_hashes(&template.tx_list),
-        vec![covered.tx_hash(TEST_NETWORK)]
+        node.submit_transaction(covered, due_time),
+        SubmitOutcome::Pool
     );
 }
 
@@ -9623,8 +9264,8 @@ fn test_admission_judges_a_transaction_at_the_heads_timestamp_and_not_at_the_clo
     );
     assert_eq!(
         node.submit_transaction(transfer.clone(), due_time + 30),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::RuleNotMet(
-            TxFailure::Preparation(PreparationError::PendingChange)
+        SubmitOutcome::Refused(Refusal::RuleNotMet(TxFailure::Preparation(
+            PreparationError::PendingChange
         )))
     );
     assert!(node.pool().is_empty());
@@ -9643,7 +9284,7 @@ fn test_admission_judges_a_transaction_at_the_heads_timestamp_and_not_at_the_clo
     assert_eq!(node.head().hash, due_block.hash());
     assert_eq!(
         node.submit_transaction(transfer.clone(), due_time),
-        SubmitOutcome::Placed(Placement::Pool)
+        SubmitOutcome::Pool
     );
     assert!(node.pool().contains(transfer.tx_hash(TEST_NETWORK)));
 }

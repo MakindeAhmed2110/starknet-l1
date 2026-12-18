@@ -237,10 +237,9 @@ fn a_transaction_is_held_only_while_a_pending_block_lists_it() {
     // The first block goes: `own` is released, `shared` stays held for the second.
     let removed = pending.remove(first).unwrap();
     assert_eq!(
-        listed_tx_hashes(&removed.block.tx_list),
+        listed_tx_hashes(&removed.tx_list),
         vec![shared.tx_hash(TEST_NETWORK), own.tx_hash(TEST_NETWORK)]
     );
-    assert_eq!(removed.released, vec![own.clone()]);
     assert!(pending.holds(shared.tx_hash(TEST_NETWORK)));
     assert!(!pending.holds(own.tx_hash(TEST_NETWORK)));
     assert_eq!(pending.held_bytes(), size_bytes(&shared));
@@ -250,7 +249,7 @@ fn a_transaction_is_held_only_while_a_pending_block_lists_it() {
     assert_eq!(pending.unhold(&shared_entry), Some(shared.clone()));
     assert_eq!(pending.unhold(&shared_entry), None);
     assert_eq!(pending.held_bytes(), 0);
-    assert_eq!(pending.remove(second).unwrap().released, vec![]);
+    assert!(pending.remove(second).is_some());
 }
 
 #[test]
@@ -399,10 +398,7 @@ fn test_two_blocks_listing_one_transaction_under_other_keys_hold_a_copy_each() {
     );
 
     // The first block goes with its copy alone.
-    assert_eq!(
-        pending.remove(first).unwrap().released,
-        vec![by_sender.clone()]
-    );
+    assert!(pending.remove(first).is_some());
     assert_eq!(
         pending.held_copies(tx_hash).collect::<Vec<_>>(),
         vec![&by_other_key]

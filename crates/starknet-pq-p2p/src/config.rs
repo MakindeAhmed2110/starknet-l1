@@ -20,7 +20,6 @@ use crate::release_outcome::release_commitment;
 use crate::scheme_set::SchemeSet;
 use crate::tx_execution::ExecutionParams;
 use crate::units::{NetworkId, ProtocolVersion};
-use crate::waiting::WaitingLimits;
 
 /// Block-production settings; `None` for a node that produces no blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,7 +117,6 @@ pub struct NodeConfig {
     /// Minimum percentage increase in both price and priority when neither
     /// transaction takes precedence by action or delay (§4.4).
     pub replace_bump_percent: u64,
-    pub waiting_limits: WaitingLimits,
     /// Records the executor's account cache holds (design §5.2).
     pub account_cache_size: usize,
     /// How long a ban for an invalid authorization lasts (design §1.2, §4.8).
@@ -243,7 +241,6 @@ impl NodeConfig {
             (self.pool_limits.max_txs == 0, "pool_limits.max_txs"),
             (self.pool_limits.max_bytes == 0, "pool_limits.max_bytes"),
             (self.pool_tx_ttl_secs == 0, "pool_tx_ttl_secs"),
-            (self.waiting_limits.ttl_secs == 0, "waiting_limits.ttl_secs"),
         ] {
             if is_zero {
                 return Err(ConfigError::Zero { what });
@@ -379,10 +376,6 @@ pub(crate) mod test_support {
             },
             pool_tx_ttl_secs: 3_600,
             replace_bump_percent: 10,
-            waiting_limits: WaitingLimits {
-                max_txs: 16,
-                ttl_secs: 30,
-            },
             account_cache_size: 1_024,
             ban_duration_secs: 3_600,
             request_timeout_secs: 5,

@@ -27,8 +27,8 @@ To keep it simple:
 8. An account has a single live transaction: the one with its next nonce. A transaction with a later nonce is
    refused; the wallet sends it once the previous one is included.
 9. One transaction per account is a rule of the pool only, not of block validity (item 13).
-10. An incoming transaction is validated against the state. A verified transaction that is not valid on the state now,
-    but may be in another block or on another branch, is kept in a cache and is never put in the block we build.
+10. The pool checks a transaction against the current head. A node can still validate a block
+    containing a transaction it refused or replaced. It requests any missing signed copies from peers.
 11. A transaction pays for its gas at two prices: the block's base price, which is burned, and its own
     priority fee, which goes to the block's producer (the fields: item 14).
     The block reward is constant.
@@ -321,7 +321,7 @@ through them (`Executor::apply_kinds`, item 34):
       timestamp without running a release phase. The next block may change
       balances or activate a policy. A wallet can retry after that block.
       A state-dependent rejection carries no peer penalty. Recheck affected
-      senders when the head moves and every pool and waiting sender after undo.
+      senders when the head moves and every sender in the pool after undo.
     - **Replacement.** The pool holds one transaction per sender. Recheck the
       incumbent before comparing. For the same nonce, ChangePolicy outranks
       Alert, which outranks Transfer. Among changes or among transfers, shorter
@@ -334,19 +334,11 @@ through them (`Executor::apply_kinds`, item 34):
       again while the head, the ordered selection and the exact timestamp stay the same.
       Changing the timestamp by one second can change which releases are due and which
       transactions are valid. A stop of production retains the last result.
-      A selected transaction that fails there is
-      left out and dropped from the pool, as an evicted one is (`NodeMetrics::txs_dropped_in_template`),
-      which is how a transaction that stopped being valid leaves a producer's pool when no head change
-      touched its sender; on a node that builds no template it stays until its nonce passes or its
-      TTL does. Its sender's place in the pool is then free, and a transaction of that sender in
-      `waiting` (one the dropped one replaced) is placed again at once. A block candidate the
-      producer made earlier on the same head (6.8) may list the dropped transaction and still be a
-      valid block, stamped before what made it fail: its body is kept while a remembered
-      candidate lists it, so that a proof for that candidate can store the block. The cap on
-      remembered candidates (6.8) bounds the bodies kept. The first transaction whose gas would take the template's above the block's limit is
-      left out with every one after it, and one whose priority fee would overflow the sum of the
-      block's is left out too: they did not fail, and stay in the pool. A release phase that fails
-      gives no template.
+      A selected transaction that fails leaves the pool (`NodeMetrics::txs_dropped_in_template`).
+      The producer keeps the signed copies needed by earlier mining candidates on the
+      same head (6.5, 6.8). A transaction that exceeds the remaining gas and all transactions
+      after it stay in the pool. A transaction whose priority fee would overflow the sum
+      also stays in the pool. A failed release phase yields no template.
     - **Blocks.** A block is applied by `Executor::apply_kinds`, under the keys the block's transaction
       list names for each transaction (4.4 step 3), whatever copy the node holds: one signed by other
       keys, and a row that holds a body alone (8.7), alike. The keys of the copy the node holds, and the
@@ -800,11 +792,9 @@ Per `tx_hash`:
 
 ### 2.3 Received `GetTxs(List[tx_hash])` or `GetListedTxs(List[tx_entry])`
 
-1. Reply `Txs` with every requested transaction we hold whose signature we verified: in the pool, in a block, in
-   `held_for_pending` (5.2), or in `waiting`. We never serve a transaction whose signature we haven't verified, so a
-   `txs` row that holds the body alone is not served: we hold no authorization of it. Its body is served by
-   `GetBodies` (8.7). For `GetListedTxs`, each entry is served the copy signed by its keys, from the same places,
-   and never another copy: the requester would refuse it (4.4).
+1. Reply `Txs` with verified transactions from `txs` or `held_for_pending` (5.2).
+   For `GetListedTxs`, return only copies signed by the keys each entry names.
+   A row containing the body alone is available through `GetBodies` (8.7).
 2. Add `NotFound(List[tx_hash])` for the rest. A pool peer forwards blocks before holding all their transactions,
    so this happens.
 
@@ -1248,7 +1238,6 @@ are marked *policy*. Discovery traffic is handled by `discv5` (section 1).
 |---|---|
 | Authorized transactions: body + authorization | table `txs` (5.1): in the pool or in a stored block; map `held_for_pending` (5.2, memory only): listed by a pending block and in neither. A `txs` row may also hold a body alone, with no signature verified: a sync of an interval from proofs writes one for a covered transaction the node holds no copy of signed by the keys its block lists, with those keys (8.5, 8.7) |
 | Transaction pool: transactions valid on the head's state, one per sender | maps `pool`, `by_sender`, `by_priority_fee` (5.2); membership persisted in table `pool_members` |
-| Waiting transactions: verified, not in the pool, may be valid in another block or on another branch | map `waiting` (5.2), memory only, bounded, short TTL |
 | Verdicts on authorizations | **authorized** = present in `txs`, with its authorization or as a body alone (8.7), or in `held_for_pending`; separate caches hold valid and invalid results for exact signed copies |
 | Stored blocks (all forks; stateless validation passed) and their total work | tables `headers`, `block_txs`, `tx_blocks` |
 | Current chain and head | tables `main_chain`, `chain_meta` |
@@ -1402,16 +1391,13 @@ was validated when it was first held, and is placed from that data (step 1, E10)
 
 Per `tx_hash`:
 
-1. Held, in `txs` or `held_for_pending` (authorized) or in `waiting` (verified) → ignore, unless it is not in
-   `waiting` and is either in `held_for_pending` or in `txs` and in neither the pool nor a block of the current
-   chain (held with a reverted block): then place it from the data held, as E1 from step 3, with no fetch and no
-   second verification of a signature that verified (E10). Refused for a rule (`Refusal::RuleNotMet`), the
-   held copy may be a block's copy signed by keys that are not the account's: the announced copy is then
-   fetched, as in step 2 (E1 step 3). One also in `waiting` lost to the pool's transaction
-   already; placing it again would change nothing. A `txs` row that holds the body alone is not placed, and
-   once no pending block lists it and no block of the current chain includes it, it counts as not held (8.7).
-   A pending block that misses a copy of it makes this peer a source of that copy, as in step 2, whatever the
-   node holds (4.5 step 1).
+1. Ignore a transaction in the pool or on the current chain. Offer a signed copy held only
+   for a pending block or with a reverted block to the pool without another fetch or signature
+   check (E1 step 3). If the pool rejects that copy with `Refusal::RuleNotMet`, fetch the
+   announced copy, which may have different signers. A body alone cannot enter the pool
+   and counts as missing once no pending or current-chain block lists it (8.7).
+   If a pending block lacks a particular signed copy, the announcer is a source of that
+   copy regardless of what else the node holds (4.5 step 1).
 2. In `in_flight` → add this peer as a fallback announcer. Otherwise, from an outbound peer, send `GetTxs` to
    this peer (`GetListedTxs` for a copy a pending block misses, 4.5 step 5) and add an `in_flight` entry (E10).
 3. Otherwise, from an inbound peer (2.2 step 3): in `delayed_requests` → add this peer to its announcers.
@@ -1424,18 +1410,12 @@ Per `tx_hash`:
    repeats its announcement does not put the request off. With `inbound_tx_request_delay_millis` zero an
    inbound peer is handled as an outbound one.
 
-The node asks what is in memory first: the pool, `held_for_pending`, `waiting` and `in_flight`. A transaction
-any of them has is settled with no storage read (one held for a pending block may have a copy in `waiting`
-too). Only then is `txs` read: once to learn
-whether the transaction is stored, once more for the blocks that include it if it is, and a third time for its
-data if no block of the current chain does.
-
 ### 4.4 `Txs(List[tx])` (response to `GetTxs` or `GetListedTxs`)
 
-For a local submission already in the pool or `waiting`, an exact retry returns its placement.
+An exact retry of a local submission in the pool returns `pool`.
 Check a different authorization under the current policy. Keep a valid local copy. A valid
 copy can replace a stale one without a fee bump. If the new authorization does not fit,
-keep the old copy in its original place. If this submission completes a pending block
+keep the pooled copy. If this submission completes a pending block
 that joins the current chain, report `included` immediately.
 
 Per transaction (body + authorization). A copy in reply to `GetListedTxs` that is not signed by the keys of
@@ -1504,21 +1484,22 @@ below.
    - **Invalid → E2:** ask the next fallback announcer and apply the node's peer ban policy (4.8).
    - **Valid →** the node can reuse the signature check. Execution still checks the signing keys (4.1).
 
-   The transaction is now valid on the head's state → **pool**. The pool holds **one transaction per account: the
-   one with the account's next free nonce**. If it already holds one for this sender, the new one passed the
-   replacement check of step 4. Before moving either transaction, subtract the incumbent's
-   bytes from the pool total and add the new body's and authorization's bytes. An exact fit
-   succeeds. Above the limit, refuse with `POOL_FULL` (24) without changing the pool or
-   `waiting`. This applies to a new authorization of a stale pooled or waiting copy too.
-   Without a pooled incumbent, a reauthorized waiting copy also needs a free slot.
-   No replacement evicts another sender. A valid displaced transaction goes to **`waiting`**: it is verified and valid on the
-   current state too, so another producer may put it in a block, and then the node already holds it. A
-   transaction that skipped step 4 because a pending block lists it (step 3) and does not replace the pool's
-   goes to `waiting` as well.
-   Pool full, and the transaction does not replace one of the same sender → it enters only if its priority fee in
-   the next block (5.2) is above the lowest in the pool and not below `last_evicted_priority_fee`; that
-   lowest-paying transaction is then evicted (E7). Otherwise refuse. An evicted transaction is **dropped**, not
-   moved to `waiting`: keeping it would hold in memory what was evicted to free memory.
+   The pool holds **one transaction per sender**, with the sender's next free nonce.
+   A replacement must win the comparison in step 4 and fit within the byte limit
+   after subtracting the old signed transaction's size. An exact fit succeeds. A
+   larger replacement that exceeds the limit returns `POOL_FULL` (24) and leaves
+   the incumbent in place. This size check also applies to a new authorization for
+   a stale copy. No replacement evicts another sender.
+
+   A successful replacement removes the old transaction from the pool. If the new
+   transaction later fails, the node leaves the slot free. A fresh offer of the
+   old transaction must pass admission again. Copies needed for blocks or mining
+   candidates are kept separately (5.2).
+
+   If a new sender needs room, its priority fee in the next block must be at least
+   `last_evicted_priority_fee` (if set) and exceed each fee it displaces.
+   Evict the lowest-paying entries first (E7). Refuse if those entries cannot
+   free enough space.
 
    A bid that meets the network minimum can wait in the pool while the
    next block's base price exceeds it (6.2).
@@ -1527,9 +1508,9 @@ below.
    For each pending block there, remove the transaction from its missing set; a block with nothing missing left goes to step 9 of 4.5. This
    runs whatever the pool would say, and **before** the state checks of step 4: if one of those blocks joins the
    current chain, the transaction is included, and is neither pooled nor announced on its own.
-7. **Forward:** `TxAnnounce` to pool peers not known to have it (`known_inventory`). Only a transaction
-   admitted to the pool (now, or later from `waiting`, E6): one held only for validation reaches peers through the
-   block that lists it (2.5).
+7. **Forward** newly admitted transactions to pool peers that do not already know
+   them (`TxAnnounce`, 2.2). Transactions held only for block validation travel
+   with their block (2.5).
 8. A producer picks up pool changes on its next eligible clock tick (6.5).
 
 A refusal in step 4 or by the pool in step 5 is never a violation: the peer may be on another head.
@@ -1567,9 +1548,8 @@ Steps in the agreed order (2.5), with the local work.
    `price ≥ base_price` and positive amounts. Their gas is not checked here: it depends on the state (4.1). Any failure →
    the block is **invalid**: add to `invalid_blocks`, don't forward, **no penalty** (the relayer may not have held
    that transaction).
-5. **Missing transactions**: those of which no copy signed by the keys the list names is in `txs`,
-   `held_for_pending` or `waiting` (one in `waiting` is verified and counts as held; a `txs` row of the body
-   alone counts when it was written with those keys, 8.7). A copy signed by other keys is not the block's.
+5. **Missing transactions** lack a copy in `txs` or `held_for_pending` signed by the
+   keys the block names. A body alone counts if it was written with those keys (8.7).
    → send `GetListedTxs` with their entries to the announcer and don't wait. `NotFound` → while pending
    blocks list the transaction under other keys too and miss the copy of another entry, ask the same peer for
    that entry, one entry it has not declined at a time (a request remembers the entries its peer declined);
@@ -1611,17 +1591,14 @@ Steps in the agreed order (2.5), with the local work.
    transactions were last asked for, step 5), and register it in
    `waiting_on_tx` (per missing transaction), `waiting_on_parent` (if the parent is pending) and `listed_by_pending`
    (every transaction it lists). A pending block is **never rejected**. Transactions fetched for it are held
-   for its validation and enter the pool only if the pool rules admit them. A transaction it lists that the node holds only in `waiting` is copied to
-   `held_for_pending` now, so that it outlives `waiting_ttl` while the block
-   is pending. Nothing is written: such a transaction is kept with the block, and the block is in
-   memory (the principle opening 5.1).
+   for its validation and enter the pool only if the pool rules admit them. A copy
+   needed only by pending blocks stays in memory in `held_for_pending` (5.1).
 8. **Forgetting a pending block**: on each new
    head and on a timer, drop every `pending_blocks` entry whose `first_received` is more than `N` block intervals ago
-   (`N` *open*, 4.9), and unregister it from the `waiting_on_*` maps and `listed_by_pending`. A transaction it alone
-   held (in `held_for_pending`, listed by no other pending block) leaves that map and is offered to the pool once
-   (E1 from step 3); refused, it is dropped. The block was never on disk, and that transaction is no longer: it
-   was either only ever in memory, or it left `txs` when it left the pool (E6, E7). Nothing is penalized. If the
-   block comes back, it is handled as new.
+   (`N` *open*, 4.9), and unregister it from the `waiting_on_*` maps and `listed_by_pending`. Discard each
+   signed copy in `held_for_pending` once no pending block lists it. Forgetting a block leaves the pool
+   unchanged, so it cannot restore a replaced transaction. There is no penalty. If the block comes back,
+   handle it as new.
    *Policy:* when `held_for_pending` holds more than `max_held_bytes` (4.9), pending blocks are forgotten the
    same way, with their descendants, until it fits: the deepest first, a block's depth being how many pending
    blocks lie between it and a stored block; among blocks as deep, the one first received earliest; then the
@@ -1637,15 +1614,11 @@ Steps in the agreed order (2.5), with the local work.
      loses one ends when a transaction list it asked for finds the parent gone (3.5 step 4), and the peer's next
      announcement starts another. Syncs fetch up to `max_blocks_in_flight_per_peer` blocks each at once, so the
      cap should fit what the expected number of syncing peers fetch, or their syncs lose their far ends.
-   - It always ends within the cap: every held transaction is listed by a pending block the sweep may forget.
-     Placing what a forgotten block released can evict a pool transaction that another pending block lists into
-     `held_for_pending`, after the order was read: the sweep reads the order again until the map fits.
    - The node checks once it has handled each message, tick, local submission and own block (the steps that can
      hold more), so between checks the map can pass the cap by what one of those brings.
-9. **Stateless validation completes**, once nothing is missing: all transactions held, in `txs`,
-   `held_for_pending` or `waiting` (so every one was authorized on arrival; none
-   is verified again), parent stored. Check the Amount
-   rule and the second half of the Price rule over the whole block. The Gas rule waits for state validation.
+9. **Stateless validation completes** once the parent is stored and each entry is
+   available in `txs` or `held_for_pending` (step 5). Check the Amount rule and the
+   second half of the Price rule over the whole block. The Gas rule waits for state validation.
    - **Passed → E3:** the block is written to disk with its total work, and with its transactions in
      `held_for_pending`; remove it from `pending_blocks` and `listed_by_pending`, and those transactions from
      `held_for_pending` (they are kept by `tx_blocks` from here on); release
@@ -1718,11 +1691,9 @@ Notes:
 
 ### 4.7 Serving `GetTxs`, `GetListedTxs`, `GetBlockTxHashes`, `GetHeaders`
 
-`GetTxs`: every transaction the node holds with its signature verified, from table `txs`, from
-`held_for_pending` or from `waiting`; anything else, a `txs` row that holds the body alone included, →
-`NotFound` (2.3). `GetListedTxs`: the same, of the copy each entry names alone (2.3). `GetBlockTxHashes`: from
-`block_txs` and `pending_blocks` (2.4). `GetHeaders` / `Headers`: section 3. `GetBodies`: 8.7. Own block found:
-section 6.5.
+Serve `GetTxs` and `GetListedTxs` as in 2.3. For `GetBlockTxHashes`, read
+`block_txs` and `pending_blocks` (2.4). See section 3 for `GetHeaders` and
+`Headers`, 8.7 for `GetBodies` and 6.5 for a block the node mines.
 
 ### 4.8 Protocol violations and penalties
 
@@ -1755,17 +1726,12 @@ The actions:
 ### 4.9 Open questions from this section
 
 - `N`: how many block intervals before a pending block is forgotten; a cap on pending blocks per peer.
-- **The `waiting` cache.** The value of `waiting_ttl` (short: a few block intervals) and its size limit. It is
-  memory only, so a transaction dropped from it is simply sent again by its wallet.
-- **Spam.** A transaction enters the pool only if its sender can pay for it on the current state, as in Bitcoin
-  (inputs must exist), and a sender has one pool transaction at a time. A second one with the same nonce that
-  would not replace it is refused before its authorization (4.4 step 4). What is left is the `waiting`
-  cache, which is bounded, and the cost of verifying signatures of transactions that are then refused (an
-  invalid authorization, a full pool): per-peer rate limits.
+- **Spam.** Should the node rate-limit peers whose transactions incur signature
+  checks but fail verification or encounter a full pool?
 - **Undo depth**. How many blocks back the node keeps undo records (`block_undo`, 4.2), and so how
   deep a reorg it can follow; and what it does on a reorg deeper than that. On testnet every record is kept.
 - **Pool revalidation.** E6 revisits transactions from touched accounts and returning senders.
-  After a disconnect it also revisits every pool and waiting sender. On a forward step, should
+  After a disconnect it also revisits every sender in the pool. On a forward step, should
   a change to a guardian or watcher trigger a check of every account that names it?
 - **The signature scheme** (to change later). The schemes a network accepts are a config value, a set
   of one or more of SLH-DSA over BLAKE2s or over SHA-2, each at the 128s and 128f parameters.
@@ -1816,14 +1782,8 @@ Principles:
   nonce, balance covered; at most one per sender. They are the only candidates for the block the node builds.
   A transaction leaves the pool when a block including it joins the current chain, and is offered back if that
   block leaves it.
-- **A verified transaction that is not the pool's choice is cached, not pooled** (`waiting`): the one a
-  replacement pushed out of the pool, and one the node verified for another reason (a pending block lists it, or
-  it came back from a reverted block) that does not replace the pool's. Another producer may include it.
-  Such transactions are never put
-  in the node's own block, are checked again when the head changes, and live for a short time (`waiting_ttl`). A
-  transaction whose nonce is ahead or whose balance is not covered is not kept at all, and neither is one that
-  arrives with the nonce of the pool's transaction and would not replace it: it is refused before its
-  authorization (4.4 step 4).
+- **Replacement is local.** A displaced transaction loses its slot. An earlier mining
+  candidate or another producer's block can still include it.
 - **A transaction listed by a stored or pending block is kept, whatever the pool thinks of it.** Pool rules judge
   the current chain's state and decide what the node mines, never what it can validate: a competing branch spends
   the same nonces differently, and the node must still be able to switch to it.
@@ -1900,7 +1860,6 @@ retention is *open*: when side-chain blocks are deleted, transactions only they 
 | `last_evicted_priority_fee` | the priority fee, in the next block, of the transaction most recently evicted for lack of room. The node keeps that transaction's `price` and `priority`, so the fee follows the base price as the fees in `by_priority_fee` do | none: empty on restart | — |
 | `returning` | `{tx_hash}` of blocks disconnected during a reorg, waiting for the reorg to finish | nothing | one reorg |
 | `touched` | `{address}`: accounts a just-applied or just-reverted block changed (senders, recipients, reward address), waiting for E6 | nothing | one head change |
-| `waiting` | sender → nonce → **set** of its verified transactions that are valid on the current state but not in the pool: same-nonce transactions that are not the pool's (several may share a nonce: one replaced in the pool, and one verified for a pending block or returned by a reorg that did not replace it) (4.4 step 5) | nothing (memory only; lost on restart) | `waiting_ttl` (short), and a size limit: values *open* (4.9) |
 | `valid_signatures`, `invalid_signatures` | `(tx_hash, H(authorization bytes))` in the set matching the verification result | nothing (pure caches) | each holds up to `invalid_cache_size` entries, oldest insertion evicted first |
 | `pending_blocks` | `block_hash` → (header, transaction list, missing transactions, announcers, `first_received`) | nothing (memory only) | forgotten after `N` block intervals; cap per peer (4.9) |
 | `waiting_on_tx` | `tx_entry` → {pending `block_hash`}: the blocks that miss the copy of that entry | `pending_blocks` | with `pending_blocks` |
@@ -1918,6 +1877,7 @@ retention is *open*: when side-chain blocks are deleted, transactions only they 
 | Map | Key → value | Rebuilt from | Bound |
 |---|---|---|---|
 | `template` | the next block: an ordered `List[tx_entry]` of transactions chosen from `pool`, each with the keys of its pool copy (6.2; this order is what the Merkle root commits to, 6.1), plus the header fields | `pool`, head | replaced on every rebuild (6.5) |
+| `candidate_txs` | Transaction hash and signer keys → signed transaction kept for a mining candidate (6.5). Only the producer uses these copies. | nothing (memory only) | until the last candidate that lists each transaction is forgotten (6.8) |
 
 The transaction ID excludes signatures. A verdict can be reused only when the authorization
 digest also matches, so another signed copy of the same body gets a separate check.
@@ -1948,7 +1908,7 @@ at the candidate timestamp to determine which transactions fit and their exact g
 ### 5.3 Events and updates
 
 **E1. A transaction arrives and its signature verifies** (4.4). A transaction already held gets here when it is offered
-to the pool again (4.5 step 8, E6, a local submission, or an announcement of one held only with a reverted or
+to the pool again (E6, a local submission, or an announcement of one held only with a reverted or
 pending block, E10): it starts at step 3, with no signature verified again.
 
 1. `in_flight`, once steps 2 and 3 are done: remove the entry; while a pending block misses a copy signed by
@@ -1961,23 +1921,22 @@ pending block, E10): it starts at step 3, with no signature verified again.
    included and the steps below are skipped.
 3. A transaction the node holds as a `txs` row of the body alone (8.7) gets here only as a copy whose signature
    verified, fetched or submitted locally: that copy replaces the row if it is signed by the keys the row was
-   written with. Then check the transaction against the state at the head (4.4 steps 4 and 5): **pool**,
-   **`waiting`**, or **refused**. A copy that enters the pool becomes the `txs` row of its body, in place of a
-   row signed by other keys: such a row is the copy of a block off the current chain or of a body alone, and
-   execution does not read it, since a block runs under the keys its list names (item 35). A block's copy may
-   be signed by keys that are not the account's, which the pool refuses (4.4 step 4); were the row to stay,
-   it would keep the account's own copy out of the pool for good. A held copy offered again that is refused
-   for a rule gives way to the announced or submitted copy (4.3 step 1).
-4. Pool: after the capacity check (4.4 step 5), a valid displaced transaction moves to `waiting` (its `pool_members` row is
-   deleted; its `txs` row too, unless a stored block references it; a pending block that lists it keeps it in
-   `held_for_pending`). Pool full and no replacement → refuse
-   the transaction unless its priority fee in the next block is above the pool's lowest and not below
-   `last_evicted_priority_fee`; then E7. Memory:
-   insert into `pool`, `by_sender`, `by_priority_fee`; remove this copy from `held_for_pending` (a copy of other
-   keys a pending block lists stays). DB, one write batch:
-   `txs[tx_hash] = (body, authorization)`, `pool_members[tx_hash] = first_seen`.
-5. `waiting`: insert into `waiting` (memory only; nothing is written).
-6. Pool only. Network: `TxAnnounce` to pool peers not in `known_inventory` for it (2.2).
+   written with. Then check the transaction against the state at the head (4.4 steps 4 and 5).
+   If admitted, the new copy replaces any `txs` row with other signers. A block still
+   executes under the keys in its own list (item 35). If a held copy fails a rule,
+   consider the submitted or announced copy instead (4.3 step 1).
+4. **Pool.** Check capacity (4.4 step 5). In one write batch, remove any displaced or
+   evicted entry and write `txs[tx_hash] = (body, authorization)` and
+   `pool_members[tx_hash] = first_seen`. Preserve the old transaction's `txs`
+   row if a stored block references it. Keep copies needed by pending blocks in
+   `held_for_pending`. Whenever a transaction leaves the pool, keep its signed
+   copy in `candidate_txs` if an outstanding mining candidate lists it. This
+   includes replacement, eviction, expiry and failed simulation. The same rule
+   applies to the old signed copy when a new authorization replaces it.
+   Update `pool`, `by_sender` and `by_priority_fee`. Remove the admitted copy from
+   `held_for_pending`, preserving copies signed by other keys for pending blocks.
+5. Announce the admitted transaction to pool peers that do not know it (2.2).
+   Returning transactions follow E6.
 
 **E2. A transaction arrives and its signature does not verify** (4.4).
 
@@ -2027,34 +1986,21 @@ newest first).
 
 **E6. The head changed** (after one E4, or after a whole switch of E5s and E4s, 4.6).
 
-1. **Place again the transactions of every changed account**, against the new state. The accounts: those in
-   `touched`, and the senders of the transactions in `returning`. For each such account, take all its
-   transactions the node holds outside the current chain: its pool transaction, its `waiting` transactions, and
-   its `returning` transactions that no block of the new current chain includes (`tx_blocks` ∩ `main_chain`).
-   Remove them from the pool and `waiting`, and check them one by one as new ones (4.4 steps 4 and 5, E1 from
-   step 3, no authorization verified), lowest nonce first and, within a nonce, the pool transaction first and
-   then highest `priority` first: pool, `waiting`, or dropped. The pool transaction goes first because a head
-   change is no new offer: while it still passes the checks it keeps its slot, and another of the sender's
-   takes it only under the comparison in 4.4 step 4. If a waiting transaction wins that comparison
-   but would exceed the pool byte limit, it stays in `waiting` with its original receipt time.
-   A `txs` row that holds the
-   body alone (8.7) is not placed, since the node puts in its blocks only transactions it can serve (2.3):
-   its data stays with its block, and it enters the pool only when a copy whose signature verifies arrives
-   (E1 step 3). After a revert, check every other pool and
-   `waiting` transaction again as well: a revert can remove a recipient's record, which raises the gas of a transaction that pays it, and
-   the sender's balance may no longer cover it.
-   After a revert, the one with the account's nonce is live again; one with a later nonce is ahead and is
-   dropped.
-   - A transaction that enters the pool is announced if this node never announced it. A returning transaction is
-     **not announced again** (propagation is one-shot).
-   - Dropped (expired, 5.4; a nonce ahead; or a balance no longer covered): DB: delete `pool_members[tx_hash]`, and delete
-     `txs[tx_hash]` if no stored block references it (moving it to `held_for_pending` if a pending block lists it). A returning transaction's data stays on disk
-     in any case, as part of the side-chain block.
+1. **Recheck affected transactions** at the new head (4.4 steps 4 and 5). Recheck pool
+   entries of accounts in `touched` and senders of transactions in `returning`. After
+   a revert, recheck the entire pool because a recipient may have lost its record,
+   increasing the gas a sender must cover. Update each valid entry's gas and remove
+   invalid entries. Remove a dropped transaction's `txs` row if no stored block needs
+   it, keeping a copy in `held_for_pending` if necessary.
+
+   Offer each signed transaction from a reverted block once if it is absent from
+   the new chain and the pool. A valid incumbent keeps its slot unless the returning
+   transaction wins the replacement comparison. Reuse the verified signature without
+   another announcement. A refused transaction stays with its side-chain block.
+   A body alone needs a signed copy before it can enter the pool (8.7).
 2. Clear `touched` and `returning`.
-3. **Age:** drop `waiting` entries older than `waiting_ttl` (short: a few block intervals), and pool transactions
-   whose `first_seen` is older than `pool_tx_ttl`. A TTL is the node's own housekeeping, not expiry: in the
-   protocol a transaction expires only by its nonce (5.4), so one this node dropped is still valid if another
-   producer includes it in a block, and is then fetched like any missing transaction.
+3. **Age.** Drop pool transactions older than `pool_tx_ttl` by `first_seen`.
+   Other producers can still include them until the nonce expires (5.4).
 4. Pool below its limit again → clear `last_evicted_priority_fee` (*policy*).
 5. Producing: recompute the next block's base price (from the head header's base price and gas), build
    `by_priority_fee` again at that price, and recompute the `template`; restart the search for an AuxPoW (6.5).
@@ -2092,15 +2038,9 @@ newest first).
 
 **E10. Announcements and requests** (section 2).
 
-- `TxAnnounce` received: add the peer to `known_inventory`; already held → ignore, unless it is not in `waiting`
-  and is held only with a reverted block (in `txs`, in neither the pool nor a block of the current chain) or for a
-  pending block (in `held_for_pending`): then it is placed from the data held, with no fetch and no second
-  verification (a `txs` row that holds the body alone is not placed; once no pending block lists it and no
-  block of the current chain includes it, it counts as not held, 8.7), and announced like a new one if it
-  enters the pool; refused for a rule, the announced copy is fetched (4.3 step 1). A pending block that misses
-  a copy of it makes the peer a source of that copy whatever the node holds. In `in_flight` → add the
-  peer as a fallback announcer; otherwise add to `in_flight` and send `GetTxs`, to an inbound peer only once
-  its delay ended (4.3 step 3).
+- On `TxAnnounce`, record the hash in the peer's `known_inventory` and apply 4.3.
+  Add the peer as a fallback for an outstanding request. Otherwise request any
+  missing copy after the applicable inbound delay.
 - On `NotFound`, ask the same peer for a different entry a pending block needs, if any
   remain that it has not declined. Otherwise, as on timeout, try the next fallback (2.2 step 7).
   With no fallback, drop the request. A local recovery that exhausted its peers on
@@ -2121,7 +2061,7 @@ transaction or revive an expired one. Take `T` = (sender `A`, nonce `n`):
 |---|---|---|
 | `T` in the pool | a block includes another transaction of `A` with nonce `n` | `T` expires: dropped in E6 step 1 (`A` is in `touched`) |
 | `T` in the pool | a block includes `T` | `T` leaves the pool (E4); its data stays with the block |
-| `T` in a reverted block | nonce `n` of `A` is free | `T` is live again: checked from disk (E6 step 1), no signature verified (a row that holds the body alone is not placed, 8.7). Pool if `n` is `A`'s nonce and the balance covers it, else `waiting` |
+| `T` in a reverted block | nonce `n` of `A` is free | Offer the signed transaction from disk once under normal admission and replacement rules (E6 step 1). A body alone stays with the block (8.7). |
 | `T` in a reverted block | a block includes another transaction of `A` with nonce `n` | `T` is expired here: refused in E6 step 1. Its data stays with the reverted block, which is now a side-chain block; a switch back applies that block as it is |
 | `T` in a reverted block, and earlier transactions of `A` in other reverted blocks | none of them included | the one with `A`'s nonce returns to the pool. `T` and the others are ahead of `A`'s nonce: not kept as live, though their data stays with the reverted blocks. The wallet sends them again in turn: a node that still holds the data places such a transaction from its announcement alone (E10) |
 | `T` was dropped from the pool as expired, because a block included `T'` = (`A`, `n`); that block is reverted | nonce `n` of `A` is free | `T` is gone from this node. `T'` returns and takes the nonce, so the slot is not left empty |
@@ -2268,7 +2208,6 @@ Bitcoin does.
 ### 6.2 Choosing the transactions
 
 The producer selects candidates from the pool, at most one per sender (5.2).
-Transactions in `waiting` are never candidates.
 
 Template = pool transactions that are **mature** and **eligible**: `price ≥` the next block's base price (this is
 where it is checked). They fill `block_gas_limit` as fully as possible, in the order of `by_priority_fee`: highest
@@ -2378,12 +2317,11 @@ The search is memoryless, so restarting costs nothing. Events refer to section 5
 
 **Own block found** (a proof for a remembered candidate, 2.7): the AuxPoW is checked like any other
 (6.1); the rest of stateless validation holds by construction; store it (E3), apply it (E4, E6), announce it to
-all peers (2.7), and start the next template on top of it. Its transactions were in the pool when the candidate
-was built, but one may have left it since (replaced, or aged out) and lost its `txs` row: it is written again with
-the block, from `held_for_pending`, from `waiting`, or from the bodies kept for remembered candidates (item 34: one
-a later template dropped as failing). If one is held nowhere any more, the block cannot be stored and
-the AuxPoW is dropped; the next candidate takes its place. Keep building on it until a chain with more work
-appears.
+all peers (2.7), and start the next template on top of it. A transaction may have left the
+pool since the candidate was issued. Restore missing `txs` rows from `held_for_pending`
+or `candidate_txs` in the same write as the block. If the stored row has different signer keys,
+replace it with the listed copy when the block connects (E4). If any transaction is unavailable,
+the block cannot be stored and the node refuses the proof.
 
 ### 6.6 Genesis and the first blocks
 
@@ -2599,16 +2537,15 @@ header, the height and what the block credits the address, the block reward and 
 template's transactions (6.4). While a head stands, an address is answered with the candidate it was answered
 with before, unless the refresh time passed since that candidate was made (*policy*, 60 s by default whatever
 the block interval, from 1 s to an hour) and the template's transactions are no longer the candidate's, or a transaction of the
-candidate left the pool, evicted or replaced, whose block might then not be stored (6.5): the template is
+candidate left the pool (6.5). In the latter case the template is
 rebuilt at that call if it still holds the transaction, and the address gets a new candidate without waiting
 for the refresh time. In both cases the earlier candidates stay remembered. The clock alone makes none. A head change, or a sync that stops block
 production, forgets them all. The node refuses the call while it is syncing or
 has no template, and where the block reward and the priority fees pass the largest amount together, which
 makes the block invalid (4.2). Candidates are remembered by block hash, up to a cap (*policy*, 1,000 by default, at most
 10,000): at the cap the oldest is forgotten and the answer says so, for the caller to log a warning. The same cap
-bounds the bodies of 6.5 that the node keeps for candidates: a body is kept only while a remembered candidate
-lists it, however many templates were built since that candidate was made, and is forgotten with the last
-candidate that lists it.
+bounds the signed transactions kept for candidates (6.5). The producer releases each
+copy when it forgets the last candidate that needs it.
 
 **In the code: a proof for a candidate.** The node's side of `submitauxblock` is `Node::aux_proof_submitted`,
 which takes a block hash and the proof in the bytes a pool sends. The hash is looked up first, among the
@@ -3187,9 +3124,8 @@ proofs.
 
 - At most `MAX_TX_HASHES_PER_REQUEST` hashes per request, as `GetTxs`, so a reply is at most 32 bodies of
   `MAX_TX_BODY_BYTES` each. The reply is a bulk message.
-- **Any node serves bodies:** the body of every transaction it holds, in `txs` (with or without its
-  authorization), in `held_for_pending` or in `waiting`. A body is public, and the requester checks it by its
-  hash, which is the `tx_hash` it asked for.
+- **Any node serves bodies** from `txs` (with or without authorization) or
+  `held_for_pending`. The requester checks the body against its requested hash.
 - **A `txs` row may hold the body alone** (5.1), with no authorization. Such a row is:
   - served as a body (`GetBodies`), not as a transaction (2.3): the node verified no signature of it;
   - not pooled. Once no pending block lists it and no block of the current chain includes it, it does not

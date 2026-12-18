@@ -237,27 +237,15 @@ export function expectAnswer(
   });
 }
 
-/** Where a submission was accepted. */
-export type HeldAt = "waiting" | "included";
-
-const HELD_TEXT: Record<HeldAt, string> = {
-  waiting: "among the transactions it holds waiting",
-  included: "in a block",
-};
-
-/**
- * `expected` for a transfer the node holds already, at `heldAt`: the same body as one it has (a
- * hash covers the body alone), so the very transaction. Once its bytes decode and its signature
- * verifies, the node answers where it holds it, whatever the fault in the body.
- */
-export function expectHeld(id: FaultId, expected: Expectation, heldAt: HeldAt): Expectation {
+/** The expected result of resubmitting a transfer already included in a block. */
+export function expectIncluded(id: FaultId, expected: Expectation): Expectation {
   if (id === "truncated" || id === "trailingByte" || id === "badSignature") {
     return expected;
   }
   return {
     accepts: true,
     refusals: [],
-    text: `Accepted: the node already holds this very transaction ${HELD_TEXT[heldAt]} (the same body, so the same hash).`,
+    text: "A block already includes a transaction with this hash.",
   };
 }
 

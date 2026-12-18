@@ -104,8 +104,6 @@ pub struct TxSimulatorLoad {
 pub struct MetricsSnapshot {
     pub status: DevnetStatus,
     pub node: NodeMetrics,
-    /// Transactions in the waiting cache.
-    pub waiting_size: usize,
     /// Blocks reorgs took out of the main chain since the process started.
     pub blocks_dropped: u64,
     /// Gas of the main chain's blocks above genesis.
@@ -462,11 +460,6 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         status.pool_size,
     );
     out.gauge(
-        "spq_waiting_txs",
-        "Transactions in the waiting cache.",
-        snapshot.waiting_size,
-    );
-    out.gauge(
         "spq_pending_held_bytes",
         "Bytes of the transactions held in memory for pending blocks alone.",
         node.held_bytes,
@@ -477,13 +470,8 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         node.txs_pooled,
     );
     out.counter(
-        "spq_txs_waiting_total",
-        "Transactions that entered the waiting cache.",
-        node.txs_waiting,
-    );
-    out.counter(
         "spq_txs_refused_total",
-        "Transactions that entered neither the pool nor the waiting cache.",
+        "Transactions refused by the pool.",
         node.txs_refused,
     );
     out.counter(

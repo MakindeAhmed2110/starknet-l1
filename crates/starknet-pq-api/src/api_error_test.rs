@@ -170,7 +170,6 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             Some(json!({"lowering_allowed_at":"8000"})),
         ),
         (ApiError::PoolFull, 24, "POOL_FULL", None),
-        (ApiError::WaitingFull, 25, "WAITING_FULL", None),
         (
             ApiError::ReplacementUnderpriced { pool_tx_hash },
             26,

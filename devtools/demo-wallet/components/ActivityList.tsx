@@ -26,7 +26,6 @@ const FILTERS: { key: Filter; label: string }[] = [
 const PILL_CLASS: Record<SentPill, string> = {
   Included: "now",
   Pending: "pool",
-  Waiting: "wait",
   Unconfirmed: "wait",
   Replaced: "can",
   Refused: "bad",

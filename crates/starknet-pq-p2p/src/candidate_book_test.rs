@@ -294,7 +294,7 @@ fn tx_hash(tx_byte: u8) -> TxHash {
 
 /// Whether a candidate `book` holds lists the transaction `tx_hash`.
 fn lists(book: &CandidateBook, tx_hash: TxHash) -> bool {
-    book.listed_tx_hashes().contains(&tx_hash)
+    book.listed_entries().contains(&entry_of_hash(tx_hash))
 }
 
 #[test]
@@ -322,8 +322,8 @@ fn a_book_lists_the_transactions_of_its_candidates_templates_and_no_other() {
     assert!(lists(&book, tx_hash(2)));
     assert!(!lists(&book, tx_hash(4)));
     assert_eq!(
-        book.listed_tx_hashes(),
-        HashSet::from([tx_hash(1), tx_hash(2), tx_hash(3)])
+        book.listed_entries(),
+        &HashSet::from([tx_hash(1), tx_hash(2), tx_hash(3)].map(entry_of_hash))
     );
 }
 

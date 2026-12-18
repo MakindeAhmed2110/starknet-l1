@@ -575,8 +575,8 @@ queue keeps the sender. The RPC returns `[]` for genesis and `null` for blocks o
 chain. A missing row on the canonical chain above genesis is an internal error.
 
 **`spq_getTransactionStatus`** reports the canonical chain at one head. A transaction outside
-that chain returns `head` and `inclusion: null`, including while it is in the pool or waiting
-cache. Submission still reports the local admission result.
+that chain returns `head` and `inclusion: null`, even if the node holds it in the pool.
+Submission reports `pool` or `included` on success.
 
 An included transaction has an `inclusion` with the original block hash, height, zero-based
 position and depth. The separate `delayed` field is null for an immediate transaction.
@@ -628,10 +628,13 @@ minimum misses the margin.
 
 After a bid wins, count the new signed transaction against the pool's byte
 limit after deducting the sender's current entry. An exact fit is allowed.
-A larger replacement that exceeds the limit leaves the pool and waiting
-list unchanged. Reauthorizing a stale copy follows the same rule. Without
-a pooled incumbent, a reauthorized waiting copy also needs a free slot.
-Only a new admission can evict another sender.
+If the replacement would exceed the limit, the pool keeps the incumbent.
+Reauthorizing a stale copy follows the same rule. Only a new admission can
+evict another sender.
+
+A successful replacement drops the displaced transaction from the local pool.
+The node does not restore it if the replacement fails. A fresh offer must
+pass admission again. Another producer can still include the old transaction.
 
 ### 4.5 The pool, admission and templates
 

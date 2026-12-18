@@ -54,16 +54,13 @@ fn a_second_transaction_of_a_sender_is_refused() {
 }
 
 #[test]
-fn test_replacement_checks_the_byte_and_slot_limits_without_eviction() {
+fn replacement_checks_the_byte_limit_without_eviction() {
     let mut pool = pool(2, 300);
     pool.insert(tx_hash(1), entry(1, 1, 100, 0));
-    assert!(pool.fits_replacement(None, 200));
-    assert!(!pool.fits_replacement(None, 201));
     pool.insert(tx_hash(2), entry(2, 2, 100, 0));
-    assert!(!pool.fits_replacement(None, 1));
-    assert!(pool.fits_replacement(Some(tx_hash(1)), 200));
-    assert!(!pool.fits_replacement(Some(tx_hash(1)), 201));
-    assert!(!pool.fits_replacement(Some(tx_hash(1)), usize::MAX));
+    assert!(pool.fits_replacement(tx_hash(1), 200));
+    assert!(!pool.fits_replacement(tx_hash(1), 201));
+    assert!(!pool.fits_replacement(tx_hash(1), usize::MAX));
 }
 
 #[test]

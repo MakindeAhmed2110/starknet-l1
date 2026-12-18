@@ -54,17 +54,6 @@ pub struct PendingBlock {
     pub forwarded: bool,
 }
 
-/// A block taken out of the pending set, with the held transactions no pending block lists any
-/// more.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RemovedBlock {
-    pub block: PendingBlock,
-    /// Copies of `block`'s transactions that were held for pending blocks alone and that no
-    /// other pending block lists with the same keys, in the order of `block.tx_list`. They are
-    /// no longer held.
-    pub released: Vec<Transaction>,
-}
-
 /// The pending blocks and the `waiting_on_*` maps of design §5.2.
 #[derive(Debug, Default)]
 pub struct PendingBlocks {
@@ -150,15 +139,14 @@ impl PendingBlocks {
         self.blocks.insert(block_hash, block);
     }
 
-    /// Unregisters a block and returns it, with the held transactions it alone listed.
-    pub fn remove(&mut self, block_hash: BlockHash) -> Option<RemovedBlock> {
+    /// Removes a block and discards signed copies no other pending block lists.
+    pub fn remove(&mut self, block_hash: BlockHash) -> Option<PendingBlock> {
         let block = self.blocks.remove(&block_hash)?;
         Self::unregister(
             &mut self.waiting_on_parent,
             &block.header.parent_hash,
             block_hash,
         );
-        let mut released = Vec::new();
         for entry in &block.tx_list {
             Self::unregister(&mut self.waiting_on_tx, entry, block_hash);
             if let Some(listing) = self.listed_by.get_mut(&entry.tx_hash) {
@@ -167,10 +155,8 @@ impl PendingBlocks {
                     self.listed_by.remove(&entry.tx_hash);
                 }
             }
-            if !self.lists_entry(entry)
-                && let Some(held) = self.unhold(entry)
-            {
-                released.push(held);
+            if !self.lists_entry(entry) {
+                self.unhold(entry);
             }
         }
         if let Some(first_announcer) = block.announcers.first()
@@ -181,7 +167,7 @@ impl PendingBlocks {
                 self.num_first_announced.remove(first_announcer);
             }
         }
-        Some(RemovedBlock { block, released })
+        Some(block)
     }
 
     /// Whether a pending block lists `tx_hash`, with whatever keys, so that its data is held for
@@ -237,11 +223,7 @@ impl PendingBlocks {
         true
     }
 
-    /// Stops holding the copy of `entry` and returns it. The caller keeps it or loses it: it
-    /// is the only copy unless it entered the pool or a stored block, whose tables hold it
-    /// from then on, or is also in `waiting`, from which step 7 of block handling copied it
-    /// (design §4.5). [`Self::remove`] calls it for what it releases, whose caller offers each
-    /// to the pool once and drops the ones refused.
+    /// Returns the signed copy the pending blocks held for `entry`.
     pub fn unhold(&mut self, entry: &TxListEntry) -> Option<Transaction> {
         let held = self.held.remove(entry)?;
         self.held_bytes -= size_bytes(&held);
@@ -269,8 +251,7 @@ impl PendingBlocks {
         self.held_copies(tx_hash).next()
     }
 
-    /// Whether a copy of `tx_hash` is held for pending blocks alone, in `held`: not whether the
-    /// node holds it anywhere (`txs`, `waiting`).
+    /// Whether pending blocks hold any signed copy of `tx_hash`.
     pub fn holds(&self, tx_hash: TxHash) -> bool {
         self.held(tx_hash).is_some()
     }

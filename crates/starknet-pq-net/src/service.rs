@@ -283,7 +283,6 @@ enum Command {
     Header(BlockHash, oneshot::Sender<Option<StoredHeader>>),
     NumBlockTxs(BlockHash, oneshot::Sender<Option<usize>>),
     PoolSize(oneshot::Sender<usize>),
-    WaitingSize(oneshot::Sender<usize>),
     MainChainAt(Height, oneshot::Sender<Option<BlockHash>>),
     BlockTransactions(BlockHash, oneshot::Sender<Option<Vec<Transaction>>>),
     BlockSignerKeys(BlockHash, oneshot::Sender<Option<Vec<SignerKeys>>>),
@@ -555,11 +554,6 @@ impl NodeHandle {
     /// Transactions in the pool: valid on the head's state, one per sender.
     pub async fn pool_size(&self) -> Result<usize, ServiceStopped> {
         self.ask(Command::PoolSize).await
-    }
-
-    /// Transactions in the waiting cache.
-    pub async fn waiting_size(&self) -> Result<usize, ServiceStopped> {
-        self.ask(Command::WaitingSize).await
     }
 
     /// The hash of the current chain's block at `height`; `None` above the head.
@@ -1178,9 +1172,6 @@ where
             }
             Command::PoolSize(reply) => {
                 let _ = reply.send(self.node.pool().len());
-            }
-            Command::WaitingSize(reply) => {
-                let _ = reply.send(self.node.waiting().len());
             }
             Command::MainChainAt(height, reply) => {
                 let _ = reply.send(self.node.chain().main_chain_at(height));

@@ -16,15 +16,11 @@ use crate::wallet::{Order, Payment, WalletAccount, WalletConfig};
 
 #[test]
 fn a_transaction_the_node_holds_stays_the_accounts_live_transaction() {
-    for held in [
-        SubmitOutcome::Placed(Placement::Pool),
-        SubmitOutcome::Placed(Placement::Waiting),
-        SubmitOutcome::AlreadyIncluded,
-    ] {
+    for held in [SubmitOutcome::Pool, SubmitOutcome::AlreadyIncluded] {
         assert!(node_holds(held), "{held:?}");
     }
     for dropped in [
-        SubmitOutcome::Placed(Placement::Refused(Refusal::InsufficientFunds)),
+        SubmitOutcome::Refused(Refusal::InsufficientFunds),
         SubmitOutcome::InvalidSignature,
         SubmitOutcome::NeverIncludable(TxFailure::DisabledScheme),
     ] {

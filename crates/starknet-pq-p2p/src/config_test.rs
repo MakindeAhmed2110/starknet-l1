@@ -94,14 +94,6 @@ fn invalid_configs_are_named() {
             what: "max_held_bytes"
         })
     );
-    let mut no_ttl = config();
-    no_ttl.waiting_limits.ttl_secs = 0;
-    assert_eq!(
-        no_ttl.validate(),
-        Err(ConfigError::Zero {
-            what: "waiting_limits.ttl_secs"
-        })
-    );
     let mut producer = config();
     producer.producer = Some(ProducerConfig {
         reward_address: Address::default(),

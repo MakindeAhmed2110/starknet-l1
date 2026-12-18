@@ -16,8 +16,8 @@ use crate::tx_list_entry::TxListEntry;
 use crate::units::{Height, PeerId};
 
 use crate::node::{
-    BlockOutcome, BlockRuleFailure, DisconnectReason, HeaderRefusal, Node, Offer, Relay,
-    check_tx_rules, may_write_copy,
+    BlockOutcome, BlockRuleFailure, DisconnectReason, HeaderRefusal, Node, Relay, check_tx_rules,
+    may_write_copy,
 };
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
@@ -117,20 +117,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return cap_outcome;
         }
 
-        // Steps 4 and 5 in one pass, so that each listed transaction is looked up once. Step 4:
-        // the rules that can be checked with the transactions already held; a failure is
-        // invalid, no penalty. Step 5: the missing transactions. One held only in `waiting`
-        // counts as held, and is held for the block too (step 7) so that it outlives
-        // `waiting_ttl` while the block is around.
-        let (from_waiting, missing) =
-            match self.check_held_and_find_missing(&header, &block.tx_list) {
-                Ok(held_and_missing) => held_and_missing,
-                Err(failure) => {
-                    debug_assert_ne!(failure, BlockRuleFailure::MissingTx);
-                    self.mark_invalid(block_hash);
-                    return BlockOutcome::Rejected;
-                }
-            };
+        let missing = match self.check_held_and_find_missing(&header, &block.tx_list) {
+            Ok(missing) => missing,
+            Err(failure) => {
+                debug_assert_ne!(failure, BlockRuleFailure::MissingTx);
+                self.mark_invalid(block_hash);
+                return BlockOutcome::Rejected;
+            }
+        };
 
         // Step 6: forward to pool peers if first at its height. A block the chain already has
         // at this height came before this one, whatever the map says: the map is empty after
@@ -179,14 +173,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             },
             parent_pending,
         );
-        // Held now, so no other pending block misses them either.
-        let mut complete = Vec::new();
-        for transaction in from_waiting {
-            let entry = TxListEntry::of_transaction(&transaction, self.config.network);
-            if self.pending.hold(transaction, self.config.network) {
-                complete.extend(self.pending.tx_arrived(&entry));
-            }
-        }
         if origin == BlockOrigin::Announce && !missing.is_empty() {
             // Just found missing: nothing to look up again.
             self.request_txs_not_held(peer, missing.clone(), now);
@@ -196,9 +182,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         {
             state.best_header_work = state.best_header_work.max(total_work);
             state.sync_queue.push_back(block_hash);
-        }
-        for other in complete {
-            self.try_validate(other, now);
         }
         if missing.is_empty() && !parent_pending {
             self.try_validate(block_hash, now);
@@ -250,12 +233,43 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return false;
         }
 
+        let (mut ops, replacements) = self.block_transaction_writes(&tx_list);
+        let removed = self.pending.remove(block_hash).expect("present");
+        let stored = StoredHeader {
+            header,
+            height,
+            total_work: removed.total_work,
+            status: BlockStatus::Stored,
+        };
+        ops.push(WriteOp::PutBlock {
+            block_hash,
+            stored,
+            aux_pow: Some(removed.aux_pow),
+            tx_list,
+        });
+        self.storage.write(ops);
+        self.chain.insert(block_hash, stored);
+
+        self.activate_best_chain(Some((block_hash, replacements)), now);
+        self.pending_resolved(block_hash, now);
+        true
+    }
+
+    /// Signed copies to store with a block and those to replace only if it wins.
+    pub(super) fn block_transaction_writes(
+        &mut self,
+        tx_list: &[TxListEntry],
+    ) -> (Vec<WriteOp>, Vec<Transaction>) {
         // E3 can add a missing row, but a conflicting copy may belong to the pool
         // or the current chain. Replace it only if this block connects (E4).
         let mut ops = Vec::new();
         let mut replacements = Vec::new();
-        for entry in &tx_list {
-            let Some(transaction) = self.pending.unhold(entry) else {
+        for entry in tx_list {
+            let copy = self
+                .pending
+                .unhold(entry)
+                .or_else(|| self.producer.as_ref()?.candidate_txs.get(entry).cloned());
+            let Some(transaction) = copy else {
                 continue;
             };
             if may_write_copy(&self.storage, &transaction, self.config.network) {
@@ -267,29 +281,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 replacements.push(transaction);
             }
         }
-        let removed = self.pending.remove(block_hash).expect("present");
-        debug_assert!(
-            removed.released.is_empty(),
-            "its held transactions were taken above"
-        );
-        let stored = StoredHeader {
-            header,
-            height,
-            total_work: removed.block.total_work,
-            status: BlockStatus::Stored,
-        };
-        ops.push(WriteOp::PutBlock {
-            block_hash,
-            stored,
-            aux_pow: Some(removed.block.aux_pow),
-            tx_list,
-        });
-        self.storage.write(ops);
-        self.chain.insert(block_hash, stored);
-
-        self.activate_best_chain(Some((block_hash, replacements)), now);
-        self.pending_resolved(block_hash, now);
-        true
+        (ops, replacements)
     }
 
     /// Announces the head once if it was never announced: for a head reached by sync, once the
@@ -340,18 +332,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         Ok(())
     }
 
-    /// The rules of [`Self::check_block_rules`] over the transactions held (design §4.5 step 4)
-    /// and, from the same lookups, what step 5 needs: the transactions held only in `waiting`,
-    /// to be held for the block too (step 7), and the hashes of the transactions not held, in the
-    /// block's order. A transaction counts as held only with a copy signed by the keys its
-    /// entry names (§4.4 step 3): a `txs` row of its body alone written with them (§8.7) is
-    /// one. A copy held for pending blocks costs no storage read; the rows of the other
-    /// transactions are read in one go ([`Storage::signed_bodies`]), each once.
+    /// Checks available bodies and returns missing hashes in block order. Each copy
+    /// must match the signer keys its block entry names (design §4.5 steps 4 and 5).
     fn check_held_and_find_missing(
         &self,
         header: &BlockHeader,
         tx_list: &[TxListEntry],
-    ) -> Result<(Vec<Transaction>, Vec<TxHash>), BlockRuleFailure> {
+    ) -> Result<Vec<TxHash>, BlockRuleFailure> {
         if header.gas_used > self.config.block_gas_limit {
             return Err(BlockRuleFailure::GasAboveLimit);
         }
@@ -361,7 +348,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .map(|entry| entry.tx_hash)
             .collect();
         let mut rows = self.storage.signed_bodies(&unheld_tx_hashes).into_iter();
-        let mut from_waiting = Vec::new();
         let mut missing = Vec::new();
         for entry in tx_list {
             if let Some(held) = self.pending.held_copy(entry) {
@@ -373,18 +359,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 .expect("one row is read for each entry without a held copy");
             if let Some((body, _)) = row.filter(|(_, signers)| *signers == entry.signers()) {
                 check_tx_rules(header, &body)?;
-            } else if let Some(waiting) = self
-                .waiting
-                .get(entry.tx_hash)
-                .filter(|copy| TxListEntry::of_transaction(copy, self.config.network) == *entry)
-            {
-                check_tx_rules(header, &waiting.body)?;
-                from_waiting.push(waiting.clone());
             } else {
                 missing.push(entry.tx_hash);
             }
         }
-        Ok((from_waiting, missing))
+        Ok(missing)
     }
 
     /// Design §4.5 step 2: a block that hangs from headers this node does not hold. An
@@ -415,59 +394,29 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Removes a pending block and its pending descendants, marking them invalid if
-    /// `invalid`; otherwise they are merely forgotten (design §4.5 step 8). A transaction the
-    /// removed blocks alone held is offered to the pool once.
+    /// `invalid`; otherwise they are merely forgotten (design §4.5 step 8).
     pub(super) fn drop_pending_subtree(&mut self, block_hash: BlockHash, invalid: bool, now: u64) {
-        let mut released = Vec::new();
         let mut removed_hashes = Vec::new();
         for hash in self.pending.with_descendants(block_hash) {
-            if let Some(removed) = self.pending.remove(hash) {
+            if self.pending.remove(hash).is_some() {
                 if invalid {
                     self.mark_invalid(hash);
                 } else {
                     self.relay.remove(&hash);
                 }
-                released.extend(removed.released);
                 removed_hashes.push(hash);
             }
         }
-        // Design §4.5 step 8: a transaction the dropped blocks alone held is offered to the
-        // pool once; refused, it is dropped. It was only in memory.
-        released.sort_by_cached_key(|tx| tx.tx_hash(self.config.network));
-        for transaction in released {
-            let offer = Offer {
-                from: None,
-                announce: true,
-                seen: now,
-            };
-            self.place(transaction, offer);
-        }
-        // Their places in the sync windows are freed only now: none goes to a block about to
-        // be removed with them, nor asks for a released transaction the pool took meanwhile.
+        // Free sync slots only after removing the whole subtree, so no slot goes to a descendant.
         for hash in removed_hashes {
             self.pending_resolved(hash, now);
         }
     }
 
-    /// Forgets pending blocks, with their descendants, in [`PendingBlocks::forget_order`]
-    /// (deepest first, then oldest), until the transactions held for pending blocks fit
-    /// `max_held_bytes` (design §4.5 step 8), a header sync's blocks too: a sync that loses
-    /// one ends when a transaction list it asked for finds the parent gone (§3.5 step 4). It
-    /// forgets only blocks that list a held transaction ([`PendingBlocks::lists_held`]), alone or
-    /// shared: one that holds nothing would go for nothing, and a peer that makes its blocks share
-    /// their bytes gains no shelter by it.
-    /// Called last in every entry point that can hold more (a message, a tick, a submission,
-    /// an own block), so between two calls the held bytes can pass the
-    /// cap by what one of those brings.
-    ///
-    /// [`PendingBlocks::forget_order`]: crate::pending::PendingBlocks::forget_order
-    /// [`PendingBlocks::lists_held`]: crate::pending::PendingBlocks::lists_held
+    /// Forgets pending blocks with held transactions, deepest then oldest first, until
+    /// the remaining copies fit the byte limit (design §4.5 step 8).
     pub(super) fn forget_past_held_cap(&mut self, now: u64) {
-        // Under the cap, which is the usual case, this costs one comparison: the pending blocks
-        // are sorted only when some must go.
-        // Placing what a forgotten block released can evict pool transactions that other
-        // pending blocks list into `held`, after the order was read: the order is read again
-        // until the bytes fit, or a pass forgets nothing.
+        // Ending sync can move a failed pool transaction into a block already scanned.
         while self.pending.held_bytes() > self.config.max_held_bytes {
             let mut forgot_any = false;
             for block_hash in self.pending.forget_order() {

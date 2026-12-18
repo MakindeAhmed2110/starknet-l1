@@ -114,9 +114,6 @@ pub struct AlertResult {
 pub enum StatusName {
     /// In the pool: a candidate for the next block.
     Pool,
-    /// Kept beside the pool: valid, but another transaction of its account has the pool's
-    /// place.
-    Waiting,
     /// In a block of the current chain.
     Included,
 }
@@ -125,7 +122,6 @@ pub enum StatusName {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SubmitResult {
     pub hash: TxHash,
-    /// [`StatusName::Pool`], [`StatusName::Waiting`] or [`StatusName::Included`].
     pub status: StatusName,
 }
 

@@ -8,7 +8,7 @@ import {
   answerMatches,
   applyFault,
   expectAnswer,
-  expectHeld,
+  expectIncluded,
   faultUnavailable,
   PENDING_WARNING,
   pendingStop,
@@ -196,17 +196,17 @@ describe("expectAnswer", () => {
   });
 });
 
-describe("expectHeld", () => {
-  it("expects the node to answer where it holds the very transaction, unless its bytes or signature fail first", () => {
-    const margin = expectAnswer("replaceNotOutbid", applyFault("replaceNotOutbid", request, context), { ...context, hasPending: true }, immediate(true));
-    expect(expectHeld("replaceNotOutbid", margin, "waiting").accepts).toBe(true);
+describe("expectIncluded", () => {
+  it("expects inclusion unless the bytes or signature fail first", () => {
     const spent = expectAnswer("spentNonce", applyFault("spentNonce", request, context), context, immediate(true));
-    expect(expectHeld("spentNonce", spent, "included").text).toBe(
-      "Accepted: the node already holds this very transaction in a block (the same body, so the same hash).",
-    );
+    expect(expectIncluded("spentNonce", spent)).toEqual({
+      accepts: true,
+      refusals: [],
+      text: "A block already includes a transaction with this hash.",
+    });
     for (const id of ["badSignature", "truncated", "trailingByte"] as const) {
       const before = expectAnswer(id, request, context, immediate(true));
-      expect(expectHeld(id, before, "included")).toBe(before);
+      expect(expectIncluded(id, before)).toBe(before);
     }
   });
 });

@@ -41,8 +41,8 @@ use crate::transaction::{
 };
 use crate::transfer_status::{self, DelayedStatus, DelayedStatusError};
 use crate::tx_execution::TxFailure;
+use crate::tx_list_entry::TxListEntry;
 use crate::units::{Height, NetworkId, PeerId, ProtocolVersion};
-use crate::waiting::Waiting;
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_pow::aux_pow::AuxPowError;
@@ -199,7 +199,6 @@ pub struct NodeMetrics {
     /// Blocks that failed state validation, descendants not counted.
     pub state_invalid_blocks: u64,
     pub txs_pooled: u64,
-    pub txs_waiting: u64,
     pub txs_refused: u64,
     /// Pool transactions dropped because they failed in a block the node worked out for a
     /// template (`ACCOUNT_TX_DESIGN.md`, 4.5). One that only did not fit the block's gas is
@@ -265,8 +264,7 @@ impl NodeMetrics {
     }
 }
 
-/// Why a transaction is in neither the pool nor the waiting cache (design §4.4 steps 4 and
-/// 5). Never a violation: the peer may be on another head.
+/// Why the local pool refused a transaction (design §4.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// The nonce is below the account's: used on this chain.
@@ -275,37 +273,21 @@ pub enum Refusal {
     /// with its next nonce; its wallet sends the following one after that one is included.
     NonceTooHigh,
     InsufficientFunds,
-    /// A new admission cannot make enough room by evicting lower-paying transactions,
-    /// a replacement would exceed the byte limit, or a new authorization of a waiting
-    /// copy needs a slot and none is free.
+    /// The transaction cannot fit under the pool limits.
     PoolFull,
     /// Both fee bumps are attainable but the bid falls short.
     ReplacementUnderpriced,
     /// The action ranks lower or the required bump cannot fit the cap.
     ReplacementNotAllowed,
-    /// A verified transaction that is not the pool's had no room left in `waiting`.
-    WaitingFull,
     /// Execution rejected the offer at the current head. A different policy or balance
     /// can change the result. A priority above the network cap always fails.
     RuleNotMet(TxFailure),
-}
-
-/// Where a verified transaction ended up.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Placement {
-    /// Valid on the head's state: a candidate for the next block.
-    Pool,
-    /// Not in the pool, but may be valid in another block or on another branch.
-    Waiting,
-    Refused(Refusal),
 }
 
 /// Which verified copy the node is placing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CopySource {
     Offered,
-    /// A waiting entry taken for reconsideration on a head change.
-    Waiting,
     /// A held copy gives way to another offer on a rule refusal, without counting it.
     Held,
     /// The same body with a new authorization in place of a stale local one.
@@ -315,7 +297,8 @@ enum CopySource {
 /// What became of a transaction handed to the node locally ([`Node::submit_transaction`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubmitOutcome {
-    Placed(Placement),
+    Pool,
+    Refused(Refusal),
     /// Already in a block of the current chain.
     AlreadyIncluded,
     /// The authorization is not valid under the sender's policy: the key is not the
@@ -323,6 +306,15 @@ pub enum SubmitOutcome {
     InvalidSignature,
     /// No block can ever include it (design §4.4 step 2).
     NeverIncludable(TxFailure),
+}
+
+impl From<Result<(), Refusal>> for SubmitOutcome {
+    fn from(result: Result<(), Refusal>) -> Self {
+        match result {
+            Ok(()) => Self::Pool,
+            Err(reason) => Self::Refused(reason),
+        }
+    }
 }
 
 /// Why a transaction offered to the node went no further than the checks before placement
@@ -361,9 +353,7 @@ pub enum AuxProofRefusal {
     /// The proof fails the AuxPoW check of design §6.1 for the candidate, or its transaction is
     /// no coinbase an AuxPoW holds ([`AuxPowError::NotACoinbase`]).
     ProofFails(AuxPowError),
-    /// The proof passes, and a transaction of the candidate is no longer held anywhere: it
-    /// left the pool, by replacement or age, after the candidate was made. The block cannot
-    /// be stored.
+    /// A transaction needed to store the candidate's block is unavailable.
     TransactionGone,
     /// The proof passes, and the block did not join the chain: its state validation failed,
     /// which a template built from the pool rules out.
@@ -498,13 +488,8 @@ struct ProducerState {
     /// The candidates made for reward addresses on the current head ([`Node::candidate_for`]),
     /// each a header of a shared template this producer emitted on it.
     candidates: CandidateBook,
-    /// Transactions that a later template dropped from the pool, as failing there, while a
-    /// candidate of `candidates` lists them: that candidate is still a valid block, stamped
-    /// before what made them fail, and a proof of work for it needs their bodies. Only those
-    /// some candidate of `candidates` lists are kept, so the book's cap
-    /// ([`crate::candidate_book::CandidateCap`]) bounds them: at most the transactions of as
-    /// many blocks as the book holds candidates, and none once the book is cleared.
-    candidate_txs: HashMap<TxHash, Transaction>,
+    /// Signed copies retained after pool removal for outstanding mining candidates.
+    candidate_txs: HashMap<TxListEntry, Transaction>,
 }
 
 impl ProducerState {
@@ -514,9 +499,8 @@ impl ProducerState {
         if self.candidate_txs.is_empty() {
             return;
         }
-        let listed_tx_hashes = self.candidates.listed_tx_hashes();
-        self.candidate_txs
-            .retain(|tx_hash, _| listed_tx_hashes.contains(tx_hash));
+        let listed = self.candidates.listed_entries();
+        self.candidate_txs.retain(|entry, _| listed.contains(entry));
     }
 
     /// Shared contents of the current template, absent while production is stopped.
@@ -539,7 +523,6 @@ pub struct Node<S, R> {
     chain: ChainIndex,
     executor: Executor,
     pool: TxPool,
-    waiting: Waiting,
     pending: PendingBlocks,
     first_seen_at_height: HashMap<Height, BlockHash>,
     /// Blocks that failed stateless validation (design §5.2).
@@ -681,7 +664,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let mut node = Self {
             executor: Executor::new(config.account_cache_size),
             pool: TxPool::new(config.pool_limits),
-            waiting: Waiting::new(config.waiting_limits),
             invalid_blocks: RecentSet::new(config.invalid_cache_size),
             valid_signatures: RecentSet::new(config.invalid_cache_size),
             invalid_signatures: RecentSet::new(config.invalid_cache_size),
@@ -739,8 +721,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 announce: false,
                 seen: first_seen,
             };
-            if node.check_includable(&transaction).is_ok()
-                && node.place(transaction, offer) == Placement::Pool
+            if node.check_includable(&transaction).is_ok() && node.place(transaction, offer).is_ok()
             {
                 continue;
             }
@@ -776,10 +757,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     pub const fn pool(&self) -> &TxPool {
         &self.pool
-    }
-
-    pub const fn waiting(&self) -> &Waiting {
-        &self.waiting
     }
 
     pub const fn pending(&self) -> &PendingBlocks {
@@ -996,8 +973,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.forget_past_held_cap(now);
     }
 
-    /// The clock: request timeouts, forgetting pending blocks, the pool's and the waiting
-    /// cache's time limits, template refresh.
+    /// Runs timeouts, pool expiry and template refresh.
     pub fn tick(&mut self, now: u64) {
         // A peer that owes a sync reply keeps the node from producing blocks (design §3.7), so it is
         // given up on, in the order of the peer IDs.

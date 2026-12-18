@@ -236,9 +236,6 @@ describe("mergeSentLogs", () => {
 describe("describeSent before the first status read", () => {
   it("says where the node put an accepted transaction", () => {
     expect(describeSent(sent("0x1"))).toBe("In the pool, waiting for a block");
-    expect(describeSent(sent("0x1", { answer: { kind: "accepted", hash: "0x1", where: "waiting" } }))).toBe(
-      "Held by the node, not in the pool",
-    );
     expect(describeSent(sent("0x1", { answer: { kind: "accepted", hash: "0x1", where: "included" } }))).toBe(
       "In a block",
     );

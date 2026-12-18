@@ -13,7 +13,7 @@ import {
   type FaultId,
   applyFault,
   expectAnswer,
-  expectHeld,
+  expectIncluded,
   faultUnavailable,
   PENDING_WARNING,
   pendingStop,
@@ -329,11 +329,7 @@ export function SendSheet(props: SendSheetProps) {
         ...(review.signingMode === "both" ? { coSignedBy: props.me.guardian?.label } : {}),
       };
       props.onSent(sent);
-      // Only submission can tell us the node already held this body outside the pool.
-      const verdict = expectation !== undefined && answer.kind === "accepted" && answer.where === "waiting"
-        ? expectHeld(review.fault, expectation, "waiting")
-        : expectation;
-      setStep({ kind: "done", sent, guardianOnly: review.signingMode === "guardian", expectation: verdict });
+      setStep({ kind: "done", sent, guardianOnly: review.signingMode === "guardian", expectation });
     } catch (error) {
       setStep({ kind: "form", error: errorText(error), busy: false });
     }
@@ -555,9 +551,7 @@ export function SendSheet(props: SendSheetProps) {
 async function heldExpectation(api: NodeApi, review: Review, hash: string): Promise<Expectation | undefined> {
   if (review.expectation === undefined) return undefined;
   const status = (await api.statuses([hash]).catch(() => new Map<string, TxStatus>())).get(hash);
-  return status === undefined || status.kind === "absent"
-    ? review.expectation
-    : expectHeld(review.fault, review.expectation, status.kind);
+  return status?.kind === "included" ? expectIncluded(review.fault, review.expectation) : review.expectation;
 }
 
 function ReviewStep(props: {

@@ -12,7 +12,7 @@ use ledger_core::{
 };
 use starknet_pq_net::service::{BlockParts, NodeHandle, SubmitReport};
 use starknet_pq_p2p::hash::TxHash;
-use starknet_pq_p2p::node::{Placement, Refusal, SubmitOutcome};
+use starknet_pq_p2p::node::{Refusal, SubmitOutcome};
 use starknet_pq_p2p::storage::ChainHead;
 use starknet_pq_p2p::transaction::{MAX_TRANSACTION_BYTES, Nonce, Transaction};
 use starknet_pq_p2p::tx_execution::TxFailure;
@@ -187,7 +187,6 @@ fn refusal_error(
         Refusal::ReplacementUnderpriced => ApiError::ReplacementUnderpriced { pool_tx_hash },
         Refusal::InsufficientFunds => ApiError::InsufficientFunds,
         Refusal::PoolFull => ApiError::PoolFull,
-        Refusal::WaitingFull => ApiError::WaitingFull,
         Refusal::RuleNotMet(failure) => rule_error(action, failure),
     }
 }
@@ -404,10 +403,9 @@ fn submit_result(
     report: &SubmitReport,
 ) -> Result<SubmitResult, ErrorObjectOwned> {
     let status = match report.outcome {
-        SubmitOutcome::Placed(Placement::Pool) => StatusName::Pool,
-        SubmitOutcome::Placed(Placement::Waiting) => StatusName::Waiting,
+        SubmitOutcome::Pool => StatusName::Pool,
         SubmitOutcome::AlreadyIncluded => StatusName::Included,
-        SubmitOutcome::Placed(Placement::Refused(refusal)) => {
+        SubmitOutcome::Refused(refusal) => {
             return Err(
                 refusal_error(refusal, action, report.expected_nonce, report.pool_tx).into(),
             );

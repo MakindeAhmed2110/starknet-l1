@@ -58,7 +58,6 @@ fn snapshot(
             invalid_blocks: 7,
             state_invalid_blocks: 8,
             txs_pooled: 59,
-            txs_waiting: 9,
             txs_refused: 12,
             txs_dropped_in_template: 17,
             reorgs: 2,
@@ -77,7 +76,6 @@ fn snapshot(
             intervals_faulted: 26,
             intervals_abandoned: 27,
         },
-        waiting_size: 13,
         blocks_dropped: 14,
         chain_gas: 987_654,
         head_header,
@@ -332,10 +330,8 @@ fn a_producer_exposes_every_figure_under_its_own_name() {
         "spq_proven_height 24",
         "spq_peers 3",
         "spq_pool_txs 4",
-        "spq_waiting_txs 13",
         "spq_pending_held_bytes 41",
         "spq_txs_pooled_total 59",
-        "spq_txs_waiting_total 9",
         "spq_txs_refused_total 12",
         "spq_txs_dropped_in_template_total 17",
         "spq_signatures_verified_total 61",
@@ -457,9 +453,9 @@ fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
         assert!(index > first_sample, "{name} has no sample");
         num_metrics += 1;
     }
-    // 28 of every process, 9 new with the chain's and the messages', 4 of the proofs and the
+    // 26 of every process, 9 new with the chain's and the messages', 4 of the proofs and the
     // interval syncs, and 12 and 2 of the transaction simulator.
-    assert_eq!(num_metrics, 28 + 9 + 4 + 12 + 2);
+    assert_eq!(num_metrics, 26 + 9 + 4 + 12 + 2);
 }
 
 #[test]

@@ -1214,38 +1214,6 @@ fn a_block_another_peer_announces_while_an_interval_syncs_waits_for_the_interval
     assert_eq!(syncer.metrics().intervals_declined, 2);
 }
 
-#[test]
-fn a_covered_transaction_the_node_holds_in_memory_with_its_signature_is_written_with_it() {
-    let (mut lister, hashes, txs) = lister();
-    extend_by_one_range(&mut lister, &hashes, 0, 1, 1, digest(&[&txs[0]]));
-    // The syncing node took the interval's transaction into its pool, and then a dearer one
-    // of the same account and nonce, which replaced it: the first waits, in memory, with its
-    // signature and no row of its own.
-    let mut syncer = node_with(funded(&FUNDED_ACCOUNTS));
-    syncer.set_proof_verifier(Box::new(HashingVerifier));
-    let source = pool_peer(&mut syncer, 5);
-    deliver(&mut syncer, source, &txs[0]);
-    let dearer = transaction(1, 0, 5, 2, 10);
-    deliver(&mut syncer, source, &dearer);
-    assert!(syncer.waiting().contains(txs[0].tx_hash(TEST_NETWORK)));
-    assert_eq!(syncer.storage.tx(txs[0].tx_hash(TEST_NETWORK)), None);
-    let first = connect_with_work(&mut syncer, LISTER.0, true, lister.head().total_work);
-    let exchange = exchange(&mut syncer, &mut lister, first);
-    assert_eq!(exchange.disconnected, vec![]);
-    assert_eq!(syncer.head(), lister.head());
-
-    // Nothing of the interval was asked for, and the transaction is written with the
-    // signature the node verified, not as a body alone.
-    assert_eq!(count(&exchange.asked, "GetBodies"), 0);
-    assert_eq!(
-        syncer.storage.tx(txs[0].tx_hash(TEST_NETWORK)),
-        Some(txs[0].clone())
-    );
-    assert_eq!(syncer.storage.proven_by(txs[0].tx_hash(TEST_NETWORK)), None);
-    assert!(!syncer.waiting().contains(txs[0].tx_hash(TEST_NETWORK)));
-    assert_eq!(syncer.proven_head().end, hashes[1]);
-}
-
 fn queue_key(release_time: u64, sequence_number: u64) -> DelayedTransferKey {
     DelayedTransferKey {
         release_time,

@@ -321,6 +321,7 @@ fn node_config_validates_for_a_relay_node_and_a_producer() {
         SchemeSet::single(SignatureScheme::SlhBlake2s128s)
     );
     assert_eq!(relay.block_gas_limit, BLOCK_GAS_LIMIT);
+    assert_eq!(relay.pending_forget_intervals, 6);
 
     let producer = ChainParams::producer_config(reward_address(3));
     let producing = params(7, 10).node_config(accounts.genesis_accounts(), true, Some(producer));
@@ -386,23 +387,6 @@ fn the_number_of_funded_accounts_is_the_network_s_and_keeps_each_account() {
             key.public_key()
         );
     }
-}
-
-#[test]
-fn the_timeouts_are_multiples_of_the_block_interval() {
-    let accounts = FundedAccounts::new(&params(7, 10));
-    let minute_blocks = ChainParams {
-        block_interval_secs: 60,
-        ..params(7, 10)
-    };
-    let config = minute_blocks.node_config(accounts.genesis_accounts(), true, None);
-    assert_eq!(config.validate(), Ok(()));
-    assert_eq!(config.block_interval_secs, 60);
-    assert_eq!(config.waiting_limits.ttl_secs, 180);
-    assert_eq!(config.pending_forget_intervals, 6);
-    let default = params(7, 10).node_config(accounts.genesis_accounts(), true, None);
-    assert_eq!(default.block_interval_secs, 10);
-    assert_eq!(default.waiting_limits.ttl_secs, 30);
 }
 
 #[test]

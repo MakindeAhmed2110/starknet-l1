@@ -32,8 +32,8 @@ use starknet_pq_p2p::hash::{Address, BlockHash, Digest};
 use starknet_pq_p2p::interval_size::IntervalSize;
 use starknet_pq_p2p::message::{Channel, Handshake, MAX_TX_HASHES_PER_REQUEST, Message, TxsReply};
 use starknet_pq_p2p::node::{
-    AuxProofRefusal, CandidateRefusal, ExtendProvenChainError, Node, Placement, PolicyStateAtHead,
-    ProvenHead, Refusal, SubmitOutcome,
+    AuxProofRefusal, CandidateRefusal, ExtendProvenChainError, Node, PolicyStateAtHead, ProvenHead,
+    Refusal, SubmitOutcome,
 };
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::proven_ranges_reply::{ListedRange, RangeListing};
@@ -46,7 +46,6 @@ use starknet_pq_p2p::transaction::{
 };
 use starknet_pq_p2p::tx_list_entry::listed_tx_hashes;
 use starknet_pq_p2p::units::{Height, NetworkId, ProtocolVersion};
-use starknet_pq_p2p::waiting::WaitingLimits;
 use starknet_pq_pow::aux_pow::{AuxPow, AuxPowError, ChainId};
 use starknet_pq_pow::bitcoin_job::BitcoinJob;
 use starknet_pq_pow::work::Work;
@@ -114,10 +113,6 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
         },
         pool_tx_ttl_secs: 3_600,
         replace_bump_percent: 10,
-        waiting_limits: WaitingLimits {
-            max_txs: 100,
-            ttl_secs: 60,
-        },
         account_cache_size: 1_024,
         ban_duration_secs: 3_600,
         request_timeout_secs: 5,
@@ -288,7 +283,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     let tx_hash = tx.tx_hash(NETWORK);
     assert_eq!(
         producer.submit_transaction(tx.clone()).await.unwrap(),
-        SubmitOutcome::Placed(Placement::Pool)
+        SubmitOutcome::Pool
     );
     wait_for("transaction relay", || async {
         pool_node.has_tx(tx_hash).await.unwrap()
@@ -304,14 +299,13 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     let next_hash = next.tx_hash(NETWORK);
     assert_eq!(
         producer.submit_transaction(next.clone()).await.unwrap(),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::NonceTooHigh))
+        SubmitOutcome::Refused(Refusal::NonceTooHigh)
     );
     let cheaper = signed(payment_body(0, 1, payee, 7));
     assert_eq!(
         producer.submit_transaction(cheaper).await.unwrap(),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::ReplacementUnderpriced))
+        SubmitOutcome::Refused(Refusal::ReplacementUnderpriced)
     );
-    assert_eq!(producer.waiting_size().await.unwrap(), 0);
 
     // The producer's template picks the transaction up; a proof of work for a candidate of it
     // (every AuxPoW meets the easiest target) yields a block announced to both peers, which
@@ -399,17 +393,15 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     // The block took the transaction out of the pools and used its nonce. Now the wallet sends
     // the next nonce, which is relayed like the first.
     assert_eq!(producer.pool_size().await.unwrap(), 0);
-    assert_eq!(producer.waiting_size().await.unwrap(), 0);
     assert_eq!(
         producer.submit_transaction(next).await.unwrap(),
-        SubmitOutcome::Placed(Placement::Pool)
+        SubmitOutcome::Pool
     );
     wait_for("the next nonce in the pools", || async {
         pool_node.has_tx(next_hash).await.unwrap()
     })
     .await;
     assert_eq!(producer.pool_size().await.unwrap(), 1);
-    assert_eq!(producer.waiting_size().await.unwrap(), 0);
     assert_eq!(pool_node.pool_size().await.unwrap(), 1);
 
     // A node joining later learns the chain from the producer: headers first, then the
@@ -516,7 +508,7 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
     let tx_hash = tx.tx_hash(NETWORK);
     assert_eq!(
         node.submit_transaction(tx.clone()).await.unwrap(),
-        SubmitOutcome::Placed(Placement::Pool)
+        SubmitOutcome::Pool
     );
 
     let link = dial(node.local_addr().unwrap(), NETWORK, WAIT)
@@ -631,7 +623,7 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
     assert_eq!(
         node.submit_transaction_reporting(first).await.unwrap(),
         SubmitReport {
-            outcome: SubmitOutcome::Placed(Placement::Pool),
+            outcome: SubmitOutcome::Pool,
             expected_nonce: Nonce(0),
             pool_tx: Some(first_hash),
         }
@@ -655,7 +647,7 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
     assert_eq!(
         node.submit_transaction_reporting(rival).await.unwrap(),
         SubmitReport {
-            outcome: SubmitOutcome::Placed(Placement::Refused(Refusal::ReplacementUnderpriced)),
+            outcome: SubmitOutcome::Refused(Refusal::ReplacementUnderpriced),
             expected_nonce: Nonce(0),
             pool_tx: Some(first_hash),
         }
@@ -665,7 +657,7 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
             .await
             .unwrap(),
         SubmitReport {
-            outcome: SubmitOutcome::Placed(Placement::Refused(Refusal::NonceTooHigh)),
+            outcome: SubmitOutcome::Refused(Refusal::NonceTooHigh),
             expected_nonce: Nonce(0),
             pool_tx: Some(first_hash),
         }

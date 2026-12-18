@@ -1223,15 +1223,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 {
                     continue;
                 }
-                // So does such a copy held in memory, for a pending block or waiting for its
-                // turn: the transaction is written with it. Without one, the body is written
-                // alone with the keys, in place of any row with other keys.
+                // Keep a verified copy from sync or a pending block when the signer keys match.
                 let signed = sync
                     .transactions
                     .get(tx_hash)
                     .into_iter()
                     .chain(self.pending.held_copies(*tx_hash))
-                    .chain(self.waiting.get(*tx_hash))
                     .find(|copy| signed_by_these_keys(copy))
                     .cloned();
                 match signed {
@@ -1269,7 +1266,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 if self.pool.remove(tx_hash).is_some() {
                     ops.push(WriteOp::DeletePoolMember { tx_hash });
                 }
-                self.waiting.remove(tx_hash);
             }
             num_txs += block.tx_list.len();
         }

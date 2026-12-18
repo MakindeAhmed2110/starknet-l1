@@ -14,7 +14,7 @@ use crate::storage::{BlockStatus, Storage, WriteOp};
 use crate::transaction::{Transaction, TxBody};
 use crate::tx_list_entry::listed_tx_hashes;
 
-use crate::node::{Action, CopySource, FIRST_SEEN_RETENTION, Node, Offer, Relay, touched_address};
+use crate::node::{Action, FIRST_SEEN_RETENTION, Node, Offer, Relay, touched_address};
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Moves the node to the stored chain with the most work that holds no invalid block,
@@ -269,7 +269,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if self.pool.remove(tx_hash).is_some() {
                 ops.push(WriteOp::DeletePoolMember { tx_hash });
             }
-            self.waiting.remove(tx_hash);
         }
         self.storage.write(ops);
         self.metrics.blocks_connected += 1;
@@ -307,7 +306,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let head = self.chain.head();
 
         // Step 1: place again the transactions of every changed account, against the new
-        // state: its pool transaction, its waiting transactions, and its returning
+        // state: its pool transaction and its returning
         // transactions that no block of the new chain includes; together, in nonce order.
         let mut returning: BTreeMap<Address, Vec<Transaction>> = BTreeMap::new();
         let mut seen: HashSet<TxHash> = HashSet::new();
@@ -330,9 +329,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         accounts.extend(returning.keys().copied());
         if std::mem::take(&mut self.undone_since_head_change) {
             // Undoing a block can remove a recipient's record, which raises the gas of a
-            // transaction that pays it: every pool and waiting transaction is checked again.
+            // transaction that pays it: every pool transaction is checked again.
             accounts.extend(self.pool.senders());
-            accounts.extend(self.waiting.senders());
         }
         for account in accounts {
             let returned = returning.remove(&account).unwrap_or_default();
@@ -358,58 +356,34 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.rebuild_template(now, true);
     }
 
-    /// E6 step 1 for one account.
-    pub(super) fn place_again(&mut self, account: Address, returned: Vec<Transaction>, now: u64) {
-        let pool_tx = self.pool.of_sender(account);
-        if returned.is_empty() && !self.waiting.has_sender(account) {
-            // The common case: nothing but, at most, a pool transaction.
-            let Some(pool_tx) = pool_tx else {
-                return;
-            };
+    fn place_again(&mut self, account: Address, mut returned: Vec<Transaction>, now: u64) {
+        if let Some(hash) = self.pool.of_sender(account) {
             let gas = self
                 .storage
-                .tx(pool_tx)
-                .and_then(|transaction| self.check_state(&transaction).ok());
+                .tx(hash)
+                .and_then(|tx| self.check_state(&tx).ok());
             if let Some(gas) = gas {
-                self.pool.set_gas(pool_tx, gas);
-                return;
+                self.pool.set_gas(hash, gas);
+            } else {
+                self.remove_from_pool(hash);
             }
         }
-        let mut offers = Vec::new();
-        if let Some(pool_tx) = pool_tx {
-            let transaction = self.storage.tx(pool_tx);
-            let entry = self.remove_from_pool(pool_tx);
-            if let (Some(transaction), Some(entry)) = (transaction, entry) {
-                offers.push((transaction, CopySource::Offered, entry.first_seen));
-            }
-        }
-        for waiting in self.waiting.take_sender(account) {
-            offers.push((waiting.transaction, CopySource::Waiting, waiting.received));
-        }
-        for transaction in returned {
-            offers.push((transaction, CopySource::Offered, now));
-        }
-        // Within a nonce the pool's own goes first: a head change is no new offer, so another of
-        // the sender's takes the slot only by the replacement margin, as on arrival.
-        offers.sort_by_key(|(transaction, _, _)| {
-            let body = &transaction.body;
-            let tx_hash = transaction.tx_hash(self.config.network);
-            let is_not_the_pool_tx = pool_tx != Some(tx_hash);
+
+        // A valid incumbent keeps its slot unless a returning transaction beats it.
+        returned.sort_by_key(|tx| {
             (
-                body.nonce,
-                is_not_the_pool_tx,
-                core::cmp::Reverse(body.priority),
-                tx_hash,
+                tx.body.nonce,
+                core::cmp::Reverse(tx.body.priority),
+                tx.tx_hash(self.config.network),
             )
         });
-        for (transaction, source, seen) in offers {
+        for transaction in returned {
             let offer = Offer {
                 from: None,
-                // One-shot propagation: only a waiting transaction is new to peers.
-                announce: source == CopySource::Waiting,
-                seen,
+                announce: false,
+                seen: now,
             };
-            self.place_copy(transaction, offer, source);
+            let _ = self.place(transaction, offer);
         }
     }
 }

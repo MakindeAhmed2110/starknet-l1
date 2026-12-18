@@ -77,8 +77,6 @@ pub enum ApiError {
     AlertLoweringTooEarly { lowering_allowed_at: u64 },
     /// The transaction cannot enter the pool under its capacity and admission limits.
     PoolFull,
-    /// The waiting cache has no room for the transaction.
-    WaitingFull,
     /// The bid falls short of the fee increase required to replace a pooled transaction.
     ReplacementUnderpriced { pool_tx_hash: Option<TxHash> },
     /// The competing action or delay has precedence under the pool replacement rules.
@@ -126,7 +124,6 @@ impl ApiError {
             Self::AlertLevelUnchanged => 22,
             Self::AlertLoweringTooEarly { .. } => 23,
             Self::PoolFull => 24,
-            Self::WaitingFull => 25,
             Self::ReplacementUnderpriced { .. } => 26,
             Self::ReplacementNotAllowed { .. } => 27,
             Self::HeadMoved { .. } => 28,
@@ -164,7 +161,6 @@ impl ApiError {
             Self::AlertLevelUnchanged => "ALERT_LEVEL_UNCHANGED",
             Self::AlertLoweringTooEarly { .. } => "ALERT_LOWERING_TOO_EARLY",
             Self::PoolFull => "POOL_FULL",
-            Self::WaitingFull => "WAITING_FULL",
             Self::ReplacementUnderpriced { .. } => "REPLACEMENT_UNDERPRICED",
             Self::ReplacementNotAllowed { .. } => "REPLACEMENT_NOT_ALLOWED",
             Self::HeadMoved { .. } => "HEAD_MOVED",
@@ -238,7 +234,6 @@ impl ApiError {
             | Self::InvalidAlertLevel
             | Self::AlertLevelUnchanged
             | Self::PoolFull
-            | Self::WaitingFull
             | Self::Internal { .. } => None,
         }
     }

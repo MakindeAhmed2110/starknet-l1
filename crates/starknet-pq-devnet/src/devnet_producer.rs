@@ -154,7 +154,6 @@ impl DevnetProducer {
         let status = self.status().await?;
         let handle = self.handle();
         let node = handle.metrics().await?;
-        let waiting_size = handle.waiting_size().await?;
         // The header of the status's head, which the chain may have left since.
         let head_header = handle
             .header(status.producer.head)
@@ -173,7 +172,6 @@ impl DevnetProducer {
         Ok(MetricsSnapshot {
             status,
             node,
-            waiting_size,
             blocks_dropped: chain_watch.blocks_dropped(),
             chain_gas: chain_watch.gas_used(),
             head_header,

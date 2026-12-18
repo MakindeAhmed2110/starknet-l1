@@ -305,12 +305,8 @@ fn test_a_status_index_that_breaks_its_rules_is_a_broken_state() {
 #[test]
 fn a_submission_names_the_hash_and_the_place() {
     assert_eq!(
-        serde_json::to_value(SubmitResult::new(
-            TxHash(Digest([8; 32])),
-            StatusName::Waiting
-        ))
-        .unwrap(),
-        json!({"hash": hex_of(8), "status": "waiting"})
+        serde_json::to_value(SubmitResult::new(TxHash(Digest([8; 32])), StatusName::Pool)).unwrap(),
+        json!({"hash": hex_of(8), "status": "pool"})
     );
 }
 

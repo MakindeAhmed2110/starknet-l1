@@ -158,15 +158,7 @@ export function describeSent(sent: SentTransaction): string {
     if (sent.answer.kind === "unconfirmed") {
       return `Submission is unconfirmed (${sent.answer.reason}). Asking for its status`;
     }
-    // Until the first status read, where the node said it put the transaction.
-    switch (sent.answer.where) {
-      case "pool":
-        return "In the pool, waiting for a block";
-      case "waiting":
-        return "Held by the node, not in the pool";
-      case "included":
-        return "In a block";
-    }
+    return sent.answer.where === "included" ? "In a block" : "In the pool, waiting for a block";
   }
   if (status.kind === "absent") return "Awaiting inclusion";
   return status.depth <= 1
@@ -178,7 +170,6 @@ export function describeSent(sent: SentTransaction): string {
 export type SentPill =
   | "Included"
   | "Pending"
-  | "Waiting"
   | "Unconfirmed"
   | "Replaced"
   | "Refused"
@@ -260,13 +251,6 @@ export function sentState(sent: SentTransaction, sender?: Pick<AccountState, "no
           };
       }
     }
-    case "waiting":
-      return {
-        pill: "Waiting",
-        inFlight: true,
-        where: "held by the node",
-        note: "The node holds it outside the pool until it can enter.",
-      };
     case "absent":
       if (status?.kind === "absent" && sender?.headHash !== undefined && sender.headHash === status.headHash && sender.nonce > sent.nonce) {
         return {

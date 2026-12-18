@@ -211,7 +211,8 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     expect(parseStatus({ inclusion: { hash, height: "1230", position: 3, depth: "5" }, delayed: null })).toEqual({
       kind: "included", blockHash: hash, height: 1230, position: 3, depth: 5,
     });
-    expect(parseSubmit({ hash, status: "waiting" })).toEqual({ kind: "accepted", hash, where: "waiting" });
+    expect(parseSubmit({ hash, status: "included" })).toEqual({ kind: "accepted", hash, where: "included" });
+    expect(() => parseSubmit({ hash, status: "waiting" })).toThrow(NodeApiError);
     expect(() => parseSubmit({ hash, status: "refused" })).toThrow(NodeApiError);
   });
 

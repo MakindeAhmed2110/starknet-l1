@@ -3,7 +3,6 @@
 //! proof of work comes for one.
 
 use ledger_core::{GasPrice, priority_fee_per_gas};
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::candidate_book::Candidate;
@@ -35,8 +34,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// before, timestamp included, unless one of two things happened. At least the refresh
     /// time ([`crate::config::ProducerConfig::candidate_refresh`]) passed since that
     /// candidate was made and the template's transactions are no longer the candidate's; or
-    /// a transaction of the candidate left the pool, evicted or replaced, so that its block
-    /// might not be stored (design §6.5). The address then gets a new candidate, and the
+    /// a transaction of the candidate left the pool (design §6.5).
+    /// The address then gets a new candidate, and the
     /// earlier ones stay remembered, since a proof of work may still come for them. The
     /// clock alone makes no new candidate. A new head, or block production that stops,
     /// forgets every candidate.
@@ -172,47 +171,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if self.chain.contains(block_hash) {
             return Err(NotStored::NotConnected);
         }
-        // The candidate's transactions were in the pool when it was built; one may have left it
-        // since (replaced, failed in a later template, or aged out) and lost its row. It is
-        // written again from where the node still holds it, in the same write as the block: a
-        // stored block's transactions are in `txs` (design §5.1).
-        let candidate_txs = self
-            .producer
-            .as_ref()
-            .map(|producer| &producer.candidate_txs);
-        let candidate_tx = |tx_hash: &TxHash| candidate_txs.and_then(|txs| txs.get(tx_hash));
-        let gone = template.tx_list.iter().any(|entry| {
+        // Check availability before taking any copies from pending blocks.
+        let producer = self.producer.as_ref().expect("a candidate has a producer");
+        if template.tx_list.iter().any(|entry| {
             !self.storage.has_tx(entry.tx_hash)
                 && self.pending.held_copy(entry).is_none()
-                && !self.waiting.contains(entry.tx_hash)
-                && candidate_tx(&entry.tx_hash).is_none()
-        });
-        if gone {
+                && !producer.candidate_txs.contains_key(entry)
+        }) {
             return Err(NotStored::TransactionGone);
         }
-        let mut ops = Vec::new();
-        for entry in &template.tx_list {
-            let tx_hash = &entry.tx_hash;
-            if self.storage.has_tx(*tx_hash) {
-                continue;
-            }
-            if let Some(transaction) = self.pending.unhold(entry) {
-                ops.push(WriteOp::PutTx {
-                    tx_hash: *tx_hash,
-                    transaction,
-                });
-            } else if let Some(transaction) = self.waiting.get(*tx_hash) {
-                ops.push(WriteOp::PutTx {
-                    tx_hash: *tx_hash,
-                    transaction: transaction.clone(),
-                });
-            } else if let Some(transaction) = candidate_tx(tx_hash) {
-                ops.push(WriteOp::PutTx {
-                    tx_hash: *tx_hash,
-                    transaction: transaction.clone(),
-                });
-            }
-        }
+        let (mut ops, replacements) = self.block_transaction_writes(&template.tx_list);
         let stored = StoredHeader {
             header,
             height: template.height,
@@ -232,7 +200,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .or_insert(block_hash);
         // We validated it ourselves: it goes to all peers once it is connected.
         self.relay.insert(block_hash, Relay::NotForwarded);
-        self.activate_best_chain(Some((block_hash, Vec::new())), now);
+        self.activate_best_chain(Some((block_hash, replacements)), now);
         // A new head drops expired pool transactions, which may move to `held`.
         self.forget_past_held_cap(now);
         if self.chain.is_on_main_chain(block_hash) {
@@ -341,7 +309,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// the root of its transaction list are computed only when the head, the selection or the
     /// timestamp changed ([`Self::template_block`]). A pool transaction that fails in the
     /// block is dropped from the pool and from the tables, like one evicted
-    /// (`ACCOUNT_TX_DESIGN.md`, 4.5): it is not moved to `waiting`.
+    /// (`ACCOUNT_TX_DESIGN.md`, 4.5).
     pub(super) fn rebuild_template(&mut self, now: u64, force: bool) {
         let Some(producer_config) = self.config.producer else {
             return;
@@ -434,42 +402,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             producer.last_rebuild = now;
             self.actions.push(Action::Template(template));
         }
-        let mut freed_senders = Vec::new();
-        // Read once for all of them, and not at all in the common case of none.
-        let listed_tx_hashes = if failed.is_empty() {
-            HashSet::new()
-        } else {
-            self.producer
-                .as_ref()
-                .map(|producer| producer.candidates.listed_tx_hashes())
-                .unwrap_or_default()
-        };
         for failed_tx in failed {
-            if listed_tx_hashes.contains(&failed_tx) {
-                self.keep_for_candidates(failed_tx);
-            }
-            if let Some(entry) = self.remove_from_pool(failed_tx) {
+            if self.remove_from_pool(failed_tx).is_some() {
                 self.metrics.txs_dropped_in_template += 1;
-                freed_senders.push(entry.sender);
             }
-        }
-        // The account's place in the pool is free: a transaction of it that waits (one the
-        // dropped transaction replaced, say) is placed again.
-        for sender in freed_senders {
-            if self.waiting.has_sender(sender) {
-                self.place_again(sender, Vec::new(), now);
-            }
-        }
-    }
-
-    /// Keeps the body of `tx_hash`, which leaves the pool for failing in a template and which a
-    /// block candidate this producer remembers lists ([`ProducerState::candidate_txs`]).
-    fn keep_for_candidates(&mut self, tx_hash: TxHash) {
-        let Some(transaction) = self.storage.tx(tx_hash) else {
-            return;
-        };
-        if let Some(producer) = self.producer.as_mut() {
-            producer.candidate_txs.insert(tx_hash, transaction);
         }
     }
 

@@ -20,7 +20,6 @@ use starknet_pq_p2p::rules::BasePriceRule;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{NetworkId, ProtocolVersion};
-use starknet_pq_p2p::waiting::WaitingLimits;
 use starknet_pq_pow::aux_pow::ChainId;
 use starknet_pq_pow::compact_target::{CompactTarget, FULL_TARGET_BYTES, FullTarget};
 use starknet_pq_wallet::wallet::WalletAccount;
@@ -104,10 +103,6 @@ const POOL_TX_TTL_INTERVALS: u64 = 60;
 /// transfer or a policy change the same delay) replaces it only if both its price and its
 /// priority are higher by at least this many percent. One that outranks it needs no bump.
 const REPLACE_BUMP_PERCENT: u64 = 10;
-/// The most transactions the waiting cache holds.
-const WAITING_MAX_TXS: usize = 10_000;
-/// A transaction stays in the waiting cache for this many block intervals: a few.
-const WAITING_TTL_INTERVALS: u64 = 3;
 /// Records the executor's account cache holds.
 const ACCOUNT_CACHE_SIZE: usize = 100_000;
 /// An inbound peer is asked for a transaction this long after it announced it (design §2.2
@@ -279,10 +274,6 @@ impl ChainParams {
                 .saturating_mul(self.block_interval_secs)
                 .max(POOL_TX_TTL_SECS),
             replace_bump_percent: REPLACE_BUMP_PERCENT,
-            waiting_limits: WaitingLimits {
-                max_txs: WAITING_MAX_TXS,
-                ttl_secs: WAITING_TTL_INTERVALS.saturating_mul(self.block_interval_secs),
-            },
             account_cache_size: ACCOUNT_CACHE_SIZE,
             ban_duration_secs: 3_600,
             request_timeout_secs: 5,

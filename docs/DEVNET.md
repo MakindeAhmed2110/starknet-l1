@@ -207,7 +207,7 @@ the head is another block. `spq_getNetwork` and `spq_getBlock` name no head and 
 | `spq_getNetwork` | none | `api_version`, `network_id`, `genesis_hash`, `schemes`, `tx_versions`, `block_interval_seconds`, `max_future_timestamp_seconds`, `funded_accounts`, `node_commit` and `delay_params` |
 | `spq_getHead` | none | `hash`, `height`, `timestamp`, `next_base_price` |
 | `spq_getAccount` | `address`, optional `at` | `head`, `address`, `exists`, `balance`, `nonce`, `policy_state` and `alert` |
-| `spq_submitTransaction` | `transaction`: the canonical encoding, as hex | `hash`, and `status`: `pool`, `waiting` or `included` |
+| `spq_submitTransaction` | `transaction`: the canonical encoding, as hex | `hash`, and `status`: `pool` or `included` |
 | `spq_getTransactionStatus` | `hash`, `at` | `head` and `inclusion`. A transaction outside the current chain returns `inclusion: null` and no other fields besides `head`. An inclusion gives `hash`, `height`, zero-based `position` and `depth`. The separate `delayed` field is null unless this transaction requested a delayed transfer. Otherwise it gives `release_at`, `outcome`, `reason` and `release_block` as described below. |
 | `spq_getBlock` | `block_id`, a string (hash, height in decimal or `"latest"`), optional `bodies`, `releases` and `raw` flags | `hash`, `height`, `parent_hash`, `timestamp`, `gas_used`, `base_price`, `reward_address`, `difficulty_target` (compact target as eight hex digits prefixed with `0x`), `tx_list_commitment`, `release_commitment` and `tx_entries`. An unknown block returns `null`. |
 
@@ -256,15 +256,17 @@ flag is independent.
   uses the little-endian network ID followed by the encoded body under
   `SNPQ/TX/v0`. Submission also needs the two authorization lists.
 
-An exact retry returns the local status. The transaction hash covers the body alone.
-If the authorization changes for a pooled or waiting transaction, the node checks
+An exact retry of a pooled transaction returns `pool`. The transaction hash covers the body alone.
+If the authorization changes for a pooled transaction, the node checks
 the new copy and replaces a stale one when the new copy is valid and fits.
 If submission completes a block that joins the current chain, it returns `included`.
 
 A replacement may reuse its sender's pool slot and bytes. It cannot evict another
 sender. The pool counts the full signed transaction and accepts an exact fit.
 If the replacement exceeds the byte limit, the node returns `POOL_FULL` (24)
-and leaves the original pool and waiting entries in place.
+and keeps the original transaction. After a successful replacement, the node
+does not restore the old transaction if the replacement later fails. Resubmitting
+the old transaction subjects it to the usual admission and replacement rules.
 
 A transaction refusal carries a code, a symbolic message and any details in the table below.
 An invalid transaction parameter, including malformed or oversized hex, gives `-32602`
@@ -300,7 +302,6 @@ should check for inclusion after a submission returns an internal error.
 | 22 | `ALERT_LEVEL_UNCHANGED` |  |
 | 23 | `ALERT_LOWERING_TOO_EARLY` | `lowering_allowed_at` |
 | 24 | `POOL_FULL` |  |
-| 25 | `WAITING_FULL` |  |
 | 26 | `REPLACEMENT_UNDERPRICED` | `pool_tx_hash` |
 | 27 | `REPLACEMENT_NOT_ALLOWED` | `pool_tx_hash` |
 | 28 | `HEAD_MOVED` | `head` |
@@ -450,9 +451,9 @@ The others are gauges.
 | `spq_chain_reorgs_total`, `spq_chain_blocks_dropped_total`, `spq_chain_reorg_max_depth` | reorgs, the blocks they took out of the chain, and the deepest one |
 | `spq_proven_height` | the height of the last block of the node's proven chain (design section 8.4), 0 while it has none: a chain proof the node verified attests which keys signed the transactions of the blocks up to it, and nothing of their headers, state or execution |
 | `spq_peers` | connected peers |
-| `spq_pool_txs`, `spq_waiting_txs` | transactions in the pool and in the waiting cache |
+| `spq_pool_txs` | transactions in the pool |
 | `spq_pending_held_bytes` | bytes of the transactions held in memory for pending blocks alone |
-| `spq_txs_pooled_total`, `spq_txs_waiting_total`, `spq_txs_refused_total` | where arriving transactions went |
+| `spq_txs_pooled_total`, `spq_txs_refused_total` | transactions admitted to the pool and transactions refused |
 | `spq_txs_dropped_in_template_total` | pool transactions dropped because they failed in a block the producer built for a template |
 | `spq_signatures_verified_total`, `spq_signatures_invalid_total` | transaction signatures verified; those that did not verify |
 | `spq_blocks_invalid_total{validation}` | blocks that failed `stateless` or `state` validation |

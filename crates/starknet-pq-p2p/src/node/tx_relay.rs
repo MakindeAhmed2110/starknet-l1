@@ -14,9 +14,7 @@ use crate::transaction::Transaction;
 use crate::tx_list_entry::TxListEntry;
 use crate::units::{Height, PeerId};
 
-use crate::node::{
-    Action, DisconnectReason, Node, NotAdmitted, Offer, Placement, Refusal, SubmitOutcome,
-};
+use crate::node::{Action, DisconnectReason, Node, NotAdmitted, Offer, Refusal, SubmitOutcome};
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Read the complete signed list. After a reorg a row may still contain the other
@@ -54,7 +52,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     ) -> SubmitOutcome {
         let tx_hash = transaction.tx_hash(self.config.network);
         let outcome = self.submit(transaction, false, now);
-        if outcome == SubmitOutcome::Placed(Placement::Pool)
+        if outcome == SubmitOutcome::Pool
             && self
                 .peers
                 .get(&peer)
@@ -144,14 +142,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// node holds only with a reverted or pending block (design §5.3 E10). A transaction's
     /// data is validated when it arrives ([`Self::on_tx_received`]).
     ///
-    /// What memory knows is asked first, so that an announcement of a transaction in the pool,
-    /// in `waiting` or in flight reads no storage. A transaction none of them has costs one
-    /// read, which says whether it is stored.
-    ///
-    /// A transaction to fetch is asked of an outbound peer at once, and of an inbound peer
-    /// only `inbound_tx_request_delay_millis` after it announced (design §2.2 step 3). Any
-    /// address can connect inbound and announce every transaction first; asked at once and
-    /// silent, it would hold each one back by `request_timeout_secs`.
+    /// Fetch from outbound peers immediately. The inbound delay
+    /// (`inbound_tx_request_delay_millis`, §2.2) keeps an inbound peer that announces
+    /// first and stays silent from delaying every request until timeout.
     pub(super) fn on_tx_announce(&mut self, peer: PeerId, tx_hashes: &[TxHash], now: u64) {
         let is_delayed = self.config.inbound_tx_request_delay_millis > 0
             && self
@@ -205,10 +198,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 not_held_tx_hashes.push(tx_hash);
                 // No copy settled ([`Self::has_settled_copy`]), with the storage read for
                 // inclusion once; then the copy held for a pending block, or a row.
-                if !self.pool.contains(tx_hash)
-                    && !self.waiting.contains(tx_hash)
-                    && !self.is_included(tx_hash)
-                {
+                if !self.pool.contains(tx_hash) && !self.is_included(tx_hash) {
                     let held_transaction = match self.pending.held(tx_hash) {
                         Some(held) => Some(held.clone()),
                         None => self.storage.tx(tx_hash),
@@ -219,15 +209,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                             announce: true,
                             seen: now,
                         };
-                        self.offer_held_copy(held_transaction, offer);
+                        let _ = self.offer_held_copy(held_transaction, offer);
                     }
                 }
                 continue;
             }
             if self.pool.contains(tx_hash) {
-                continue;
-            }
-            if self.waiting.contains(tx_hash) {
                 continue;
             }
             if let Some(request) = self.in_flight.get_mut(&tx_hash) {
@@ -266,9 +253,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 // for a rule, it gives way to the announced copy, which is fetched (E1 step
                 // 3). A refusal of the body alone would refuse that copy too, before its
                 // signatures are verified.
-                if let Placement::Refused(Refusal::RuleNotMet(_)) =
-                    self.offer_held_copy(held_transaction, offer)
-                {
+                if let Err(Refusal::RuleNotMet(_)) = self.offer_held_copy(held_transaction, offer) {
                     not_held_tx_hashes.push(tx_hash);
                 }
             } else if !self.pending.lists(tx_hash) {
@@ -315,8 +300,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         });
     }
 
-    /// Design §2.3: every verified transaction the node holds, from `txs`, from the pending
-    /// blocks' `held` or from `waiting`.
+    /// Serves verified transactions from storage and pending blocks (§2.3).
     pub(super) fn on_get_txs(&mut self, peer: PeerId, tx_hashes: &[TxHash]) {
         let mut reply = TxsReply::default();
         for tx_hash in tx_hashes {
@@ -334,10 +318,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.send(peer, Message::Txs(reply));
     }
 
-    /// Design §2.3: for each entry, the copy of its transaction signed by the entry's keys, if
-    /// the node holds that copy: held for pending blocks, in `txs` or in `waiting`. A copy
-    /// signed by other keys is never served for an entry: the requester takes only the copy
-    /// it named (design §4.4 step 3).
+    /// Serves only copies signed by the requested keys (§2.3).
     pub(super) fn on_get_listed_txs(&mut self, peer: PeerId, entries: &[TxListEntry]) {
         let mut reply = TxsReply::default();
         for entry in entries {
@@ -354,10 +335,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.send(peer, Message::Txs(reply));
     }
 
-    /// Design §8.7, serving `GetBodies`: the body of every requested transaction the node
-    /// holds, with or without its authorization, in `txs`, held for pending blocks, or in
-    /// `waiting`. Any node serves bodies: a body is public, and the requester checks it by its
-    /// hash.
+    /// Serves bodies with or without a known authorization (§8.7).
     pub(super) fn on_get_bodies(&mut self, peer: PeerId, tx_hashes: &[TxHash]) {
         let mut reply = BodiesReply::default();
         for tx_hash in tx_hashes {

@@ -222,7 +222,6 @@ export const REFUSAL_NAMES: Readonly<Record<number, string>> = {
   22: "ALERT_LEVEL_UNCHANGED",
   23: "ALERT_LOWERING_TOO_EARLY",
   24: "POOL_FULL",
-  25: "WAITING_FULL",
   26: "REPLACEMENT_UNDERPRICED",
   27: "REPLACEMENT_NOT_ALLOWED",
   28: "HEAD_MOVED",
@@ -239,7 +238,7 @@ export const REFUSAL_NAMES: Readonly<Record<number, string>> = {
  * so the wallet polls its status by hash.
  */
 export type SubmitOutcome =
-  | { kind: "accepted"; hash: string; where: "pool" | "waiting" | "included" }
+  | { kind: "accepted"; hash: string; where: "pool" | "included" }
   | { kind: "unconfirmed"; hash: string; reason: string }
   | {
       kind: "refused";
@@ -652,8 +651,6 @@ function refusalText(code: string | undefined, message: string, data: Record<str
       return `the node's pool is full and this transaction pays too little to enter it (${code})`;
     case "REPLACEMENT_UNDERPRICED":
       return `the account already has a transaction in the pool, and this one does not outbid it (${code})`;
-    case "WAITING_FULL":
-      return `the node has no room to keep this transaction until it can enter the pool (${code})`;
     case "TRANSFER_BLOCKED":
       return "A pending policy change blocks transfers until it activates.";
     case "CHANGE_DELAY_LONGER_THAN_PENDING":
@@ -967,7 +964,7 @@ function parseDelayed(value: unknown): DelayedStatus | undefined {
 export function parseSubmit(value: unknown): SubmitOutcome {
   const record = asRecord(value, "submit answer");
   const where = String(field(record, "status") ?? "");
-  if (where !== "pool" && where !== "waiting" && where !== "included") {
+  if (where !== "pool" && where !== "included") {
     throw new NodeApiError(-32603, `the node put the transaction in an unknown place: ${where}`, value);
   }
   return { kind: "accepted", hash: asHex(field(record, "hash"), "transaction hash"), where };

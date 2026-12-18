@@ -24,7 +24,6 @@ use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage, WriteOp};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{NetworkId, ProtocolVersion};
-use starknet_pq_p2p::waiting::WaitingLimits;
 use starknet_pq_pow::aux_pow::ChainId;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
@@ -77,10 +76,6 @@ fn node_config() -> NodeConfig {
         },
         pool_tx_ttl_secs: 3_600,
         replace_bump_percent: 10,
-        waiting_limits: WaitingLimits {
-            max_txs: 100,
-            ttl_secs: 60,
-        },
         account_cache_size: 1_024,
         ban_duration_secs: BAN_DURATION_SECS,
         request_timeout_secs: 5,

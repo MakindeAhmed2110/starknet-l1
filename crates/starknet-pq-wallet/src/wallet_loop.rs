@@ -12,7 +12,7 @@ use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::node::PolicyStateAtHead;
-use starknet_pq_p2p::node::{Placement, SubmitOutcome};
+use starknet_pq_p2p::node::SubmitOutcome;
 use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError};
 use starknet_pq_p2p::units::PeerId;
 use tokio::task::JoinHandle;
@@ -262,18 +262,12 @@ fn next_sender(
         })
 }
 
-/// Whether the node has the transaction after this answer to its submission: in the pool,
-/// waiting behind another transaction of the account at the same nonce, or already in a block.
-/// It is then still the account's live transaction, which the wallet tracks until its nonce
-/// is used.
+/// Whether the wallet should keep tracking the transaction until its nonce is used.
 fn node_holds(outcome: SubmitOutcome) -> bool {
-    match outcome {
-        SubmitOutcome::Placed(Placement::Pool | Placement::Waiting)
-        | SubmitOutcome::AlreadyIncluded => true,
-        SubmitOutcome::Placed(Placement::Refused(_))
-        | SubmitOutcome::InvalidSignature
-        | SubmitOutcome::NeverIncludable(_) => false,
-    }
+    matches!(
+        outcome,
+        SubmitOutcome::Pool | SubmitOutcome::AlreadyIncluded
+    )
 }
 
 /// The first 12 hex digits of a transaction hash.

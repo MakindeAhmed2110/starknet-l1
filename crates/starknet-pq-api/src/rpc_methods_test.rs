@@ -38,7 +38,6 @@ fn every_other_refusal_maps_to_its_own_error() {
     for (refusal, error) in [
         (Refusal::InsufficientFunds, ApiError::InsufficientFunds),
         (Refusal::PoolFull, ApiError::PoolFull),
-        (Refusal::WaitingFull, ApiError::WaitingFull),
     ] {
         assert_eq!(
             refusal_error(refusal, PolicyAction::Alert, Nonce(7), None),
