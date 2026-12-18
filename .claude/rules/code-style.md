@@ -53,6 +53,12 @@
   rather than nesting one `if` in another.
 - Take the elements of a sequence of known length by pattern (`let [only] = items else { .. }`),
   not by index.
+- Code that must handle every field of a struct (a conversion to another type such as a result
+  of the API, an encoding, a hash, a `Debug` or `Display` written by hand, a check of each
+  field) takes the struct apart by a pattern without `..`:
+  `let Transfer { recipient, amount } = transfer;`. A field added later then fails to compile
+  there until it is handled, where `transfer.amount` would keep compiling and leave the new
+  field out. For the same reason a `match` there names every variant, with no `_` arm.
 
 ## Ownership and performance
 
