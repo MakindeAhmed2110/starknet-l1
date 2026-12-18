@@ -9,7 +9,7 @@
 
 use core::fmt;
 
-use ledger_core::{BlockHash, DIGEST_LEN, Digest, Height, lower_hex_digit_value};
+use ledger_core::{BlockHash, DIGEST_BYTES, Digest, Height, lower_hex_digit_value};
 use serde_json::{Map, Value};
 use starknet_pq_pow::aux_pow::ChainId;
 use starknet_pq_pow::compact_target::{CompactTarget, CompactTargetError, FullTarget};
@@ -142,7 +142,7 @@ fn hex_field<const NUM_BYTES: usize>(
 
 /// The block hash the field `name` writes as `uint256::GetHex` does.
 fn hash_field(fields: &Map<String, Value>, name: &'static str) -> Result<BlockHash, AuxBlockError> {
-    let mut hash_bytes = hex_field::<DIGEST_LEN>(fields, name)?;
+    let mut hash_bytes = hex_field::<DIGEST_BYTES>(fields, name)?;
     hash_bytes.reverse();
     Ok(BlockHash(Digest(hash_bytes)))
 }

@@ -45,7 +45,7 @@ impl std::error::Error for CredentialError {}
 
 /// The most bytes of a user, a colon and a password together. It is the most whose base64
 /// fits in the longest `Authorization` header the port reads
-/// ([`crate::mining_http_layer::MAX_AUTHORIZATION_BYTES`]), so a credential that is accepted
+/// ([`crate::mining_http_layer::MAX_AUTHORIZATION_HEADER_BYTES`]), so a credential that is accepted
 /// here can be presented.
 pub const MAX_USER_COLON_PASSWORD_BYTES: usize = 3_066;
 

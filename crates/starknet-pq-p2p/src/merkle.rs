@@ -8,7 +8,7 @@
 use ledger_core::domain_tags::{TX_LIST_EMPTY_TAG, TX_LIST_LEAF_TAG, TX_LIST_NODE_TAG};
 use ledger_core::{LedgerHash, LedgerHasher, hash_pair};
 
-use crate::hash::{DIGEST_LEN, Digest, DomainTag};
+use crate::hash::{DIGEST_BYTES, Digest, DomainTag};
 use crate::tx_list_entry::TxListEntry;
 
 /// The three domain tags of one list's tree. Two lists under different tags never share a
@@ -107,7 +107,7 @@ pub(crate) fn root_of_path(leaf: &[u8], path: &[PathSibling], tags: ListTags) ->
 /// Each leaf is two fixed-width digests, transaction first and signer lists second.
 pub fn tx_list_root(tx_list: &[TxListEntry]) -> Digest {
     let leaves = tx_list.iter().map(|entry| {
-        let mut leaf = Vec::with_capacity(2 * DIGEST_LEN);
+        let mut leaf = Vec::with_capacity(2 * DIGEST_BYTES);
         leaf.extend_from_slice(entry.tx_hash.as_bytes());
         leaf.extend_from_slice(entry.signer_keys_hash().as_bytes());
         leaf

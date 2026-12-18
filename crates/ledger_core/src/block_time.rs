@@ -3,10 +3,10 @@
 use crate::{DecodeError, Delay, Reader};
 
 /// Reserve this much space above every block timestamp so deadlines fit in a `u64`.
-pub const MAX_DELAY_BOUND_SECONDS: u64 = Delay::EightWeeks.seconds();
+pub const MAX_DELAY_BOUND_SECS: u64 = Delay::EightWeeks.seconds();
 
 /// Last valid block timestamp, leaving room for the longest allowed delay.
-pub const MAX_BLOCK_TIMESTAMP: u64 = u64::MAX - MAX_DELAY_BOUND_SECONDS;
+pub const MAX_BLOCK_TIMESTAMP: u64 = u64::MAX - MAX_DELAY_BOUND_SECS;
 
 /// First timestamp at which the delay has elapsed. Zero takes effect immediately.
 ///
@@ -16,7 +16,7 @@ pub const MAX_BLOCK_TIMESTAMP: u64 = u64::MAX - MAX_DELAY_BOUND_SECONDS;
 pub const fn due(timestamp: u64, delay_seconds: u64) -> u64 {
     timestamp
         .checked_add(delay_seconds)
-        .expect("MAX_BLOCK_TIMESTAMP leaves room for MAX_DELAY_BOUND_SECONDS")
+        .expect("MAX_BLOCK_TIMESTAMP leaves room for MAX_DELAY_BOUND_SECS")
 }
 
 /// Reads the timestamp of a block that a stored row of `type_name` holds: the time of a

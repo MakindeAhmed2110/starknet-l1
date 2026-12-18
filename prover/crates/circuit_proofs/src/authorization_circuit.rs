@@ -29,7 +29,7 @@ use circuits::ivalue::{IValue, NoValue};
 use ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
 use ledger_core::domain_tags::{ADDRESS_TAG, AUTHORIZATION_LIST_TAG};
 use ledger_core::slh_dsa::SMALL_128;
-use ledger_core::{DIGEST_LEN, Encode, SignatureScheme};
+use ledger_core::{DIGEST_BYTES, Encode, SignatureScheme};
 use stwo::core::fields::qm31::QM31;
 
 use crate::byte_wires::{
@@ -45,8 +45,8 @@ const PUBLIC_KEY_BYTES: usize = 32;
 /// One entry's witness: the entry itself, and the key and signature that make it true.
 #[derive(Clone)]
 pub(crate) struct AuthorizationWitness {
-    pub tx_hash: [u8; DIGEST_LEN],
-    pub key_hash: [u8; DIGEST_LEN],
+    pub tx_hash: [u8; DIGEST_BYTES],
+    pub key_hash: [u8; DIGEST_BYTES],
     pub public_key: [u8; PUBLIC_KEY_BYTES],
     pub signature_words: Vec<u32>,
 }
@@ -80,8 +80,8 @@ impl AuthorizationWitness {
     /// An all-zero witness: only the shape matters to a verifier.
     fn zero() -> Self {
         Self {
-            tx_hash: [0; DIGEST_LEN],
-            key_hash: [0; DIGEST_LEN],
+            tx_hash: [0; DIGEST_BYTES],
+            key_hash: [0; DIGEST_BYTES],
             public_key: [0; PUBLIC_KEY_BYTES],
             signature_words: vec![0; SMALL_128.signature_bytes() / WORD_BYTES],
         }

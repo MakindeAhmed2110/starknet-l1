@@ -28,19 +28,19 @@ use blake2::Digest as _;
 use crate::encoding::{Decode, DecodeError, Encode, Reader};
 
 /// Length in bytes of a ledger hash output.
-pub const DIGEST_LEN: usize = 32;
+pub const DIGEST_BYTES: usize = 32;
 
 /// Longest allowed domain tag, in bytes.
-pub const MAX_DOMAIN_TAG_LEN: usize = 255;
+pub const MAX_DOMAIN_TAG_BYTES: usize = 255;
 
 /// Output of the ledger hash. Prints as 64 lowercase hex digits with no prefix; `Debug` wraps
 /// that as `Digest(<hex>)`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
-pub struct Digest(pub [u8; DIGEST_LEN]);
+pub struct Digest(pub [u8; DIGEST_BYTES]);
 
 impl Digest {
     /// The digest's raw bytes.
-    pub const fn as_bytes(&self) -> &[u8; DIGEST_LEN] {
+    pub const fn as_bytes(&self) -> &[u8; DIGEST_BYTES] {
         &self.0
     }
 }
@@ -70,7 +70,7 @@ impl Encode for Digest {
 
 impl Decode for Digest {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self(reader.take_array::<DIGEST_LEN>()?))
+        Ok(Self(reader.take_array::<DIGEST_BYTES>()?))
     }
 }
 
@@ -83,13 +83,13 @@ impl Serialize for Digest {
 }
 
 /// Implements for `$name`, a `struct $name(pub Digest)`, what every hash identifier has and no
-/// derive gives: `From<[u8; DIGEST_LEN]>`, `Deref` and `DerefMut` to the digest, `Debug` as
+/// derive gives: `From<[u8; DIGEST_BYTES]>`, `Deref` and `DerefMut` to the digest, `Debug` as
 /// `$name(<hex>)`, `Display` as the digest's hex, and the digest's encoding.
 #[macro_export]
 macro_rules! impl_digest_newtype {
     ($name:ident) => {
-        impl ::core::convert::From<[u8; $crate::DIGEST_LEN]> for $name {
-            fn from(bytes: [u8; $crate::DIGEST_LEN]) -> Self {
+        impl ::core::convert::From<[u8; $crate::DIGEST_BYTES]> for $name {
+            fn from(bytes: [u8; $crate::DIGEST_BYTES]) -> Self {
                 Self($crate::Digest(bytes))
             }
         }
@@ -145,12 +145,12 @@ impl DomainTag {
     ///
     /// # Panics
     ///
-    /// If `tag` is longer than [`MAX_DOMAIN_TAG_LEN`] bytes. A tag built in a `const` context,
+    /// If `tag` is longer than [`MAX_DOMAIN_TAG_BYTES`] bytes. A tag built in a `const` context,
     /// as every protocol tag is, turns this into a compile error; a tag built at run time panics.
     pub const fn new(tag: &'static str) -> Self {
         assert!(
-            tag.len() <= MAX_DOMAIN_TAG_LEN,
-            "domain tag longer than MAX_DOMAIN_TAG_LEN"
+            tag.len() <= MAX_DOMAIN_TAG_BYTES,
+            "domain tag longer than MAX_DOMAIN_TAG_BYTES"
         );
         Self(tag)
     }
@@ -205,10 +205,10 @@ pub fn hash_encoded(domain: DomainTag, value: &impl Encode) -> Digest {
 }
 
 /// `H(domain, left || right)`: an inner node of a Merkle tree, or any other pair of digests.
-/// Both halves are [`DIGEST_LEN`] bytes, so the preimage splits back into the pair one way only.
+/// Both halves are [`DIGEST_BYTES`] bytes, so the preimage splits back into the pair one way only.
 pub fn hash_pair(domain: DomainTag, left: &Digest, right: &Digest) -> Digest {
-    let mut preimage = [0; 2 * DIGEST_LEN];
-    let (left_half, right_half) = preimage.split_at_mut(DIGEST_LEN);
+    let mut preimage = [0; 2 * DIGEST_BYTES];
+    let (left_half, right_half) = preimage.split_at_mut(DIGEST_BYTES);
     left_half.copy_from_slice(left.as_bytes());
     right_half.copy_from_slice(right.as_bytes());
     LedgerHasher::hash(domain, &preimage)
@@ -220,7 +220,7 @@ pub fn hash_pair(domain: DomainTag, left: &Digest, right: &Digest) -> Digest {
 /// [`Blake2s256`], which clippy refuses outside this module (`disallowed-types` in
 /// `clippy.toml`). Replacing the hash is then a new [`LedgerHash`] implementation and repointing
 /// this alias; the authorization circuit, which rebuilds two of these hashes, must follow.
-/// Outputs stay [`DIGEST_LEN`] bytes unless [`Digest`] changes too.
+/// Outputs stay [`DIGEST_BYTES`] bytes unless [`Digest`] changes too.
 pub type LedgerHasher = Blake2s256;
 
 #[cfg(test)]

@@ -3,11 +3,11 @@ use proptest::prelude::*;
 use crate::block_time::MAX_BLOCK_TIMESTAMP;
 use crate::delayed_transfer::{DelayedTransfer, DelayedTransferError, DelayedTransferKey};
 use crate::encoding::{DecodeError, Encode, decode_exact};
-use crate::hash::{DIGEST_LEN, Digest};
+use crate::hash::{DIGEST_BYTES, Digest};
 use crate::transaction::{Address, Amount, MAX_RECIPIENTS, Transfer, Transfers, TxHash};
 
 fn address(byte: u8) -> Address {
-    Address(Digest([byte; DIGEST_LEN]))
+    Address(Digest([byte; DIGEST_BYTES]))
 }
 
 fn transfers_to(num_recipients: usize) -> Transfers {
@@ -27,7 +27,7 @@ fn delayed_transfer(
     transfers: Transfers,
 ) -> Result<DelayedTransfer, DelayedTransferError> {
     DelayedTransfer::new(
-        TxHash(Digest([3; DIGEST_LEN])),
+        TxHash(Digest([3; DIGEST_BYTES])),
         address(1),
         1_700_000_000,
         4,
@@ -117,7 +117,7 @@ fn test_a_delayed_transfer_encodes_as_its_fields_then_the_transfers() {
 fn test_a_transfer_requested_at_the_last_block_timestamp_decodes_and_one_past_it_does_not() {
     let requested_at = |requested_at| {
         DelayedTransfer::new(
-            TxHash(Digest([3; DIGEST_LEN])),
+            TxHash(Digest([3; DIGEST_BYTES])),
             address(1),
             requested_at,
             4,
@@ -143,7 +143,7 @@ fn test_a_transfer_requested_at_the_last_block_timestamp_decodes_and_one_past_it
 #[test]
 fn test_a_delayed_transfer_reads_back_its_fields() {
     let delayed = delayed_transfer(1, transfers_to(2)).unwrap();
-    assert_eq!(delayed.tx_hash(), TxHash(Digest([3; DIGEST_LEN])));
+    assert_eq!(delayed.tx_hash(), TxHash(Digest([3; DIGEST_BYTES])));
     assert_eq!(delayed.sender(), address(1));
     assert_eq!(delayed.requested_at(), 1_700_000_000);
     assert_eq!(delayed.cancel_count(), 4);
@@ -223,7 +223,7 @@ fn arbitrary_key() -> impl Strategy<Value = DelayedTransferKey> {
 
 fn arbitrary_delayed_transfer() -> impl Strategy<Value = DelayedTransfer> {
     (
-        any::<[u8; DIGEST_LEN]>(),
+        any::<[u8; DIGEST_BYTES]>(),
         any::<u8>(),
         any::<u64>(),
         any::<u64>(),

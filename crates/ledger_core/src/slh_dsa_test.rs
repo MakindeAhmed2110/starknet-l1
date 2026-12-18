@@ -9,9 +9,9 @@ use sha3::digest::{ExtendableOutput, Update, XofReader};
 use slh_dsa::{Shake128f, SigningKey as CrateSigningKey, VerifyingKey as CrateVerifyingKey};
 
 use crate::slh_dsa::{
-    Adrs, DIGEST_BYTES, FAST_128, LEN, MAX_DIGEST_BYTES, N, Node, Params, SIGNATURE_BYTES,
-    SMALL_128, SecretKey, SlhHash, base_2b, keygen_internal, pure_message, sign_internal,
-    split_digest, verify_internal, wots_digits,
+    Adrs, FAST_128, LEN, MAX_MESSAGE_DIGEST_BYTES, N, Node, Params, SMALL_128, SecretKey, SlhHash,
+    base_2b, keygen_internal, pure_message, sign_internal, split_digest, verify_internal,
+    wots_digits,
 };
 
 const VECTORS_128S: &str = include_str!("../vectors/slh_dsa_shake_128s.txt");
@@ -42,9 +42,9 @@ impl SlhHash for Shake {
         pk_root: &Node,
         message: &[u8],
         m: usize,
-    ) -> [u8; MAX_DIGEST_BYTES] {
+    ) -> [u8; MAX_MESSAGE_DIGEST_BYTES] {
         // SHAKE is an XOF, so it reads any m bytes directly (FIPS 205 Section 11.1), no stretch.
-        let mut out = [0u8; MAX_DIGEST_BYTES];
+        let mut out = [0u8; MAX_MESSAGE_DIGEST_BYTES];
         let mut hasher = Shake256::default();
         for part in [randomizer.as_slice(), pk_seed, pk_root, message] {
             hasher.update(part);
@@ -216,7 +216,7 @@ fn test_wots_digits_append_the_shifted_checksum() {
 
 #[test]
 fn test_digest_splits_into_fors_digest_tree_and_leaf() {
-    let mut digest = [0u8; DIGEST_BYTES];
+    let mut digest = [0u8; SMALL_128.digest_bytes];
     digest[21..28].copy_from_slice(&[0xff; 7]);
     digest[28..30].copy_from_slice(&[0xff, 0xff]);
     let (md, tree, leaf) = split_digest(&SMALL_128, &digest);
@@ -235,7 +235,7 @@ fn test_a_signature_of_the_wrong_length_never_verifies() {
     assert!(!verify_internal::<Shake>(
         &SMALL_128,
         b"m",
-        &vec![0; SIGNATURE_BYTES - 1],
+        &vec![0; SMALL_128.signature_bytes() - 1],
         &key.pk_seed,
         &key.pk_root
     ));

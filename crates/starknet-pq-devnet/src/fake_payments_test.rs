@@ -70,12 +70,12 @@ fn payments_are_within_the_fake_limits_and_go_to_another_funded_account() {
     for account in 0..accounts.len() {
         for nonce in 0..4 {
             let payment = payments.payment(account, Nonce(nonce));
-            assert!((1..=u128::from(MAX_FAKE_PRIORITY)).contains(&payment.priority.0));
+            assert!((1..=u128::from(MAX_PAYMENT_PRIORITY)).contains(&payment.priority.0));
             // The price leaves room for the whole priority at the highest base price.
             assert_eq!(payment.price.0, 14 + payment.priority.0);
             assert_eq!(payment.transfers.len(), 1);
             let transfer = payment.transfers.as_slice()[0];
-            assert!((1..=u128::from(MAX_FAKE_AMOUNT)).contains(&*transfer.amount));
+            assert!((1..=u128::from(MAX_PAYMENT_AMOUNT)).contains(&*transfer.amount));
             assert_ne!(
                 transfer.recipient,
                 accounts.address(account),
@@ -327,14 +327,14 @@ fn test_the_overdrawn_amount_exceeds_fees_at_the_default_price() {
             ..PolicyStateAtHead::default()
         },
     );
-    let highest_price = 2 + u128::from(MAX_FAKE_PRIORITY);
+    let highest_price = 2 + u128::from(MAX_PAYMENT_PRIORITY);
     let overdraft = wallet
         .send(
             3,
             Order::Overdraw {
                 recipient: accounts.address(0),
                 price: GasPrice(highest_price),
-                priority: GasPrice(u128::from(MAX_FAKE_PRIORITY)),
+                priority: GasPrice(u128::from(MAX_PAYMENT_PRIORITY)),
             },
             1_000,
         )

@@ -22,8 +22,8 @@ use starknet_pq_authorization_proof::AuthorizationEntry;
 
 /// Seed of the fake transactions both phases generate.
 const SEED: u64 = 0xa17;
-/// Bytes of one SLH-BLAKE2s-128s signature.
-const SIGNATURE_BYTES: usize = 7_856;
+/// The scheme of the signatures both phases generate.
+const SCHEME: SignatureScheme = SignatureScheme::SlhBlake2s128s;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -42,7 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn prove(num_signatures: usize, proof_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let config = AuthorizationProofConfig::STANDARD;
-    let mut generator = FakeTxGenerator::with_scheme(SEED, SignatureScheme::SlhBlake2s128s);
+    let mut generator = FakeTxGenerator::with_scheme(SEED, SCHEME);
     let signatures = (0..num_signatures)
         .map(|_| {
             generator.action_transaction().map(|fake| {
@@ -61,7 +61,7 @@ fn prove(num_signatures: usize, proof_path: &str) -> Result<(), Box<dyn std::err
     let num_leaves = num_signatures.div_ceil(config.leaf_signatures);
     let num_leaf_folds = num_leaves.div_ceil(2);
     let num_folds = num_leaf_folds.saturating_sub(1).max(1);
-    let signature_bytes = SIGNATURE_BYTES * num_signatures;
+    let signature_bytes = SCHEME.signature_bytes() * num_signatures;
     println!(
         "signatures={num_signatures} leaves={num_leaves} leaf_folds={num_leaf_folds} folds={num_folds} setup_ms={} prove_ms={} proof_bytes={} signature_bytes={signature_bytes} proof_over_signatures={:.2}",
         setup_time.as_millis(),
@@ -76,7 +76,7 @@ fn prove(num_signatures: usize, proof_path: &str) -> Result<(), Box<dyn std::err
 }
 
 fn verify(num_signatures: usize, proof_path: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let mut generator = FakeTxGenerator::with_scheme(SEED, SignatureScheme::SlhBlake2s128s);
+    let mut generator = FakeTxGenerator::with_scheme(SEED, SCHEME);
     // The same stream as `prove`: signing draws nothing from it.
     let entries: Vec<AuthorizationEntry> = (0..num_signatures)
         .map(|_| {

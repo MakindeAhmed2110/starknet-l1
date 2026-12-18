@@ -212,13 +212,13 @@ async fn another_path_or_method_is_counted_as_malformed_and_an_admitted_call_is_
 #[test]
 fn a_header_longer_than_the_cap_is_unreadable_whatever_it_holds() {
     // The longest header that is read: its base64 is a whole number of groups of four.
-    let num_encoded_bytes = MAX_AUTHORIZATION_BYTES - BASIC_PREFIX.len();
+    let num_encoded_bytes = MAX_AUTHORIZATION_HEADER_BYTES - BASIC_PREFIX.len();
     assert_eq!(num_encoded_bytes % 4, 2);
     let user_colon_password = vec![b'a'; (num_encoded_bytes - 2) / 4 * 3];
     let mut longest = basic(&user_colon_password).as_bytes().to_vec();
     // Two spaces, which are no part of the base64, bring it to the cap exactly.
     longest.extend_from_slice(b"  ");
-    assert_eq!(longest.len(), MAX_AUTHORIZATION_BYTES);
+    assert_eq!(longest.len(), MAX_AUTHORIZATION_HEADER_BYTES);
     assert_eq!(
         presented(Some(&HeaderValue::from_bytes(&longest).unwrap())),
         Presented::UserColonPassword(Zeroizing::new(user_colon_password))
@@ -236,7 +236,7 @@ fn a_header_longer_than_the_cap_is_unreadable_whatever_it_holds() {
         MiningCredentials::new(vec![UserPassword::new("u", &password).unwrap()], vec![]).unwrap(),
     );
     let longest_credential = basic(format!("u:{password}").as_bytes());
-    assert_eq!(longest_credential.len(), MAX_AUTHORIZATION_BYTES - 2);
+    assert_eq!(longest_credential.len(), MAX_AUTHORIZATION_HEADER_BYTES - 2);
     assert_eq!(
         verdict(&auth, Some(&longest_credential)),
         Verdict::Authorized

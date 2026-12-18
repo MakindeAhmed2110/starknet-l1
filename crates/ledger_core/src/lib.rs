@@ -68,12 +68,12 @@ pub use gas::{
     delayed_transfer_weight, num_new_recipients, num_required_signatures,
 };
 pub use hash::{
-    DIGEST_LEN, Digest, DomainTag, LedgerHash, LedgerHasher, MAX_DOMAIN_TAG_LEN, hash_encoded,
+    DIGEST_BYTES, Digest, DomainTag, LedgerHash, LedgerHasher, MAX_DOMAIN_TAG_BYTES, hash_encoded,
     hash_pair,
 };
 pub use height::Height;
 pub use logical_key::{LogicalKey, RepeatedHash};
-pub use lower_hex::lower_hex_digit_value;
+pub use lower_hex::{lower_hex_digit_value, push_lower_hex};
 pub use metadata::{METADATA_BYTES, Metadata};
 pub use pending_policy_change::{PendingPolicyChange, PolicyChangeError};
 pub use policy_authorization::{PolicyAction, SignerError};

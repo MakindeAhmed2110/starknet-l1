@@ -35,7 +35,7 @@ pub const METRICS_PATH: &str = "/metrics";
 /// The most bytes of a request that are read. A scrape's request is a few hundred bytes.
 pub const MAX_REQUEST_BYTES: usize = 8 * 1024;
 /// How long a connection has to send its request and take the answer.
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+pub const SCRAPE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Scrapes answered at the same time; a connection beyond them is closed unanswered.
 pub const MAX_CONCURRENT_SCRAPES: usize = 16;
 /// How long the endpoint waits after an accept that failed: one that fails for lack of file
@@ -798,7 +798,7 @@ pub async fn next_scrape(metrics_listener: Option<&TcpListener>) -> io::Result<T
 /// Reads one request from `stream` and answers it with [`respond`], then closes the
 /// connection. A connection that does not send a whole request head within
 /// [`MAX_REQUEST_BYTES`] gets an error status; one that takes longer than
-/// [`REQUEST_TIMEOUT`], or fails, is dropped.
+/// [`SCRAPE_TIMEOUT`], or fails, is dropped.
 pub async fn answer_scrape(mut stream: TcpStream, metrics: String) {
     let exchange = async {
         let mut request = Vec::new();
@@ -829,7 +829,7 @@ pub async fn answer_scrape(mut stream: TcpStream, metrics: String) {
         stream.shutdown().await
     };
     // Either way the connection is done: a scraper asks again at its next interval.
-    let _ = tokio::time::timeout(REQUEST_TIMEOUT, exchange).await;
+    let _ = tokio::time::timeout(SCRAPE_TIMEOUT, exchange).await;
 }
 
 #[cfg(test)]

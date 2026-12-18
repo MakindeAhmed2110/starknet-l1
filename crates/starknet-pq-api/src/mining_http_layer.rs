@@ -41,10 +41,11 @@ const BASIC_PREFIX: &[u8] = b"Basic ";
 /// The longest `Authorization` header that is read, in bytes, prefix included: a longer one is
 /// refused before anything of it is decoded or hashed. It holds every credential that can be
 /// configured ([`MAX_USER_COLON_PASSWORD_BYTES`]).
-pub const MAX_AUTHORIZATION_BYTES: usize = 4_096;
+pub const MAX_AUTHORIZATION_HEADER_BYTES: usize = 4_096;
 // Base64 writes four bytes for every three, the last group padded.
 const _: () = assert!(
-    BASIC_PREFIX.len() + MAX_USER_COLON_PASSWORD_BYTES.div_ceil(3) * 4 <= MAX_AUTHORIZATION_BYTES
+    BASIC_PREFIX.len() + MAX_USER_COLON_PASSWORD_BYTES.div_ceil(3) * 4
+        <= MAX_AUTHORIZATION_HEADER_BYTES
 );
 
 /// What a request's `Authorization` header presents. It may hold a password, so it is
@@ -54,7 +55,7 @@ enum Presented {
     /// There is no such header.
     Nothing,
     /// The header is not HTTP basic authentication, its base64 does not decode, or it is
-    /// longer than [`MAX_AUTHORIZATION_BYTES`].
+    /// longer than [`MAX_AUTHORIZATION_HEADER_BYTES`].
     Unreadable,
     /// The decoded bytes: `user:password`, if the caller is honest.
     UserColonPassword(Zeroizing<Vec<u8>>),
@@ -173,7 +174,7 @@ fn presented(authorization: Option<&HeaderValue>) -> Presented {
     let Some(authorization) = authorization else {
         return Presented::Nothing;
     };
-    if authorization.len() > MAX_AUTHORIZATION_BYTES {
+    if authorization.len() > MAX_AUTHORIZATION_HEADER_BYTES {
         return Presented::Unreadable;
     }
     let Some(encoded) = authorization.as_bytes().strip_prefix(BASIC_PREFIX) else {

@@ -3,9 +3,9 @@
 
 use core::fmt;
 
-use ledger_core::lower_hex_digit_value;
+use ledger_core::{lower_hex_digit_value, push_lower_hex};
 use serde::de::{Deserialize, Deserializer, Error as _};
-use starknet_pq_p2p::hash::{Address, BlockHash, DIGEST_LEN, Digest, TxHash};
+use starknet_pq_p2p::hash::{Address, BlockHash, DIGEST_BYTES, Digest, TxHash};
 
 /// The prefix of every hex string.
 pub const HEX_PREFIX: &str = "0x";
@@ -48,13 +48,9 @@ impl std::error::Error for HexError {}
 
 /// `bytes` as `0x` and lowercase hex.
 pub fn to_hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut hex = String::with_capacity(HEX_PREFIX.len() + 2 * bytes.len());
     hex.push_str(HEX_PREFIX);
-    for byte in bytes {
-        hex.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        hex.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
-    }
+    push_lower_hex(bytes, &mut hex);
     hex
 }
 
@@ -101,14 +97,14 @@ pub fn digest_from_hex(hex: &str) -> Result<Digest, HexError> {
     if digits.len() % 2 != 0 {
         return Err(HexError::OddLength);
     }
-    if digits.len() != 2 * DIGEST_LEN {
+    if digits.len() != 2 * DIGEST_BYTES {
         return Err(HexError::WrongLength {
-            expected: DIGEST_LEN,
+            expected: DIGEST_BYTES,
             found: digits.len() / 2,
         });
     }
-    let bytes = from_hex(hex, DIGEST_LEN)?;
-    let mut digest = [0u8; DIGEST_LEN];
+    let bytes = from_hex(hex, DIGEST_BYTES)?;
+    let mut digest = [0u8; DIGEST_BYTES];
     digest.copy_from_slice(&bytes);
     Ok(Digest(digest))
 }

@@ -10,6 +10,16 @@ pub const fn lower_hex_digit_value(digit: u8) -> Option<u8> {
     }
 }
 
+/// Appends `bytes` to `hex` in lowercase hex, two digits a byte, the high digit first.
+pub fn push_lower_hex(bytes: &[u8], hex: &mut String) {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    hex.reserve(2 * bytes.len());
+    for byte in bytes {
+        hex.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        hex.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+}
+
 #[cfg(test)]
 #[path = "lower_hex_test.rs"]
 mod lower_hex_test;

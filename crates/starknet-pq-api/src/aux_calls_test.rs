@@ -10,7 +10,7 @@ use super::*;
 
 /// The digest whose bytes are 0, 1, 2 and so on.
 fn counting_digest() -> Digest {
-    let mut bytes = [0u8; DIGEST_LEN];
+    let mut bytes = [0u8; DIGEST_BYTES];
     for (index, byte) in bytes.iter_mut().enumerate() {
         *byte = u8::try_from(index).unwrap();
     }
@@ -27,13 +27,13 @@ fn candidate(credit: u128, difficulty_target: CompactTarget) -> AddressCandidate
     AddressCandidate {
         block_hash: BlockHash(counting_digest()),
         header: BlockHeader {
-            parent_hash: BlockHash(Digest([0xab; DIGEST_LEN])),
+            parent_hash: BlockHash(Digest([0xab; DIGEST_BYTES])),
             height: Height(1),
-            tx_list_commitment: Digest([1; DIGEST_LEN]),
-            release_commitment: Digest([2; DIGEST_LEN]),
+            tx_list_commitment: Digest([1; DIGEST_BYTES]),
+            release_commitment: Digest([2; DIGEST_BYTES]),
             gas_used: GasAmount(3),
             base_price: GasPrice(4),
-            reward_address: Address(Digest([5; DIGEST_LEN])),
+            reward_address: Address(Digest([5; DIGEST_BYTES])),
             timestamp: 6,
             difficulty_target,
         },
@@ -206,7 +206,7 @@ fn createauxblock_takes_one_address_as_the_api_writes_it() {
     let address = format!("0x{}", "5a".repeat(32));
     assert_eq!(
         reward_address_param(&[json!(address)]),
-        Ok(Address(Digest([0x5a; DIGEST_LEN])))
+        Ok(Address(Digest([0x5a; DIGEST_BYTES])))
     );
     // Another number of parameters.
     assert_eq!(code(reward_address_param(&[])), WRONG_PARAMS);

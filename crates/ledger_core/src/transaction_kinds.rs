@@ -10,7 +10,7 @@ use crate::domain_tags::ACTION_HASH_TAG;
 use crate::quantities::GAS_PRICE_BYTES;
 use crate::transaction::{NONCE_BYTES, TRANSFER_BYTES, have_positive_amounts};
 use crate::{
-    AccountPolicy, Address, Authorization, DIGEST_LEN, Decode, DecodeError, Delay, Encode,
+    AccountPolicy, Address, Authorization, DIGEST_BYTES, Decode, DecodeError, Delay, Encode,
     GasPrice, LedgerHash, LedgerHasher, MAX_AUTHORIZATION_BYTES, MAX_SIGNATURES, METADATA_BYTES,
     Metadata, Nonce, PolicyAction, PolicyError, PolicyRef, PublicKey, Reader, RoleListError,
     RoleLists, SchemeSet, SignatureScheme, SignerError, Transfers, TripletIndex, TxHash,
@@ -98,7 +98,7 @@ decimal_string_json!(NetworkId);
 
 /// Maximum encoded action body. A full policy is larger than sixteen payments.
 pub const MAX_ACTION_BODY_BYTES: usize = 1
-    + DIGEST_LEN
+    + DIGEST_BYTES
     + NONCE_BYTES
     + 2 * GAS_PRICE_BYTES
     + 2
@@ -204,7 +204,7 @@ impl ActionBody {
             Action::ChangePolicy(_, policy) => 1 + policy.encoded_len(),
             Action::Alert(_) => 1,
         };
-        1 + DIGEST_LEN
+        1 + DIGEST_BYTES
             + NONCE_BYTES
             + 2 * GAS_PRICE_BYTES
             + 1

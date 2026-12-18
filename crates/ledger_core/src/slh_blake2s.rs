@@ -34,9 +34,9 @@
 
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::hash::{Blake2s256, DIGEST_LEN, DomainTag, LedgerHash};
+use crate::hash::{Blake2s256, DIGEST_BYTES, DomainTag, LedgerHash};
 use crate::slh_dsa::{
-    Adrs, AdrsType, FAST_128, LEN, MAX_DIGEST_BYTES, N, Node, SMALL_128, SlhHash,
+    Adrs, AdrsType, FAST_128, LEN, MAX_MESSAGE_DIGEST_BYTES, N, Node, SMALL_128, SlhHash,
 };
 
 /// Domain tag of `F`, a chain step or FORS leaf.
@@ -156,16 +156,16 @@ impl SlhHash for Blake2sSlh {
         pk_root: &Node,
         message: &[u8],
         m: usize,
-    ) -> [u8; MAX_DIGEST_BYTES] {
+    ) -> [u8; MAX_MESSAGE_DIGEST_BYTES] {
         let input = [randomizer.as_slice(), pk_seed, pk_root, message].concat();
         let digest = Blake2s256::hash(H_MSG_TAG, &input).0;
-        let mut out = [0; MAX_DIGEST_BYTES];
-        if m <= DIGEST_LEN {
+        let mut out = [0; MAX_MESSAGE_DIGEST_BYTES];
+        if m <= DIGEST_BYTES {
             out[..m].copy_from_slice(&digest[..m]);
             return out;
         }
         let seed = [randomizer.as_slice(), pk_seed, &digest].concat();
-        for (counter, block) in (0u32..).zip(out[..m].chunks_mut(DIGEST_LEN)) {
+        for (counter, block) in (0u32..).zip(out[..m].chunks_mut(DIGEST_BYTES)) {
             let stretched = Blake2s256::hash(
                 H_MSG_MGF1_TAG,
                 &[seed.as_slice(), &counter.to_be_bytes()].concat(),

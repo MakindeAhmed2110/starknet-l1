@@ -11,7 +11,7 @@
 use core::fmt;
 
 use circuit_proofs::TxSignature;
-use ledger_core::{DIGEST_LEN, MAX_AUTHORIZATION_BYTES, encode_len, encode_list};
+use ledger_core::{DIGEST_BYTES, MAX_AUTHORIZATION_BYTES, encode_len, encode_list};
 use ledger_core::{Decode, DecodeError, Encode, Reader, decode_exact, decode_list};
 use starknet_pq_authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -23,7 +23,7 @@ const FRAME_LEN_BYTES: usize = 4;
 /// The longest message a worker reads: a range of the most signatures, each a transaction hash
 /// and an authorization at its longest.
 pub const MAX_PROVER_MESSAGE_BYTES: usize =
-    16 + MAX_RANGE_SIGNATURES * (DIGEST_LEN + MAX_AUTHORIZATION_BYTES);
+    16 + MAX_RANGE_SIGNATURES * (DIGEST_BYTES + MAX_AUTHORIZATION_BYTES);
 const _: () = assert!(MAX_PROVER_MESSAGE_BYTES as u64 <= u32::MAX as u64);
 // The two proofs to combine, each with its length and its output, fit a message.
 const _: () =

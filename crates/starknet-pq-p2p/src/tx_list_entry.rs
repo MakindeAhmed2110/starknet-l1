@@ -3,8 +3,8 @@
 
 use ledger_core::domain_tags::SIGNERS_TAG;
 use ledger_core::{
-    DIGEST_LEN, Decode, DecodeError, Digest, Encode, MAX_SIGNATURES, PublicKey, Reader, RoleLists,
-    TxHash, hash_encoded,
+    DIGEST_BYTES, Decode, DecodeError, Digest, Encode, MAX_SIGNATURES, PublicKey, Reader,
+    RoleLists, TxHash, hash_encoded,
 };
 
 use crate::authorization_record::RecordSigners;
@@ -20,8 +20,8 @@ pub struct TxListEntry {
 
 impl TxListEntry {
     /// The ID and two empty lists. Execution checks the required signer counts.
-    pub const MIN_ENCODED_BYTES: usize = DIGEST_LEN + 2;
-    const KEY_BYTES: usize = 1 + DIGEST_LEN;
+    pub const MIN_ENCODED_BYTES: usize = DIGEST_BYTES + 2;
+    const KEY_BYTES: usize = 1 + DIGEST_BYTES;
 
     /// Each signer contributes one tagged 32-byte public key.
     pub const MAX_ENCODED_BYTES: usize =

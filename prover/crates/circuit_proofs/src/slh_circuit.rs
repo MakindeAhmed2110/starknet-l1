@@ -18,7 +18,7 @@ use circuits::wrappers::U32Wrapper;
 use ledger_core::hash::domain_prefix;
 use ledger_core::slh_blake2s::{ADRS_WORDS, F_TAG, H_MSG_MGF1_TAG, H_MSG_TAG, H_TAG, T_TAG};
 use ledger_core::slh_dsa::{AdrsType, FAST_128, LEN, LEN1, N, Params, SMALL_128, W};
-use ledger_core::{DIGEST_LEN, DomainTag};
+use ledger_core::{DIGEST_BYTES, DomainTag};
 
 use crate::byte_wires::{
     Byte, Message, WORD_BYTES, Word, assert_bit, assert_equal_words, bits, constant_bytes,
@@ -384,13 +384,13 @@ fn message_digest<Value: IValue>(
     input.push_words(&key.pk_root);
     input.push_bytes(context, message);
     let digest = input.hash(context);
-    if params.digest_bytes <= DIGEST_LEN {
+    if params.digest_bytes <= DIGEST_BYTES {
         return digest.0.to_vec();
     }
 
     let prefix = constant_bytes(&domain_prefix(H_MSG_MGF1_TAG));
     let mut output = Vec::new();
-    for counter in (0_u32..).take(params.digest_bytes.div_ceil(DIGEST_LEN)) {
+    for counter in (0_u32..).take(params.digest_bytes.div_ceil(DIGEST_BYTES)) {
         let mut block = Message::new();
         block.push_bytes(context, &prefix);
         block.push_words(randomizer);

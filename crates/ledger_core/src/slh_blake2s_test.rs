@@ -13,8 +13,8 @@ use crate::slh_blake2s::{
     Blake2sSlh, F_TAG, H_MSG_MGF1_TAG, H_MSG_TAG, H_TAG, PRF_MSG_TAG, PRF_TAG, T_TAG, adrs_words,
 };
 use crate::slh_dsa::{
-    Adrs, AdrsType, DIGEST_BYTES, FAST_128, N, SIGNATURE_BYTES, SMALL_128, SecretKey, SlhHash,
-    keygen_internal, sign_internal, verify_internal,
+    Adrs, AdrsType, FAST_128, N, SMALL_128, SecretKey, SlhHash, keygen_internal, sign_internal,
+    verify_internal,
 };
 
 /// BLAKE2s-256 of `parts`, concatenated, with no framing: the plain hash the instantiation is
@@ -133,7 +133,13 @@ fn test_h_t_prf_and_prf_msg_hash_their_inputs_under_their_tags() {
 
 #[test]
 fn test_h_msg_128s_is_the_first_thirty_bytes_of_one_call() {
-    let digest = Blake2sSlh::h_msg(&[1; N], &[2; N], &[3; N], b"message", DIGEST_BYTES);
+    let digest = Blake2sSlh::h_msg(
+        &[1; N],
+        &[2; N],
+        &[3; N],
+        b"message",
+        SMALL_128.digest_bytes,
+    );
     let framing = [[8u8, 0, 0, 0].as_slice(), b"SLH-D/v0"].concat();
     assert_eq!(
         &digest[..30],
@@ -206,7 +212,7 @@ fn test_signatures_verify_for_their_message_and_key_only() {
         pk_root: keygen_internal::<Blake2sSlh>(&SMALL_128, &[1; N], &[3; N]),
     };
     let signature = sign_internal::<Blake2sSlh>(&SMALL_128, b"message", &key, &key.pk_seed);
-    assert_eq!(signature.len(), SIGNATURE_BYTES);
+    assert_eq!(signature.len(), SMALL_128.signature_bytes());
     assert!(verify_internal::<Blake2sSlh>(
         &SMALL_128,
         b"message",
@@ -230,7 +236,7 @@ fn test_signatures_verify_for_their_message_and_key_only() {
     ));
     // Every part of the signature matters: the randomizer, the FORS signature, and the last
     // XMSS signature's authentication path.
-    for index in [0, N, SIGNATURE_BYTES - 1] {
+    for index in [0, N, SMALL_128.signature_bytes() - 1] {
         let mut tampered = signature.clone();
         tampered[index] ^= 1;
         assert!(

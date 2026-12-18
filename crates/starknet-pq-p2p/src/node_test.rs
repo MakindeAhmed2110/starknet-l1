@@ -8995,7 +8995,7 @@ fn test_shorter_triplet_replaces_an_expensive_transfer() {
 fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outcome() {
     // An account of key 1 whose transfers wait ten minutes, the shortest delay of the test
     // network.
-    const DELAY_SECONDS: u64 = Delay::TenMinutes.seconds();
+    const DELAY_SECS: u64 = Delay::TenMinutes.seconds();
     const AMOUNT: u128 = 1_000;
     let policy = policy(&[1], Delay::TenMinutes, vec![]);
     let sender = address(1);
@@ -9038,7 +9038,7 @@ fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outc
     assert_eq!(balance(&node, 9), 0);
     assert_eq!(node.metrics().state_invalid_blocks, 0);
 
-    let due_time = requested_at + DELAY_SECONDS;
+    let due_time = requested_at + DELAY_SECS;
     // A block a second before it releases nothing.
     node.tick(due_time - 1);
     let early = templates(&node.drain_actions())
@@ -9088,7 +9088,7 @@ fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outc
 }
 
 /// The delay of the account of [`node_with_a_waiting_transfer`]: a minute.
-const WAITING_TRANSFER_DELAY_SECONDS: u64 = Delay::TenMinutes.seconds();
+const WAITING_TRANSFER_DELAY_SECS: u64 = Delay::TenMinutes.seconds();
 /// The amount of the transfer of [`node_with_a_waiting_transfer`].
 const WAITING_TRANSFER_AMOUNT: u128 = 6_000_000;
 /// The priority of the transfer of [`node_with_a_waiting_transfer`]. A next transfer of its
@@ -9111,7 +9111,7 @@ fn balance_left_by_the_release() -> u128 {
 }
 
 /// A producer whose head holds the request of a transfer of [`WAITING_TRANSFER_AMOUNT`] from an
-/// account of key 1 whose transfers wait [`WAITING_TRANSFER_DELAY_SECONDS`]. Returns the
+/// account of key 1 whose transfers wait [`WAITING_TRANSFER_DELAY_SECS`]. Returns the
 /// node, the pool peer the transfer came from, the transfer, and the time it is due.
 fn node_with_a_waiting_transfer() -> (TestNode, PeerId, Transaction, u64) {
     node_with_a_waiting_transfer_and_candidate_cap(CandidateCap::DEFAULT)
@@ -9160,7 +9160,7 @@ fn node_with_a_waiting_transfer_and_candidate_cap(
         *node.account(sender).balance,
         WAITING_TRANSFER_AMOUNT + balance_left_by_the_release()
     );
-    let due_time = requested_at + WAITING_TRANSFER_DELAY_SECONDS;
+    let due_time = requested_at + WAITING_TRANSFER_DELAY_SECS;
     (node, peer, first, due_time)
 }
 
@@ -9574,7 +9574,7 @@ fn test_a_waiting_transaction_takes_the_place_of_one_dropped_in_a_template() {
 #[test]
 fn test_admission_judges_a_transaction_at_the_heads_timestamp_and_not_at_the_clocks() {
     // An account of key 1 whose policy changes wait ten minutes. Its first transaction requests the trivial change.
-    const DELAY_SECONDS: u64 = Delay::TenMinutes.seconds();
+    const DELAY_SECS: u64 = Delay::TenMinutes.seconds();
     let policy = policy(&[1], Delay::TenMinutes, vec![]);
     let sender = address(1);
     let mut config = with_producer(funded(&[]));
@@ -9609,7 +9609,7 @@ fn test_admission_judges_a_transaction_at_the_heads_timestamp_and_not_at_the_clo
     node.handle_message(peer, Message::BlockAnnounce(request_block.clone()), NOW + 1);
     node.drain_actions();
     assert_eq!(node.head().hash, request_block.hash());
-    let due_time = requested_at + DELAY_SECONDS;
+    let due_time = requested_at + DELAY_SECS;
 
     // The clock has passed the time the change is due, and the head has not: on the head the
     // change is pending, and a transfer of the account is refused by that rule, although
@@ -9651,7 +9651,7 @@ fn test_admission_judges_a_transaction_at_the_heads_timestamp_and_not_at_the_clo
 #[test]
 fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
     // The shortest transfer delay of the test network, and two hours for the owner's changes.
-    const DELAY_SECONDS: u64 = Delay::TenMinutes.seconds();
+    const DELAY_SECS: u64 = Delay::TenMinutes.seconds();
     let mut generator = FakeTxGenerator::with_scheme(7, TEST_SCHEME);
     let guardian = generator.account();
     let watchtower = generator.account();
@@ -9761,7 +9761,7 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
     }
 
     // Released by the first block at the due time, which commits to it, and not before.
-    let due_time = requested_at + DELAY_SECONDS;
+    let due_time = requested_at + DELAY_SECS;
     node.tick(due_time - 1);
     let early = templates(&node.drain_actions())
         .pop()

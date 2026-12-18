@@ -2,7 +2,7 @@
 //! with the config its proofs are made and checked with and the keys of its circuits.
 
 use circuit_common::finalize::ComponentSizes;
-use ledger_core::DIGEST_LEN;
+use ledger_core::DIGEST_BYTES;
 use starknet_pq_authorization_proof::STANDARD_PROOF_FORMAT;
 use stwo::core::fri::FriConfig;
 
@@ -118,7 +118,7 @@ impl ProofFormat {
 /// # Panics
 ///
 /// At compile time, if `hex` is not 64 digits of `0-9a-f`.
-const fn digest_of_hex(hex: &[u8; 2 * DIGEST_LEN]) -> [u8; DIGEST_LEN] {
+const fn digest_of_hex(hex: &[u8; 2 * DIGEST_BYTES]) -> [u8; DIGEST_BYTES] {
     const fn digit(character: u8) -> u8 {
         match character {
             b'0'..=b'9' => character - b'0',
@@ -126,9 +126,9 @@ const fn digest_of_hex(hex: &[u8; 2 * DIGEST_LEN]) -> [u8; DIGEST_LEN] {
             _ => panic!("not a lowercase hexadecimal digit"),
         }
     }
-    let mut bytes = [0; DIGEST_LEN];
+    let mut bytes = [0; DIGEST_BYTES];
     let mut index = 0;
-    while index < DIGEST_LEN {
+    while index < DIGEST_BYTES {
         bytes[index] = digit(hex[2 * index]) << 4 | digit(hex[2 * index + 1]);
         index += 1;
     }

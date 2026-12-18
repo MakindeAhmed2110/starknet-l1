@@ -16,12 +16,9 @@ use core::fmt;
 use serde_json::{Value, json};
 use starknet_pq_p2p::peer::PeerCounts;
 use starknet_pq_p2p::units::ProtocolVersion;
+use starknet_pq_pow::mining_error_codes::WRONG_PARAMS;
 
 use crate::mining_call::CallError;
-
-/// The call has parameters, and `getnetworkinfo` takes none (Bitcoin Core's
-/// `RPC_MISC_ERROR`, which it answers with the method's usage).
-const WRONG_PARAMS: i32 = -1;
 
 /// The usage line of `getnetworkinfo`.
 pub const GET_NETWORK_INFO_USAGE: &str = "getnetworkinfo";

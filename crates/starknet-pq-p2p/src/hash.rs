@@ -7,7 +7,7 @@
 
 use ledger_core::impl_digest_newtype;
 pub use ledger_core::{
-    Address, BlockHash, DIGEST_LEN, Digest, DomainTag, MAX_DOMAIN_TAG_LEN, TxHash,
+    Address, BlockHash, DIGEST_BYTES, Digest, DomainTag, MAX_DOMAIN_TAG_BYTES, TxHash,
 };
 
 /// `H` over a transaction's authorization bytes. With the transaction hash, it keys the

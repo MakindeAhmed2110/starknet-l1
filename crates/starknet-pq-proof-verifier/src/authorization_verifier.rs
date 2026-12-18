@@ -12,7 +12,7 @@ use circuit_verifier::statement::circuit_verifier_proof_config;
 use circuit_verifier::verify::{CircuitConfig, CircuitPublicData, verify_circuit};
 use circuits::blake::HashValue;
 use circuits_stark_verifier::order_hash_map::OrderedHashMap;
-use ledger_core::{DIGEST_LEN, Digest};
+use ledger_core::{DIGEST_BYTES, Digest};
 use starknet_pq_authorization_proof::AuthorizationEntry;
 pub use starknet_pq_authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
 use stwo::core::pcs::PcsConfig;
@@ -30,10 +30,10 @@ use crate::proof_format::ProofFormat;
 /// ([`ProofFormat::circuit_keys`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CircuitKeys {
-    pub leaf_circuit_hash: [u8; DIGEST_LEN],
-    pub leaf_fold_circuit_hash: [u8; DIGEST_LEN],
-    pub fold_circuit_hash: [u8; DIGEST_LEN],
-    pub fold_root: [u8; DIGEST_LEN],
+    pub leaf_circuit_hash: [u8; DIGEST_BYTES],
+    pub leaf_fold_circuit_hash: [u8; DIGEST_BYTES],
+    pub fold_circuit_hash: [u8; DIGEST_BYTES],
+    pub fold_root: [u8; DIGEST_BYTES],
 }
 
 /// Why an authorization proof was not accepted.

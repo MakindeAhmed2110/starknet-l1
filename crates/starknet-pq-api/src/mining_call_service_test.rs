@@ -3,7 +3,7 @@ use serde_json::json;
 use tokio::time::Instant;
 
 use super::*;
-use crate::mining_server::REQUEST_TIMEOUT;
+use crate::mining_server::MINING_REQUEST_TIMEOUT;
 
 #[tokio::test]
 async fn a_port_with_no_method_answers_method_not_found() {
@@ -46,7 +46,7 @@ async fn a_connection_beyond_the_cap_is_answered_429_until_one_closes() {
         Arc::new(NoMiningCalls),
         2,
         1_024,
-        REQUEST_TIMEOUT,
+        MINING_REQUEST_TIMEOUT,
         Arc::clone(&counters),
     );
     let mut first = layer.layer(());
@@ -80,7 +80,7 @@ async fn a_body_that_is_too_long_or_is_no_call_is_counted_by_its_reason() {
         Arc::new(NoMiningCalls),
         1,
         32,
-        REQUEST_TIMEOUT,
+        MINING_REQUEST_TIMEOUT,
         Arc::clone(&counters),
     );
     let mut service = layer.layer(());
@@ -152,11 +152,11 @@ async fn a_body_that_arrives_within_the_time_limit_is_read_and_a_later_one_is_an
         Arc::new(NoMiningCalls),
         2,
         1_024,
-        REQUEST_TIMEOUT,
+        MINING_REQUEST_TIMEOUT,
         Arc::clone(&counters),
     );
     let mut service = layer.layer(());
-    let last_millisecond = REQUEST_TIMEOUT - Duration::from_millis(1);
+    let last_millisecond = MINING_REQUEST_TIMEOUT - Duration::from_millis(1);
 
     let started = Instant::now();
     let in_time = service
@@ -171,14 +171,14 @@ async fn a_body_that_arrives_within_the_time_limit_is_read_and_a_later_one_is_an
     let started = Instant::now();
     let late = service
         .call(HttpRequest::new(LateBody::after(
-            REQUEST_TIMEOUT + Duration::from_millis(1),
+            MINING_REQUEST_TIMEOUT + Duration::from_millis(1),
         )))
         .await;
     assert_eq!(
         late.err().map(|error| error.to_string()),
         Some("the request's body did not arrive in time".to_string())
     );
-    assert_eq!(started.elapsed(), REQUEST_TIMEOUT);
+    assert_eq!(started.elapsed(), MINING_REQUEST_TIMEOUT);
     // The late one alone is counted, as timed out.
     assert_eq!(counters.counts().refusals, [0, 0, 0, 1, 0]);
 }

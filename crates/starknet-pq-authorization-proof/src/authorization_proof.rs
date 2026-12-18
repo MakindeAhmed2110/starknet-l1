@@ -11,7 +11,7 @@ use core::fmt;
 
 use ledger_core::domain_tags::AUTHORIZATION_LIST_TAG;
 use ledger_core::{
-    BoundedBytes, DIGEST_LEN, Decode, DecodeError, Digest, Encode, KeyHash, LedgerHash,
+    BoundedBytes, DIGEST_BYTES, Decode, DecodeError, Digest, Encode, KeyHash, LedgerHash,
     LedgerHasher, Reader, TxHash,
 };
 
@@ -109,7 +109,7 @@ pub const CHECKPOINT_CAPACITY: usize = 262_144;
 ///
 /// Encoded as its 32 bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ProofOutput(pub [u8; DIGEST_LEN]);
+pub struct ProofOutput(pub [u8; DIGEST_BYTES]);
 
 impl Encode for ProofOutput {
     fn encode_to(&self, out: &mut Vec<u8>) {
@@ -119,7 +119,7 @@ impl Encode for ProofOutput {
 
 impl Decode for ProofOutput {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self(reader.take_array::<DIGEST_LEN>()?))
+        Ok(Self(reader.take_array::<DIGEST_BYTES>()?))
     }
 }
 
@@ -128,7 +128,7 @@ impl Decode for ProofOutput {
 pub const STANDARD_PROOF_FORMAT: u8 = 0;
 
 /// Bytes one entry adds to the digest's preimage: the transaction hash, then the key hash.
-pub const AUTHORIZATION_ENTRY_BYTES: usize = 2 * DIGEST_LEN;
+pub const AUTHORIZATION_ENTRY_BYTES: usize = 2 * DIGEST_BYTES;
 
 /// What a proof states of one signature (design §8.1): a key with hash `key_hash` signed the
 /// transaction `tx_hash`. The key hash identifies the tagged public key that signed.
@@ -142,8 +142,8 @@ impl AuthorizationEntry {
     /// The entry's preimage bytes: the transaction hash's 32 bytes, then the key hash's 32.
     pub fn to_bytes(&self) -> [u8; AUTHORIZATION_ENTRY_BYTES] {
         let mut bytes = [0; AUTHORIZATION_ENTRY_BYTES];
-        bytes[..DIGEST_LEN].copy_from_slice(self.tx_hash.as_bytes());
-        bytes[DIGEST_LEN..].copy_from_slice(self.key_hash.as_bytes());
+        bytes[..DIGEST_BYTES].copy_from_slice(self.tx_hash.as_bytes());
+        bytes[DIGEST_BYTES..].copy_from_slice(self.key_hash.as_bytes());
         bytes
     }
 }

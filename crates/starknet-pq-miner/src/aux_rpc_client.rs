@@ -13,8 +13,11 @@ use hyper::body::Bytes;
 use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST};
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use ledger_core::{Address, BlockHash};
+use ledger_core::{Address, BlockHash, push_lower_hex};
 use serde_json::{Value, json};
+use starknet_pq_pow::mining_error_codes::{
+    INVALID_ADDRESS, NO_WORK, UNDECODABLE_PROOF, UNKNOWN_BLOCK,
+};
 use tokio::net::TcpStream;
 
 use crate::aux_block::{AuxBlock, AuxBlockError, block_hash_to_get_hex};
@@ -29,12 +32,6 @@ pub const MAX_RESPONSE_BYTES: usize = 16 * 1024;
 /// The `id` of every request. A connection carries one request, so one value is enough to
 /// tell that an answer is this request's.
 const REQUEST_ID: u64 = 1;
-
-/// JSON-RPC error codes of the two calls, as Bitcoin's RPC numbers them.
-const RPC_INVALID_ADDRESS: i64 = -5;
-const RPC_BLOCK_HASH_UNKNOWN: i64 = -8;
-const RPC_SYNCING: i64 = -10;
-const RPC_AUX_POW_DECODE_FAILED: i64 = -22;
 
 /// How the exchange with the producer failed before an answer was read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,7 +136,9 @@ impl AuxRpcClient {
         block_hash: &BlockHash,
         aux_pow_bytes: &[u8],
     ) -> Result<bool, AuxRpcError> {
-        let params = json!([block_hash_to_get_hex(block_hash), to_hex(aux_pow_bytes)]);
+        let mut aux_pow_hex = String::new();
+        push_lower_hex(aux_pow_bytes, &mut aux_pow_hex);
+        let params = json!([block_hash_to_get_hex(block_hash), aux_pow_hex]);
         self.call("submitauxblock", params)
             .await?
             .as_bool()
@@ -229,11 +228,11 @@ fn parse_response(body: &[u8]) -> Result<Result<Value, AuxRpcError>, MalformedAn
                 .ok_or(MalformedAnswer::NotAResponse)?;
             // Read for a person; an error without a message has none to show.
             let message = rpc_error.get("message").and_then(Value::as_str);
-            Err(match code {
-                RPC_INVALID_ADDRESS => AuxRpcError::InvalidAddress,
-                RPC_BLOCK_HASH_UNKNOWN => AuxRpcError::BlockHashUnknown,
-                RPC_SYNCING => AuxRpcError::Syncing,
-                RPC_AUX_POW_DECODE_FAILED => AuxRpcError::AuxPowDecodeFailed,
+            Err(match i32::try_from(code) {
+                Ok(INVALID_ADDRESS) => AuxRpcError::InvalidAddress,
+                Ok(UNKNOWN_BLOCK) => AuxRpcError::BlockHashUnknown,
+                Ok(NO_WORK) => AuxRpcError::Syncing,
+                Ok(UNDECODABLE_PROOF) => AuxRpcError::AuxPowDecodeFailed,
                 _ => AuxRpcError::OtherRpcError {
                     code,
                     message: message.unwrap_or_default().to_owned(),
@@ -253,17 +252,6 @@ fn parse_response(body: &[u8]) -> Result<Result<Value, AuxRpcError>, MalformedAn
         return Err(MalformedAnswer::WrongId);
     }
     Ok(result)
-}
-
-/// `bytes` as lowercase hex, without a prefix.
-fn to_hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut hex = String::with_capacity(2 * bytes.len());
-    for byte in bytes {
-        hex.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        hex.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
-    }
-    hex
 }
 
 #[cfg(test)]

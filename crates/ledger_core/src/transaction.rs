@@ -6,7 +6,7 @@ use core::ops::{Deref, DerefMut};
 
 use crate::decimal_string_json::decimal_string_json;
 use crate::encoding::{BoundedVec, Decode, DecodeError, Encode, Reader};
-use crate::hash::{DIGEST_LEN, Digest};
+use crate::hash::{DIGEST_BYTES, Digest};
 use crate::impl_digest_newtype;
 
 /// Most transfers in one transaction: a body holds 0 to 16, and longer lists are rejected when
@@ -18,7 +18,7 @@ pub const AMOUNT_BYTES: usize = 16;
 /// Bytes of an encoded [`Nonce`].
 pub const NONCE_BYTES: usize = 8;
 /// Bytes of an encoded [`Transfer`]: the recipient, then the amount.
-pub const TRANSFER_BYTES: usize = DIGEST_LEN + AMOUNT_BYTES;
+pub const TRANSFER_BYTES: usize = DIGEST_BYTES + AMOUNT_BYTES;
 
 /// An account address. Under the default policy it is the hash of the account's public
 /// key (see the `authorization` module).

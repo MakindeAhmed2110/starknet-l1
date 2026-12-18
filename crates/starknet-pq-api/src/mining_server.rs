@@ -30,7 +30,7 @@ use crate::mining_http_layer::MiningHttpLayer;
 
 /// How long a caller has to send a request's head, and then as long again for its body: 30
 /// seconds, the default of Bitcoin Core's `-rpcservertimeout`.
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub const MINING_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long the port waits before it accepts again after an accept failed, as when the
 /// process is out of file descriptors.
@@ -56,7 +56,7 @@ impl Default for MiningLimits {
         Self {
             max_connections: 256,
             max_request_bytes: 256 * 1024,
-            request_timeout: REQUEST_TIMEOUT,
+            request_timeout: MINING_REQUEST_TIMEOUT,
         }
     }
 }

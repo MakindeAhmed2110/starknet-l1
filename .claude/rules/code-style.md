@@ -4,7 +4,8 @@
 
 - A name says what the value is, readable on its own line: `public_key_bytes`, not `pk_b` or `data`.
 - Spell out shortened words such as `val`, `res` and `tmp`. Keep established domain abbreviations
-  such as `tx` and `RPC`.
+  such as `tx` and `RPC`, and the short time unit at the end of a constant's name (`_MS`,
+  `_SECS`).
 - No standalone adjectives (`pending`, `valid`); pair them with the noun (`pending_signatures`).
 - No single-letter locals, except short closure params and names that mirror the spec's math (`k`,
   `eta`, `rho` in an ML-KEM routine). When mirroring a spec, cite the section in a comment.
@@ -117,7 +118,7 @@
 
 - A value is checked where it enters: a transaction, a block, a peer message, a stored row or a
   configuration. One out of range is refused there with a typed error, against a named bound
-  that keeps every later computation on it in range (`MAX_DELAY_BOUND_SECONDS` in
+  that keeps every later computation on it in range (`MAX_DELAY_BOUND_SECS` in
   `AccountDelays::new`). A request whose release point could pass `u64::MAX` is refused
   when it is made; it does not wait for a time that never comes.
 - Code that relies on a bound takes a type that only the checking constructor builds

@@ -5,7 +5,7 @@ use core::fmt;
 use std::collections::BTreeSet;
 
 use crate::{
-    Address, BoundedVec, DIGEST_LEN, Decode, DecodeError, Delay, Encode, LogicalKey,
+    Address, BoundedVec, DIGEST_BYTES, Decode, DecodeError, Delay, Encode, LogicalKey,
     MAX_LOGICAL_KEYS, MAX_TRIPLETS, PublicKey, Reader, SchemeSet, Triplet, WatcherState,
     decode_option, encode_option,
 };
@@ -62,9 +62,9 @@ impl AccountPolicy {
         // Four list counts, three option flags and one slot count per logical key.
         4 + 3
             + num_keys
-            + num_slots * (1 + DIGEST_LEN)
+            + num_slots * (1 + DIGEST_BYTES)
             + num_triplets * 3
-            + num_addresses * DIGEST_LEN
+            + num_addresses * DIGEST_BYTES
             + num_thresholds
     }
 

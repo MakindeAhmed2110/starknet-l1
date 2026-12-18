@@ -3,14 +3,10 @@
 //! which calls it has finds `createauxblock` and `submitauxblock`.
 
 use serde_json::Value;
+use starknet_pq_pow::mining_error_codes::{TYPE_ERROR, WRONG_PARAMS};
 
 use crate::mining_call::CallError;
 use crate::node_build::GET_NETWORK_INFO_USAGE;
-
-/// Another number of parameters than `help` takes (Bitcoin Core's `RPC_MISC_ERROR`).
-const WRONG_PARAMS: i32 = -1;
-/// A parameter that is not a string (`RPC_TYPE_ERROR`).
-const TYPE_ERROR: i32 = -3;
 
 /// One method the port serves, as `help` tells of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

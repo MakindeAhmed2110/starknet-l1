@@ -104,22 +104,15 @@ pub const LEN2: usize = 3;
 /// len, the WOTS+ chains of one key: len1 + len2.
 pub const LEN: usize = LEN1 + LEN2;
 /// The most bytes a message digest has over the parameter sets: m of [`FAST_128`].
-pub const MAX_DIGEST_BYTES: usize = FAST_128.digest_bytes;
-/// m, the bytes of the message digest `H_msg` returns, at [`SMALL_128`].
-pub const DIGEST_BYTES: usize = SMALL_128.digest_bytes;
-/// Bytes of the digest that select the FORS leaves, at [`SMALL_128`].
-pub const MD_BYTES: usize = SMALL_128.md_bytes();
-/// Bytes of the digest that select the hypertree's bottom tree, at [`SMALL_128`].
-pub const TREE_INDEX_BYTES: usize = SMALL_128.tree_index_bytes();
-/// Bytes of the digest that select the leaf in that tree, at [`SMALL_128`].
-pub const LEAF_INDEX_BYTES: usize = SMALL_128.leaf_index_bytes();
-/// Bytes of a signature, at [`SMALL_128`].
-pub const SIGNATURE_BYTES: usize = SMALL_128.signature_bytes();
+pub const MAX_MESSAGE_DIGEST_BYTES: usize = FAST_128.digest_bytes;
 
-const _: () = assert!(SMALL_128.digest_bytes <= MAX_DIGEST_BYTES);
-const _: () = assert!(MD_BYTES + TREE_INDEX_BYTES + LEAF_INDEX_BYTES == DIGEST_BYTES);
+const _: () = assert!(SMALL_128.digest_bytes <= MAX_MESSAGE_DIGEST_BYTES);
 const _: () = assert!(
-    SIGNATURE_BYTES == 7_856,
+    SMALL_128.md_bytes() + SMALL_128.tree_index_bytes() + SMALL_128.leaf_index_bytes()
+        == SMALL_128.digest_bytes
+);
+const _: () = assert!(
+    SMALL_128.signature_bytes() == 7_856,
     "the 128s signature size of FIPS 205 Table 2"
 );
 const _: () = assert!(
@@ -194,14 +187,14 @@ pub trait SlhHash {
     fn prf_msg(sk_prf: &Node, opt_rand: &Node, message: &[u8]) -> Node;
     /// `H_msg(R, PK.seed, PK.root, M)`: the message digest, in the first `m` bytes of the
     /// buffer, `m` being the set's `digest_bytes` (30 for 128s, 34 for 128f), at most
-    /// [`MAX_DIGEST_BYTES`]. The bytes after them are zero.
+    /// [`MAX_MESSAGE_DIGEST_BYTES`]. The bytes after them are zero.
     fn h_msg(
         randomizer: &Node,
         pk_seed: &Node,
         pk_root: &Node,
         message: &[u8],
         m: usize,
-    ) -> [u8; MAX_DIGEST_BYTES];
+    ) -> [u8; MAX_MESSAGE_DIGEST_BYTES];
     /// `F(PK.seed, ADRS, M1)`: one chain step or one FORS leaf.
     fn f(pk_seed: &Node, adrs: &Adrs, value: &Node) -> Node;
     /// `H(PK.seed, ADRS, M2)`: a tree node from its two children.

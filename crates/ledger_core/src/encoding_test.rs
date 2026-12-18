@@ -2,7 +2,7 @@ use crate::encoding::{
     BoundedBytes, BoundedVec, DecodeError, Encode, OverCapError, Reader, decode_exact, decode_list,
     decode_option, decode_option_with, encode_list, encode_option, encode_option_with,
 };
-use crate::hash::{DIGEST_LEN, Digest};
+use crate::hash::{DIGEST_BYTES, Digest};
 
 #[test]
 fn test_reader_reports_short_input() {
@@ -98,7 +98,7 @@ fn test_bounded_constructors_enforce_caps() {
 
 #[test]
 fn test_trailing_bytes_are_rejected() {
-    let mut bytes = Digest([7; DIGEST_LEN]).encode();
+    let mut bytes = Digest([7; DIGEST_BYTES]).encode();
     bytes.push(0);
     assert_eq!(
         decode_exact::<Digest>(&bytes),

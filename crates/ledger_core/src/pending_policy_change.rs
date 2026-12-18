@@ -9,7 +9,7 @@ use crate::{
 };
 
 /// Minimum spacing between accepted requests with the same base delay.
-const EQUAL_DELAY_SPACING_SECONDS: u64 = 300;
+const EQUAL_DELAY_SPACING_SECS: u64 = 300;
 
 /// A complete proposal and its timing snapshot. No copy of the base delay is stored.
 /// Encode the full proposed policy, the one-byte triplet index, the request time
@@ -59,7 +59,7 @@ impl PendingPolicyChange {
                 });
             }
             if base_delay == previous {
-                let allowed_at = due(old.requested_at, EQUAL_DELAY_SPACING_SECONDS);
+                let allowed_at = due(old.requested_at, EQUAL_DELAY_SPACING_SECS);
                 if requested_at < allowed_at {
                     return Err(PolicyChangeError::TooEarly { allowed_at });
                 }

@@ -6,7 +6,7 @@
 use blake2::Digest as _;
 
 use crate::hash::{
-    Blake2s256, DIGEST_LEN, Digest, DomainTag, LedgerHash, MAX_DOMAIN_TAG_LEN, domain_prefix,
+    Blake2s256, DIGEST_BYTES, Digest, DomainTag, LedgerHash, MAX_DOMAIN_TAG_BYTES, domain_prefix,
     hash_encoded, hash_pair,
 };
 
@@ -39,7 +39,7 @@ fn test_domain_prefix_is_the_tag_length_then_the_tag() {
 fn test_hash_prepends_exactly_the_domain_prefix() {
     // The hash writes the prefix in parts and code rebuilding a preimage uses `domain_prefix`:
     // the two must agree, for an empty, a multi-byte and the longest allowed tag.
-    let longest: &'static str = "t".repeat(MAX_DOMAIN_TAG_LEN).leak();
+    let longest: &'static str = "t".repeat(MAX_DOMAIN_TAG_BYTES).leak();
     for tag in ["", "é", "SNPQ/TEST-A/v0", longest] {
         let domain = DomainTag::new(tag);
         let preimage = [domain_prefix(domain).as_slice(), b"payload"].concat();
@@ -94,7 +94,7 @@ fn test_tag_length_counts_utf8_bytes_not_characters() {
 
 #[test]
 fn test_digest_formats_as_lowercase_hex() {
-    let mut bytes = [0u8; DIGEST_LEN];
+    let mut bytes = [0u8; DIGEST_BYTES];
     bytes[0] = 0xab;
     bytes[31] = 0x01;
     let digest = Digest(bytes);
@@ -105,9 +105,9 @@ fn test_digest_formats_as_lowercase_hex() {
 
 #[test]
 fn test_longest_allowed_tag_is_accepted() {
-    let longest: &'static str = "a".repeat(MAX_DOMAIN_TAG_LEN).leak();
+    let longest: &'static str = "a".repeat(MAX_DOMAIN_TAG_BYTES).leak();
     let tag = DomainTag::new(longest);
-    assert_eq!(tag.as_str().len(), MAX_DOMAIN_TAG_LEN);
+    assert_eq!(tag.as_str().len(), MAX_DOMAIN_TAG_BYTES);
     // The 259-byte preimage spans several BLAKE2s blocks.
     let mut expected_preimage = vec![255, 0, 0, 0];
     expected_preimage.extend_from_slice(longest.as_bytes());
@@ -115,14 +115,14 @@ fn test_longest_allowed_tag_is_accepted() {
 }
 
 #[test]
-#[should_panic(expected = "domain tag longer than MAX_DOMAIN_TAG_LEN")]
+#[should_panic(expected = "domain tag longer than MAX_DOMAIN_TAG_BYTES")]
 fn test_overlong_tag_is_rejected() {
-    let overlong: &'static str = "a".repeat(MAX_DOMAIN_TAG_LEN + 1).leak();
+    let overlong: &'static str = "a".repeat(MAX_DOMAIN_TAG_BYTES + 1).leak();
     let _ = DomainTag::new(overlong);
 }
 
 #[test]
-#[should_panic(expected = "domain tag longer than MAX_DOMAIN_TAG_LEN")]
+#[should_panic(expected = "domain tag longer than MAX_DOMAIN_TAG_BYTES")]
 fn test_tag_cap_counts_utf8_bytes_not_characters() {
     // 128 characters, but 256 bytes: one byte over the cap.
     let overlong: &'static str = "é".repeat(128).leak();
@@ -159,11 +159,11 @@ fn test_hash_encoded_hashes_the_canonical_encoding() {
 #[test]
 fn test_hash_pair_hashes_left_then_right_and_order_matters() {
     let tag = DomainTag::new("SNPQ/TEST-A/v0");
-    let left = Digest([1; DIGEST_LEN]);
-    let right = Digest([2; DIGEST_LEN]);
+    let left = Digest([1; DIGEST_BYTES]);
+    let right = Digest([2; DIGEST_BYTES]);
     assert_eq!(
         hash_pair(tag, &left, &right),
-        Blake2s256::hash(tag, &[[1; DIGEST_LEN], [2; DIGEST_LEN]].concat())
+        Blake2s256::hash(tag, &[[1; DIGEST_BYTES], [2; DIGEST_BYTES]].concat())
     );
     assert_ne!(hash_pair(tag, &left, &right), hash_pair(tag, &right, &left));
 }

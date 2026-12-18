@@ -4,7 +4,7 @@
 //!
 //! Not for secrets. It exists so fakes need no RNG dependency and reproduce exactly from a seed.
 
-use ledger_core::{DIGEST_LEN, Digest, DomainTag, LedgerHash, LedgerHasher};
+use ledger_core::{DIGEST_BYTES, Digest, DomainTag, LedgerHash, LedgerHasher};
 
 const FAKE_RNG_TAG: DomainTag = DomainTag::new("SNPQ/TESTKIT-RNG/v0");
 
@@ -13,7 +13,7 @@ const FAKE_RNG_TAG: DomainTag = DomainTag::new("SNPQ/TESTKIT-RNG/v0");
 pub struct FakeRng {
     seed: u64,
     block_index: u64,
-    block: [u8; DIGEST_LEN],
+    block: [u8; DIGEST_BYTES],
     block_offset: usize,
 }
 
@@ -23,8 +23,8 @@ impl FakeRng {
         Self {
             seed,
             block_index: 0,
-            block: [0; DIGEST_LEN],
-            block_offset: DIGEST_LEN,
+            block: [0; DIGEST_BYTES],
+            block_offset: DIGEST_BYTES,
         }
     }
 
@@ -32,10 +32,10 @@ impl FakeRng {
     pub fn bytes(&mut self, num_bytes: usize) -> Vec<u8> {
         let mut out = Vec::with_capacity(num_bytes);
         while out.len() < num_bytes {
-            if self.block_offset == DIGEST_LEN {
+            if self.block_offset == DIGEST_BYTES {
                 self.refill();
             }
-            let take = (num_bytes - out.len()).min(DIGEST_LEN - self.block_offset);
+            let take = (num_bytes - out.len()).min(DIGEST_BYTES - self.block_offset);
             out.extend_from_slice(&self.block[self.block_offset..self.block_offset + take]);
             self.block_offset += take;
         }
@@ -45,9 +45,9 @@ impl FakeRng {
     /// The next 32 bytes as a digest.
     pub fn digest(&mut self) -> Digest {
         Digest(
-            self.bytes(DIGEST_LEN)
+            self.bytes(DIGEST_BYTES)
                 .try_into()
-                .expect("bytes(DIGEST_LEN) returns DIGEST_LEN bytes"),
+                .expect("bytes(DIGEST_BYTES) returns DIGEST_BYTES bytes"),
         )
     }
 
