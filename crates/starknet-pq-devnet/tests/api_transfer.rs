@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 use ledger_core::domain_tags::{SIGNERS_TAG, TX_LIST_LEAF_TAG};
 use ledger_core::{
     AccountPolicy, BLOCK_GAS_LIMIT, BoundedVec, Delay, Encode, GasPrice, LogicalKey, Metadata,
-    NonZeroGasPrice, RoleLists, TransactionVersion, Triplet, TripletIndex, decode_exact,
-    hash_encoded,
+    NonZeroGasPrice, RoleLists, SigningKey, TransactionVersion, Triplet, TripletIndex,
+    decode_exact, hash_encoded,
 };
 use ledger_core::{LedgerHash, LedgerHasher};
 use serde_json::{Value, json};
@@ -496,6 +496,73 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         (
             2,
             "INVALID_SIGNATURE".to_string(),
+            json!({"role":"owner","signature_index":0})
+        )
+    );
+    // A replacement of the pooled payment whose signature does not verify is answered for its
+    // signature: the refusal of a replacement names the sender's pool transaction, which only
+    // the sender's keys may learn.
+    let mut tampered_replacement = transfer(&api_node, 0, recipient_address, AMOUNT + 1).encode();
+    let last_signature_byte = tampered_replacement.len() - 2;
+    tampered_replacement[last_signature_byte] ^= 1;
+    assert_eq!(
+        error(
+            api,
+            "spq_submitTransaction",
+            json!({"transaction": hex(&tampered_replacement)})
+        )
+        .await,
+        (
+            2,
+            "INVALID_SIGNATURE".to_string(),
+            json!({"role":"owner","signature_index":0})
+        )
+    );
+    // One the state refuses is answered for that before its signature is checked: the next
+    // nonce's transfer with the same bit changed is NONCE_TOO_HIGH, not INVALID_SIGNATURE.
+    let mut tampered_ahead = transfer(&api_node, 1, recipient_address, AMOUNT).encode();
+    let last_signature_byte = tampered_ahead.len() - 2;
+    tampered_ahead[last_signature_byte] ^= 1;
+    assert_eq!(
+        error(
+            api,
+            "spq_submitTransaction",
+            json!({"transaction": hex(&tampered_ahead)})
+        )
+        .await,
+        (
+            11,
+            "NONCE_TOO_HIGH".to_string(),
+            json!({"expected_nonce": "0"})
+        )
+    );
+    // A signature in a scheme the network does not accept is named, with its role and index,
+    // before any check reads the state.
+    let other_scheme = SignatureScheme::SlhDsaSha2_128s;
+    let other_key =
+        SigningKey::from_seed(other_scheme, &vec![7; other_scheme.seed_bytes()]).unwrap();
+    let wrong_scheme_body = transfer_body(&api_node, 0, recipient_address, AMOUNT);
+    let wrong_scheme = Transaction {
+        authorization: RoleLists::from_single_signers(
+            Some(
+                other_key
+                    .authorize_tx(&wrong_scheme_body.action_hash(PARAMS.network))
+                    .unwrap(),
+            ),
+            None,
+        ),
+        body: wrong_scheme_body,
+    };
+    assert_eq!(
+        error(
+            api,
+            "spq_submitTransaction",
+            json!({"transaction": hex(&wrong_scheme.encode())})
+        )
+        .await,
+        (
+            7,
+            "WRONG_SIGNATURE_SCHEME".to_string(),
             json!({"role":"owner","signature_index":0})
         )
     );

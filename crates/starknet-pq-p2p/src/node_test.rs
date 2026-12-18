@@ -1996,6 +1996,88 @@ fn a_local_submission_is_placed_and_announced() {
 }
 
 #[test]
+fn the_checks_before_authorization_answer_as_submitting_does() {
+    let mut node = new_node();
+    let tx = transaction(1, 0, 2, 2, 100);
+    // One that passes them leaves the answer to its authorization.
+    assert_eq!(node.outcome_before_authorization(&tx), None);
+    node.submit_transaction(tx.clone(), NOW);
+    let verified = node.metrics().signatures_verified;
+    let refused = node.metrics().txs_refused;
+    let cases = [
+        (tx, SubmitOutcome::Placed(Placement::Pool)),
+        (
+            transaction(1, 1, 2, 2, 100),
+            SubmitOutcome::Placed(Placement::Refused(Refusal::NonceTooHigh)),
+        ),
+        (
+            transaction(2, 0, 2, 3, FUNDS),
+            SubmitOutcome::Placed(Placement::Refused(Refusal::InsufficientFunds)),
+        ),
+    ];
+    for (offered, outcome) in &cases {
+        assert_eq!(node.outcome_before_authorization(offered), Some(*outcome));
+    }
+    // A replacement the margin refuses is left to its authorization: its refusal names the
+    // sender's pool transaction, for a caller with the sender's keys alone.
+    let underpriced = transaction(1, 0, 1, 2, 100);
+    assert_eq!(node.outcome_before_authorization(&underpriced), None);
+    // Nothing verified and nothing placed; each refusal counted once.
+    assert_eq!(node.metrics().signatures_verified, verified);
+    assert_eq!(node.metrics().txs_refused, refused + 2);
+    assert_eq!(node.pool().len(), 1);
+    for (offered, outcome) in cases {
+        assert_eq!(node.submit_transaction(offered, NOW), outcome);
+    }
+    assert_eq!(
+        node.submit_transaction(underpriced, NOW),
+        SubmitOutcome::Placed(Placement::Refused(Refusal::ReplacementUnderpriced))
+    );
+    assert_eq!(node.metrics().txs_refused, refused + 5);
+}
+
+#[test]
+fn a_forged_submission_the_state_refuses_is_refused_before_its_signature_is_checked() {
+    let mut node = new_node();
+    // Account 9 has no record: it cannot pay, whatever its signature.
+    let unfunded = forged(9, body(9, 0, 2, 2, 100));
+    assert_eq!(
+        node.outcome_before_authorization(&unfunded),
+        Some(SubmitOutcome::Placed(Placement::Refused(
+            Refusal::InsufficientFunds
+        )))
+    );
+    // A forged one that passes the state checks is left to its authorization.
+    let funded = forged(1, body(1, 0, 2, 2, 100));
+    assert_eq!(node.outcome_before_authorization(&funded), None);
+    assert_eq!(node.metrics().signatures_verified, 0);
+    assert_eq!(
+        node.submit_transaction(funded, NOW),
+        SubmitOutcome::InvalidSignature
+    );
+}
+
+#[test]
+fn the_checks_before_authorization_report_an_included_transaction() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let tx = transaction(1, 0, 2, 2, 100);
+    let block = block_on(node.head().hash, &[&tx], 1);
+    announce(&mut node, peer, &block);
+    node.submit_transaction(tx.clone(), NOW);
+    assert_eq!(node.head().hash, block.hash());
+    assert_eq!(
+        node.outcome_before_authorization(&tx),
+        Some(SubmitOutcome::AlreadyIncluded)
+    );
+    // Another copy of the same nonce is spent.
+    assert_eq!(
+        node.outcome_before_authorization(&transaction(1, 0, 2, 2, 101)),
+        Some(SubmitOutcome::Placed(Placement::Refused(Refusal::Expired)))
+    );
+}
+
+#[test]
 fn an_originator_can_announce_its_transaction_to_one_peer_only() {
     let mut node = new_node();
     let (first, second, observer) = (

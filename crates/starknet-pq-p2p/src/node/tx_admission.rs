@@ -39,6 +39,51 @@ impl AdmissionRules {
 }
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
+    /// What [`Self::submit_transaction`] answers for `transaction` from the checks that come
+    /// before its authorization (design §4.4 steps 2 and 4), for a caller that verifies a
+    /// submitted authorization itself, off the node's own work, and would otherwise verify one
+    /// that fails them: an exact retry of a transaction the node placed, one a block of the
+    /// current chain includes, one no block can ever include, one the state at the tip refuses.
+    /// `None` means submitting it verifies its authorization: it passed those checks; the node
+    /// stores its body, alone or held for a block off the current chain, and judges it on its
+    /// own when it is submitted; or the replacement margin refuses it, an answer that names the
+    /// sender's pool transaction and so waits for an authorization by the sender's keys. Nothing
+    /// is verified here, and nothing is placed; a refusal is counted as submitting it counts one.
+    pub fn outcome_before_authorization(
+        &mut self,
+        transaction: &Transaction,
+    ) -> Option<SubmitOutcome> {
+        let tx_hash = transaction.tx_hash(self.config.network);
+        // As in `admit_submitted`: an exact retry keeps its placement, and a copy with another
+        // authorization is judged on its own below.
+        if let Some((held, placement)) = self.local_copy(tx_hash) {
+            if held.authorization == transaction.authorization {
+                return Some(SubmitOutcome::Placed(placement));
+            }
+        } else if self.is_stored_or_held(tx_hash) {
+            if self.is_included(tx_hash) {
+                return Some(SubmitOutcome::AlreadyIncluded);
+            }
+            // A copy held for a block, or a body stored alone, is offered in this one's place,
+            // and its own standing decides.
+            return None;
+        }
+        match self.check_before_signatures(transaction) {
+            Ok(())
+            // A replacement refusal names the sender's pool transaction, which only a caller
+            // with the sender's keys learns.
+            | Err(NotAdmitted::Refused(
+                Refusal::ReplacementUnderpriced | Refusal::ReplacementNotAllowed,
+            )) => None,
+            Err(not_admitted) => {
+                if matches!(not_admitted, NotAdmitted::Refused(_)) {
+                    self.metrics.txs_refused += 1;
+                }
+                Some(outcome_not_admitted(not_admitted))
+            }
+        }
+    }
+
     pub fn admission_rules(&self) -> AdmissionRules {
         AdmissionRules {
             signature_schemes: self.config.signature_schemes,
@@ -112,11 +157,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     fn admit_offered(&mut self, transaction: Transaction, offer: Offer, now: u64) -> SubmitOutcome {
         let tx_hash = transaction.tx_hash(self.config.network);
         let outcome = match self.check_offered_tx(&transaction) {
-            Err(NotAdmitted::NeverIncludable(reason)) => SubmitOutcome::NeverIncludable(reason),
-            Err(NotAdmitted::Refused(refusal)) => {
-                SubmitOutcome::Placed(Placement::Refused(refusal))
-            }
-            Err(NotAdmitted::InvalidSignature) => SubmitOutcome::InvalidSignature,
+            Err(not_admitted) => outcome_not_admitted(not_admitted),
             Ok(()) => self.accept_verified(transaction, offer, now),
         };
         // A request in flight for the transaction is still needed while a pending block misses
@@ -188,16 +229,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         &mut self,
         transaction: &Transaction,
     ) -> Result<(), NotAdmitted> {
-        self.check_includable(transaction)
-            .map_err(NotAdmitted::NeverIncludable)?;
-        // A copy a pending block lists skips the state checks, since the block may hold its
-        // sender's earlier transactions.
-        let entry = TxListEntry::of_transaction(transaction, self.config.network);
-        if !self.pending.lists_entry(&entry)
-            && let Err(refusal) = self.check_before_authorization(transaction, entry.tx_hash)
-        {
-            self.metrics.txs_refused += 1;
-            return Err(NotAdmitted::Refused(refusal));
+        if let Err(not_admitted) = self.check_before_signatures(transaction) {
+            if matches!(not_admitted, NotAdmitted::Refused(_)) {
+                self.metrics.txs_refused += 1;
+            }
+            return Err(not_admitted);
         }
         if !self.authorization_verifies(transaction) {
             self.metrics.invalid_signatures += 1;
@@ -206,11 +242,30 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         Ok(())
     }
 
-    /// What admission checks before the authorization (design §4.4 step 4): the
-    /// state checks, then the replacement margin. A transaction with the nonce of its sender's
+    /// Admission's checks before the authorization (design §4.4 steps 2 and 4): whether a block
+    /// can ever include `transaction`, then, unless a pending block lists it, the state checks
+    /// and the replacement margin. One function for admission and for a submission's early
+    /// answer ([`Self::outcome_before_authorization`]), so that the two cannot come to disagree.
+    /// Its callers count a refusal they report.
+    fn check_before_signatures(&mut self, transaction: &Transaction) -> Result<(), NotAdmitted> {
+        self.check_includable(transaction)
+            .map_err(NotAdmitted::NeverIncludable)?;
+        // A copy a pending block lists skips the state checks, since the block may hold its
+        // sender's earlier transactions.
+        let entry = TxListEntry::of_transaction(transaction, self.config.network);
+        if !self.pending.lists_entry(&entry)
+            && let Err(refusal) = self.check_state_and_replacement(transaction, entry.tx_hash)
+        {
+            return Err(NotAdmitted::Refused(refusal));
+        }
+        Ok(())
+    }
+
+    /// Admission's checks on the head's state (design §4.4 step 4): the state checks, then the
+    /// replacement margin. A transaction with the nonce of its sender's
     /// pool transaction goes on only if it would replace that one; any other is refused here,
     /// with its authorization not looked at.
-    fn check_before_authorization(
+    fn check_state_and_replacement(
         &mut self,
         transaction: &Transaction,
         tx_hash: TxHash,
@@ -369,7 +424,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// at the head. An account has a single live transaction, the one with its next free nonce:
     /// the pool holds it, and a verified same-nonce transaction that does not replace it waits.
     /// A nonce ahead is refused. A transaction that arrives on its own does not get here unless
-    /// it would replace the pool's ([`Self::check_before_authorization`]); the ones that wait
+    /// it would replace the pool's ([`Self::check_state_and_replacement`]); the ones that wait
     /// were verified for another reason. A copy that enters the pool becomes the `txs` row of
     /// its body, in place of a row signed by other keys: that row is the copy of a block off
     /// the current chain or of a body alone, which execution does not read, since a block runs
@@ -663,5 +718,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         self.pool.release_eviction_fee_if_room();
         !old.is_empty()
+    }
+}
+
+/// What a submission is answered when admission does not take it.
+fn outcome_not_admitted(not_admitted: NotAdmitted) -> SubmitOutcome {
+    match not_admitted {
+        NotAdmitted::NeverIncludable(reason) => SubmitOutcome::NeverIncludable(reason),
+        NotAdmitted::Refused(refusal) => SubmitOutcome::Placed(Placement::Refused(refusal)),
+        NotAdmitted::InvalidSignature => SubmitOutcome::InvalidSignature,
     }
 }

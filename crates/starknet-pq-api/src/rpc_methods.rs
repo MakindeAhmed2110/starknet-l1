@@ -10,7 +10,7 @@ use ledger_core::{
     ActionBodyError, AlertTransitionError, DecodeError, PolicyAction, PolicyChangeError,
     PreparationError, RoleListError, SignaturePosition, SignerError, decode_exact,
 };
-use starknet_pq_net::service::{BlockParts, NodeHandle};
+use starknet_pq_net::service::{BlockParts, NodeHandle, SubmitReport};
 use starknet_pq_p2p::hash::TxHash;
 use starknet_pq_p2p::node::{Placement, Refusal, SubmitOutcome};
 use starknet_pq_p2p::storage::ChainHead;
@@ -349,7 +349,25 @@ async fn submit_transaction(
     rules
         .check_body(&transaction.body)
         .map_err(|error| rule_error(action, error))?;
+    // A scheme the network does not accept is named here, with the signature that uses it,
+    // before the node's checks, which would refuse it without saying which signature.
+    transaction
+        .authorization
+        .check_schemes(rules.signature_schemes)
+        .map_err(|error| signature_error(action, error))?;
     let tx_hash = transaction.tx_hash(network);
+    // Admission's checks before the authorization (design §4.4 steps 2 and 4) come first, as
+    // the node orders them: they read a few rows in one turn of the service loop, where a
+    // signature check takes a permit. A transaction the state refuses, such as one from an
+    // account that cannot pay, is answered without verifying its signatures.
+    if let Some(report) = context
+        .node
+        .outcome_before_authorization(transaction.clone())
+        .await
+        .map_err(ApiError::from)?
+    {
+        return submit_result(tx_hash, action, &report);
+    }
     // The signature is verified here, off the node's service loop, so one that does not verify
     // never takes the loop's time. The node verifies again what it is handed, as it does a
     // transaction from a peer.
@@ -376,6 +394,15 @@ async fn submit_transaction(
         .submit_transaction_reporting(transaction)
         .await
         .map_err(ApiError::from)?;
+    submit_result(tx_hash, action, &report)
+}
+
+/// The answer to a submission of `tx_hash`, whose action is `action`, from the node's `report`.
+fn submit_result(
+    tx_hash: TxHash,
+    action: PolicyAction,
+    report: &SubmitReport,
+) -> Result<SubmitResult, ErrorObjectOwned> {
     let status = match report.outcome {
         SubmitOutcome::Placed(Placement::Pool) => StatusName::Pool,
         SubmitOutcome::Placed(Placement::Waiting) => StatusName::Waiting,

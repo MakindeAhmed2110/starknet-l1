@@ -244,6 +244,7 @@ enum Command {
     SubmitTransaction(Box<Transaction>, oneshot::Sender<SubmitOutcome>),
     SubmitTransactionTo(Box<Transaction>, PeerId, oneshot::Sender<SubmitOutcome>),
     SubmitTransactionReporting(Box<Transaction>, oneshot::Sender<SubmitReport>),
+    OutcomeBeforeAuthorization(Box<Transaction>, oneshot::Sender<Option<SubmitReport>>),
     PoolPeers(oneshot::Sender<Vec<(PeerId, SocketAddr)>>),
     RemoveStaticPeer(SocketAddr),
     RebroadcastTransaction(TxHash, oneshot::Sender<bool>),
@@ -374,6 +375,17 @@ impl NodeHandle {
         transaction: Transaction,
     ) -> Result<SubmitReport, ServiceStopped> {
         self.ask(|reply| Command::SubmitTransactionReporting(Box::new(transaction), reply))
+            .await
+    }
+
+    /// [`Node::outcome_before_authorization`], with the sender's nonce and pool slot in the
+    /// same turn of the service: `None` means submitting `transaction` verifies its
+    /// authorization.
+    pub async fn outcome_before_authorization(
+        &self,
+        transaction: Transaction,
+    ) -> Result<Option<SubmitReport>, ServiceStopped> {
+        self.ask(|reply| Command::OutcomeBeforeAuthorization(Box::new(transaction), reply))
             .await
     }
 
@@ -1025,6 +1037,18 @@ where
                     expected_nonce: self.node.account(sender).nonce,
                     pool_tx: self.node.pool().of_sender(sender),
                 });
+            }
+            Command::OutcomeBeforeAuthorization(transaction, reply) => {
+                let sender = transaction.body.sender;
+                let report = self
+                    .node
+                    .outcome_before_authorization(&transaction)
+                    .map(|outcome| SubmitReport {
+                        outcome,
+                        expected_nonce: self.node.account(sender).nonce,
+                        pool_tx: self.node.pool().of_sender(sender),
+                    });
+                let _ = reply.send(report);
             }
             Command::SubmitTransactionTo(transaction, peer, reply) => {
                 let _ = reply.send(self.node.submit_transaction_to(*transaction, peer, now));
