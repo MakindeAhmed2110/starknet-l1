@@ -497,6 +497,29 @@ fn queue_rows(storage: &impl Storage) -> Vec<(DelayedTransferKey, DelayedTransfe
     rows
 }
 
+fn assert_same_contents(on_disk: &RedbStorage, in_memory: &MemoryStorage) {
+    let expected = contents(in_memory);
+    assert_eq!(contents(on_disk), expected);
+
+    // Every held transaction has exactly one row across the two tables.
+    let mut expected_hashes: Vec<_> = expected
+        .txs
+        .iter()
+        .filter(|tx| tx.held)
+        .map(|tx| tx.tx_hash)
+        .collect();
+    let read = on_disk.database.begin_read().unwrap();
+    let mut hashes = Vec::new();
+    for table in [TXS, TX_BODIES] {
+        for row in read.open_table(table).unwrap().iter().unwrap() {
+            hashes.push(TxHash::from(*row.unwrap().0.value()));
+        }
+    }
+    hashes.sort_unstable();
+    expected_hashes.sort_unstable();
+    assert_eq!(hashes, expected_hashes);
+}
+
 fn contents(storage: &impl Storage) -> Contents {
     let known_txs = [transaction(1, 0), transaction(2, 0), transaction(3, 0)];
     let known_tx_hashes: Vec<TxHash> = known_txs
@@ -505,8 +528,6 @@ fn contents(storage: &impl Storage) -> Contents {
         .collect();
     let bodies_read_together = storage.tx_bodies(&known_tx_hashes);
     let signed_bodies_read_together = storage.signed_bodies(&known_tx_hashes);
-    let mut tx_hashes = storage.tx_hashes();
-    tx_hashes.sort();
     // Asked by hash, so a transaction that is no longer stored is looked up too.
     let txs: Vec<TxContents> = known_txs
         .iter()
@@ -514,7 +535,6 @@ fn contents(storage: &impl Storage) -> Contents {
             let tx_hash = transaction.tx_hash(NetworkId(1));
             let mut blocks = storage.blocks_including(tx_hash);
             blocks.sort();
-            assert_eq!(storage.has_tx(tx_hash), tx_hashes.contains(&tx_hash));
             TxContents {
                 tx_hash,
                 row: storage.tx(tx_hash),
@@ -824,7 +844,7 @@ fn open(directory: &TempDir) -> RedbStorage {
 #[test]
 fn a_new_file_is_empty() {
     let directory = TempDir::new().unwrap();
-    assert_eq!(contents(&open(&directory)), contents(&MemoryStorage::new()));
+    assert_same_contents(&open(&directory), &MemoryStorage::new());
 }
 
 #[test]
@@ -878,7 +898,7 @@ fn every_write_reads_back_as_from_the_memory_storage() {
     for ops in writes() {
         on_disk.write(ops.clone());
         in_memory.write(ops);
-        assert_eq!(contents(&on_disk), contents(&in_memory));
+        assert_same_contents(&on_disk, &in_memory);
     }
     // The script ends with something in every table.
     let end = contents(&on_disk);
@@ -942,7 +962,7 @@ fn a_reopened_file_holds_every_write() {
         on_disk.write(ops.clone());
         in_memory.write(ops);
         drop(on_disk);
-        assert_eq!(contents(&open(&directory)), contents(&in_memory));
+        assert_same_contents(&open(&directory), &in_memory);
     }
 }
 

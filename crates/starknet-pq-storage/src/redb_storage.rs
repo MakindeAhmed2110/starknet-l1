@@ -669,17 +669,6 @@ impl RedbStorage {
         Ok(rows)
     }
 
-    fn try_tx_hashes(&self) -> Result<Vec<TxHash>, redb::Error> {
-        let read = self.database.begin_read()?;
-        let mut tx_hashes = Vec::new();
-        for table in [TXS, TX_BODIES] {
-            for row in read.open_table(table)?.iter()? {
-                tx_hashes.push(TxHash::from(*row?.0.value()));
-            }
-        }
-        Ok(tx_hashes)
-    }
-
     fn try_pool_members(&self) -> Result<Vec<(TxHash, u64)>, redb::Error> {
         let table = self.database.begin_read()?.open_table(POOL_MEMBERS)?;
         let mut members = Vec::new();
@@ -904,10 +893,6 @@ impl Storage for RedbStorage {
 
     fn pool_members(&self) -> Vec<(TxHash, u64)> {
         or_abort("pool_members", self.try_pool_members())
-    }
-
-    fn tx_hashes(&self) -> Vec<TxHash> {
-        or_abort("txs", self.try_tx_hashes())
     }
 
     fn header(&self, block_hash: BlockHash) -> Option<StoredHeader> {

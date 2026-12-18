@@ -1178,7 +1178,7 @@ fn test_replacement_and_eviction_each_persist_in_one_write() {
         assert_eq!(node.submit_transaction(tx, NOW), SubmitOutcome::Pool);
         assert_eq!(node.storage().num_writes, before + 1);
         assert_eq!(node.storage().pool_members(), vec![(hash, NOW)]);
-        assert_eq!(node.storage().tx_hashes(), vec![hash]);
+        assert_eq!(node.storage().inner.tx_hashes(), vec![hash]);
     }
 }
 
@@ -2602,9 +2602,6 @@ impl Storage for CountingStorage {
     }
     fn pool_members(&self) -> Vec<(TxHash, u64)> {
         self.inner.pool_members()
-    }
-    fn tx_hashes(&self) -> Vec<TxHash> {
-        self.inner.tx_hashes()
     }
     fn header(&self, block_hash: BlockHash) -> Option<StoredHeader> {
         self.inner.header(block_hash)
@@ -6282,7 +6279,7 @@ mod held_for_pending_property {
         assert_eq!(node.pending().held_bytes(), held_bytes);
         assert!(held_bytes <= node.config().max_held_bytes);
         assert_eq!(
-            node.storage().tx_hashes().len(),
+            node.storage().num_txs(),
             universe
                 .iter()
                 .filter(|transaction| node.storage().has_tx(transaction.tx_hash(TEST_NETWORK)))
@@ -6460,9 +6457,6 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
         }
         fn pool_members(&self) -> Vec<(TxHash, u64)> {
             self.inner.pool_members()
-        }
-        fn tx_hashes(&self) -> Vec<TxHash> {
-            self.inner.tx_hashes()
         }
         fn header(&self, block_hash: BlockHash) -> Option<StoredHeader> {
             self.inner.header(block_hash)

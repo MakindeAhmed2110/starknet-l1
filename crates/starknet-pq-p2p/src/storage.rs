@@ -442,11 +442,6 @@ pub trait Storage: StateStorage {
     /// Every `pool_members` entry with its `first_seen`.
     fn pool_members(&self) -> Vec<(TxHash, u64)>;
 
-    /// Every stored transaction, in the pool or not, in no particular order. It reads the
-    /// whole table, transactions with their authorizations, so the node never calls it; tests
-    /// and tools do.
-    fn tx_hashes(&self) -> Vec<TxHash>;
-
     fn header(&self, block_hash: BlockHash) -> Option<StoredHeader>;
 
     /// The AuxPoW a stored block was written with; `None` for genesis and for a block not stored.
@@ -575,6 +570,15 @@ impl MemoryStorage {
     /// Number of rows in `txs`, with or without an authorization.
     pub fn num_txs(&self) -> usize {
         self.txs.len() + self.tx_bodies.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tx_hashes(&self) -> Vec<TxHash> {
+        self.txs
+            .keys()
+            .chain(self.tx_bodies.keys())
+            .copied()
+            .collect()
     }
 
     /// Number of rows in `accounts`.
@@ -853,14 +857,6 @@ impl Storage for MemoryStorage {
         self.pool_members
             .iter()
             .map(|(tx_hash, first_seen)| (*tx_hash, *first_seen))
-            .collect()
-    }
-
-    fn tx_hashes(&self) -> Vec<TxHash> {
-        self.txs
-            .keys()
-            .chain(self.tx_bodies.keys())
-            .copied()
             .collect()
     }
 
