@@ -26,7 +26,7 @@ import {
   changeFrom,
   describeChange,
   describeRule,
-  sameRules,
+  comparePolicies,
   delayText,
   expectChangeAnswer,
   formOf,
@@ -39,7 +39,7 @@ import type { ActionPreview, ActionRequest, PolicyView } from "@/lib/signer/prot
 import type { SignerClient } from "@/lib/signer/signerClient";
 
 import { Icon, MiniButton, type IconName } from "./Icons";
-import { CopyFull } from "./Copy";
+import { PolicyComparison } from "./PolicyComparison";
 import { RuleList, type RuleEdit, type RuleKind } from "./RuleList";
 import { Watchtowers } from "./Watchtowers";
 import { FaultPicker } from "./FaultPicker";
@@ -193,13 +193,8 @@ export function PolicySheet(props: PolicySheetProps) {
           : policy.changePolicyTriplets.some(isRecoveryRow)
             ? "This change removes the recovery rule."
             : `Let ${guardian} replace keys alone. Adds a policy rule with the first rule’s delay.`;
-  const changes = [
-    !sameRules(edited.transferTriplets, policy.transferTriplets),
-    !sameRules(edited.changePolicyTriplets, policy.changePolicyTriplets),
-    edited.watchers.join() !== policy.watchers.join(),
-    edited.thresholdAsWatcher !== policy.thresholdAsWatcher,
-    rotate,
-  ].filter(Boolean).length;
+  // The new public key is generated only when the user reviews the draft.
+  const changes = comparePolicies(policy, edited).count + Number(mode === "change" && rotate);
   const incomplete = mode === "change" && !!query.trim();
   const rotationConflict =
     mode === "change" &&
@@ -688,91 +683,28 @@ function ReviewStep(props: {
   const covered = preview.balanceAfter !== null;
   const unchecked = review.expectation !== undefined;
   const earliestDue = review.now + review.delaySeconds;
-  const after = review.draft.proposedPolicy;
-  const before = review.before;
-  const authorizer = before.changePolicyTriplets[review.draft.tripletIndex];
-  const addresses = [...new Set([...after.watchers, ...before.watchers])];
+  const authorizer = review.before.changePolicyTriplets[review.draft.tripletIndex];
   return (
     <>
-      <div className="title-line">
-        <div className="policy-mark">
-          <Icon name="shield" size={22} />
-        </div>
+      <PolicyComparison
+        account={props.account}
+        cancelOnly={review.cancelOnly}
+        before={review.before}
+        after={review.draft.proposedPolicy}
+        labelOf={props.labelOf}
+      />
+      <div className="note warn policy-warning">
+        <Icon name="alert" size={17} />
         <div>
-          <h2 id="policy-title">{review.cancelOnly ? "Review cancellation" : "Review changes"}</h2>
-          <div className="byline">{props.account} · Step 2 of 2</div>
+          <strong>This cancels all waiting transfers.</strong>
+          <p>
+            {authorizer && <>Current rule · {describeRule(authorizer)}. </>}
+            {review.delaySeconds === 0
+              ? "It can take effect in the inclusion block. A watchtower alert can delay activation."
+              : `It waits ${formatDuration(review.delaySeconds)} from the block that includes it: due at ${utcTime(earliestDue)} at the earliest. Until then the node refuses this account's transfers.`}
+            {review.replaces && " It replaces the change that waits."}
+          </p>
         </div>
-      </div>
-      <div className="policy-review">
-        {review.cancelOnly && review.fault === "none" && <p>Your policy stays the same.</p>}
-        <dl className="detail-list">
-          {(["transferTriplets", "changePolicyTriplets"] as const).map((field) =>
-            sameRules(before[field], after[field]) ? null : (
-              <div key={field}>
-                <dt>{field === "transferTriplets" ? "Transfers" : "Policy changes"}</dt>
-                <dd>
-                  {after[field].map((rule, i) => (
-                    <div key={i}>{describeRule(rule)}</div>
-                  ))}
-                </dd>
-              </div>
-            ),
-          )}
-          {after.thresholdAsWatcher !== before.thresholdAsWatcher && (
-            <div>
-              <dt>Send alerts</dt>
-              <dd>{after.thresholdAsWatcher === null ? "Off" : "On"}</dd>
-            </div>
-          )}
-          {review.newKey && (
-            <div>
-              <dt>Signing key</dt>
-              <dd>New {review.newKey.scheme} key</dd>
-            </div>
-          )}
-          {after.guardian !== before.guardian && (
-            <div>
-              <dt>Guardian</dt>
-              <dd>{after.guardian ? props.labelOf(after.guardian) : "None"}</dd>
-            </div>
-          )}
-        </dl>
-        {addresses.map((address) => {
-          const added = !before.watchers.includes(address);
-          const removed = !after.watchers.includes(address);
-          return !added && !removed ? null : (
-            <div className="review-watch" key={address}>
-              <strong>
-                {added ? "Follow" : "Remove"} · {props.labelOf(address)}
-              </strong>
-              <CopyFull value={address} what="watchtower address" />
-            </div>
-          );
-        })}
-        {review.newKey && (
-          <p className="hint">The account keeps its address. The wallet switches keys once the change takes effect.</p>
-        )}
-        <details>
-          <summary>Full proposed policy</summary>
-          <ul className="review-transfers">
-            {review.lines.map((line) => (
-              <li key={line}>{line}</li>
-            ))}
-          </ul>
-          {after.watchers.map((address) => (
-            <div className="review-watch" key={address}>
-              <CopyFull value={address} what="watchtower address" />
-            </div>
-          ))}
-        </details>
-      </div>
-      <div className="note warn">
-        <strong>This cancels all waiting transfers.</strong>
-        {authorizer && <div>Current rule · {describeRule(authorizer)}</div>}
-        {review.delaySeconds === 0
-          ? "It can take effect in the inclusion block. A watcher alert can delay activation."
-          : `It waits ${formatDuration(review.delaySeconds)} from the block that includes it: due at ${utcTime(earliestDue)} at the earliest. Until then the node refuses this account's transfers.`}{" "}
-        {review.replaces && " It replaces the change that waits."}
       </div>
       {review.draft.signingMode === "both" && (
         <p className="note">
@@ -780,14 +712,21 @@ function ReviewStep(props: {
           derives: anyone can, on a devnet.
         </p>
       )}
-      <dl className="facts">
-        <dt>Fee, at most</dt>
-        <dd>{formatAmount(preview.maxFee)}</dd>
-        <dt className="small">Gas</dt>
-        <dd className="small">{formatAmount(String(preview.gas))}</dd>
-        <dt>Balance after</dt>
-        <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
-      </dl>
+      <details className="policy-cost" open={!covered}>
+        <summary>
+          Maximum fee
+          <span className="num">
+            <strong>{formatAmount(preview.maxFee)}</strong>
+            <Icon name="down" size={15} />
+          </span>
+        </summary>
+        <dl className="facts">
+          <dt>Gas</dt>
+          <dd>{formatAmount(String(preview.gas))}</dd>
+          <dt>Balance after</dt>
+          <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
+        </dl>
+      </details>
       {!covered && (
         <p className={unchecked ? "note warn" : "error"}>
           The balance does not cover a fee of up to {formatAmount(preview.maxFee)}.

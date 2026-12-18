@@ -36,15 +36,60 @@ export function sameRule(a: Triplet, b: Triplet): boolean {
   return a.delay === b.delay && a.ownerThreshold === b.ownerThreshold && a.guardianRequired === b.guardianRequired;
 }
 
-/** Equivalent rules must occupy the same index, regardless of how a draft was constructed. */
-export function sameRules(a: Triplet[], b: Triplet[]): boolean {
-  return a.length === b.length && a.every((rule, index) => sameRule(rule, b[index]!));
+/** Compare the same positions that signing requests select. Watchtowers are a set of addresses. */
+export function comparePolicies(before: PolicyView, after: PolicyView) {
+  function rules(label: string, current: Triplet[], proposed: Triplet[]) {
+    return Array.from({ length: Math.max(current.length, proposed.length) }, (_, index) => {
+      const previous = current[index];
+      const next = proposed[index];
+      return {
+        label: label + " " + (index + 1),
+        previous,
+        next,
+        changed: !previous || !next || !sameRule(previous, next),
+      };
+    });
+  }
+  const ruleRows = [
+    ...rules("Transfer rule", before.transferTriplets, after.transferTriplets),
+    ...rules("Policy rule", before.changePolicyTriplets, after.changePolicyTriplets),
+  ];
+  const removed = before.watchers.filter(address => !after.watchers.includes(address));
+  const added = after.watchers.filter(address => !before.watchers.includes(address));
+  const keysChanged = before.keys.length !== after.keys.length || before.keys.some(({ slots }, index) => {
+    const proposed = after.keys[index]!.slots;
+    return slots.length !== proposed.length || slots.some((slot, position) => {
+      const next = proposed[position]!;
+      return slot.schemeType !== next.schemeType || slot.publicKey !== next.publicKey;
+    });
+  });
+  // Count the rows shown in Changes. A watchtower swap or key rotation is one row.
+  const count = ruleRows.filter(row => row.changed).length + [
+    keysChanged,
+    removed.length > 0 || added.length > 0,
+    before.guardian !== after.guardian,
+    before.thresholdAsGuardian !== after.thresholdAsGuardian,
+    before.thresholdAsWatcher !== after.thresholdAsWatcher,
+  ].filter(Boolean).length;
+  return { ruleRows, removed, added, keysChanged, count };
+}
+
+export function ownersText(count: number | null): string {
+  if (count === null) return "Off";
+  return count === 1 ? "1 owner" : count + " owners";
+}
+
+export function ruleSigners(rule: Triplet): string {
+  if (rule.ownerThreshold === 0) return "Guardian";
+  return ownersText(rule.ownerThreshold) + (rule.guardianRequired ? " and guardian" : "");
+}
+
+export function ruleDelay(rule: Triplet): string {
+  return rule.delay === 0 ? "immediate" : delayText(rule.delay);
 }
 
 export function describeRule(rule: Triplet): string {
-  const owners = rule.ownerThreshold === 1 ? "1 owner" : rule.ownerThreshold + " owners";
-  const who = rule.ownerThreshold === 0 ? "Guardian" : owners + (rule.guardianRequired ? " and guardian" : "");
-  return who + " · " + (rule.delay === 0 ? "immediate" : delayText(rule.delay));
+  return ruleSigners(rule) + " · " + ruleDelay(rule);
 }
 
 export function describeChange(change: PolicyView, labelOf: (address: string) => string): string[] {

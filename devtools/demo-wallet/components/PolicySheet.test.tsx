@@ -38,7 +38,7 @@ function policyJson(guardian: string | null, delay: number) {
     keys: [{ slots: [{ scheme_type: 2, public_key: ME }] }],
     transfer_triplets: [{ guardian_required: guardian !== null, owner_threshold: 1, delay }],
     change_policy_triplets: [{ guardian_required: guardian !== null, owner_threshold: 1, delay }],
-    threshold_as_guardian: 1, threshold_as_watcher: null, watchers: [],
+    threshold_as_guardian: 1, threshold_as_watcher: null, watchers: [] as string[],
     guardian,
   };
 }
@@ -158,13 +158,13 @@ function cancelAndReview() {
 const NEW_PUBLIC_KEY = "0x" + "0b".repeat(32);
 
 /** A signer that also makes keys: each seed gives the key `NEW_PUBLIC_KEY`. */
-function rotatingSignerMock() {
+function rotatingSignerMock(newScheme = scheme) {
   return {
     ...signerMock(),
     seedLength: vi.fn<SignerClient["seedLength"]>().mockResolvedValue(48),
     loadKey: vi.fn<SignerClient["loadKey"]>().mockResolvedValue({
-      address: "0x" + "ee".repeat(32), keySlot: { schemeType: 2, publicKey: NEW_PUBLIC_KEY }, publicKey: NEW_PUBLIC_KEY,
-      scheme, guardian: null, setup: null, loadMs: 0,
+      address: "0x" + "ee".repeat(32), keySlot: { schemeType: newScheme === scheme ? 2 : 3, publicKey: NEW_PUBLIC_KEY }, publicKey: NEW_PUBLIC_KEY,
+      scheme: newScheme, guardian: null, setup: null, loadMs: 0,
     }),
   };
 }
@@ -194,7 +194,9 @@ describe("PolicySheet", () => {
     click("Security");
     fireEvent.click(screen.getByLabelText("Guardian recovery"));
     fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
-    await screen.findByText("Policy 2 · Guardian · 10 min");
+    await screen.findByText("Policy rule 2");
+    expect(screen.getByText("+ Guardian · 10 min")).toBeTruthy();
+    expect(screen.queryByText("Policy rule 1")).toBeNull();
     expect(signer.previewAction.mock.calls[0]?.[1].action).toMatchObject({
       proposedPolicy: { changePolicyTriplets: [
         { guardianRequired: true, ownerThreshold: 1, delay: 1 },
@@ -239,7 +241,21 @@ describe("PolicySheet", () => {
     click("Security");
     fireEvent.click(screen.getByLabelText("Replace signing key"));
     fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
-    expect(await screen.findByText("Keys · one new SLH-BLAKE2s-128s key, made in this browser")).toBeTruthy();
+    await screen.findByRole("button", { name: "Copy current public key" });
+    expect(screen.getByText(ME)).toBeTruthy();
+    expect(screen.getByText(NEW_PUBLIC_KEY)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy proposed public key" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Changes 1", pressed: true })).toBeTruthy();
+    expect(screen.queryByText("Transfer rule 1")).toBeNull();
+    const generated = signer.loadKey.mock.calls[0]![0];
+    if (generated.kind !== "seed") throw new Error("Expected a generated key");
+    expect(document.body.textContent).not.toContain(generated.seed);
+    click("Full policy");
+    expect(screen.queryByText(ME)).toBeNull();
+    expect(screen.getByText(NEW_PUBLIC_KEY)).toBeTruthy();
+    expect(screen.getByText("Transfer rule 1")).toBeTruthy();
+    expect(document.body.textContent).not.toContain(generated.seed);
+    expect(signer.loadKey).toHaveBeenCalledTimes(1);
     const request = signer.previewAction.mock.calls[0]![1];
     expect(request.action).toMatchObject({
       kind: "changePolicy", tripletIndex: 0,
@@ -266,7 +282,7 @@ describe("PolicySheet", () => {
   });
 
   it("rotates the account's key to one of another scheme the network accepts, when picked", async () => {
-    const signer = rotatingSignerMock();
+    const signer = rotatingSignerMock(OTHER_SCHEME);
     const props = sheetProps(signer, alone, accountJson(null, 0));
     render(<PolicySheet {...props} />);
     expect(screen.queryByLabelText("Scheme of the new key")).toBeNull();
@@ -277,7 +293,9 @@ describe("PolicySheet", () => {
     expect([...picker.options].map((option) => option.value)).toEqual([scheme, OTHER_SCHEME]);
     fireEvent.change(picker, { target: { value: OTHER_SCHEME } });
     fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
-    expect(await screen.findByText("Keys · one new SLH-BLAKE2s-128f key, made in this browser")).toBeTruthy();
+    await screen.findByRole("button", { name: "Copy proposed public key" });
+    expect(screen.getByText(scheme)).toBeTruthy();
+    expect(screen.getByText(OTHER_SCHEME)).toBeTruthy();
     expect(signer.seedLength).toHaveBeenCalledWith(OTHER_SCHEME);
     const seed = signer.loadKey.mock.calls[0]![0];
     expect(seed).toMatchObject({ kind: "seed", scheme: OTHER_SCHEME });
@@ -339,7 +357,28 @@ describe("PolicySheet", () => {
     click("Security");
     fireEvent.click(screen.getByLabelText("Send alerts"));
     fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
-    await screen.findByText("Watchers · Account 252");
+    await screen.findByRole("button", { name: "Changes 3", pressed: true });
+    expect(screen.getByText("immediate")).toBeTruthy();
+    expect(screen.getByText(/It can take effect in the inclusion block/).textContent).toContain(
+      "It can take effect in the inclusion block. A watchtower alert can delay activation.",
+    );
+    const fee = screen.getByText("Maximum fee");
+    expect(fee.closest("details")).toHaveProperty("open", false);
+    fireEvent.click(fee);
+    expect(fee.closest("details")).toHaveProperty("open", true);
+    expect(screen.getByText("Balance after")).toBeTruthy();
+    expect(screen.getByText("10 min")).toBeTruthy();
+    expect(screen.getByText("+ Account 252")).toBeTruthy();
+    expect(screen.getByText("Off")).toBeTruthy();
+    expect(screen.queryByText("Policy rule 1")).toBeNull();
+    expect(screen.queryByText(ME)).toBeNull();
+    fireEvent.click(screen.getByText("Watchtowers"));
+    expect(screen.getByText(TOWER)).toBeTruthy();
+    click("Full policy");
+    expect(screen.getByText("Policy rule 1")).toBeTruthy();
+    expect(screen.getByText("1 owner · 10 min")).toBeTruthy();
+    expect(screen.getByText(ME)).toBeTruthy();
+    expect(screen.queryByText("Off")).toBeNull();
     const request = signer.previewAction.mock.calls[0]?.[1];
     expect(request).toMatchObject({
       nonce: 4, signingMode: "owner",
@@ -408,6 +447,13 @@ describe("PolicySheet", () => {
     fireEvent.change(screen.getByLabelText("Authorize this change"), { target: { value: "1" } });
     click("Review changes");
     await screen.findByRole("button", { name: "Confirm" });
+    expect(screen.getByRole("button", { name: "Changes 2" })).toBeTruthy();
+    expect(screen.getByText("+ 1 owner · 2 h")).toBeTruthy();
+    expect(screen.getByText("30 min")).toBeTruthy();
+    expect(screen.getByText("56 days")).toBeTruthy();
+    expect(screen.getByText(/It waits 30 min from the block that includes it/)).toBeTruthy();
+    expect(screen.queryByText(/It can take effect in the inclusion block/)).toBeNull();
+    expect(screen.queryByText("Policy rule 1")).toBeNull();
     expect(signer.previewAction.mock.calls[0]?.[1].action).toMatchObject({
       tripletIndex: 1,
       proposedPolicy: { transferTriplets: [{ delay: 0 }, { delay: 3 }], changePolicyTriplets: [{ delay: 0 }, { delay: 11 }] },
@@ -441,6 +487,69 @@ describe("PolicySheet", () => {
     expect(input).toHaveProperty("disabled", false);
   });
 
+  it("shows removed rules only in Changes and unchanged rules only in Full policy", async () => {
+    const account = accountJson(null, 0);
+    account.policy_state.in_force.transfer_triplets.push({ owner_threshold: 1, guardian_required: false, delay: 1 });
+    renderSheet(signerMock(), alone, account);
+    click(/Edit Transfers rule 2/);
+    click("Remove");
+    click("Review changes");
+    await screen.findByText("− 1 owner · 10 min");
+    expect(screen.queryByText("Transfer rule 1")).toBeNull();
+    click("Full policy");
+    expect(screen.getByText("Transfer rule 1")).toBeTruthy();
+    expect(screen.queryByText("Transfer rule 2")).toBeNull();
+  });
+
+  it("shows only changed watchtowers, then the complete proposed list with copyable addresses", async () => {
+    const account = accountJson(null, 0);
+    const kept = "0x" + "cd".repeat(32);
+    const added = "0x" + "fe".repeat(32);
+    account.policy_state.in_force.watchers = [TOWER, kept];
+    renderSheet(signerMock(), alone, account);
+    click("Watchtowers");
+    click("Remove Account 252");
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: added } });
+    click("Add");
+    click("Review changes");
+    await screen.findByText("− Account 252");
+    expect(screen.getByText("+ " + added)).toBeTruthy();
+    expect(document.body.textContent).not.toContain(kept);
+    fireEvent.click(screen.getByText("Watchtowers"));
+    expect(screen.getByText(TOWER)).toBeTruthy();
+    expect(screen.getByText(added)).toBeTruthy();
+    click("Full policy");
+    expect(screen.getByText(kept)).toBeTruthy();
+    expect(screen.getByText(added)).toBeTruthy();
+    expect(screen.queryByText(TOWER)).toBeNull();
+  });
+
+  it("keeps the reviewed key slots across polls, including every key the rotation drops", async () => {
+    const signer = rotatingSignerMock();
+    const account = accountJson(null, 0);
+    const other = "0x" + "53".repeat(32);
+    const second = "0x" + "ad".repeat(32);
+    const keys = account.policy_state.in_force.keys;
+    keys[0]!.slots.push({ scheme_type: 1, public_key: other });
+    keys.push({ slots: [{ scheme_type: 3, public_key: second }] });
+    const props = sheetProps(signer, alone, account);
+    const { rerender } = render(<PolicySheet {...props} />);
+    click("Security");
+    fireEvent.click(screen.getByLabelText("Replace signing key"));
+    click("Review changes");
+    await screen.findByRole("button", { name: "Confirm" });
+    rerender(<PolicySheet {...props} myAccount={parseAccount(ME, accountJson(null, 0))} />);
+    for (const key of [ME, other, second, NEW_PUBLIC_KEY]) expect(screen.getByText(key)).toBeTruthy();
+    click("Full policy");
+    for (const key of [ME, other, second]) expect(screen.queryByText(key)).toBeNull();
+    expect(screen.getByText(NEW_PUBLIC_KEY)).toBeTruthy();
+    click("Changes 1");
+    expect(screen.getByText(other)).toBeTruthy();
+    click("Confirm");
+    await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
+    expect(signer.signAction.mock.calls[0]?.[1]).toBe(signer.previewAction.mock.calls[0]?.[1]);
+  });
+
   it("refreshes the form when the active policy changes", () => {
     const props = sheetProps({}, alone, accountJson(null, 0));
     const { rerender } = render(<PolicySheet {...props} />);
@@ -455,6 +564,9 @@ describe("PolicySheet", () => {
     const signer = signerMock();
     const onSent = renderSheet(signer, guarded, accountJson(GUARDIAN, 1));
     cancelAndReview();
+    await screen.findByText("Your policy stays the same.");
+    expect(screen.getByRole("button", { name: "Changes 0" })).toBeTruthy();
+    expect(screen.queryByText("Signing key")).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "Sign with both keys" }));
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
     const call = signer.signAction.mock.calls[0]!;
@@ -476,6 +588,9 @@ describe("PolicySheet", () => {
     });
     fireEvent.click(screen.getByLabelText(/Names itself/));
     cancelAndReview();
+    await screen.findByText("Guardian");
+    expect(screen.queryByText("Your policy stays the same.")).toBeNull();
+    expect(screen.getByText(ME)).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: "Send unchecked" }));
     expect(await screen.findByText("As expected")).toBeTruthy();
     expect(signer.signAction.mock.calls[0]?.[1].action).toMatchObject({ proposedPolicy: { guardian: ME } });

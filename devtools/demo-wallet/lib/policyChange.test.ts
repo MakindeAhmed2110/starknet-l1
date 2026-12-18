@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   CHANGE_FAULTS, type ChangeContext, type ChangeDraft, type ChangeFaultId,
-  applyChangeFault, brokenChangeRule, changeFaultUnavailable, changeFrom, delayText,
+  applyChangeFault, brokenChangeRule, changeFaultUnavailable, changeFrom, comparePolicies, delayText,
   describeChange, describeRule, expectChangeAnswer, formOf,
 } from "./policyChange";
 import { withRecoveryRow } from "./recovery";
@@ -28,6 +28,16 @@ const draft: ChangeDraft = {
 describe("complete policy changes", () => {
   it("reproduces the active policy when cancelling", () => {
     expect(changeFrom(policy, formOf(policy))).toEqual(policy);
+  });
+
+  it("compares every public key slot and scheme even when their bytes or the first slot match", () => {
+    const [first, second] = policy.keys[0]!.slots;
+    if (!first || !second) throw new Error("Expected two slots");
+    const changed = (slot: typeof second) =>
+      comparePolicies(policy, { ...policy, keys: [{ slots: [first, slot] }] });
+    expect(changed(second)).toMatchObject({ count: 0, keysChanged: false });
+    expect(changed({ ...second, schemeType: 4 })).toMatchObject({ count: 1, keysChanged: true });
+    expect(changed({ ...second, publicKey: address(9) })).toMatchObject({ count: 1, keysChanged: true });
   });
 
   it("orders watchers and preserves slot and triplet order", () => {

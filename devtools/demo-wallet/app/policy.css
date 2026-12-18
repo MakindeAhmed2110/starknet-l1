@@ -341,12 +341,6 @@
   color: var(--wait);
   cursor: pointer;
 }
-.review-watch {
-  padding: 10px 0;
-}
-.review-watch .mono {
-  font-size: 12px;
-}
 @container (max-width:685px) {
   .policy-editor .policy-main {
     display: block;
@@ -567,10 +561,10 @@
   gap: 8px;
   justify-content: center;
 }
-.rule-editor .seg button[aria-pressed="true"] {
+:is(.rule-editor, .policy-review) .seg button[aria-pressed="true"] {
   color: var(--accent);
 }
-.rule-editor .seg span {
+:is(.rule-editor, .policy-review) .seg span {
   font-size: 11px;
   font-weight: 600;
   background: var(--line);
@@ -578,7 +572,7 @@
   padding: 1px 5px;
   border-radius: 5px;
 }
-.rule-editor .seg [aria-pressed="true"] span {
+:is(.rule-editor, .policy-review) .seg [aria-pressed="true"] span {
   background: var(--accentbg);
   color: var(--accent);
 }
@@ -713,38 +707,276 @@
   }
 }
 
-.policy-review {
-  margin-top: 18px;
+.sheet:has(.policy-review) {
+  width: min(100%, 572px);
+  padding: 23px 25px;
+  container-type: inline-size;
 }
-.policy-review summary {
-  cursor: pointer;
-  color: var(--accent);
-  font-size: 13px;
-  font-weight: 500;
-  padding: 9px 0;
+.policy-review header {
+  gap: 14px;
+  margin-bottom: 20px;
 }
-.policy-review .detail-list > div {
-  align-items: flex-start;
+.policy-review .title-line {
+  gap: 13px;
 }
-.policy-review dd {
-  color: var(--accent);
-  line-height: 1.6;
+.policy-review .byline {
+  font-size: 12.5px;
 }
-.policy-review .review-watch {
-  border-top: 1px solid var(--line);
-  font-size: 13px;
+.policy-review h2 {
+  letter-spacing: -0.025em;
+  margin-bottom: 2px;
 }
-.policy-review .review-watch strong {
-  display: block;
-  margin-bottom: 4px;
+.policy-review .seg {
+  flex-shrink: 0;
+}
+.policy-review .seg button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-size: 12.5px;
+}
+.policy-values {
+  border-block: 1px solid var(--line);
+}
+.key-group {
+  padding: 16px 0 14px;
+}
+.key-group h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0 0 10px;
+}
+.key-group h3 svg {
+  color: var(--fg2);
+}
+.policy-review .minus {
+  --ink: var(--bad);
+  --tint: var(--bad-bg);
+}
+.policy-review .plus {
+  --ink: var(--now);
+  --tint: var(--now-bg);
+}
+.policy-review .token,
+.policy-address {
+  background: color-mix(in srgb, var(--tint, var(--panel2)) 68%, var(--panel));
+  color: var(--ink, var(--fg2));
+}
+.policy-address {
+  border-radius: 8px;
+  padding: 9px 12px 8px;
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
-.policy-review .hint {
-  color: var(--fg3);
-  font-size: 13px;
-  line-height: 1.5;
+.policy-address + .policy-address {
+  margin-top: 5px;
 }
-.policy-review + .note strong {
+.key-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  line-height: 16px;
+  font-weight: 500;
+}
+.key-label b {
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 14px;
+}
+.policy-review .copy-full {
+  align-items: center;
+  gap: 6px;
+}
+.policy-review .copy-full .mono {
+  padding-top: 1px;
+  flex: 1;
+  min-width: 0;
+  font-size: 11.7px;
+  line-height: 17px;
+  letter-spacing: -0.015em;
+}
+.key-group .small {
+  margin: 9px 0 0;
+  line-height: 17px;
+}
+.policy-item,
+.policy-cost summary {
+  display: flex;
+  align-items: center;
+  font-size: 13px;
+  justify-content: space-between;
+  gap: 6px 12px;
+  min-height: 48px;
+  padding: 10px 0;
+  flex-wrap: wrap;
+  color: var(--fg2);
+  overflow-wrap: anywhere;
+}
+.policy-item strong,
+.policy-cost strong {
+  color: var(--fg);
+  font-weight: 550;
+}
+.policy-values > * + * {
+  border-top: 1px solid var(--row-line);
+}
+.policy-values-line,
+.policy-cost summary span {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.policy-values-line > svg,
+.policy-cost svg {
+  color: var(--fg3);
+  flex: none;
+}
+.policy-review .token {
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 17px;
+}
+.review-watch summary,
+.policy-cost summary {
+  cursor: pointer;
+  list-style: none;
+}
+.review-watch summary::-webkit-details-marker,
+.policy-cost summary::-webkit-details-marker {
+  display: none;
+}
+.review-watch summary:hover strong,
+.policy-cost summary:hover strong {
+  color: var(--accent);
+}
+.review-watch[open] summary svg,
+.policy-cost[open] summary svg {
+  transform: rotate(180deg);
+}
+.review-watch[open] {
+  padding-bottom: 12px;
+}
+.policy-warning {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 12px 14px;
+  margin: 16px 0 3px;
+}
+.policy-warning svg {
+  margin-top: 1px;
+  flex: none;
+}
+.policy-warning strong {
   display: block;
-  margin-bottom: 6px;
+  margin-bottom: 3px;
+  font-weight: 600;
+}
+.policy-warning p {
+  margin: 0;
+  font-size: 12.5px;
+}
+.policy-cost .facts {
+  margin: 0;
+  padding: 0 22px 15px 0;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--fg2);
+}
+.policy-cost ~ .sheet-actions {
+  margin-top: 4px;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+@container (max-width:470px) {
+  .policy-review header {
+    display: block;
+    margin-bottom: 14px;
+  }
+  .policy-review .seg {
+    display: flex;
+    margin-top: 15px;
+  }
+  .policy-review .seg button {
+    flex: 1;
+  }
+  .policy-item {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .review-watch summary {
+    position: relative;
+  }
+  .review-watch .policy-values-line > svg {
+    position: absolute;
+    right: 0;
+    top: 12px;
+  }
+  .key-label {
+    margin-bottom: 4px;
+  }
+  .key-group {
+    padding: 13px 0;
+  }
+  .policy-values-line {
+    gap: 6px;
+  }
+  .policy-review .copy-full .mono {
+    font-size: 12px;
+    line-height: 17px;
+  }
+  .policy-warning {
+    font-size: 12.5px;
+    padding: 12px;
+    gap: 7px;
+  }
+  .policy-warning p {
+    font-size: 12px;
+  }
+}
+@container (max-width:320px) {
+  .policy-review .token {
+    font-size: 12px;
+    padding-inline: 6px;
+  }
+  .policy-review .policy-address {
+    padding: 8px 9px;
+  }
+  .policy-review .seg button {
+    padding-inline: 5px;
+  }
+  .key-label {
+    font-size: 11.5px;
+    gap: 5px;
+  }
+  .policy-review .title-line {
+    gap: 9px;
+  }
+  .policy-review h2 {
+    font-size: 18px;
+  }
+}
+@media (max-width: 550px) {
+  .sheet:has(.policy-review) {
+    padding: 16px;
+  }
+}
+@media (pointer: coarse) {
+  .policy-review .copy {
+    height: 44px;
+    width: 44px;
+  }
+  .policy-review .seg button {
+    min-height: 44px;
+  }
 }

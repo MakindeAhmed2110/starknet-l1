@@ -71,6 +71,9 @@ It cannot send when the owner or guardian threshold exceeds one.
   alert signing, guardian recovery and key rotation. Rotation creates one key in this
   browser using a scheme the network accepts. Once the change takes effect the wallet uses
   that key and keeps the same address.
+  **Review changes** compares the current policy with the proposal before signing. A key
+  rotation shows each current and proposed public key and its scheme. Expand **Watchtowers**
+  to check full addresses, or select **Full policy** to see the entire proposal.
   Resubmitting the active policy cancels earlier queued payments. A pending
   change blocks outgoing transfers until activation. A shorter base delay
   can replace it immediately and an equal one after five minutes.
