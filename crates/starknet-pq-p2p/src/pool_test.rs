@@ -10,13 +10,11 @@ fn tx_hash(byte: u8) -> TxHash {
 fn entry(sender: u8, priority: u128, size_bytes: usize, first_seen: u64) -> PoolEntry {
     PoolEntry {
         sender: address(sender),
-        nonce: Nonce(0),
         gas: GasAmount(15),
         price: GasPrice(3 + priority),
         priority: GasPrice(priority),
         size_bytes,
         first_seen,
-        announced_by: BTreeSet::new(),
         checked_bid: None,
     }
 }
@@ -189,18 +187,10 @@ fn room_by_bytes_may_take_several_evictions() {
 }
 
 #[test]
-fn old_transactions_are_listed_and_announcers_editable() {
+fn first_seen_before_excludes_the_cutoff() {
     let mut pool = pool(8, 1_000);
     pool.insert(tx_hash(1), entry(1, 5, 100, 10));
     pool.insert(tx_hash(2), entry(2, 5, 100, 20));
     assert_eq!(pool.first_seen_before(20), vec![tx_hash(1)]);
     assert_eq!(pool.first_seen_before(21), vec![tx_hash(1), tx_hash(2)]);
-    pool.announced_by_mut(tx_hash(1)).unwrap().insert(PeerId(4));
-    assert!(
-        pool.get(tx_hash(1))
-            .unwrap()
-            .announced_by
-            .contains(&PeerId(4))
-    );
-    assert!(pool.announced_by_mut(tx_hash(9)).is_none());
 }

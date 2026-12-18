@@ -424,13 +424,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let body = &transaction.body;
         let entry = PoolEntry {
             sender: body.sender,
-            nonce: body.nonce,
             gas: self.check_state(&transaction)?,
             price: body.price,
             priority: body.priority,
             size_bytes: size_bytes(&transaction),
             first_seen: offer.seen,
-            announced_by: offer.from.into_iter().collect(),
             checked_bid: None,
         };
         let mut ops = Vec::new();

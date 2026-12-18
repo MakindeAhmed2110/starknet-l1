@@ -12,17 +12,14 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ledger_core::{GasAmount, GasPrice, Nonce, priority_fee_per_gas};
+use ledger_core::{Address, BlockHash, GasAmount, GasPrice, TxHash, priority_fee_per_gas};
 
-use crate::hash::{Address, BlockHash, TxHash};
 use crate::pool_replacement::ReplacementBid;
-use crate::units::PeerId;
 
 /// What the pool keeps per transaction (design §5.2, `PoolEntry`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PoolEntry {
     pub sender: Address,
-    pub nonce: Nonce,
     /// Estimated gas at the head when last placed. The producer checks actual gas
     /// after releases and earlier transactions in the candidate block.
     pub gas: GasAmount,
@@ -35,7 +32,6 @@ pub struct PoolEntry {
     pub size_bytes: usize,
     /// Seconds since the Unix epoch.
     pub first_seen: u64,
-    pub announced_by: BTreeSet<PeerId>,
     /// Last comparison of this pooled transaction at a head. Only filled on competition.
     pub(crate) checked_bid: Option<CheckedBid>,
 }
@@ -110,12 +106,6 @@ impl TxPool {
     /// Every sender with a pool transaction, in no particular order.
     pub fn senders(&self) -> impl Iterator<Item = Address> + '_ {
         self.by_sender.keys().copied()
-    }
-
-    pub fn announced_by_mut(&mut self, tx_hash: TxHash) -> Option<&mut BTreeSet<PeerId>> {
-        self.entries
-            .get_mut(&tx_hash)
-            .map(|entry| &mut entry.announced_by)
     }
 
     /// Cache only the incumbent's bid, never a competing offer.

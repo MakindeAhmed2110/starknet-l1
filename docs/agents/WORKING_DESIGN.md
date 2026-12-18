@@ -1891,13 +1891,12 @@ while the pool is full, a new transaction that would pay less is refused. *Polic
 
 | Field | Value |
 |---|---|
-| `sender`, `nonce` | from the body |
+| `sender` | from the body |
 | `gas` | at the head's state, under the cost schedule in force; computed again when the transaction is placed again (E6) |
 | `price` | from the body; the transaction fits a block iff `base_price ≤ price` |
 | `priority` | from the body; with `price` and the next block's base price it gives the pool's order |
 | `size_bytes` | body + authorization |
 | `first_seen` | local time |
-| `announced_by` | set of peers |
 | `checked_bid` | optional head hash with the pooled transaction's bid, or a stale verdict for that head |
 
 **Checking pool transactions in a block.** The pool holds one transaction per sender.

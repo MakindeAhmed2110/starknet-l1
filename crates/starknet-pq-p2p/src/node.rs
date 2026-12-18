@@ -468,7 +468,7 @@ struct Offer {
     /// already. A transaction held with a reverted block that a peer announces is told like
     /// a new one (design §5.3 E10).
     announce: bool,
-    /// Its `first_seen` if it enters the pool, and its `received` if it waits.
+    /// The pool entry's `first_seen` time in Unix seconds.
     seen: u64,
 }
 

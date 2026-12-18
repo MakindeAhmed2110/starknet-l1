@@ -187,9 +187,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         for tx_hash in tx_hashes {
             let tx_hash = *tx_hash;
             self.known(peer, tx_hash.0);
-            if let Some(announced_by) = self.pool.announced_by_mut(tx_hash) {
-                announced_by.insert(peer);
-            }
             // A pending block that misses a copy of it makes the announcer a source of that
             // copy (design §4.5 step 1), whatever copy the node holds. A copy held out of the
             // pool is offered to it all the same, as below: the fetched copy may be the one the
