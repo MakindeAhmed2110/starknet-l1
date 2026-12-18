@@ -489,10 +489,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                                     self.push_pool_deletion_ops(evicted_tx, &mut ops);
                                 }
                             }
-                            if !ops.is_empty() {
-                                self.storage.write(ops);
-                            }
-                            self.enter_pool(transaction, entry, offer, now)
+                            self.enter_pool(transaction, entry, offer, now, ops)
                         }
                     }
                 }
@@ -539,28 +536,29 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return Placement::Refused(Refusal::PoolFull);
         }
         self.waiting.remove(tx_hash);
+        let mut ops = Vec::new();
         if let Some(id) = incumbent {
-            if id == tx_hash {
-                // enter_pool overwrites this same hash's storage rows together.
-                self.pool.remove(id);
-            } else {
+            let old = self.pool.remove(id);
+            // Reauthorizing the same hash overwrites both stored rows.
+            if id != tx_hash {
+                self.push_pool_deletion_ops(id, &mut ops);
                 let replaced = displaced.and_then(|tx| self.storage.tx(tx));
-                let old = self.remove_from_pool(id);
                 if let (Some(tx), Some(old)) = (replaced, old) {
                     self.waiting.insert(id, tx, old.sender, old.first_seen);
                 }
             }
         }
-        self.enter_pool(transaction, entry, offer, now)
+        self.enter_pool(transaction, entry, offer, now, ops)
     }
 
-    /// Puts a transaction in the pool: memory, tables, the announcement and the template.
+    /// Commits the new pool entry and the removals in `ops` atomically.
     fn enter_pool(
         &mut self,
         transaction: Transaction,
         entry: PoolEntry,
         offer: Offer,
         now: u64,
+        mut ops: Vec<WriteOp>,
     ) -> Placement {
         let tx_hash = transaction.tx_hash(self.config.network);
         // In the pool, the copy in `txs` is the one that counts. A copy of other keys held for
@@ -570,16 +568,15 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             &transaction,
             self.config.network,
         ));
-        self.storage.write(vec![
-            WriteOp::PutTx {
-                tx_hash,
-                transaction,
-            },
-            WriteOp::PutPoolMember {
-                tx_hash,
-                first_seen: entry.first_seen,
-            },
-        ]);
+        ops.push(WriteOp::PutTx {
+            tx_hash,
+            transaction,
+        });
+        ops.push(WriteOp::PutPoolMember {
+            tx_hash,
+            first_seen: entry.first_seen,
+        });
+        self.storage.write(ops);
         self.pool.insert(tx_hash, entry);
         if offer.announce {
             for peer in self.pool_peers(offer.from, tx_hash.0) {

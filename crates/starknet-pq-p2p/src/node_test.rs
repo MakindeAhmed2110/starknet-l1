@@ -1264,6 +1264,28 @@ fn a_block_that_lists_a_refused_transaction_is_fetched_and_applied() {
 }
 
 #[test]
+fn test_replacement_and_eviction_each_persist_in_one_write() {
+    let mut config = funded(&[(1, FUNDS), (2, FUNDS)]);
+    config.pool_limits.max_txs = 1;
+    let mut node = Node::new(config, CountingStorage::default(), rules(), NOW);
+    for tx in [
+        transaction(1, 0, 2, 2, 100),
+        transaction(1, 0, 5, 2, 100),
+        transaction(2, 0, 9, 1, 100),
+    ] {
+        let hash = tx.tx_hash(TEST_NETWORK);
+        let before = node.storage().num_writes;
+        assert_eq!(
+            node.submit_transaction(tx, NOW),
+            SubmitOutcome::Placed(Placement::Pool)
+        );
+        assert_eq!(node.storage().num_writes, before + 1);
+        assert_eq!(node.storage().pool_members(), vec![(hash, NOW)]);
+        assert_eq!(node.storage().tx_hashes(), vec![hash]);
+    }
+}
+
+#[test]
 fn test_rejected_replacements_read_the_incumbent_only_once_per_head() {
     let mut node = Node::new(
         funded(&[(1, FUNDS), (2, FUNDS)]),
@@ -2631,12 +2653,11 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
     announce(&mut node, peer, &side_b);
 }
 
-/// [`MemoryStorage`] that counts two kinds of reads: those keyed by a transaction (its data,
-/// whether it is stored, and the blocks that include it) in `num_tx_reads`, and those of an
-/// account's record in `num_account_reads`.
+/// Counts write batches and reads keyed by transaction or account.
 #[derive(Default)]
 struct CountingStorage {
     inner: MemoryStorage,
+    num_writes: usize,
     num_tx_reads: std::cell::Cell<usize>,
     num_account_reads: std::cell::Cell<usize>,
 }
@@ -2671,6 +2692,7 @@ impl StateStorage for CountingStorage {
 
 impl Storage for CountingStorage {
     fn write(&mut self, ops: Vec<WriteOp>) {
+        self.num_writes += 1;
         self.inner.write(ops);
     }
     fn tx(&self, tx_hash: TxHash) -> Option<Transaction> {
