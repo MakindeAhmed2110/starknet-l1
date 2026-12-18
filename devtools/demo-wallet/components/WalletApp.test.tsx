@@ -12,6 +12,9 @@ const watchedAddress = "0x" + "ab".repeat(32);
 let fundedAccounts = 512;
 /** The transaction versions the fake node accepts. */
 let txVersions = [1];
+let networkSchemes = [2];
+/** The scheme of each seed key `FundedKeysFailWorker` was asked to load, in order. */
+let seedSchemesLoaded: string[] = [];
 /** Whether the fake node answers spq_getBlock with its blocks, a minute apart. */
 let servesBlocks = false;
 /** Whether the fake node's block reads fail, while every other read answers. */
@@ -65,6 +68,10 @@ const policy = {
 let towers = new Set<string>();
 /** The public key an account's policy in force names, by address, in place of `policy`'s. */
 let keysInForce: Record<string, string> = {};
+/** The scheme type of the keys `keysInForce` names. */
+let schemeTypeInForce = 2;
+/** The wire IDs of the schemes the test worker makes keys of. */
+const SCHEME_TYPES: Record<string, number> = { "SLH-BLAKE2s-128s": 2, "SLH-BLAKE2s-128f": 3 };
 const delayedHash = "0x" + "88".repeat(32);
 const RECOVERY_PUBLIC_KEY = "0x" + "0e".repeat(32);
 
@@ -156,7 +163,7 @@ class BrokenWorker extends SilentWorker {
  */
 class FundedKeysFailWorker extends SilentWorker {
   override postMessage(sent?: unknown): void {
-    const message = sent as { id: number; op: string; key?: { kind: string } };
+    const message = sent as { id: number; op: string; key?: { kind: string; scheme?: string } };
     const reply = (data: unknown): void => {
       setTimeout(() => (this.onmessage as (event: { data: unknown }) => void)({ data }), 0);
     };
@@ -164,9 +171,9 @@ class FundedKeysFailWorker extends SilentWorker {
       case "seedLength":
         return reply({ id: message.id, ok: true, value: 48 });
       case "loadKey":
-        return message.key?.kind === "funded"
-          ? reply({ id: message.id, ok: false, error: "no funded keys here" })
-          : reply({ id: message.id, ok: true, value: { address: "0x" + "aa".repeat(32), publicKey: "0x00", scheme: "SLH-BLAKE2s-128s", loadMs: 0 } });
+        if (message.key?.kind === "funded") return reply({ id: message.id, ok: false, error: "no funded keys here" });
+        seedSchemesLoaded.push(message.key?.scheme ?? "");
+        return reply({ id: message.id, ok: true, value: { address: "0x" + "aa".repeat(32), publicKey: "0x00", scheme: message.key?.scheme, loadMs: 0 } });
       default:
         return reply({ id: message.id, ok: false, error: `no ${message.op} here` });
     }
@@ -220,17 +227,18 @@ class FundedKeysWorker extends SilentWorker {
  */
 class BytesKeysWorker extends FundedKeysWorker {
   override postMessage(sent?: unknown): void {
-    const message = sent as { id: number; op: string; key?: { kind: string; seed?: string } };
+    const message = sent as { id: number; op: string; key?: { kind: string; seed?: string; scheme?: string } };
     if (message.op !== "loadKey" || message.key?.kind !== "seed") return super.postMessage(sent);
     const seed = message.key.seed ?? "";
     const publicKey = "0x" + seed.slice(2, 66);
+    const scheme = message.key.scheme ?? "SLH-BLAKE2s-128s";
     const answer = seed.length !== 2 + 96
       ? { id: message.id, ok: false, error: "the seed is not 48 bytes" }
       : {
         id: message.id, ok: true,
         value: {
-          address: "0x" + seed.slice(34, 98), keySlot: { schemeType: 2, publicKey }, publicKey,
-          scheme: "SLH-BLAKE2s-128s", guardian: null, setup: null, loadMs: 0,
+          address: "0x" + seed.slice(34, 98), keySlot: { schemeType: SCHEME_TYPES[scheme]!, publicKey }, publicKey,
+          scheme, guardian: null, setup: null, loadMs: 0,
         },
       };
     setTimeout(() => (this.onmessage as (event: { data: unknown }) => void)({ data: answer }), 0);
@@ -288,7 +296,7 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         api_version: "0.2.0",
         network_id: "1",
         genesis_hash: "0x" + "11".repeat(32),
-        schemes: [2],
+        schemes: networkSchemes,
         tx_versions: txVersions,
         block_interval_seconds: "60",
         max_future_timestamp_seconds: "60",
@@ -312,7 +320,7 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
             ...policy,
             ...(keysInForce[String(params?.address)] === undefined
               ? {}
-              : { keys: [{ slots: [{ scheme_type: 2, public_key: keysInForce[String(params?.address)] }] }] }),
+              : { keys: [{ slots: [{ scheme_type: schemeTypeInForce, public_key: keysInForce[String(params?.address)] }] }] }),
             watchers: followedTowers, threshold_as_watcher: towers.has(String(params?.address)) ? 1 : null },
         },
       };
@@ -341,6 +349,8 @@ describe("WalletApp", () => {
     window.localStorage.clear();
     fundedAccounts = 512;
     txVersions = [1];
+    networkSchemes = [2];
+    seedSchemesLoaded = [];
     servesBlocks = false;
     blocksDown = false;
     blockReadMs = 0;
@@ -359,6 +369,7 @@ describe("WalletApp", () => {
     missingHeights = new Set();
     towers = new Set();
     keysInForce = {};
+    schemeTypeInForce = 2;
     pendingChange = null;
     followedTowers = [];
     alerts = {};
@@ -920,6 +931,38 @@ describe("WalletApp", () => {
     expect(await screen.findByText("A replacement, made in this browser")).toBeTruthy();
   });
 
+  it("names the scheme of a replacement key of another scheme once the policy in force names it", async () => {
+    vi.stubGlobal("Worker", BytesKeysWorker);
+    const network = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
+    const mine = "0x" + "0a".repeat(32);
+    window.localStorage.setItem(
+      `${network}:own-accounts`,
+      JSON.stringify([{ label: "My account 1", scheme: "SLH-BLAKE2s-128s", seed: "0x" + "0a".repeat(48), address: mine, createdAt: 1 }]),
+    );
+    window.localStorage.setItem(`${network}:choice`, JSON.stringify({ kind: "own", address: mine }));
+    window.localStorage.setItem(
+      `${network}:replacement-keys`,
+      JSON.stringify([{ address: mine, scheme: "SLH-BLAKE2s-128f", seed: "0x" + "0b".repeat(48), createdAt: 2 }]),
+    );
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    render(<WalletApp />);
+    await waitFor(() => expect(node.accountReads).toBeGreaterThan(0));
+    expect(await screen.findByText("SLH-BLAKE2s-128s")).toBeTruthy();
+
+    keysInForce = { [mine]: "0x" + "0b".repeat(32) };
+    schemeTypeInForce = 3;
+    chainHead = 11;
+    headHash = "0x" + chainHead.toString(16).padStart(64, "0");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    await screen.findByText("A replacement, made in this browser");
+    expect(screen.getByText("SLH-BLAKE2s-128f")).toBeTruthy();
+    expect(screen.queryByText("SLH-BLAKE2s-128s")).toBeNull();
+  });
+
   it("names who sent a transfer that waited, from the block that includes it, once it is released", async () => {
     const account502 = "0x" + (502).toString(16).padStart(64, "0");
     window.localStorage.setItem(`spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`, JSON.stringify({ kind: "funded", index: 502 }));
@@ -1301,6 +1344,30 @@ describe("WalletApp", () => {
     servesBlocks = true;
     await act(() => vi.advanceTimersByTimeAsync(5_000));
     expect(screen.queryByText("Cannot read blocks: Failed to fetch")).toBeNull();
+  });
+
+  it("makes a new account's key of the scheme picked among those the network accepts", async () => {
+    vi.stubGlobal("Worker", FundedKeysFailWorker);
+    networkSchemes = [2, 3];
+    const network = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
+    vi.stubGlobal("fetch", fakeNode().fetchImpl);
+    render(<WalletApp />);
+
+    const picker = (await screen.findByLabelText("Signature scheme")) as HTMLSelectElement;
+    // One picker before an account is chosen: the Node card's shows once one is.
+    expect(screen.queryByLabelText("Scheme of new accounts")).toBeNull();
+    expect([...picker.options].map((option) => option.value)).toEqual(["SLH-BLAKE2s-128s", "SLH-BLAKE2s-128f"]);
+    expect(picker.value).toBe("SLH-BLAKE2s-128s");
+    fireEvent.change(picker, { target: { value: "SLH-BLAKE2s-128f" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create an account" }));
+    await screen.findByText("My account 1");
+    await waitFor(() => expect(JSON.parse(window.localStorage.getItem(`${network}:own-accounts`) ?? "[]")).toMatchObject([
+      { label: "My account 1", scheme: "SLH-BLAKE2s-128f" },
+    ]));
+    // The signer made the key of that scheme: the first seed it loaded is the new account's.
+    expect(seedSchemesLoaded[0]).toBe("SLH-BLAKE2s-128f");
+    // The pick stays for the next account, and the Node card can change it.
+    expect((screen.getByLabelText("Scheme of new accounts") as HTMLSelectElement).value).toBe("SLH-BLAKE2s-128f");
   });
 
   it("clears a signer failure once the signer works again", async () => {

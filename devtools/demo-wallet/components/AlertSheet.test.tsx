@@ -159,13 +159,15 @@ describe("AlertSheet", () => {
     const { rerender } = render(<AlertSheet {...props} />);
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     await screen.findByText("Set alert to Level 3 · 2 h");
-    // A recovery comes into force: the account now signs with its recovery key, naming itself the sender.
-    const replacementKey = { kind: "seed" as const, scheme, seed: "0x" + "0e".repeat(48) };
-    rerender(<AlertSheet {...props} me={{ ...tower, key: replacementKey, sender: TOWER }} />);
+    // A recovery comes into force: the account now signs with its recovery key, of another scheme,
+    // naming itself the sender.
+    const replacementKey = { kind: "seed" as const, scheme: "SLH-BLAKE2s-128f", seed: "0x" + "0e".repeat(48) };
+    rerender(<AlertSheet {...props} scheme="SLH-BLAKE2s-128f" me={{ ...tower, key: replacementKey, sender: TOWER }} />);
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
     expect(signAction.mock.calls[0]?.[0]).toEqual(tower.key);
     expect(signAction.mock.calls[0]?.[1]).not.toHaveProperty("sender");
+    expect(await screen.findByText(/^Signed in .* s with SLH-BLAKE2s-128s$/)).toBeTruthy();
   });
 
   it("rejects a request after the account disables the role", async () => {

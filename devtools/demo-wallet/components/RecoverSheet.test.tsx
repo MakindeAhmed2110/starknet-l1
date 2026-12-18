@@ -25,6 +25,7 @@ const guarded: ActiveAccount = {
   key: { kind: "funded", network: 1, schemes: [scheme], index: 5 },
   guardian: { address: GUARDIAN, label: "Account 0", key: guardianKey },
 };
+const OTHER_SCHEME = "SLH-BLAKE2s-128f";
 const PARAMS: DelayParams = { maxPolicyChangeTip: "10", maxAlertTip: "10" };
 const newKey: KeyInfo = {
   address: "0x" + "cc".repeat(32),
@@ -93,14 +94,18 @@ function node(account: unknown, error?: { code: number; message: string }, edgeR
 
 function renderSheet(
   recovery: boolean,
-  options: { checksOff?: boolean; error?: { code: number; message: string }; edgeRefusesSubmit?: boolean } = {},
+  options: {
+    checksOff?: boolean; error?: { code: number; message: string }; edgeRefusesSubmit?: boolean; schemes?: string[];
+  } = {},
 ) {
   const nodeAccount = accountJson(recovery);
   const previewAction = vi.fn<SignerClient["previewAction"]>(async () => preview);
   const signAction = vi.fn<SignerClient["signAction"]>(async () => signed);
+  const seedLength = vi.fn<SignerClient["seedLength"]>(async () => 48);
+  const loadKey = vi.fn<SignerClient["loadKey"]>(async () => newKey);
   const signer = {
-    seedLength: async () => 48,
-    loadKey: async () => newKey,
+    seedLength,
+    loadKey,
     previewAction,
     signAction,
   } as unknown as SignerClient;
@@ -115,6 +120,7 @@ function renderSheet(
       signer={signer}
       networkId={1}
       scheme={scheme}
+      schemes={options.schemes ?? [scheme, OTHER_SCHEME]}
       delayParams={PARAMS}
       me={me}
       myAccount={parseAccount(ME, nodeAccount)}
@@ -128,7 +134,7 @@ function renderSheet(
   );
   const { rerender } = render(sheet(guarded));
   return {
-    previewAction, signAction, onSent, onKeepReplacementKey, onDropReplacementKey,
+    previewAction, signAction, onSent, onKeepReplacementKey, onDropReplacementKey, seedLength, loadKey,
     rerender: (me: ActiveAccount) => rerender(sheet(me)),
   };
 }
@@ -175,6 +181,26 @@ describe("RecoverSheet", () => {
     expect({ address: kept.address, scheme: kept.scheme }).toEqual({ address: ME, scheme });
     expect(kept.seed).toMatch(/^0x[0-9a-f]{96}$/);
     expect(onSent.mock.calls[0]![0]).toMatchObject({ kind: "change", from: ME, nonce: 4, hash: signed.hash });
+  });
+
+  it("shows no scheme picker on a network of one scheme", () => {
+    renderSheet(true, { schemes: [scheme] });
+    expect(screen.queryByLabelText("Scheme of the new key")).toBeNull();
+  });
+
+  it("makes the new key of another scheme the network accepts, when picked", async () => {
+    const { seedLength, loadKey, onSent, onKeepReplacementKey } = renderSheet(true);
+    const picker = screen.getByLabelText("Scheme of the new key") as HTMLSelectElement;
+    expect(picker.value).toBe(scheme);
+    fireEvent.change(picker, { target: { value: OTHER_SCHEME } });
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    expect(await screen.findByText("Keys · one new SLH-BLAKE2s-128f key, made in this browser")).toBeTruthy();
+    expect(seedLength).toHaveBeenCalledWith(OTHER_SCHEME);
+    expect(loadKey.mock.calls[0]![0]).toMatchObject({ kind: "seed", scheme: OTHER_SCHEME });
+    fireEvent.click(screen.getByRole("button", { name: "Sign as the guardian" }));
+    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+    expect(onKeepReplacementKey.mock.calls[0]![0]).toMatchObject({ address: ME, scheme: OTHER_SCHEME });
+    expect(onSent.mock.calls[0]![0].change).toContain("Keys · one new SLH-BLAKE2s-128f key, made in this browser");
   });
 
   it("turns Confirm off, and says why, when the wallet loses the guardian's key after Review", async () => {

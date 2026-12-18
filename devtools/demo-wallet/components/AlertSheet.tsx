@@ -56,6 +56,8 @@ interface Review {
    * before Confirm, as when a recovery comes into force, and the request names its sender for it.
    */
   key: KeyRef;
+  /** The scheme of `key`, which the review and the sent line name. */
+  signingScheme: string;
   preview: ActionPreview;
   fault: AlertFaultId;
   expectation: Expectation | undefined;
@@ -66,7 +68,7 @@ type Step =
   | { kind: "form"; error: string | undefined; busy: boolean }
   | { kind: "review"; review: Review }
   | { kind: "signing"; review: Review }
-  | { kind: "done"; sent: SentTransaction; expectation: Expectation | undefined };
+  | { kind: "done"; sent: SentTransaction; expectation: Expectation | undefined; signingScheme: string };
 
 /** Sets a watcher's level; then a review, then sign. */
 export function AlertSheet(props: AlertSheetProps) {
@@ -117,6 +119,7 @@ export function AlertSheet(props: AlertSheetProps) {
           draft,
           request,
           key: props.me.key,
+          signingScheme: props.scheme,
           preview,
           fault,
           expectation: props.checksOff
@@ -154,7 +157,7 @@ export function AlertSheet(props: AlertSheetProps) {
         fault: review.fault === "none" ? undefined : ALERT_FAULTS.find((each) => each.id === review.fault)?.label,
       };
       props.onSent(sent);
-      setStep({ kind: "done", sent, expectation: review.expectation });
+      setStep({ kind: "done", sent, expectation: review.expectation, signingScheme: review.signingScheme });
     } catch (error) {
       setStep({ kind: "form", error: errorText(error), busy: false });
     }
@@ -216,7 +219,7 @@ export function AlertSheet(props: AlertSheetProps) {
           <ReviewStep
             review={step.review}
             signing={step.kind === "signing"}
-            scheme={props.scheme}
+            scheme={step.review.signingScheme}
             onBack={() => setStep({ kind: "form", error: undefined, busy: false })}
             onConfirm={() => confirm(step.review)}
           />
@@ -226,7 +229,7 @@ export function AlertSheet(props: AlertSheetProps) {
           <>
             <h2 id="alert-title">{step.sent.answer.kind === "refused" ? "Not sent" : "Sent"}</h2>
             <div className="step">
-              Signed in {(step.sent.signingMs / 1000).toFixed(2)} s with {props.scheme}
+              Signed in {(step.sent.signingMs / 1000).toFixed(2)} s with {step.signingScheme}
             </div>
             {step.sent.answer.kind === "accepted" && <p>{describeSent(step.sent)}. Activity shows it.</p>}
             {step.sent.answer.kind === "unconfirmed" && (

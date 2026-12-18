@@ -30,8 +30,10 @@ export function withRecoveryRow(policy: PolicyView, on: boolean, delay: number):
   return { ...policy, changePolicyTriplets };
 }
 
-/** The line a change that replaces the account's keys shows for them. */
-export const NEW_KEY_LINE = "Keys · one new key, made in this browser";
+/** The line a change that replaces the account's keys with one new key of `scheme` shows for them. */
+export function newKeyLine(scheme: string): string {
+  return `Keys · one new ${scheme} key, made in this browser`;
+}
 
 /** `policy` with `key` as its one key: what a recovery or a key rotation to `key` proposes. */
 export function withOneKey(policy: PolicyView, key: KeySlot): PolicyView {

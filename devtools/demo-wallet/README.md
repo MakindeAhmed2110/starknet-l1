@@ -27,7 +27,9 @@ It cannot send when the owner or guardian threshold exceeds one.
   one key, no guardian and no delay. A single-signature payment to an existing
   recipient costs 53,000 gas without metadata and 53,512 with it.
 - **Accounts made in the browser.** The wallet draws the seed with `crypto.getRandomValues`
-  and stores it in this browser, with the address the seed gives. **Export accounts**
+  and stores it in this browser, with the address the seed gives. When the network accepts
+  several signature schemes, the key is of the one picked beside **Create an account**, or in
+  the Node card for the accounts after. **Export accounts**
   writes these accounts, the watch list and the replacement keys of recoveries and key
   rotations to a JSON file, seeds included; **Import accounts** adds a file's accounts to
   those the browser holds, and refuses the file if an account's seed gives another address
@@ -63,16 +65,16 @@ It cannot send when the owner or guardian threshold exceeds one.
   submit a full proposal. The demo lets you edit the first transfer and change
   delays, enable watcher authority, choose funded accounts to follow, turn
   recovery on or off for an account with a guardian, and rotate the account's
-  key: the change makes a key made in this browser the account's one key, kept
-  as a recovery's is. Once it is in force the wallet signs with it, for a
+  key: the change makes a key made in this browser, of any scheme the network accepts, the
+  account's one key, kept as a recovery's is. Once it is in force the wallet signs with it, for a
   funded account or one made in this browser alike.
   Resubmitting the active policy cancels earlier queued payments. A pending
   change blocks outgoing transfers until activation. A shorter base delay
   can replace it immediately and an equal one after five minutes.
 - **Recovery.** Turning recovery on adds a change rule that the guardian signs
   alone. A rule added waits as long as the first change rule; one already there
-  after the first keeps its own delay. **Recover** makes a new key in
-  this browser and has account 0, the guardian, sign a change alone that makes it
+  after the first keeps its own delay. **Recover** makes a new key, of any scheme
+  the network accepts, in this browser and has account 0, the guardian, sign a change alone that makes it
   the account's one key. The account pays the fee. The wallet keeps the new key's
   seed before it sends the recovery, and stops using it if the node refuses the
   recovery or the network refuses it before any node sees it. Once the account's policy in force
@@ -169,7 +171,7 @@ API_PORT=9545 TX_SIMULATOR_ACCOUNTS=244 scripts/devnet.sh 1
 | `NEXT_PUBLIC_FAUCET_INDEX` | The funded account Mint pays from, an even one of the last twelve; another is ignored | the last even funded account |
 | `NEXT_PUBLIC_NETWORK_LABEL` | The devnet's name in the top bar | `devnet` |
 | `NEXT_PUBLIC_FUNDED_ACCOUNTS` | How many accounts the devnet funds, when the node does not say | `512`, as on dev-01 |
-| `NEXT_PUBLIC_SCHEME` | Preferred scheme for new keys when enabled, otherwise the first supported tag | `SLH-BLAKE2s-128s` |
+| `NEXT_PUBLIC_SCHEME` | The scheme a new account's key is of until another is picked, when the network accepts it; otherwise its first. A rotation or recovery starts from the account's own scheme | `SLH-BLAKE2s-128s` |
 
 ## Test it
 

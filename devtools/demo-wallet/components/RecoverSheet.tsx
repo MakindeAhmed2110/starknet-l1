@@ -10,7 +10,7 @@ import { errorText } from "@/lib/errorText";
 import { type Expectation, pendingStop } from "@/lib/faults";
 import { type AccountState, type DelayParams, type NodeApi, withOwnerKey } from "@/lib/nodeApi";
 import {
-  NEW_KEY_LINE,
+  newKeyLine,
   type RecoveryContext,
   brokenRecoveryRule,
   expectRecoveryAnswer,
@@ -22,13 +22,16 @@ import type { ActionPreview, ActionRequest } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
 
 import { NodeAnswer } from "./NodeAnswer";
+import { SchemeSelect } from "./SchemeSelect";
 
 interface RecoverSheetProps {
   api: NodeApi;
   signer: SignerClient;
   networkId: number;
-  /** The recovered account's scheme, which the new key is of. */
+  /** The recovered account's scheme, which the new key is of unless another is picked. */
   scheme: string;
+  /** The schemes the network accepts, which the new key may be of. */
+  schemes: string[];
   delayParams: DelayParams;
   /** The account recovered: its guardian signs. */
   me: ActiveAccount;
@@ -56,8 +59,8 @@ interface RecoverSheetProps {
 interface Review {
   /** The request reviewed, which Confirm signs. */
   request: ActionRequest;
-  /** The new key's seed, which the wallet keeps once the recovery is sent. */
-  seed: string;
+  /** The new key's scheme and seed, which the wallet keeps once the recovery is sent. */
+  newKey: { scheme: string; seed: string };
   rule: string;
   /** How long it waits, in seconds, under the policy in force. */
   delaySeconds: number;
@@ -79,6 +82,7 @@ type Step =
 /** The guardian alone replaces the account's keys with a key made in this browser. */
 export function RecoverSheet(props: RecoverSheetProps) {
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined, busy: false });
+  const [newScheme, setNewScheme] = useState(props.scheme);
   const guardian = props.me.guardian;
   const policy = withOwnerKey(props.myAccount.policyState.inForce, props.me.keySlot);
   const index = recoveryRowIndex(policy);
@@ -109,8 +113,8 @@ export function RecoverSheet(props: RecoverSheetProps) {
         if (!props.checksOff) return fail(broken.text);
         warnings.push(broken.text);
       }
-      const seed = randomSeedHex(await props.signer.seedLength(props.scheme));
-      const newKey = await props.signer.loadKey({ kind: "seed", scheme: props.scheme, seed });
+      const seed = randomSeedHex(await props.signer.seedLength(newScheme));
+      const newKey = await props.signer.loadKey({ kind: "seed", scheme: newScheme, seed });
       const request: ActionRequest = {
         network: props.networkId,
         nonce: mine.nonce,
@@ -130,7 +134,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
         kind: "review",
         review: {
           request,
-          seed,
+          newKey: { scheme: newScheme, seed },
           rule: row === undefined ? "none" : describeRule(row),
           delaySeconds: DELAY_SECONDS[row?.delay ?? 0]!,
           now,
@@ -153,7 +157,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
     try {
       const signed = await props.signer.signAction(guardian.key, review.request);
       const sentAt = Date.now();
-      const key = { address: props.me.address, scheme: props.scheme, seed: review.seed, createdAt: sentAt };
+      const key = { address: props.me.address, ...review.newKey, createdAt: sentAt };
       const answer = await submitKeepingKey(
         () => props.api.submitSigned(signed.raw, signed.hash),
         key,
@@ -174,7 +178,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
         signingMs: Math.round(signed.signingMs),
         answer,
         status: undefined,
-        change: [`Recovery · signed by the guardian alone, ${guardian.label}`, NEW_KEY_LINE],
+        change: [`Recovery · signed by the guardian alone, ${guardian.label}`, newKeyLine(review.newKey.scheme)],
       };
       props.onSent(sent);
       setStep({ kind: "done", sent, expectation: review.expectation });
@@ -204,6 +208,10 @@ export function RecoverSheet(props: RecoverSheetProps) {
                 for this account with the new key.
               </p>
             )}
+            {props.schemes.length > 1 && (
+              <SchemeSelect id="recover-new-scheme" label="Scheme of the new key" schemes={props.schemes}
+                value={newScheme} onChange={setNewScheme} />
+            )}
             {step.error !== undefined && <p className="error">{step.error}</p>}
             <div className="sheet-actions">
               <button className="btn" onClick={props.onClose}>
@@ -220,7 +228,6 @@ export function RecoverSheet(props: RecoverSheetProps) {
           <RecoverReview
             review={step.review}
             signing={step.kind === "signing"}
-            scheme={props.scheme}
             guardianLabel={guardian?.label}
             canSign={guardian?.key !== undefined}
             onBack={() => setStep({ kind: "form", error: undefined, busy: false })}
@@ -232,7 +239,8 @@ export function RecoverSheet(props: RecoverSheetProps) {
           <>
             <h2 id="recover-title">{step.sent.answer.kind === "refused" ? "Not sent" : "Sent"}</h2>
             <div className="step">
-              Signed in {(step.sent.signingMs / 1000).toFixed(2)} s with {props.scheme}
+              {/* The guardian signs, with a key whose scheme may differ from the account's. */}
+              Signed by the guardian in {(step.sent.signingMs / 1000).toFixed(2)} s
             </div>
             {step.sent.answer.kind === "accepted" && <p>{describeSent(step.sent)}. Activity shows it.</p>}
             {step.sent.answer.kind === "unconfirmed" && (
@@ -261,7 +269,6 @@ export function RecoverSheet(props: RecoverSheetProps) {
 function RecoverReview(props: {
   review: Review;
   signing: boolean;
-  scheme: string;
   guardianLabel: string | undefined;
   /** Whether the wallet still holds the guardian's key: the guardian in force may change after Review. */
   canSign: boolean;
@@ -277,7 +284,7 @@ function RecoverReview(props: {
       <h2 id="recover-title">Review</h2>
       <div className="step">Step 2 of 2</div>
       <ul className="review-transfers">
-        <li>Keys · one new key, made in this browser</li>
+        <li>{newKeyLine(review.newKey.scheme)}</li>
         <li>Rule · {review.rule}</li>
       </ul>
       <p className="note">
@@ -329,7 +336,7 @@ function RecoverReview(props: {
           onClick={props.onConfirm}
           disabled={props.signing || !props.canSign || (!covered && !unchecked)}
         >
-          {props.signing ? `Signing with ${props.scheme}…` : unchecked ? "Send unchecked" : "Sign as the guardian"}
+          {props.signing ? "Signing as the guardian…" : unchecked ? "Send unchecked" : "Sign as the guardian"}
         </button>
       </div>
     </>

@@ -13,6 +13,7 @@ import { PolicySheet, PendingNote } from "./PolicySheet";
 afterEach(cleanup);
 
 const scheme = "SLH-BLAKE2s-128s";
+const OTHER_SCHEME = "SLH-BLAKE2s-128f";
 const ME = "0x" + "aa".repeat(32);
 const GUARDIAN = "0x" + "00".repeat(32);
 const TOWER = "0x" + "0b".repeat(32);
@@ -110,6 +111,7 @@ function sheetProps(
     signer: signer as SignerClient,
     networkId: 1,
     scheme,
+    schemes: [scheme, OTHER_SCHEME],
     timestamp: 1_050,
     watcherChoices: [TOWER],
     delayParams: PARAMS,
@@ -224,7 +226,7 @@ describe("PolicySheet", () => {
     render(<PolicySheet {...props} />);
     fireEvent.click(screen.getByLabelText(/Replace this account's key with a new one/));
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    expect(await screen.findByText("Keys · one new key, made in this browser")).toBeTruthy();
+    expect(await screen.findByText("Keys · one new SLH-BLAKE2s-128s key, made in this browser")).toBeTruthy();
     const request = signer.previewAction.mock.calls[0]![1];
     expect(request.action).toMatchObject({
       kind: "changePolicy", tripletIndex: 0,
@@ -239,7 +241,36 @@ describe("PolicySheet", () => {
     );
     expect(keptAtSubmit).toBe(1);
     expect(props.onDropReplacementKey).not.toHaveBeenCalled();
-    expect(props.onSent.mock.calls[0]![0].change).toContain("Keys · one new key, made in this browser");
+    expect(props.onSent.mock.calls[0]![0].change).toContain("Keys · one new SLH-BLAKE2s-128s key, made in this browser");
+  });
+
+  it("shows no scheme picker for the new key on a network of one scheme", () => {
+    const props = { ...sheetProps(rotatingSignerMock(), alone, accountJson(null, 0)), schemes: [scheme] };
+    render(<PolicySheet {...props} />);
+    fireEvent.click(screen.getByLabelText(/Replace this account's key with a new one/));
+    expect(screen.queryByLabelText("Scheme of the new key")).toBeNull();
+  });
+
+  it("rotates the account's key to one of another scheme the network accepts, when picked", async () => {
+    const signer = rotatingSignerMock();
+    const props = sheetProps(signer, alone, accountJson(null, 0));
+    render(<PolicySheet {...props} />);
+    expect(screen.queryByLabelText("Scheme of the new key")).toBeNull();
+    fireEvent.click(screen.getByLabelText(/Replace this account's key with a new one/));
+    const picker = screen.getByLabelText("Scheme of the new key") as HTMLSelectElement;
+    expect(picker.value).toBe(scheme);
+    expect([...picker.options].map((option) => option.value)).toEqual([scheme, OTHER_SCHEME]);
+    fireEvent.change(picker, { target: { value: OTHER_SCHEME } });
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    expect(await screen.findByText("Keys · one new SLH-BLAKE2s-128f key, made in this browser")).toBeTruthy();
+    expect(signer.seedLength).toHaveBeenCalledWith(OTHER_SCHEME);
+    const seed = signer.loadKey.mock.calls[0]![0];
+    expect(seed).toMatchObject({ kind: "seed", scheme: OTHER_SCHEME });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
+    expect(props.onKeepReplacementKey).toHaveBeenCalledWith(
+      expect.objectContaining({ address: ME, scheme: OTHER_SCHEME, seed: (seed as { seed: string }).seed }),
+    );
   });
 
   it("marks the new key refused when the node refuses the rotation, and says the wallet will not use it", async () => {
@@ -269,13 +300,15 @@ describe("PolicySheet", () => {
     const { rerender } = render(<PolicySheet {...props} />);
     cancelAndReview();
     const confirm = await screen.findByRole("button", { name: "Confirm" });
-    // A recovery comes into force: the account now signs with its recovery key, naming itself the sender.
-    const replacementKey = { kind: "seed" as const, scheme, seed: "0x" + "0e".repeat(48) };
-    rerender(<PolicySheet {...props} me={{ ...alone, key: replacementKey, sender: ME }} />);
+    // A recovery comes into force: the account now signs with its recovery key, of another scheme,
+    // naming itself the sender.
+    const replacementKey = { kind: "seed" as const, scheme: OTHER_SCHEME, seed: "0x" + "0e".repeat(48) };
+    rerender(<PolicySheet {...props} scheme={OTHER_SCHEME} me={{ ...alone, key: replacementKey, sender: ME }} />);
     fireEvent.click(confirm);
     await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
     expect(signer.signAction.mock.calls[0]?.[0]).toEqual(alone.key);
     expect(signer.signAction.mock.calls[0]?.[1]).not.toHaveProperty("sender");
+    expect(await screen.findByText(/^Signed in .* s with SLH-BLAKE2s-128s$/)).toBeTruthy();
   });
 
   it("submits a complete proposal with the selected delay, watcher and threshold", async () => {

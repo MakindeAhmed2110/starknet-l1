@@ -400,11 +400,14 @@ console.log(`ok  the recovered account pays with its new key: nonce ${withReplac
 
 // Key rotation: the owner, signing with the recovery's key, replaces it with another under the
 // owner's change rule, and the new key pays.
-const rotatedSeed = webcrypto.getRandomValues(new Uint8Array(seedLength(schemes[0])));
-const rotated = WalletKey.fromSeed(schemes[0], "0x" + Buffer.from(rotatedSeed).toString("hex"));
+// The new key is of the network's last scheme: another than the account's when it accepts several,
+// as a wallet's rotation may pick.
+const rotatedScheme = schemes.length - 1;
+const rotatedSeed = webcrypto.getRandomValues(new Uint8Array(seedLength(schemes[rotatedScheme])));
+const rotated = WalletKey.fromSeed(schemes[rotatedScheme], "0x" + Buffer.from(rotatedSeed).toString("hex"));
 const rotatedPolicy = {
   ...recoveredPolicy,
-  keys: [{ slots: [{ schemeType: initial.keys[0].slots[0].schemeType, publicKey: rotated.publicKey }] }],
+  keys: [{ slots: [{ schemeType: network.schemes[rotatedScheme], publicKey: rotated.publicKey }] }],
 };
 const beforeRotation = await call("spq_getHead");
 const rotation = {
@@ -423,7 +426,7 @@ check(
   rotatedAccount.after.policy_state.in_force.keys?.[0]?.slots?.[0]?.public_key === rotated.publicKey,
   `the rotated account's keys in force are ${JSON.stringify(rotatedAccount.after.policy_state.in_force.keys)}`,
 );
-console.log(`ok  the owner rotates the account's key: gas ${rotationPreview.gas}, block ${rotatedAccount.status.inclusion.height}`);
+console.log(`ok  the owner rotates the account's key to ${rotated.scheme}: gas ${rotationPreview.gas}, block ${rotatedAccount.status.inclusion.height}`);
 
 const afterRotation = await call("spq_getHead");
 const withRotated = {

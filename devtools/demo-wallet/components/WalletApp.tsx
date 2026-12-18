@@ -76,6 +76,7 @@ import { AlertNote, AlertSheet } from "./AlertSheet";
 import { PolicySheet, PendingNote } from "./PolicySheet";
 import { RecoverSheet } from "./RecoverSheet";
 import { MintSheet } from "./MintSheet";
+import { SchemeSelect } from "./SchemeSelect";
 import { SendSheet } from "./SendSheet";
 
 /** The most block reads one refresh runs back to back: one asked during another, or a reorganization's. */
@@ -187,6 +188,9 @@ export function WalletApp() {
     ? DEFAULT_SCHEME
     : network.schemes[0];
   const activeScheme = active?.scheme ?? scheme;
+  // The scheme a new account's key is of: the one picked, while the network accepts it.
+  const [pickedScheme, setPickedScheme] = useState<string>();
+  const newKeyScheme = pickedScheme !== undefined && network?.schemes.includes(pickedScheme) ? pickedScheme : scheme;
   const numFunded = network?.fundedAccounts ?? NUM_FUNDED_ACCOUNTS;
   // Unknown until the node says how many accounts it funds: a range from the fallback could
   // name accounts a smaller devnet does not fund.
@@ -379,7 +383,8 @@ export function WalletApp() {
           }
           const signing = keyInForce(withOwnerKey(policy, next.keySlot), loaded);
           if (signing !== undefined) {
-            next = { ...next, key: signing.key, keySlot: signing.keySlot, sender: next.address };
+            // The replacement may be of another scheme than the key the address comes from.
+            next = { ...next, key: signing.key, keySlot: signing.keySlot, scheme: signing.scheme, sender: next.address };
           }
         }
         if (!cancelled) {
@@ -923,11 +928,11 @@ export function WalletApp() {
   async function createAccount() {
     if (signer === undefined) return;
     try {
-      const seed = randomSeedHex(await signer.seedLength(scheme));
-      const info = await signer.loadKey({ kind: "seed", scheme, seed });
+      const seed = randomSeedHex(await signer.seedLength(newKeyScheme));
+      const info = await signer.loadKey({ kind: "seed", scheme: newKeyScheme, seed });
       // The label is given in the update below, from the list as it is then.
       const account: Omit<OwnAccount, "label"> = {
-        scheme,
+        scheme: newKeyScheme,
         seed,
         address: info.address,
         createdAt: Date.now(),
@@ -1133,6 +1138,9 @@ export function WalletApp() {
               choice={choice}
               active={current}
               canCreate={signer !== undefined && network !== undefined}
+              schemes={network?.schemes ?? []}
+              newKeyScheme={newKeyScheme}
+              onNewKeyScheme={setPickedScheme}
               onCreate={() => void createAccount()}
               onChoose={setChoice}
             />
@@ -1319,6 +1327,11 @@ export function WalletApp() {
                 )}
               </div>
             </div>
+            {/* Before an account is chosen, the picker beside Create an account sets the same scheme. */}
+            {choice !== undefined && network !== undefined && network.schemes.length > 1 && (
+              <SchemeSelect id="node-new-scheme" label="Scheme of new accounts" schemes={network.schemes}
+                value={newKeyScheme} onChange={setPickedScheme} />
+            )}
           </section>
 
           <p className="footnote">
@@ -1401,6 +1414,7 @@ export function WalletApp() {
             signer={signer}
             networkId={network.networkId}
             scheme={activeScheme}
+            schemes={network.schemes}
             delayParams={network.delayParams}
             me={active}
             myAccount={myAccount}
@@ -1429,6 +1443,7 @@ export function WalletApp() {
             signer={signer}
             networkId={network.networkId}
             scheme={activeScheme}
+            schemes={network.schemes}
             delayParams={network.delayParams}
             me={active}
             myAccount={myAccount}
@@ -1490,6 +1505,11 @@ function AccountChooser(props: {
   choice: AccountChoice | undefined;
   active: ActiveAccount | undefined;
   canCreate: boolean;
+  /** The schemes the network accepts; empty until the node says. */
+  schemes: string[];
+  /** The scheme a new account's key is of. */
+  newKeyScheme: string;
+  onNewKeyScheme: (scheme: string) => void;
   onCreate: () => void;
   onChoose: (choice: AccountChoice) => void;
 }) {
@@ -1534,6 +1554,10 @@ function AccountChooser(props: {
         <p className="small">
           A new key, made and kept in this browser. It starts empty: mint tokens into it from the devnet&apos;s faucet.
         </p>
+        {props.schemes.length > 1 && (
+          <SchemeSelect id="new-scheme" label="Signature scheme" schemes={props.schemes}
+            value={props.newKeyScheme} onChange={props.onNewKeyScheme} />
+        )}
         <div className="actions">
           <button className="btn primary big" onClick={props.onCreate} disabled={!props.canCreate}>
             Create an account

@@ -4,7 +4,8 @@ import { errorText } from "@/lib/errorText";
 import { useEffect, useRef, useState } from "react";
 
 import { type ActiveAccount, type KeyRef, type ReplacementKey, randomSeedHex, submitKeepingKey, withSender } from "@/lib/accounts";
-import { NEW_KEY_LINE, isRecoveryRow, withOneKey } from "@/lib/recovery";
+import { isRecoveryRow, newKeyLine, withOneKey } from "@/lib/recovery";
+import { SchemeSelect } from "./SchemeSelect";
 import { formatAmount, offeredPriceAtLeast } from "@/lib/amounts";
 import {
   CHANGE_FAULTS, type ChangeContext, type ChangeDraft, type ChangeFaultId, applyChangeFault,
@@ -24,7 +25,10 @@ interface PolicySheetProps {
   api: NodeApi;
   signer: SignerClient;
   networkId: number;
+  /** The account's scheme, which a new key is of unless another is picked. */
   scheme: string;
+  /** The schemes the network accepts, which a new key may be of. */
+  schemes: string[];
   timestamp: number;
   watcherChoices: string[];
   delayParams: DelayParams;
@@ -69,15 +73,17 @@ interface Review {
    * before Confirm, as when a recovery comes into force, and the request names its sender for it.
    */
   key: KeyRef;
-  /** The seed of the key the change makes the account's one key, for a key rotation. */
-  newSeed: string | undefined;
+  /** The scheme of `key`, which the review and the sent line name. */
+  signingScheme: string;
+  /** The key the change makes the account's one key, for a key rotation. */
+  newKey: { scheme: string; seed: string } | undefined;
 }
 
 type Step =
   | { kind: "form"; error: string | undefined; busy: boolean }
   | { kind: "review"; review: Review }
   | { kind: "signing"; review: Review }
-  | { kind: "done"; sent: SentTransaction; expectation: Expectation | undefined };
+  | { kind: "done"; sent: SentTransaction; expectation: Expectation | undefined; newKey: boolean; signingScheme: string };
 
 /** Re-submit the active policy to cancel transfers without editing any rule. */
 export function PolicySheet(props: PolicySheetProps) {
@@ -86,6 +92,7 @@ export function PolicySheet(props: PolicySheetProps) {
   const [mode, setMode] = useState<Mode>("change");
   const [form, setForm] = useState(() => formOf(inForce));
   const [rotate, setRotate] = useState(false);
+  const [newScheme, setNewScheme] = useState(props.scheme);
   const [index, setIndex] = useState(0);
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined, busy: false });
   const [pickedFault, setFault] = useState<ChangeFaultId>("none");
@@ -124,10 +131,12 @@ export function PolicySheet(props: PolicySheetProps) {
       if (pendingError !== undefined) return fail(pendingError);
       const edited = mode === "cancel" ? policy : changeFrom(policy, fields);
       // A rotation's key is made at Review, so the preview signs over the policy that names it.
-      const newSeed = mode === "change" && rotate ? randomSeedHex(await props.signer.seedLength(props.scheme)) : undefined;
-      const proposedPolicy = newSeed === undefined
+      const newKey = mode === "change" && rotate
+        ? { scheme: newScheme, seed: randomSeedHex(await props.signer.seedLength(newScheme)) }
+        : undefined;
+      const proposedPolicy = newKey === undefined
         ? edited
-        : withOneKey(edited, (await props.signer.loadKey({ kind: "seed", scheme: props.scheme, seed: newSeed })).keySlot);
+        : withOneKey(edited, (await props.signer.loadKey({ kind: "seed", ...newKey })).keySlot);
       if (mode === "change" && JSON.stringify(proposedPolicy) === JSON.stringify(policy)) {
         const text = "Nothing differs from the policy in force. To cancel the waiting transfers, pick that instead.";
         if (!props.checksOff) return fail(text);
@@ -160,7 +169,7 @@ export function PolicySheet(props: PolicySheetProps) {
         kind: "review",
         review: {
           draft,
-          lines: [...describeChange(draft.proposedPolicy, props.labelOf), ...(newSeed === undefined ? [] : [NEW_KEY_LINE])],
+          lines: [...describeChange(draft.proposedPolicy, props.labelOf), ...(newKey === undefined ? [] : [newKeyLine(newKey.scheme)])],
           delaySeconds: DELAY_SECONDS[policy.changePolicyTriplets[draft.tripletIndex]?.delay ?? 0]!,
           now,
           replaces: pending !== undefined,
@@ -172,7 +181,8 @@ export function PolicySheet(props: PolicySheetProps) {
           warnings,
           request,
           key: props.me.key,
-          newSeed,
+          signingScheme: props.scheme,
+          newKey,
         },
       });
     } catch (error) {
@@ -190,11 +200,11 @@ export function PolicySheet(props: PolicySheetProps) {
       );
       const sentAt = Date.now();
       const submit = () => props.api.submitSigned(tamperRaw(review.fault, signed.raw), signed.hash);
-      const answer = review.newSeed === undefined
+      const answer = review.newKey === undefined
         ? await submit()
         : await submitKeepingKey(
           submit,
-          { address: props.me.address, scheme: props.scheme, seed: review.newSeed, createdAt: sentAt },
+          { address: props.me.address, ...review.newKey, createdAt: sentAt },
           props.onKeepReplacementKey,
           props.onDropReplacementKey,
         );
@@ -217,7 +227,10 @@ export function PolicySheet(props: PolicySheetProps) {
         ...(review.draft.signingMode === "both" ? { coSignedBy: props.me.guardian?.label } : {}),
       };
       props.onSent(sent);
-      setStep({ kind: "done", sent, expectation: review.expectation });
+      setStep({
+        kind: "done", sent, expectation: review.expectation, newKey: review.newKey !== undefined,
+        signingScheme: review.signingScheme,
+      });
     } catch (error) {
       setStep({ kind: "form", error: errorText(error), busy: false });
     }
@@ -282,6 +295,10 @@ export function PolicySheet(props: PolicySheetProps) {
                   <input type="checkbox" checked={rotate} onChange={(e) => setRotate(e.target.checked)} />
                   Replace this account&apos;s key with a new one made in this browser
                 </label>
+                {rotate && props.schemes.length > 1 && (
+                  <SchemeSelect id="policy-new-scheme" label="Scheme of the new key" schemes={props.schemes}
+                    value={newScheme} onChange={setNewScheme} />
+                )}
                 <span className="hint small">
                   The account keeps its address. Once the change is in force, the wallet signs with the new key.
                 </span>
@@ -357,7 +374,7 @@ export function PolicySheet(props: PolicySheetProps) {
         <ReviewStep
           review={step.review}
           signing={step.kind === "signing"}
-          scheme={props.scheme}
+          scheme={step.review.signingScheme}
           guardianLabel={props.me.guardian?.label}
           onBack={() => setStep({ kind: "form", error: undefined, busy: false })}
           onConfirm={() => confirm(step.review)}
@@ -368,7 +385,7 @@ export function PolicySheet(props: PolicySheetProps) {
         <>
           <h2 id="policy-title">{step.sent.answer.kind === "refused" ? "Not sent" : "Sent"}</h2>
           <div className="step">
-            Signed in {(step.sent.signingMs / 1000).toFixed(2)} s with {props.scheme}
+            Signed in {(step.sent.signingMs / 1000).toFixed(2)} s with {step.signingScheme}
           </div>
           {step.sent.answer.kind === "accepted" && <p>{describeSent(step.sent)}. Activity shows it.</p>}
           {step.sent.answer.kind === "unconfirmed" && (
@@ -380,7 +397,7 @@ export function PolicySheet(props: PolicySheetProps) {
           {step.sent.answer.kind === "refused" && (
             <p className="error">
               The node refused it: {step.sent.answer.reason}
-              {step.sent.change?.includes(NEW_KEY_LINE) && ". The wallet will not sign with the new key."}
+              {step.newKey && ". The wallet will not sign with the new key."}
             </p>
           )}
           {step.expectation !== undefined && (
