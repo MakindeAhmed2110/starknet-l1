@@ -27,9 +27,7 @@ fn parent_head() -> ChainHead {
     }
 }
 
-/// The shared part of the templates on [`parent_head`] stamped `timestamp` holding `tx_list`,
-/// whose gas is `gas`.
-fn shared_at(tx_list: Vec<TxListEntry>, gas: u64, timestamp: u64) -> SharedTemplate {
+fn shared(tx_list: Vec<TxListEntry>, gas: u64) -> SharedTemplate {
     let content = BlockContent {
         gas_used: GasAmount(gas),
         tx_list_commitment: tx_list_root(&tx_list),
@@ -40,20 +38,10 @@ fn shared_at(tx_list: Vec<TxListEntry>, gas: u64, timestamp: u64) -> SharedTempl
         parent_head(),
         GasPrice(7),
         CompactTarget::from_bits(0x1d00_ffff).unwrap(),
-        timestamp,
+        TIMESTAMP,
         tx_list,
         content,
     )
-}
-
-/// [`shared_at`] stamped [`TIMESTAMP`].
-fn shared(tx_list: Vec<TxListEntry>, gas: u64) -> SharedTemplate {
-    shared_at(tx_list, gas, TIMESTAMP)
-}
-
-/// The template of [`shared_at`] that pays [`REWARD_ADDRESS`].
-fn template_at(tx_list: Vec<TxListEntry>, gas: u64, timestamp: u64) -> Template {
-    shared_at(tx_list, gas, timestamp).into_template(Address::from(REWARD_ADDRESS))
 }
 
 fn tx_hashes(bytes: &[u8]) -> Vec<TxHash> {
@@ -105,7 +93,7 @@ fn selection_dedups_ties_by_hash_and_handles_overflow() {
 fn template_header_fields_come_from_the_shared_part_and_the_address() {
     // The gas and the release commitment are the caller's: the selection executed in order,
     // not the candidates' sum.
-    let template = template_at(entries(&[2, 1]), 55, TIMESTAMP);
+    let template = shared(entries(&[2, 1]), 55).into_template(Address::from(REWARD_ADDRESS));
     assert_eq!(template.height, Height(42));
     assert_eq!(template.tx_list, entries(&[2, 1]));
     let header = template.header;
@@ -120,7 +108,7 @@ fn template_header_fields_come_from_the_shared_part_and_the_address() {
         header.difficulty_target,
         CompactTarget::from_bits(0x1d00_ffff).unwrap()
     );
-    let empty = template_at(vec![], 0, TIMESTAMP);
+    let empty = shared(vec![], 0).into_template(Address::from(REWARD_ADDRESS));
     assert_eq!(empty.header.gas_used, GasAmount(0));
     assert_eq!(empty.header.tx_list_commitment, tx_list_root(&[]));
 }
@@ -157,15 +145,6 @@ fn test_a_built_block_is_given_only_for_its_parent_its_selection_and_its_timesta
     // So is the cell before and the cell after: what a block releases depends on it.
     assert_eq!(built.block_for(parent, &tx_hashes(&[2, 1, 3]), 6), None);
     assert_eq!(built.block_for(parent, &tx_hashes(&[2, 1, 3]), 8), None);
-}
-
-#[test]
-fn same_block_ignores_the_timestamp() {
-    let template = template_at(entries(&[1]), 30, TIMESTAMP);
-    let later = template_at(entries(&[1]), 30, 1_700_000_999);
-    assert!(template.same_block(&later));
-    let other = template_at(entries(&[2]), 30, TIMESTAMP);
-    assert!(!template.same_block(&other));
 }
 
 #[test]

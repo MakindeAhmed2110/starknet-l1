@@ -22,21 +22,6 @@ pub struct Template {
     pub tx_list: Vec<TxListEntry>,
 }
 
-impl Template {
-    /// Whether `other` is the same block up to its `timestamp`.
-    pub fn same_block(&self, other: &Self) -> bool {
-        self.tx_list == other.tx_list
-            && Self::fixed_fields(&self.header) == Self::fixed_fields(&other.header)
-    }
-
-    fn fixed_fields(header: &BlockHeader) -> BlockHeader {
-        BlockHeader {
-            timestamp: 0,
-            ..*header
-        }
-    }
-}
-
 /// The part of a template that takes work to find: the commitment to the outcomes of the
 /// block's release phase, the block's gas and its priority fees, all found by running the
 /// phase and then the ordered transactions from the parent's state at the block's timestamp,

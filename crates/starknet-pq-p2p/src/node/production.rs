@@ -37,7 +37,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 .shared_template()
                 .is_some_and(|shared| !shared.all_in_pool(&self.pool))
         {
-            self.rebuild_template(now, producer.template.is_some());
+            self.rebuild_template(now, false);
             self.forget_past_held_cap(now);
         }
         self.template()
@@ -298,17 +298,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         Some((built, failed))
     }
 
-    /// Builds the next template and emits it if it changed, or if `force` (a new head or
-    /// timestamp). Emits `Template(None)` when block production must stop: while the node is
-    /// not synced, when the difficulty rule cannot say the target of the head's child, or while
-    /// a block on the head would be stamped further ahead of the clock than nodes accept.
-    ///
-    /// The selection is made again every time; the block's gas, its release commitment and
-    /// the root of its transaction list are computed only when the head, the selection or the
-    /// timestamp changed ([`Self::template_block`]). A pool transaction that fails in the
-    /// block is dropped from the pool and from the tables, like one evicted
-    /// (`ACCOUNT_TX_DESIGN.md`, 4.5).
-    pub(super) fn rebuild_template(&mut self, now: u64, force: bool) {
+    /// Publishes the next template, or a pause if production cannot continue.
+    /// The `repeat_pause` flag also announces a pause when already stopped.
+    /// Transactions that fail in the block leave the pool (account design §4.5).
+    pub(super) fn rebuild_template(&mut self, now: u64, repeat_pause: bool) {
         let Some(producer_config) = self.config.producer else {
             return;
         };
@@ -364,42 +357,33 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 ));
                 Some((shared, built_block, failed))
             });
-        let (shared, built_block, failed) = match built {
-            Some((shared, built_block, failed)) => (Some(shared), Some(built_block), failed),
-            None => (None, None, Vec::new()),
+        let producer = self.producer.as_mut().expect("checked above");
+        let (shared, failed) = match built {
+            Some((shared, built_block, failed)) => {
+                producer.built_block = Some(built_block);
+                (Some(shared), failed)
+            }
+            None if producer.template.is_none() && !repeat_pause => return,
+            None => (None, Vec::new()),
         };
         let template = shared.as_ref().map(|shared| {
             SharedTemplate::clone(shared).into_template(producer_config.reward_address)
         });
-        let changed = match (&producer.template, &template) {
-            (None, None) => false,
-            (Some(old), Some(new)) => !old.same_block(new),
-            _ => true,
-        };
-        let producer = self.producer.as_mut().expect("checked above");
-        if let Some(built_block) = built_block {
-            producer.built_block = Some(built_block);
+        // Earlier candidates stay usable only while producing on the same head (§6.8).
+        let on_the_same_head = producer
+            .last_shared
+            .as_ref()
+            .is_some_and(|last_shared| last_shared.parent_hash == head.hash);
+        if template.is_none() || !on_the_same_head {
+            producer.candidates.clear();
         }
-        if changed || force {
-            // The candidates made for reward addresses are of the head they were made on, and
-            // of a producer that produces (design §6.5, §6.8).
-            let on_the_same_head = producer
-                .last_shared
-                .as_ref()
-                .is_some_and(|last_shared| last_shared.parent_hash == head.hash);
-            if template.is_none() || !on_the_same_head {
-                producer.candidates.clear();
-            }
-            if let Some(template) = &template {
-                producer.last_shared = shared;
-                producer.template = Some(template.clone());
-            } else {
-                producer.template = None;
-            }
-            producer.forget_unlisted_candidate_txs();
-            producer.last_rebuild = now;
-            self.actions.push(Action::Template(template));
+        if shared.is_some() {
+            producer.last_shared = shared;
         }
+        producer.template = template.clone();
+        producer.forget_unlisted_candidate_txs();
+        producer.last_rebuild = now;
+        self.actions.push(Action::Template(template));
         for failed_tx in failed {
             if self.remove_from_pool(failed_tx).is_some() {
                 self.metrics.txs_dropped_in_template += 1;

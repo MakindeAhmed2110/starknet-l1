@@ -7405,12 +7405,9 @@ fn a_producer_whose_rule_knows_no_target_offers_no_template() {
         NOW,
     );
     assert!(node.is_synced());
+    assert_eq!(templates(&node.drain_actions()), vec![None]);
     assert_eq!(node.request_template(NOW + 1), None);
-    let offered: Vec<Template> = templates(&node.drain_actions())
-        .into_iter()
-        .flatten()
-        .collect();
-    assert_eq!(offered, vec![]);
+    assert_eq!(templates(&node.drain_actions()), vec![]);
 }
 
 // Where the node holds a transaction (the RPC API's status query).
