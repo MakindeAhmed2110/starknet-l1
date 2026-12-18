@@ -53,9 +53,7 @@ impl FakeAccount {
         &self.signing_key
     }
 
-    /// `body` as a transaction of the account design with this account's authorization as
-    /// the owner's, and no custody authorization. It signs whatever body it is given, even one whose sender is another account or one that says it is signed
-    /// with the custodian, so tests can build mismatched transactions.
+    /// Signs `body` as the sole owner, even if it names another sender.
     pub fn sign_action(&self, body: ActionBody) -> Result<Transaction, SigningError> {
         let owner = self
             .signing_key

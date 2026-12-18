@@ -75,7 +75,7 @@ pub struct AccountResult {
     pub nonce: Nonce,
     /// The policy at the head, initially the single key whose hash is the address.
     pub policy_state: PolicyStateResult,
-    /// The active alert. Absent before the first raise or after an explicit clear.
+    /// The alert issued by this account. Null when inactive.
     pub alert: Option<AlertResult>,
 }
 
@@ -103,7 +103,7 @@ impl AccountResult {
 /// An alert currently published by the account.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AlertResult {
-    /// Delay tag 3 through 9 from `ledger_core::Delay`. Tag 8 means one week.
+    /// Active alert level as a delay tag from 3 through 9.
     pub level: u8,
     /// Unix seconds when the current level took effect.
     pub level_set_at: DecimalU64,
@@ -143,12 +143,14 @@ impl SubmitResult {
 pub struct TxStatusResult {
     pub head: HeadRef,
     pub inclusion: Option<InclusionResult>,
-    /// Null when the included transaction did not request a delayed transfer.
+    /// Delayed transfer status. Null for other included transactions and omitted before inclusion.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delayed: Option<Option<DelayedResult>>,
 }
 
 impl TxStatusResult {
+    /// Reports the canonical inclusion and delayed transfer status of `tx_hash`.
+    ///
     /// # Errors
     ///
     /// Returns an internal error for inconsistent canonical status history.
@@ -190,11 +192,12 @@ pub struct InclusionResult {
     pub position: u32,
 }
 
-/// Depth counts both the named block and the head.
+/// A block on the current chain and its confirmation depth.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ConfirmedBlock {
     pub hash: BlockHash,
     pub height: Height,
+    /// Number of blocks from this block through the head, inclusive.
     pub depth: DecimalU64,
 }
 
@@ -219,15 +222,16 @@ impl ConfirmedBlock {
     }
 }
 
-/// The last scheduled time in Unix seconds and any final outcome at this head.
+/// The release schedule and outcome of a delayed transfer at this head.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DelayedResult {
+    /// Last scheduled release time in Unix seconds.
     pub release_at: DecimalU64,
-    /// Null until a release block decides the transfer. See ACCOUNT_TX_DESIGN.md §4.4.
+    /// Final release outcome. Null while the transfer waits.
     pub outcome: Option<ReleaseOutcomeName>,
-    /// Null unless the transfer was dropped.
+    /// Reason for dropping the transfer. Null otherwise.
     pub reason: Option<DropReasonName>,
-    /// Null while the transfer waits.
+    /// Block that released or dropped the transfer. Null while it waits.
     pub release_block: Option<ConfirmedBlock>,
 }
 
@@ -259,11 +263,11 @@ impl DelayedResult {
     }
 }
 
-/// Signers come from the committed block entry, even if the body is missing.
+/// The signer keys committed by a block entry, returned in full or as a digest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum EntrySigners {
-    /// Enough to reconstruct the transaction-list commitment.
+    /// A single digest of the ordered sender and guardian key lists.
     Compact { signer_keys_hash: Digest },
     /// Both ordered lists for decoded or raw body requests.
     Full {
@@ -279,7 +283,7 @@ pub struct EntryResult {
     pub tx_hash: TxHash,
     #[serde(flatten)]
     pub signers: EntrySigners,
-    /// Omitted unless requested. A missing body occupies a null slot.
+    /// Decoded transaction body when requested. Null if unavailable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<Option<BodyResult>>,
     /// Whether a canonical transfer paid at inclusion or entered the queue.
@@ -316,9 +320,9 @@ impl EntryResult {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransferEffectName {
-    /// Balances changed immediately.
+    /// The transfer settled in its inclusion block.
     Paid,
-    /// Release processing decides the payment later.
+    /// The transfer entered the release queue.
     Delayed,
 }
 
@@ -379,14 +383,14 @@ impl From<&ActionBody> for BodyResult {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ActionResult {
-    /// Payment to one or more recipients.
+    /// A request to pay the listed recipients as one batch.
     Transfer {
         /// Zero-based transfer row in the policy in force.
         triplet_index: u8,
-        /// Recipients and amounts in signed order.
+        /// Recipients and amounts in signed order. The list may be empty.
         transfers: Vec<Transfer>,
     },
-    /// Replacement of the entire account policy.
+    /// A proposal to replace the sender's entire account policy.
     ChangePolicy {
         /// Zero-based change row in the policy in force.
         triplet_index: u8,
@@ -541,13 +545,13 @@ impl BlockResult {
         })
     }
 
-    /// For a raw block response, `raw_bodies` encodes each available body and keeps a null slot for any missing
-    /// body. The caller reads the bodies and the stored AuxPoW together.
+    /// Adds the encoded header, transaction bodies and AuxPoW for `block`.
+    /// Missing bodies retain their positions as null entries.
     ///
     /// # Errors
     ///
-    /// [`ApiError::Internal`] for a block other than genesis with no AuxPoW, and for a
-    /// genesis block with one: every stored block but genesis has an AuxPoW.
+    /// Returns [`ApiError::Internal`] if the genesis block has an `aux_pow`
+    /// or any other block lacks one.
     pub(crate) fn with_raw(
         self,
         block: &BlockContents,

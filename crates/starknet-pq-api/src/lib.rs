@@ -42,9 +42,6 @@
 //! - [`mining_http_layer`]: the path, the method and HTTP basic authentication in front of them.
 //! - [`mining_server`]: their server.
 //! - [`node_build`]: `getnetworkinfo`, which tells a caller the node's build and connections.
-//!
-//! Every read takes one turn of the node's service loop, so its answer belongs to one head.
-//! Reads from a database snapshot, and the block stream over WebSocket, come later.
 
 pub mod api_error;
 pub mod api_server;

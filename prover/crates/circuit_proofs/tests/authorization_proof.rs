@@ -1,8 +1,7 @@
 //! Recursive authorization proofs end to end, under small configs so they prove in seconds on a
 //! laptop: one signature per leaf padded to 2^19 G-gate rows, or four on a larger trace than the
 //! folds', folds padded to 2^18, and 4 FRI queries, which is no security at all but the same
-//! circuits, tree and checks as the standard config. On a CI runner each takes minutes, so they are ignored there except in the
-//! merge queue.
+//! circuits, tree and checks as the standard config. CI skips the tests that generate proofs.
 //!
 //! Three transactions make three leaves: the leaf fold folds the first two, and the third with
 //! itself, then the fold folds those two leaf folds. The proof verifies for exactly their
@@ -31,7 +30,7 @@ use starknet_pq_authorization_proof::AuthorizationEntry;
 const TRACE_ROOT_OFFSET: usize = 16;
 
 #[test]
-#[ignore = "proves: minutes on a CI runner, so only the merge queue runs it"]
+#[ignore = "Generating proofs takes minutes on a CI runner."]
 fn test_a_proof_verifies_for_its_own_list_only() {
     let config = small_config(1, 1 << 19);
     let prover = AuthorizationProver::new(&config).expect("the config fits");
@@ -101,7 +100,7 @@ fn test_a_proof_verifies_for_its_own_list_only() {
 }
 
 #[test]
-#[ignore = "proves: minutes on a CI runner, so only the merge queue runs it"]
+#[ignore = "Generating proofs takes minutes on a CI runner."]
 fn test_one_transaction_is_a_leaf_folded_with_itself() {
     // Then that leaf fold is folded with itself, so the root is a proof of the fold.
     let config = small_config(1, 1 << 19);
@@ -120,7 +119,7 @@ fn test_one_transaction_is_a_leaf_folded_with_itself() {
 }
 
 #[test]
-#[ignore = "proves: minutes on a CI runner, so only the merge queue runs it"]
+#[ignore = "Generating proofs takes minutes on a CI runner."]
 fn test_a_proof_pushed_as_transactions_arrive_is_the_same_proof_and_another_config_refuses_it() {
     // Four signatures per leaf, on a 2^21-row trace, larger than the folds' 2^20: five
     // transactions make the leaves [a, b, c, d] and [e, e, e, e], so the last leaf is filled
@@ -187,7 +186,7 @@ fn test_a_proof_pushed_as_transactions_arrive_is_the_same_proof_and_another_conf
 }
 
 #[test]
-#[ignore = "proves: minutes on a CI runner, so only the merge queue runs it"]
+#[ignore = "Generating proofs takes minutes on a CI runner."]
 fn test_the_proofs_of_three_lists_combine_into_one_proof_of_those_lists_in_order() {
     let config = small_config(1, 1 << 19);
     let prover = AuthorizationProver::new(&config).expect("the config fits");
@@ -358,7 +357,7 @@ const VECTOR_PATH: &str = concat!(
 /// `SPQ_WRITE_PROOF_VECTOR=1` the test writes the file first: for a new format, or a new
 /// proving revision, with the pinned keys.
 #[test]
-#[ignore = "proves: minutes on a CI runner, so only the merge queue runs it"]
+#[ignore = "Generating proofs takes minutes on a CI runner."]
 fn test_the_committed_proof_vector_is_the_proof_of_its_signatures() {
     let format = ProofFormat::InsecureTest;
     let signatures: Vec<TxSignature> = proof_vector_inputs()

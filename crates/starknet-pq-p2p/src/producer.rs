@@ -90,10 +90,8 @@ impl BuiltBlock {
     }
 }
 
-/// A mature pool transaction that is eligible for the block (its `price` is at least the
-/// block's base price), offered to the template (design §6.2). The pool holds one transaction
-/// per sender, each valid on the head's state, so any selection of candidates passes the Nonce
-/// and Balance rules.
+/// A mature pool transaction offered for block selection (§6.2).
+/// Its price covers the block's base price, but execution can still fail after releases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TemplateCandidate {
     pub tx_hash: TxHash,

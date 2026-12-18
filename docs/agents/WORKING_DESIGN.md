@@ -2353,9 +2353,8 @@ So applying a block credits `reward_address` with `R₀ + Σ gas × priority_fee
 (4.2), and reverting it removes the same amount: both are functions of the header and the block's transactions.
 The supply changes by `R₀ − Σ gas × base_price` per block.
 
-**No waiting period for spending a reward.** It can be spent from the next block. Bitcoin
-makes a reward wait 100 blocks so that a reorg cannot invalidate transactions that spent it; here such a
-transaction is simply not valid on the new branch, and moves to `waiting` (5.4).
+**No waiting period for spending a reward.** A reward can be spent from the next block.
+After a reorg the node rechecks spends against the new balances and drops any it can no longer fund (5.3).
 
 ### 6.5 When the template is rebuilt, and who mines it
 
@@ -2375,7 +2374,7 @@ The search is memoryless, so restarting costs nothing. Events refer to section 5
 | Switch to a fork (4.6) | same; transactions of abandoned blocks are in the pool again | always, after the switch completes |
 | A transaction enters the pool and is mature (E1, or its maturity time passes) | transaction list, gas | *policy:* if it fits; rebuild at most once per second |
 | A transaction in the template is evicted or replaced (E7, 4.4 step 5) | transaction list, gas | yes |
-| Clock tick | `timestamp` | *policy:* with the rebuilds above, at least every few seconds. The block's gas and the root of its transaction list depend on the head and the ordered transactions alone, so a rebuild that leaves both as they were reads no transaction from storage and hashes nothing; the same holds when mining resumes after a peer's sync |
+| Clock tick | `timestamp`, releases, policy activation | Rebuild once the configured interval has elapsed if a template exists or a refresh is pending. Reuse execution only for the same parent, ordered selection and exact timestamp. |
 | A pending block arrives | nothing | no: never build on a pending block |
 | A competing block at the same height | nothing, unless fork choice switches | only on a switch |
 
@@ -2837,8 +2836,8 @@ For each covered transaction, as it executes under the keys its block's transact
 - **A range** is a run of consecutive blocks, the prover's unit of work: workers prove ranges in parallel. It
   closes at `RANGE_MAX_SIGNATURES` or `RANGE_MAX_BLOCKS`, once its blocks are `RANGE_DEPTH` deep. Ranges chain
   from genesis: each starts where the previous one ended. **Every range has at least one entry**: a proof
-  needs one (8.1), so a prover closes no range without a signature, and a range of empty
-  blocks stays open past `RANGE_MAX_BLOCKS` until a signature comes. A node refuses a listed range with no
+  needs one (8.1), so the prover waits for a covered signature even past `RANGE_MAX_BLOCKS`. Uncovered
+  transactions still count toward the record limit (8.9). A node refuses a listed range with no
   entry. Empty blocks need no proof, so the proven chain's end waits through an idle stretch at no cost.
 - **The chain proof** covers every range from genesis to some range end. The prover folds each range's proof
   onto it as soon as the range is proven. A range's own proof is never sent to a node or stored by one.
@@ -3242,12 +3241,14 @@ A prover is a node that does not mine. It follows the chain, proves ranges and k
 protocol role: it is trusted by no one, and any node may run one.
 
 - **Closing a range** (built: `range_policy`). The next range starts after the previous one's last block, or
-  after genesis. It closes at the first block at least `RANGE_DEPTH` deep where it holds
-  `RANGE_MAX_SIGNATURES` signatures, or holds a signature and spans `RANGE_MAX_BLOCKS` blocks. A range with
-  no signature stays open however many blocks it spans, and the first block that brings one closes it (8.4). `RANGE_MAX_BLOCKS` is at most 1,024, and bounds a range only once it holds a signature: a range whose first
-  signature comes later than that spans more blocks. Whatever the settings, a range holds at most 16,384
-  signatures. This worker limit is independent of the peer transaction list limit. The first block must
-  fit in an empty range even if all 8,192 entries carry both owner and guardian signatures.
+  after genesis. Only covered signatures count toward `RANGE_MAX_SIGNATURES`. The prover adds
+  blocks once they are `RANGE_DEPTH` deep. It closes the range when it reaches the signature
+  threshold or spans `RANGE_MAX_BLOCKS` blocks, provided it has at least one covered signature.
+  If the block threshold (at most 1,024) passes without one, the range stays open until a
+  block brings one (8.4).
+  A range closes before a block that would take it over the worker limit of 16,384 covered
+  signatures. This limit is independent of the peer transaction list limit and accommodates
+  a whole block of 8,192 transactions with one owner and one guardian signature each.
 - **Proving on several machines** (built: `spq-prover work`, `worker_pool`, `worker_protocol`). One proof
   hardly speeds up past 16 threads, so a prover gives its ranges to **proving workers**, each on a machine of
   its own. A worker has no node and no chain. It connects to the prover, proves the ranges it is given, one at
@@ -3286,12 +3287,11 @@ protocol role: it is trusted by no one, and any node may run one.
     ranges, reports the state once, and waits until the end is on the chain again or the node has dropped the
     reverted ranges (8.6).
   - **The records of a range.** A range is listed whole, one record per transaction, and a listing holds
-    at most `MAX_RECORDS_PER_REPLY` records (8.5). A range that holds a signature closes before a block whose
-    transactions would carry it past that. One that holds none cannot close (8.4): if its records with all the
-    transactions of the next block, covered or not, are more than a listing holds, no listing can hold the
-    range, and the prover stops with an error that names that block's height. On a network that accepts only
-    the circuit's scheme every transaction is covered, so a range holds a signature from its first transaction
-    and this cannot happen; on one that accepts others it can (Schemes, below).
+    at most `MAX_RECORDS_PER_REPLY` records (8.5). A range with a covered signature closes before
+    a block that would exceed this limit. Without a covered signature the range cannot close.
+    If the next block would exceed the limit, the prover stops with `RangeCannotBeListed` and
+    the block's height. This can happen even on a network that accepts only SLH-BLAKE2s-128s
+    if the transactions use signer layouts the proof cannot cover (8.2).
   - **A range that fails.** The prover verifies each proof a worker returns, of a range or of a fold, before it
     uses it. A range that was not proven, or whose proof does not verify, is given to the workers again, and a
     fold that failed is tried again with the range's proof kept, each after 30 seconds. Either costs that one job:
@@ -3309,14 +3309,10 @@ protocol role: it is trusted by no one, and any node may run one.
     Progress requires a peer that holds it. A chain proof the node already holds must be of the prover's
     format: one of another format, kept from a run under it, stops the prover with an error, since it cannot fold
     onto that proof.
-  - **Schemes.** The network must accept the scheme the circuit verifies, SLH-BLAKE2s-128s; `spq-prover prove`
-    refuses a network that does not, since no range would ever close. The network may accept others: a
-    transaction with a signature of another scheme is not covered (8.2), so its record says so, the prover gives
-    no worker its signatures and the proofs hold no entry of it, and a node keeps it whole and serves it whole.
-    A range closes only once it holds a covered signature, so the proven chain trails the head further while
-    transactions of the circuit's scheme are rare, and a range that holds no covered signature stops the
-    prover once its records with the next block's transactions are more than a listing holds
-    (`RangeCannotBeListed`, as in "The records of a range" above).
+  - **Coverage.** `spq-prover prove` requires the network to accept SLH-BLAKE2s-128s. A transaction
+    is covered only if all its signatures use that scheme and its signer layout fits the record (8.2).
+    Otherwise the prover marks the entire transaction `NotCovered` and sends none of its signatures
+    to workers. Nodes keep and serve the signed transaction and verify all its signatures directly.
   - The process: `spq-prover prove --workers-listen ADDR`, with `spq-devnet run`'s flags for its node. It
     proves nothing itself, so without a worker nothing is proven.
 - **What a prover computes once** (built: `tree_circuits`, `stwo_backend`). Every proof of a circuit opens the

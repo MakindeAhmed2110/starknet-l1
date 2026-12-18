@@ -66,7 +66,7 @@ async fn next_message(stream: &mut TcpStream) -> WorkerMessage {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "proves: minutes on a CI runner, so only the merge queue runs it"]
+#[ignore = "Generating proofs takes minutes on a CI runner."]
 async fn test_a_worker_proves_one_range_at_a_time_cancels_and_proves_a_lost_range_again() {
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
         .await
@@ -167,7 +167,7 @@ async fn test_a_worker_proves_one_range_at_a_time_cancels_and_proves_a_lost_rang
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "proves: minutes on a CI runner, so only the merge queue runs it"]
+#[ignore = "Generating proofs takes minutes on a CI runner."]
 async fn test_a_worker_combines_two_proofs_in_order_and_refuses_one_that_is_not_of_its_output() {
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
         .await

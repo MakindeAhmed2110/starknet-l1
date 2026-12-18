@@ -221,7 +221,7 @@ pub enum CompactTargetError {
     Negative,
     /// The target does not fit 256 bits, as in Bitcoin.
     Overflow,
-    /// The target is zero, which no hash meets.
+    /// Zero is an invalid target.
     Zero,
     /// The four bytes give a target whose compact form is other bytes: one target has one
     /// encoding.

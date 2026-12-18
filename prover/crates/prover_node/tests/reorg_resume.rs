@@ -175,7 +175,7 @@ async fn settled(what: &str, node: &NodeHandle, producer: &NodeHandle) -> (Block
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "proves: minutes on a CI runner, so only the merge queue runs it"]
+#[ignore = "Generating proofs takes minutes on a CI runner."]
 async fn a_prover_resumes_from_the_chain_proof_it_kept_at_the_range_end_before_a_fork() {
     // The first stretch: one producer mines, two follow it, and so does the prover's node.
     let first = producer(1, vec![]).await;

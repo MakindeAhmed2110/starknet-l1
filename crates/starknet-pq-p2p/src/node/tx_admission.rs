@@ -39,16 +39,8 @@ impl AdmissionRules {
 }
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
-    /// What [`Self::submit_transaction`] answers for `transaction` from the checks that come
-    /// before its authorization (design §4.4 steps 2 and 4), for a caller that verifies a
-    /// submitted authorization itself, off the node's own work, and would otherwise verify one
-    /// that fails them: an exact retry of a transaction the node placed, one a block of the
-    /// current chain includes, one no block can ever include, one the state at the tip refuses.
-    /// `None` means submitting it verifies its authorization: it passed those checks; the node
-    /// stores its body, alone or held for a block off the current chain, and judges it on its
-    /// own when it is submitted; or the replacement margin refuses it, an answer that names the
-    /// sender's pool transaction and so waits for an authorization by the sender's keys. Nothing
-    /// is verified here, and nothing is placed; a refusal is counted as submitting it counts one.
+    /// Returns the submission outcome for `transaction` when no signature check is needed (§4.4).
+    /// `None` means the caller must continue with verification.
     pub fn outcome_before_authorization(
         &mut self,
         transaction: &Transaction,
@@ -184,16 +176,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.admission_rules().check_body(action).is_ok()
     }
 
-    /// The state checks of admission (design §4.4 step 4, `ACCOUNT_TX_DESIGN.md` 4.5) against
-    /// the head: every rule of execution, with the most the transaction can pay in place of
-    /// its fee, on the head's state at the head's own timestamp. No release phase runs first,
-    /// and the clock is not read, so every node on the head judges a transaction alike. A
-    /// transaction whose standing the next block's timestamp or release phase changes is
-    /// misjudged: one they make valid is refused, and its wallet offers it again a block
-    /// later; one they make invalid is admitted, fails in a template and is dropped there.
-    /// The keys of its signatures are read and the signatures are not: these checks read a
-    /// few rows, so they come before the authorization. Returns the transaction's gas at the
-    /// head's state.
+    /// Returns the gas required at the current head or the reason for refusal.
+    /// A later release or policy activation can change eligibility before inclusion.
     pub(super) fn check_state(&self, transaction: &Transaction) -> Result<GasAmount, Refusal> {
         match self.executor.check_action_at_head(
             &self.storage,
@@ -210,21 +194,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// Design §4.4 steps 2 to 5 for a transaction the node does not hold, whoever offers it:
-    /// a peer in a reply or the node's own user. One function, so that the two cannot come
-    /// to disagree; what each does with a transaction that is not admitted is its own.
-    ///
-    /// Step 2: one no block can ever include is not admitted. Step 4: the state checks and
-    /// the replacement margin, which cost little, come before the authorization. They are
-    /// skipped for a copy a pending block lists, signed by the keys the block names (step 3):
-    /// the block needs it whatever the head's state says of it, and the block's state
-    /// validation checks those keys. A copy signed by other keys is not the block's and is
-    /// checked as any other. Each role list must use canonical key order.
-    ///
-    /// Steps 3 and 5 never keep an invalid authorization. The hash excludes signatures,
-    /// so keeping an invalid copy would let it stand in for the real
-    /// transaction in every block that lists the hash. `metrics.txs_refused` and
-    /// `metrics.invalid_signatures` are counted here.
+    /// Checks whether `transaction` meets the admission rules, including signature validity (§4.4).
     pub(super) fn check_offered_tx(
         &mut self,
         transaction: &Transaction,
@@ -242,11 +212,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         Ok(())
     }
 
-    /// Admission's checks before the authorization (design §4.4 steps 2 and 4): whether a block
-    /// can ever include `transaction`, then, unless a pending block lists it, the state checks
-    /// and the replacement margin. One function for admission and for a submission's early
-    /// answer ([`Self::outcome_before_authorization`]), so that the two cannot come to disagree.
-    /// Its callers count a refusal they report.
+    /// Checks the network rules for `transaction`. An exact match for a pending block
+    /// entry is exempt from checks against the current head and pool (§4.4).
     fn check_before_signatures(&mut self, transaction: &Transaction) -> Result<(), NotAdmitted> {
         self.check_includable(transaction)
             .map_err(NotAdmitted::NeverIncludable)?;
@@ -261,10 +228,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         Ok(())
     }
 
-    /// Admission's checks on the head's state (design §4.4 step 4): the state checks, then the
-    /// replacement margin. A transaction with the nonce of its sender's
-    /// pool transaction goes on only if it would replace that one; any other is refused here,
-    /// with its authorization not looked at.
+    /// Checks eligibility at the head and any required replacement bid.
     fn check_state_and_replacement(
         &mut self,
         transaction: &Transaction,

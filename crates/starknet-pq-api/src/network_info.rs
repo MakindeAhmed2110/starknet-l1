@@ -25,7 +25,7 @@ pub struct NetworkInfo {
     pub schemes: Vec<u8>,
     /// The transaction versions accepted by `spq_submitTransaction`, in strictly increasing order.
     pub tx_versions: &'static [u8],
-    /// The interval the network holds between blocks, in seconds.
+    /// Target interval between blocks in seconds.
     pub block_interval_seconds: DecimalU64,
     /// How far ahead of a node's clock a block's timestamp may be, in seconds.
     pub max_future_timestamp_seconds: DecimalU64,
@@ -37,21 +37,18 @@ pub struct NetworkInfo {
     pub funded_accounts: Option<DecimalU64>,
     /// The commit the node was built from; `None` (JSON `null`) when the build recorded none.
     pub node_commit: Option<&'static str>,
-    /// The parameters the rules of delays, alerts and policy changes read.
+    /// Fee and release limits for account actions.
     pub delay_params: DelayParamsInfo,
 }
 
-/// The parameters of a network's rules of delays, alerts and policy changes
-/// (`ledger_core::DelayParams`), as `spq_getNetwork` gives them: what a wallet needs to build a
-/// policy and an alert the network takes. Times are in seconds; amounts are decimal strings of
-/// base units.
+/// The network's priority fee caps and per-block release gas budget.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DelayParamsInfo {
+    /// Maximum priority fee per unit of gas for a policy change.
     pub max_policy_change_tip: GasPrice,
-    /// The most an alert names as its priority fee per unit of gas, in base units. Inclusive.
+    /// Maximum priority fee per unit of gas for an alert.
     pub max_alert_tip: GasPrice,
-    /// The most a block's release phase examines, in the weight of the delayed transfers it
-    /// reads.
+    /// Gas budget for processing delayed transfers in one block.
     pub block_release_gas_limit: GasAmount,
 }
 

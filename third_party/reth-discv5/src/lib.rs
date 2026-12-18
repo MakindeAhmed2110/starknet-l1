@@ -326,7 +326,7 @@ impl Discv5 {
         }
     }
 
-    /// Processes a discovered peer. Returns `true` if peer is added to
+    /// Returns a reachable peer if it passes the discovery filters.
     pub fn on_discovered_peer(
         &self,
         enr: &discv5::Enr,

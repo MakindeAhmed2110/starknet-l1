@@ -627,19 +627,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// Extends the node's proven chain by `listing`, whose first range starts after the block
-    /// `after`, over blocks the node holds on its current chain (design §8.4): what a prover
-    /// gives its own node, range by range. The node takes nothing on trust. It derives each
-    /// range's entries from the transactions it holds and the listing's records, folds the
-    /// ranges' digests onto the output its proven chain ends with, and stores the listing
-    /// only if the proof verifies for the result: the ranges with their digests, the records,
-    /// and the proof as its latest chain proof. The chain proof it replaces is kept as a
-    /// checkpoint if the interval it ends would not fit one reply with the new ranges
-    /// ([`IntervalSize::ends_at_checkpoint_before`]). No signature is dropped here: a node set
-    /// to replace them does so on a tick ([`Self::replace_signatures_tick`]).
-    ///
-    /// The proof is verified here, before this returns: for a caller that can wait that
-    /// long. One that cannot uses [`Self::begin_extend_proven_chain`].
+    /// Verifies `listing` and extends the proven chain from its current tip, `after` (§8.4).
+    /// For asynchronous verification use [`Self::begin_extend_proven_chain`].
     ///
     /// # Errors
     ///

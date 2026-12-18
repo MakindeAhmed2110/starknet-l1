@@ -45,8 +45,7 @@ pub struct ProducerConfig {
 /// from the rest of the config ([`NodeConfig::genesis_header`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GenesisParams {
-    /// Seconds since the Unix epoch; at most
-    /// [`MAX_BLOCK_TIMESTAMP`](ledger_core::MAX_BLOCK_TIMESTAMP).
+    /// Unix time in seconds, at most [`MAX_BLOCK_TIMESTAMP`].
     pub timestamp: u64,
     /// The base price the first block's is computed from.
     pub base_price: GasPrice,
@@ -116,8 +115,8 @@ pub struct NodeConfig {
     /// A pool transaction is dropped this long after it entered the pool (`pool_tx_ttl`,
     /// design §5.3 E6). Housekeeping, not expiry.
     pub pool_tx_ttl_secs: u64,
-    /// A transaction replaces the sender's pool transaction only if both its `price` and its
-    /// `priority` are higher by at least this many percent (`replace_bump`, design §4.4 step 5).
+    /// Minimum percentage increase in both price and priority when neither
+    /// transaction takes precedence by action or delay (§4.4).
     pub replace_bump_percent: u64,
     pub waiting_limits: WaitingLimits,
     /// Records the executor's account cache holds (design §5.2).
@@ -290,8 +289,7 @@ pub enum ConfigError {
     /// `block_gas_limit` is below [`KIND_GAS_MAX`], the most gas one transaction can have:
     /// a transaction could fit no block.
     BlockGasLimit { value: GasAmount },
-    /// The genesis header's `timestamp` is above
-    /// [`MAX_BLOCK_TIMESTAMP`](ledger_core::MAX_BLOCK_TIMESTAMP), the last a block may carry.
+    /// The genesis timestamp exceeds [`MAX_BLOCK_TIMESTAMP`].
     GenesisTimestamp { timestamp: u64 },
     /// A value that must be positive is zero (`what` names it).
     Zero { what: &'static str },

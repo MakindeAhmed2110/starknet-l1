@@ -1,16 +1,9 @@
-//! One TCP connection per peer (design §1.4). The dialer opens it and sends a [`Preamble`]
-//! that names its network; the acceptor reads the preamble within a timeout. Every message
-//! to the peer then goes on it, in the order queued (see [`crate::framing`]).
+//! Each peer uses one TCP connection. The dialer identifies its network in a [`Preamble`].
+//! The acceptor enforces a timeout. Messages arrive in queue order (see [`crate::framing`]).
+//! Linux also limits unsent socket data to reduce delays on slow links.
 //!
-//! A message waits behind what is queued before it, in the service's send queue and in the
-//! kernel's send buffer. The service keeps its queue near a megabyte; the kernel's buffer
-//! grows to several on a busy connection, which on a slow link is seconds. [`tune`] therefore
-//! limits the data the kernel holds unsent (`TCP_NOTSENT_LOWAT`), on Linux, so that the
-//! service's limit is the one that counts.
-//!
-//! Session authentication runs on the connection through [`SessionAuthenticator`] before the
-//! protocol handshake; TLS itself and the signature scheme are still open and not implemented
-//! here, so [`NoSessionAuth`] is the only authenticator.
+//! The protocol handshake follows [`SessionAuthenticator`]. The only current implementation,
+//! [`NoSessionAuth`], provides no authentication.
 
 use core::fmt;
 use std::future::Future;

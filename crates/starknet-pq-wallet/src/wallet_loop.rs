@@ -70,13 +70,10 @@ pub fn timings(wallet: &SharedWallet) -> WalletTimings {
     lock(wallet).timings().clone()
 }
 
-/// Every `interval`, check the chain head and refresh account records if it changed.
-/// With peers connected, reannounce transactions that are due and send at most one
-/// new order from an account that may send one ([`next_sender`]). `routing` selects the recipients
-/// of each announcement.
-///
-/// An increase in peer count makes all pending transactions due for reannouncement.
-/// The task ends when the node stops.
+/// Starts the wallet task. Every `interval`, it refreshes accounts if the head changed.
+/// With peers connected, it reannounces due transactions and sends at most one new order.
+/// The `routing` policy selects the peers. An increase in peer count makes all pending transactions
+/// due for reannouncement. The task ends when the node stops.
 pub fn spawn(
     handle: NodeHandle,
     wallet: SharedWallet,

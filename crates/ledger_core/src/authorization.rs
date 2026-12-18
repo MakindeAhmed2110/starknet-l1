@@ -19,12 +19,13 @@
 //!   BLAKE2s instantiation is this repository's own.
 //! - SLH-BLAKE2s-128f (the same modules): the 128f ("fast") parameters with BLAKE2s — 32-byte keys
 //!   and 17,088-byte signatures, faster to sign than 128s. Its `H_msg` is MGF1-BLAKE2s, since the
-//!   34-byte digest exceeds BLAKE2s's 32-byte output. Also not a NIST instantiation, and not yet
-//!   verified by the signature circuit.
+//!   34-byte digest exceeds BLAKE2s's 32-byte output.
 //! - SLH-DSA-SHA2-128f (FIPS 205, the `slh-dsa` crate): SLH-DSA-SHA2-128s's hash at the 128f
 //!   parameters — 32-byte keys and 17,088-byte signatures, faster to sign.
 //!
-//! Which scheme the ledger settles on is open; another one is another variant here.
+//! The circuit library supports both SLH-BLAKE2s variants and SLH-DSA-SHA2-128s.
+//! The current authorization proof formats cover only SLH-BLAKE2s-128s.
+//!
 //! Signing is deterministic in all four, so a key signs a message the same way every time and
 //! needs no randomness: SLH-DSA's deterministic variant (FIPS 205 Algorithm 22 with `opt_rand` set
 //! to `PK.seed`).
@@ -57,11 +58,11 @@ pub enum SignatureScheme {
     /// signatures and slow signing.
     SlhDsaSha2_128s,
     /// SLH-BLAKE2s-128s: SLH-DSA's algorithms at the 128s parameters with BLAKE2s (see the
-    /// `slh_blake2s` module). The scheme the signature circuit verifies.
+    /// `slh_blake2s` module).
     SlhBlake2s128s,
     /// SLH-BLAKE2s-128f: SLH-DSA's algorithms at the 128f parameters with BLAKE2s (see the
     /// `slh_blake2s` module). Larger signatures (17,088 bytes) and faster signing than 128s; its
-    /// `H_msg` is MGF1-BLAKE2s. The signature circuit does not verify it.
+    /// `H_msg` is MGF1-BLAKE2s.
     SlhBlake2s128f,
     /// SLH-DSA-SHA2-128f (FIPS 205): the SHA-256 instantiation at the 128f parameters, NIST
     /// category 1, with larger signatures (17,088 bytes) and faster signing than 128s.

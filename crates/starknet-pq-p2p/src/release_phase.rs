@@ -26,35 +26,14 @@ const LEAST_KEY: DelayedTransferKey = DelayedTransferKey {
     sequence_number: 0,
 };
 
-/// Runs the release phase of a block stamped `now`, in seconds since the Unix epoch, on
-/// `state`, which holds what the block's parent left, and returns each row it examined, in
-/// order, with its transaction hash and local effect.
-///
-/// With a budget that starts at the network's `block_release_gas_limit`, it reads the head of
-/// the queue until there is none, the head's release time is above `now`, or the head's
-/// weight is above what is left of the budget: it stops at the first row that does not fit,
-/// and looks for no lighter one behind it. Each row it examines counts its whole weight,
-/// whatever becomes of it:
-///
-/// - a row whose cancel count is not its sender's is deleted: the sender requested a policy
-///   change since;
-/// - a row whose release point, under the sender's policy in force and the alerts active at
-///   this block among the watchtowers it names, is above `now`, is deleted and written again
-///   under that release point;
-/// - a row whose sender's balance is below the sum of its amounts is deleted, and nothing of
-///   it is paid;
-/// - any other row is paid: the sender is debited, each recipient credited, and the row
-///   deleted.
+/// Processes due transfers in queue order at Unix second `now`, before new transactions.
+/// Stops at the first row that exceeds the remaining release budget. Returns the outcomes
+/// in order, including postponements.
 ///
 /// # Errors
 ///
-/// [`TxFailure::BrokenInvariant`] with the rule of the state that is broken: a row whose
-/// sender has no policy row ([`BrokenInvariant::DelayedTransferSenderHasNoPolicy`]), a policy
-/// row or a watchtower's record no rule writes, amounts that do not fit their type, a write
-/// the queue refuses. [`TxFailure::Overflow`] for a credit that overflows a balance. After
-/// either, the block is invalid and `state` is to be dropped: the phase may have written
-/// part of its rows. [`TxFailure::TimestampPastBound`] for a `now` no block may be stamped,
-/// before anything is read.
+/// An invalid timestamp, inconsistent state or balance overflow invalidates the block.
+/// Discard `state` on error.
 pub(crate) fn run_release_phase(
     state: &mut BlockState<'_, impl StateStorage>,
     params: &ExecutionParams,

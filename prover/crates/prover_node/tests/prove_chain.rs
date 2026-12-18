@@ -198,7 +198,7 @@ async fn blocks_with_txs(handle: &NodeHandle) -> Vec<BlockWithTxs> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "proves: minutes on a CI runner, so only the merge queue runs it"]
+#[ignore = "Generating proofs takes minutes on a CI runner."]
 async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     let producer = launch(&config(vec![], Some(1), None)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();

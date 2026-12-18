@@ -109,10 +109,10 @@ pub const MAX_ACTION_BODY_BYTES: usize = 1
     + 1
     + METADATA_BYTES;
 
-/// A transfer or policy change signs exactly one row index. An alert has no index.
+/// The operation requested by a transaction. Transfers and policy changes select a policy row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Pay the recipients in list order. The list may be empty.
+    /// Pay the listed recipients as one batch. The list may be empty.
     Transfer(TripletIndex, Transfers),
     /// Propose a complete replacement policy.
     ChangePolicy(TripletIndex, AccountPolicy),
@@ -125,7 +125,7 @@ impl Action {
     const CHANGE_POLICY_TAG: u8 = 1;
     const ALERT_TAG: u8 = 2;
 
-    /// The action and exact triplet to authorize against the policy in force.
+    /// The action to authorize and its policy row, if applicable.
     pub const fn action(&self) -> PolicyAction {
         match self {
             Self::Transfer(index, _) => PolicyAction::Transfer(*index),
@@ -216,17 +216,12 @@ impl ActionBody {
             + self.metadata.map_or(0, |_| METADATA_BYTES)
     }
 
-    /// Check the decoded body before reading any account state: `priority` is at most `price`,
-    /// then the action. A `priority` above `price` would pay what `price` does in every block.
-    /// Smaller priorities can still tie: in a block of base price `base`, every one from
-    /// `price - base` up pays what `price` does.
-    /// Only a policy change consults `enabled`, the network's enabled signature
-    /// schemes. Transfers and alerts ignore it.
+    /// Validates the action and requires `priority` to be at most `price`.
+    /// Each logical key in a proposed policy must support a scheme in `enabled`.
     ///
     /// # Errors
     ///
-    /// Returns a priority above the price, then the first invalid transfer, alert level or
-    /// proposed policy condition.
+    /// A priority above the price takes precedence over an invalid action.
     pub fn check(&self, enabled: SchemeSet) -> Result<(), ActionBodyError> {
         if self.priority > self.price {
             return Err(ActionBodyError::PriorityAbovePrice);
@@ -468,8 +463,7 @@ pub struct TxHash(pub Digest);
 
 impl_digest_newtype!(TxHash);
 
-/// The hash of a public key with its scheme: what the state keeps of a key that signs for
-/// an account, in place of the key (see `PublicKey::key_hash`).
+/// Hash of a public key and its signature scheme.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize), serde(transparent))]
 pub struct KeyHash(pub Digest);

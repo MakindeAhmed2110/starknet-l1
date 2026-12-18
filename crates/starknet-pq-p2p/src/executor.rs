@@ -49,8 +49,7 @@ pub enum StateFailure {
     },
     /// The header's `gas_used` is above `block_gas_limit`.
     GasAboveLimit,
-    /// The header differs from `expected`, the root of the block's final release outcomes
-    /// ([`release_commitment`](crate::release_outcome::release_commitment)).
+    /// The header's [`release_commitment`] differs from the digest of the final release outcomes.
     ReleaseCommitmentMismatch { expected: Digest },
     /// A balance or a nonce would overflow.
     Overflow { index: usize },
@@ -85,9 +84,7 @@ pub struct BlockFields {
 /// A block that passed [`Executor::apply_kinds`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppliedBlock {
-    /// Every state row the block wrote, then its undo record, then the keys that signed its
-    /// transactions ([`WriteOp::PutBlockSignerKeys`]), then its list of releases
-    /// ([`WriteOp::PutBlockReleases`]).
+    /// State changes, undo data, signer keys, release results and delayed transfer status updates.
     pub writes: Vec<WriteOp>,
     /// The keys that signed each of the block's transactions, in block order.
     pub signers: Vec<ResolvedSigners>,
@@ -96,8 +93,7 @@ pub struct AppliedBlock {
     pub releases: Vec<ReleaseListEntry>,
 }
 
-/// A transaction of the account design as a block executes it: its body, and the keys whose
-/// signatures on it were verified or proven.
+/// A transaction body and the signer keys committed by its block entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SignedBody<'a> {
     pub body: &'a ActionBody,
@@ -137,19 +133,13 @@ impl Executor {
             .unwrap_or_else(|| storage.account(address))
     }
 
-    /// Applies the block after the head: the release phase ([`crate::release_phase`]) on the
-    /// state the parent left, then
-    /// `transactions` in order, each with the keys that signed it, then the producer's income.
-    /// The header's `release_commitment` must be the commitment to the final outcomes of the phase.
-    /// The rules of each transaction are [`crate::tx_execution`]'s, in a block of the header's
-    /// timestamp and base price. Executing reads bodies and signers only: a signature is
-    /// verified, or proven, before. On success the state is the one after the block, and the
-    /// returned writes hold every state row the block wrote, then its undo record, the same
-    /// rows as they were before the block, in key order, then the keys that signed each
-    /// transaction, as bits under the policies in force at its point, the block's list of
-    /// releases, and its entries in the status index: one for each transfer it requested that
-    /// waits, and one for each row its release phase examined. On failure the state is
-    /// unchanged.
+    /// Applies releases, `transactions` in block order and the producer's income.
+    /// Returns the resulting changes and undo data. Callers must verify the signatures
+    /// or their proof before committing the block.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateFailure`] if the block fails validation, leaving the state unchanged.
     pub fn apply_kinds(
         &mut self,
         storage: &impl StateStorage,

@@ -384,9 +384,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 let target = self
                     .rules
                     .next_target(head_header, &|hash| self.chain.get(hash).copied())?;
-                // Design §6.2: pool transactions that are mature and eligible, their `price` at
-                // or above the base price. Each is valid on the head's state and the pool has one
-                // per sender, so any selection passes the Nonce and Balance rules.
                 let mature_before = now.saturating_sub(producer_config.maturity_secs);
                 let candidates: Vec<TemplateCandidate> = self
                     .pool

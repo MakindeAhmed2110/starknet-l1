@@ -71,13 +71,7 @@ impl ProofFormat {
         }
     }
 
-    /// The keys of the three circuits of this format's tree, pinned: what the circuits built
-    /// from [`Self::config`] give at the proving revision of the workspace's `Cargo.toml`. Tests
-    /// of the prover workspace build the circuits and compare
-    /// (`test_the_pinned_insecure_test_keys_are_those_of_its_circuits`, and
-    /// `test_the_pinned_standard_keys_are_those_of_its_circuits`, ignored for the 19 GB it takes:
-    /// run it with `--run-ignored all`); a change to a circuit, to a config or to the proving
-    /// revision changes them, and is a new format unless no network runs the old one.
+    /// The circuit keys pinned by this proof format.
     pub const fn circuit_keys(self) -> CircuitKeys {
         match self {
             Self::Standard => CircuitKeys {

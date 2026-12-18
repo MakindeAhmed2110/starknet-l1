@@ -50,11 +50,10 @@ pub struct WalletTimings {
     pub signing: Histogram,
 }
 
-/// What a payment says besides who pays it and at which nonce.
+/// Payment instructions and fee limits for a transfer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Payment {
-    /// Before pricing and signing, the wallet sums amounts for each recipient
-    /// and sorts by address bytes. The signed order can differ from the input.
+    /// Payments by recipient. The wallet combines duplicates and sorts recipients by address.
     pub transfers: Transfers,
     /// The most the transaction pays per unit of gas, base price and priority fee together.
     pub price: GasPrice,
@@ -73,9 +72,8 @@ pub enum Order {
         price: GasPrice,
         priority: GasPrice,
     },
-    /// Resubmit the active policy with the first change row one owner can sign alone. Its new
-    /// cancellation count prevents earlier queued payments. The wallet waits
-    /// for activation before sending more orders ([`Wallet::observe_policy_state`]).
+    /// Cancel all outstanding transfers by resubmitting the active policy.
+    /// This order requires a change row that one owner can sign alone.
     Cancel {
         price: GasPrice,
         priority: GasPrice,
@@ -88,15 +86,8 @@ pub enum Order {
         price: GasPrice,
         priority: GasPrice,
     },
-    /// A recovery, at `price` and `priority` as in a [`Payment`]: a policy change that makes the
-    /// account's recovery key ([`WalletAccount::with_recovery_key`]) its one key, at a threshold
-    /// of 1, signed alone by the guardian the account's policy in force names, which must be
-    /// the one the wallet holds a key of. The selected guardian-only row determines
-    /// the base wait. Any applicable watcher raises can extend it. The account pays the fee.
-    /// The wallet sends
-    /// nothing from the account while the account's policy in force at the node's head has it
-    /// pending, and signs the account's orders with the recovery key once that policy lists it
-    /// ([`Wallet::observe_policy_state`]).
+    /// Replace the account's keys with its recovery key in a guardian-only policy change.
+    /// The wallet uses the recovery key once the change takes effect.
     Recover {
         price: GasPrice,
         priority: GasPrice,
@@ -131,20 +122,13 @@ pub enum OrderError {
     AlreadyUsed,
     /// A recovery of an account the wallet holds no recovery key of.
     NoRecoveryKey,
-    /// The account's policy in force, as the wallet last observed it, lists none of the keys
-    /// the wallet holds for the account: the node would refuse what the wallet signs for it.
-    /// Only a recovery, which the guardian signs, may be sent.
+    /// The wallet holds no owner key listed in the active policy.
     NoKeyInForce,
-    /// The account's policy in force, as the wallet last observed it, asks for `threshold`
-    /// signatures, more than 1, and the wallet signs for the account with one key: the node
-    /// would refuse what it signs. Only a recovery, which the guardian signs, may be sent.
+    /// The selected row requires more than one owner signature.
     ThresholdInForceAboveOne { threshold: u8 },
-    /// The account's policy in force names `named` as its guardian, which signs every transfer
-    /// and a recovery, and the wallet holds no key of it: the node would refuse the order.
+    /// The selected row requires a guardian the wallet does not hold.
     GuardianNotHeld { named: Address },
-    /// The account's guardian is an account of the wallet whose own policy in force, as the
-    /// wallet last observed it, lists none of the keys the wallet holds for it: the node would
-    /// refuse the guardian's signature.
+    /// The wallet holds no key listed in the guardian's active policy.
     NoGuardianKeyInForce,
     /// The named account has disabled guardian signatures.
     GuardianDisabled,
@@ -239,8 +223,7 @@ impl From<SigningError> for OrderError {
 /// The wallet's settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WalletConfig {
-    /// The network the wallet's transactions are for: a transaction names it, and a node of
-    /// another network refuses it.
+    /// Network ID used to compute the transaction hash.
     pub network: NetworkId,
     /// A transaction not included this long after it was last announced is announced again.
     pub rebroadcast_after_secs: u64,
@@ -331,8 +314,7 @@ pub enum WalletAccountError {
     KeyNotInPolicy { key_hash: KeyHash },
     /// The policy asks for `threshold` signatures, and the wallet signs with one key.
     ThresholdAboveOne { threshold: u8 },
-    /// The policy names `guardian`, which co-signs every transfer, and the wallet was
-    /// given no key of it.
+    /// The policy names a guardian but no guardian key was supplied.
     NoGuardianKey { guardian: Address },
     /// The guardian the wallet was given, at `given`, is not the one the policy names:
     /// `named`, or none.
@@ -396,13 +378,12 @@ pub struct WalletAccount {
 }
 
 impl WalletAccount {
-    /// The account at the hash of `key`, signed for by `key`, with no guardian.
+    /// Creates an account without a guardian.
     ///
     /// # Errors
     ///
-    /// The policy does not list the key, asks for more than one
-    /// signature (the wallet signs with this key alone), or names a guardian, whose signature
-    /// every transfer of the account needs ([`Self::with_guardian`]).
+    /// The policy omits `key`, names a guardian or requires more than one owner
+    /// signature in the first transfer row.
     pub fn new(
         key: impl Into<Arc<SigningKey>>,
         policy: AccountPolicy,
@@ -419,16 +400,13 @@ impl WalletAccount {
         })
     }
 
-    /// The account at the hash of `key`, signed for by `key`, whose guardian is the
-    /// wallet account `guardian`: its key co-signs every payment, which is signed by `both`,
-    /// while the account's policy in force names it. The wallet takes the policy `guardian`
-    /// requests as the guardian's policy in force, unless `guardian` is one of the wallet's
-    /// accounts too, whose policy in force the wallet observes.
+    /// Creates an account with `guardian` as a signer for the policy rows that require it.
+    /// Only `guardian` signs recovery orders.
     ///
     /// # Errors
     ///
-    /// The policy does not list the key, asks for more than one
-    /// signature, or does not name `guardian`'s address as its guardian.
+    /// The policy omits `key`, names a different guardian or none, or requires more than
+    /// one owner signature in the first transfer row.
     pub fn with_guardian(
         key: impl Into<Arc<SigningKey>>,
         policy: AccountPolicy,
@@ -503,11 +481,7 @@ impl WalletAccount {
     }
 }
 
-/// The guardian of a wallet account, as the wallet signs for it: its key, which signs alone,
-/// and the policy it requests. When the guardian is not an account of the wallet, the
-/// wallet does not read its policy in force: it signs with this key and takes this policy
-/// as that policy. When it is one, the wallet signs as the guardian's own policy in force asks
-/// instead ([`Wallet::observe_policy_state`]).
+/// The guardian the wallet can sign for.
 struct Guardian {
     key: Arc<SigningKey>,
     address: Address,
@@ -537,8 +511,7 @@ fn change_row(policy: &AccountPolicy, matches: impl Fn(&Triplet) -> bool) -> Opt
     TripletIndex::new(u8::try_from(index).expect("at most six change rows"))
 }
 
-/// Checks that `key` signs for an account of `policy` alone: the policy lists the key,
-/// at a threshold of 1.
+/// Checks key membership and the first transfer row's owner threshold.
 fn check_signs_alone(key: &SigningKey, policy: &AccountPolicy) -> Result<(), WalletAccountError> {
     let key_hash = key.public_key().key_hash();
     if !policy
@@ -608,9 +581,7 @@ pub struct UnsignedOrder {
 }
 
 impl UnsignedOrder {
-    /// Signs the order with its account's key, and with its guardian's when the guardian
-    /// co-signs it, a transfer of an account that has one; a recovery with the guardian's key
-    /// alone.
+    /// Signs the order with the keys selected for it.
     ///
     /// # Errors
     ///
@@ -874,24 +845,14 @@ impl Wallet {
         entry.record = record;
     }
 
-    /// Takes in the policy in force of account `account` at the node's head, as the node shows
-    /// it. With no policy row the account is back to its initial key.
-    ///
-    /// The wallet signs the account's orders with whichever of its keys that policy's
-    /// policy lists, so a recovery in force has them signed with the recovery key, and a
-    /// reorg that takes the recovery out has them signed with the original key again. While
-    /// the policy has a pending change that is not due (`PolicyStateAtHead::pending_change`), the
-    /// node refuses the account's transfers, and the wallet sends nothing from the account
-    /// ([`OrderError::ChangePending`]): a change it sent or not, held by its own due time or by
-    /// an alert. The next policy the node shows says when that ends, or, after a reorg, that
-    /// a change holds the account again.
+    /// Records the latest policy observed for `account` at the chain head.
+    /// A pending change blocks new orders until it takes effect.
     pub fn observe_policy_state(&mut self, account: usize, policy_state: PolicyStateAtHead) {
         self.accounts[account].policy_state = policy_state;
     }
 
-    /// Signs `order` from account `account` at its current nonce and records it as sent at
-    /// `now`: [`Self::prepare`], [`UnsignedOrder::sign`] and [`Self::record_sent`] in one
-    /// call. The caller hands the transaction to the node.
+    /// Signs `order` for `account` and records it as sent at Unix second `now`.
+    /// The caller submits the returned transaction to the node.
     ///
     /// # Errors
     ///
@@ -908,32 +869,13 @@ impl Wallet {
         Ok(transaction)
     }
 
-    /// `order` from account `account` at its current nonce, to be signed. Nothing is recorded
-    /// until [`Self::record_sent`].
+    /// Prepares an unsigned `order` at the current nonce of `account`.
+    /// A send is recorded only by [`Self::record_sent`].
     ///
     /// # Errors
     ///
-    /// A priority above the price, a zero amount or a self-payment returns
-    /// [`OrderError::InvalidBody`].
-    /// At nonce zero, a requested policy different from the one in force must be
-    /// installed first ([`OrderError::SetupRequired`]) with [`Order::Configure`].
-    /// Cancel requires a change row one owner can sign alone ([`OrderError::NoCancelRow`]).
-    /// Setup requires nonce zero ([`OrderError::AlreadyUsed`]). The account is busy,
-    /// its policy has a pending change
-    /// ([`OrderError::ChangePending`]), or its balance does not cover the order. For an
-    /// overdraft: its balance does not cover the most the transfer can cost in fees and an
-    /// amount of 1. For a recovery: the wallet holds no recovery key of the account
-    /// ([`OrderError::NoRecoveryKey`]), or its policy in force names no guardian
-    /// ([`OrderError::NoGuardian`]) or has no guardian-only change row
-    /// ([`OrderError::RecoveryOff`]), or a threshold needs more than the one replacement key
-    /// ([`OrderError::RecoveryThresholdAboveOne`]). For every other order: the account's policy in force
-    /// asks for more than one signature ([`OrderError::ThresholdInForceAboveOne`]) or lists
-    /// none of its keys ([`OrderError::NoKeyInForce`]). For a transfer or a recovery, which
-    /// the guardian signs: that policy names a guardian the wallet holds no key of
-    /// ([`OrderError::GuardianNotHeld`]), or one of the wallet's accounts whose own policy in
-    /// force asks for more than one signature
-    /// ([`OrderError::GuardianThresholdInForceAboveOne`]) or lists none of its keys
-    /// ([`OrderError::NoGuardianKeyInForce`]).
+    /// Returns [`OrderError`] if the order is invalid, the account is busy or needs setup,
+    /// a policy change is pending, or the wallet cannot authorize or fund the order.
     pub fn prepare(
         &self,
         account: usize,
