@@ -167,6 +167,11 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     }
   });
 
+  it("rejects a different account or an invalid existence flag instead of reporting an unknown address", () => {
+    expect(() => parseAccount(hash, accountAnswer({ address: "0x" + "cd".repeat(32) }))).toThrow("different account address");
+    expect(() => parseAccount(hash, accountAnswer({ exists: null }))).toThrow("existence flag");
+  });
+
   it("read the canonical account at its head", () => {
     expect(parseAccount("0x01", accountAnswer({ address: "0x01", balance: "1000000", nonce: "7" }))).toEqual({
       ...accountRead("0x01"),
@@ -407,6 +412,29 @@ describe("NodeApi", () => {
     expect(accounts.get("0x02")).toBeInstanceOf(NodeApiError);
     expect((accounts.get("0x02") as NodeApiError).message).toBe("the node's balance is not a decimal amount");
     expect((accounts.get("0x03") as { balance: string }).balance).toBe("10");
+  });
+
+  it("reads the status head and distinguishes an absent transaction from an invalid lookup", async () => {
+    const head = { hash, height: "14" };
+    const inclusion = { hash, height: "12", position: 3, depth: "3" };
+    const { batches, fetchImpl } = nodeFetch((_method, params) => ({
+      result: { head, inclusion: params?.hash === hash ? inclusion : null, delayed: null },
+    }));
+    const api = new NodeApi(endpoint, fetchImpl);
+    expect(await api.transactionStatus(hash)).toEqual({
+      headHeight: 14, status: { kind: "included", blockHash: hash, height: 12, position: 3, depth: 3 },
+    });
+    expect(batches[0]).toEqual([expect.objectContaining({ method: "spq_getTransactionStatus", params: { hash } })]);
+    expect(await api.transactionStatus("0x" + "12".repeat(32))).toEqual({
+      headHeight: 14, status: { kind: "absent", headHash: hash },
+    });
+    inclusion.position = 0xffff_ffff;
+    expect((await api.transactionStatus(hash)).status).toMatchObject({ position: 0xffff_ffff });
+    inclusion.position++;
+    await expect(api.transactionStatus(hash)).rejects.toThrow("Invalid transaction position");
+    inclusion.position = 3;
+    inclusion.depth = "2";
+    await expect(api.transactionStatus(hash)).rejects.toThrow("depth does not match");
   });
 
   it("leaves out a status whose read failed or whose result is malformed", async () => {

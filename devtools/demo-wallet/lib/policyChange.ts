@@ -1,7 +1,7 @@
 /** Build a complete replacement without changing unedited keys, roles, or rule order. */
 import { DELAY_SECONDS, formatDuration } from "./duration";
 import { type Expectation, expectActionAnswer, refused } from "./faults";
-import type { DelayParams, PendingChange } from "./nodeApi";
+import type { ActivePolicy, DelayParams, PendingChange } from "./nodeApi";
 import type { PolicyView, SigningMode, Triplet } from "./signer/protocol";
 
 export interface PolicyForm extends Pick<PolicyView, "transferTriplets" | "changePolicyTriplets" | "watchers"> {
@@ -37,7 +37,7 @@ export function sameRule(a: Triplet, b: Triplet): boolean {
 }
 
 /** Compare the same positions that signing requests select. Watchtowers are a set of addresses. */
-export function comparePolicies(before: PolicyView, after: PolicyView) {
+export function comparePolicies(before: ActivePolicy, after: ActivePolicy) {
   function rules(label: string, current: Triplet[], proposed: Triplet[]) {
     return Array.from({ length: Math.max(current.length, proposed.length) }, (_, index) => {
       const previous = current[index];
@@ -56,13 +56,8 @@ export function comparePolicies(before: PolicyView, after: PolicyView) {
   ];
   const removed = before.watchers.filter(address => !after.watchers.includes(address));
   const added = after.watchers.filter(address => !before.watchers.includes(address));
-  const keysChanged = before.keys.length !== after.keys.length || before.keys.some(({ slots }, index) => {
-    const proposed = after.keys[index]!.slots;
-    return slots.length !== proposed.length || slots.some((slot, position) => {
-      const next = proposed[position]!;
-      return slot.schemeType !== next.schemeType || slot.publicKey !== next.publicKey;
-    });
-  });
+  // An explorer read can omit the initial public key. That does not establish a rotation.
+  const keysChanged = before.keys && after.keys ? differentKeys(before.keys, after.keys) : undefined;
   // Count the rows shown in Changes. A watchtower swap or key rotation is one row.
   const count = ruleRows.filter(row => row.changed).length + [
     keysChanged,
@@ -72,6 +67,16 @@ export function comparePolicies(before: PolicyView, after: PolicyView) {
     before.thresholdAsWatcher !== after.thresholdAsWatcher,
   ].filter(Boolean).length;
   return { ruleRows, removed, added, keysChanged, count };
+}
+
+function differentKeys(before: PolicyView["keys"], after: PolicyView["keys"]): boolean {
+  return before.length !== after.length || before.some(({ slots }, index) => {
+    const proposed = after[index]!.slots;
+    return slots.length !== proposed.length || slots.some((slot, position) => {
+      const next = proposed[position]!;
+      return slot.schemeType !== next.schemeType || slot.publicKey !== next.publicKey;
+    });
+  });
 }
 
 export function ownersText(count: number | null): string {

@@ -1,6 +1,7 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
+import type { WatchedEntry } from "@/lib/cast";
 import { errorText } from "@/lib/errorText";
 import { shortAddress } from "@/lib/recipient";
 import { formatAmount } from "@/lib/amounts";
@@ -16,6 +17,15 @@ import {
 import type { BlockInfo, BlockTx, Head, NodeApi } from "@/lib/nodeApi";
 import { timeAgo } from "@/lib/timeAgo";
 
+import {
+  AccountResult,
+  Facts,
+  TransactionResult,
+  transactionTerms,
+  useExplorerResult,
+  type AccountTarget,
+  type TransactionTarget,
+} from "./ExplorerResults";
 import { CopyChip, CopyFull } from "./Copy";
 import { Icon, MiniButton, type IconName } from "./Icons";
 
@@ -135,7 +145,13 @@ export function StatusStrip(props: StripProps) {
   );
 }
 
+const modes = ["Block", "Transaction", "Account"] as const;
+export type ExplorerMode = (typeof modes)[number];
+
 interface PanelProps {
+  mode: ExplorerMode;
+  onMode: (mode: ExplorerMode) => void;
+  resolveAccount: (input: string) => Promise<WatchedEntry>;
   head: Head | undefined;
   now: number;
   summary: ChainSummary;
@@ -148,7 +164,7 @@ interface PanelProps {
   onSelect: (selection: number | BlockInfo | undefined) => void;
   exact?: BlockInfo;
   health: HeadHealth;
-  api: Pick<NodeApi, "blockByHash">;
+  api: Pick<NodeApi, "blockByHash" | "transactionStatus" | "account">;
   unavailable: ReadonlySet<number>;
   networkId: number | undefined;
   labelOf: (address: string) => string;
@@ -161,7 +177,11 @@ interface PanelProps {
 
 type ChainStatus = "current" | "off-chain" | "unconfirmed";
 
-function hashStatus(exact: BlockInfo | undefined, canonical: BlockInfo | undefined, head: Head | undefined): ChainStatus {
+function hashStatus(
+  exact: BlockInfo | undefined,
+  canonical: BlockInfo | undefined,
+  head: Head | undefined
+): ChainStatus {
   if (!exact) return "current";
   // The lookup may have reached a newer block than the latest head poll.
   if (head && exact.height <= head.height) {
@@ -173,9 +193,25 @@ function hashStatus(exact: BlockInfo | undefined, canonical: BlockInfo | undefin
   return exact.releases === undefined ? "off-chain" : "unconfirmed";
 }
 
-/** The chain panel under the header: the window's figures, its blocks, and one block in detail. */
+/** The chain panel under the header: network figures, recent blocks and the selected result. */
 export function ChainPanel(props: PanelProps) {
-  const { head } = props;
+  const { head, mode, onMode } = props;
+  const [transaction, setTransaction] = useState<TransactionTarget>();
+  const [account, setAccount] = useState<AccountTarget>();
+  const target = mode === "Transaction" ? transaction : mode === "Account" ? account : undefined;
+  const result = useExplorerResult(props.api, target, head?.hash);
+  function showTransaction(hash: string) {
+    setTransaction({ kind: "Transaction", hash });
+    onMode("Transaction");
+  }
+  function showAccount(entry: WatchedEntry) {
+    setAccount({ kind: "Account", ...entry });
+    onMode("Account");
+  }
+  const choose: PanelProps["onSelect"] = (selection) => {
+    props.onSelect(selection);
+    onMode("Block");
+  };
   const [network, setNetwork] = useState(false);
   const selectedHeight = props.selectedHeight ?? head?.height;
   // Within the window's heights only the window's block, which is on the current chain: while
@@ -190,6 +226,9 @@ export function ChainPanel(props: PanelProps) {
   const block = props.exact ?? canonical;
   const height = block?.height ?? selectedHeight;
   const status = hashStatus(props.exact, canonical, head);
+  const inclusion = result?.kind === "Transaction" && result.status.kind === "included" ? result.status : undefined;
+  const highlighted = mode === "Block" ? block : props.window.find((item) => item.hash === inclusion?.blockHash);
+  const lookupKey = target?.kind === "Account" ? target.address : target?.hash;
   return (
     <section id="chain" className="chain" aria-label="Chain">
       <div className="chain-inner">
@@ -201,11 +240,12 @@ export function ChainPanel(props: PanelProps) {
               Network {props.networkId ?? "…"}
             </span>
             <span className="spacer" />
-            <BlockLookup
-              key={props.exact?.hash ?? props.selectedHeight ?? "latest"}
-              api={props.api}
-              head={head}
-              choose={props.onSelect}
+            <ExplorerLookup
+              key={mode === "Block" ? (props.exact?.hash ?? props.selectedHeight ?? "latest") : mode + lookupKey}
+              {...props}
+              onSelect={choose}
+              showTransaction={showTransaction}
+              showAccount={showAccount}
             />
             <button className="network-toggle" aria-expanded={network} onClick={() => setNetwork(!network)}>
               <Icon name="activity" size={16} />
@@ -218,14 +258,67 @@ export function ChainPanel(props: PanelProps) {
             <Network
               {...props}
               onSelect={(value) => {
-                props.onSelect(value);
+                choose(value);
                 setNetwork(false);
               }}
             />
           )}
-          <div className="explore-body">
-            <BlockList {...props} block={block} height={height} />
-            <BlockInspector {...props} block={block} height={height} status={status} />
+          <div className={mode === "Block" ? "explore-body" : "explore-body searching"}>
+            <BlockList
+              {...props}
+              block={highlighted}
+              height={mode === "Block" ? height : inclusion?.height}
+              exact={mode === "Block" ? props.exact : undefined}
+              selectedHeight={mode === "Block" ? props.selectedHeight : inclusion?.height}
+              onSelect={choose}
+            />
+            {mode === "Block" ? (
+              <BlockInspector
+                {...props}
+                block={block}
+                height={height}
+                status={status}
+                onSelect={choose}
+                showTransaction={showTransaction}
+              />
+            ) : !target ? (
+              <p className="tx-empty">
+                {mode === "Account"
+                  ? "Enter a funded account number or a full address."
+                  : "Enter a full transaction hash."}
+              </p>
+            ) : !result ? (
+              <p className="tx-empty" role="status">
+                Looking up {mode.toLowerCase()}…
+              </p>
+            ) : result.kind === "error" ? (
+              <p className="note warn" role="alert">
+                {result.message}{" "}
+                <button
+                  className="jump"
+                  onClick={() => (target.kind === "Transaction" ? showTransaction(target.hash) : showAccount(target))}
+                >
+                  Try again
+                </button>
+              </p>
+            ) : result.kind === "Account" ? (
+              <AccountResult
+                key={result.account.address}
+                {...result}
+                labelOf={props.labelOf}
+                showAccount={showAccount}
+              />
+            ) : (
+              <TransactionResult
+                key={result.hash}
+                {...result}
+                api={props.api}
+                held={props.held}
+                labelOf={props.labelOf}
+                showAccount={showAccount}
+                choose={choose}
+              />
+            )}
           </div>
         </div>
       </div>
@@ -233,32 +326,27 @@ export function ChainPanel(props: PanelProps) {
   );
 }
 
-function Facts({ pairs }: { pairs: [string, ReactNode][] }) {
-  return (
-    <dl className="detail-list">
-      {pairs.map(([label, value]) => (
-        <div key={label}>
-          <dt>{label}</dt>
-          <dd>{value}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
 const number = (n: number | bigint | undefined) => (n === undefined ? "—" : fmt(n));
 const txTotal = (transaction: BlockTx) =>
   transaction.transfers.reduce((sum, transfer) => sum + BigInt(transfer.amount), 0n);
 
-function BlockLookup({
+type ShowTransaction = { showTransaction: (hash: string) => void };
+
+function ExplorerLookup({
   api,
   head,
-  choose,
-}: {
-  api: PanelProps["api"];
-  head: Head | undefined;
-  choose: PanelProps["onSelect"];
-}) {
+  onSelect: choose,
+  mode,
+  onMode,
+  resolveAccount,
+  showTransaction,
+  showAccount,
+}: PanelProps & ShowTransaction & { showAccount: (account: WatchedEntry) => void }) {
+  const placeholder = {
+    Block: "Block number or hash",
+    Transaction: "Transaction hash",
+    Account: "Account # or address",
+  }[mode];
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -274,18 +362,31 @@ function BlockLookup({
   async function lookup() {
     const value = query.trim().toLowerCase();
     if (!value || busy) return;
-    if (value === "latest") choose(undefined);
-    else if (/^#?\d+$/.test(value)) {
-      const height = Number(value.replace(/^#/, ""));
-      if (!head || !Number.isSafeInteger(height) || height > head.height) {
-        setError(head ? "Enter a block number from 0 to " + head.height + "." : "Waiting for the latest block.");
-        return;
-      }
-      choose(height);
-    } else if (/^0x[0-9a-f]{64}$/.test(value)) {
-      const request = ++version.current;
-      setBusy(true);
-      try {
+    const request = ++version.current;
+    const isHash = /^0x[0-9a-f]{64}$/.test(value);
+    try {
+      if (mode === "Transaction") {
+        if (!isHash) {
+          setError("Enter 0x followed by 64 hex digits.");
+          return;
+        }
+        showTransaction(value);
+      } else if (mode === "Account") {
+        setBusy(true);
+        const entry = await resolveAccount(value);
+        if (!input.current || request !== version.current) return;
+        showAccount(entry);
+      } else if (value === "latest") {
+        choose(undefined);
+      } else if (/^#?\d+$/.test(value)) {
+        const height = Number(value.replace(/^#/, ""));
+        if (!head || !Number.isSafeInteger(height) || height > head.height) {
+          setError(head ? "Enter a block number from 0 to " + head.height + "." : "Waiting for the latest block.");
+          return;
+        }
+        choose(height);
+      } else if (isHash) {
+        setBusy(true);
         const found = await api.blockByHash(value);
         if (!input.current || request !== version.current) return;
         if (!found) {
@@ -293,26 +394,32 @@ function BlockLookup({
           return;
         }
         choose(found);
-      } catch (error) {
-        if (request === version.current) setError(errorText(error));
+      } else {
+        setError("Enter a block number, a full 0x block hash or latest.");
         return;
-      } finally {
-        if (request === version.current) setBusy(false);
       }
-    } else {
-      setError("Enter a block number, a full 0x block hash or latest.");
-      return;
+      edit("");
+    } catch (error) {
+      if (request === version.current) setError(errorText(error));
+    } finally {
+      if (request === version.current) setBusy(false);
     }
-    edit("");
   }
   return (
     <div className="block-lookup" role="search">
       <div className="inline">
+        <div className="seg" role="group" aria-label="Search by">
+          {modes.map((option) => (
+            <button key={option} type="button" aria-pressed={mode === option} onClick={() => onMode(option)}>
+              {option}
+            </button>
+          ))}
+        </div>
         <div className="search-wrap">
           <Icon name="search" size={16} />
           <input
-            aria-label="Block number or hash"
-            placeholder="Block number or hash"
+            aria-label={placeholder}
+            placeholder={placeholder}
             autoComplete="off"
             autoCorrect="off"
             spellCheck={false}
@@ -330,7 +437,7 @@ function BlockLookup({
           <button
             type="button"
             className="lookup-go"
-            aria-label="Find block"
+            aria-label={"Find " + mode.toLowerCase()}
             disabled={busy || !query.trim()}
             onClick={lookup}
           >
@@ -340,7 +447,7 @@ function BlockLookup({
       </div>
       {busy && (
         <span className="hint" role="status">
-          Looking up block…
+          Looking up {mode.toLowerCase()}…
         </span>
       )}
       {error && (
@@ -565,21 +672,25 @@ function Party({ value, labelOf }: { value: string; labelOf: PanelProps["labelOf
   );
 }
 
-function TransferDetails({ transaction: tx, hash }: { transaction: BlockTx | null; hash: string }) {
+function TransferDetails({
+  transaction: tx,
+  hash,
+  showTransaction,
+}: { transaction: BlockTx | null; hash: string } & ShowTransaction) {
   return (
     <div className="tx-detail">
-      <span className="hint">Transaction hash</span>
+      <div className="around">
+        <span className="hint">Transaction hash</span>
+        <button className="jump" onClick={() => showTransaction(hash)}>
+          View status <Icon name="arrow" size={14} />
+        </button>
+      </div>
       <CopyFull what="transaction hash" value={hash} />
       {tx && (
         <>
           <div className="data-columns">
             <Facts
-              pairs={[
-                ["Sender", <CopyChip value={tx.sender} what="sender address" plain />],
-                ["Nonce", tx.nonce],
-                ["Max price", tx.price],
-                ["Priority", tx.priority],
-              ]}
+              pairs={[["Sender", <CopyChip value={tx.sender} what="sender address" plain />], ...transactionTerms(tx)]}
             />
             <Facts
               pairs={[
@@ -609,7 +720,8 @@ function Transactions({
   me,
   myHashes,
   labelOf,
-}: Pick<PanelProps, "me" | "myHashes" | "labelOf"> & { block: BlockInfo }) {
+  showTransaction,
+}: Pick<PanelProps, "me" | "myHashes" | "labelOf"> & { block: BlockInfo } & ShowTransaction) {
   const [offset, setOffset] = useState(0);
   const [expanded, setExpanded] = useState("");
   const count = block.txHashes.length;
@@ -674,7 +786,7 @@ function Transactions({
                 <Icon name="right" size={16} />
               </span>
             </button>
-            {open && <TransferDetails transaction={tx} hash={hash} />}
+            {open && <TransferDetails transaction={tx} hash={hash} showTransaction={showTransaction} />}
           </Fragment>
         );
       })}
@@ -707,7 +819,7 @@ function Transactions({
   );
 }
 
-function BlockInspector(props: SelectionProps & { status: ChainStatus }) {
+function BlockInspector(props: SelectionProps & { status: ChainStatus } & ShowTransaction) {
   const { block, height, head, onSelect: choose, status } = props;
   const [details, setDetails] = useState(false);
   if (height === undefined) return <p className="tx-empty">Waiting for the latest block…</p>;
@@ -767,6 +879,7 @@ function BlockInspector(props: SelectionProps & { status: ChainStatus }) {
               key={block.hash}
               block={block}
               me={props.me}
+              showTransaction={props.showTransaction}
               myHashes={props.myHashes}
               labelOf={props.labelOf}
             />

@@ -69,7 +69,7 @@ import { MAX_CAST_BYTES, type WatchedEntry, castJson, parseCast } from "@/lib/ca
 import { globalKey, loadJson, networkKey, removeStored, saveJson } from "@/lib/storage";
 
 import { ActivityList } from "./ActivityList";
-import { ChainPanel, StatusStrip } from "./ChainPanel";
+import { ChainPanel, type ExplorerMode, StatusStrip } from "./ChainPanel";
 import { CopyChip, CopyFull } from "./Copy";
 import { Icon } from "./Icons";
 import { AlertNote, AlertSheet } from "./AlertSheet";
@@ -180,7 +180,7 @@ export function WalletApp() {
   // after each, for what was found missing while one ran.
   const [originReadsDone, setOriginReadsDone] = useState(0);
   const [blockGasLimit, setBlockGasLimit] = useState<number>();
-  const [chainOpen, setChainOpen] = useState(false);
+  const [explorerMode, setExplorerMode] = useState<ExplorerMode>();
   // The block the chain panel shows; `undefined` follows the head.
   const [pickedBlock, setPickedBlock] = useState<number | BlockInfo>();
   const selectedHeight = typeof pickedBlock === "number" ? pickedBlock : pickedBlock?.height;
@@ -1003,23 +1003,27 @@ export function WalletApp() {
     }
   }
 
-  async function addWatch(input: string): Promise<string | undefined> {
+  async function resolveAccount(input: string): Promise<WatchedEntry> {
     const parsed = parseRecipient(input, numFunded);
-    if (parsed.kind === "invalid") return parsed.reason;
-    if (parsed.kind === "address") {
-      setWatched((previous) => withWatched(previous, { address: parsed.address, index: undefined }));
-      return undefined;
-    }
-    if (signer === undefined || network === undefined) return "The signer is not ready yet.";
-    let key: { address: string };
+    if (parsed.kind === "invalid") throw new Error(parsed.reason);
+    if (parsed.kind === "address") return { address: parsed.address, index: undefined };
+    if (signer === undefined || network === undefined) throw new Error("The signer is not ready yet.");
     try {
-      key = await signer.loadKey(fundedKeyRef(network.networkId, network.schemes, parsed.index));
+      const key = await signer.loadKey(fundedKeyRef(network.networkId, network.schemes, parsed.index));
+      return { address: key.address, index: parsed.index };
     } catch (error) {
-      return `Could not derive account ${parsed.index}: ${errorText(error)}`;
+      throw new Error(`Could not derive account ${parsed.index}: ${errorText(error)}`);
     }
-    // The list as it is now, not as it was before the key was derived.
-    setWatched((previous) => withWatched(previous, { address: key.address, index: parsed.index }));
-    return undefined;
+  }
+
+  async function addWatch(input: string): Promise<string | undefined> {
+    try {
+      const entry = await resolveAccount(input);
+      setWatched((previous) => withWatched(previous, entry));
+      return undefined;
+    } catch (error) {
+      return errorText(error);
+    }
   }
 
   const ready = signer !== undefined && network !== undefined && head !== undefined;
@@ -1043,7 +1047,7 @@ export function WalletApp() {
   };
   const openBlock = (height: number) => {
     setPickedBlock(height);
-    setChainOpen(true);
+    setExplorerMode("Block");
     globalThis.scrollTo?.({ top: 0, behavior: "smooth" });
   };
   const lastChange = myTracked?.changes[0];
@@ -1067,8 +1071,8 @@ export function WalletApp() {
             now={now}
             summary={summary}
             window={windowBlocks}
-            open={chainOpen}
-            onToggle={() => setChainOpen((open) => !open)}
+            open={!!explorerMode}
+            onToggle={() => setExplorerMode((mode) => mode ? undefined : "Block")}
           />
           <span className="spacer" />
           <span className="seg checks" role="group" aria-label="Checks">
@@ -1090,8 +1094,11 @@ export function WalletApp() {
             ))}
           </span>
         </div>
-        {chainOpen && (
+        {explorerMode && (
           <ChainPanel
+            mode={explorerMode}
+            onMode={setExplorerMode}
+            resolveAccount={resolveAccount}
             head={head}
             now={now}
             summary={summary}
@@ -1107,7 +1114,7 @@ export function WalletApp() {
             api={api}
             networkId={network?.networkId}
             labelOf={labelOf}
-            onClose={() => setChainOpen(false)}
+            onClose={() => setExplorerMode(undefined)}
             me={active?.address}
             myHashes={myHashes}
           />

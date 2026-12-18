@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { networkSchemes } from "@/lib/networkSchemes.mjs";
 import { comparePolicies, describeRule, ownersText, ruleDelay, ruleSigners } from "@/lib/policyChange";
@@ -53,7 +53,7 @@ export function PolicyComparison({ account, cancelOnly, before, after, labelOf }
               {full ? "Proposed signing" : "Signing"} {multipleKeys ? "keys" : "key"}
             </h3>
             {!full && <PublicKeys keys={before.keys} side="Current" />}
-            <PublicKeys keys={after.keys} side={full ? "Full" : "Proposed"} />
+            <PublicKeys keys={after.keys} side="Proposed" highlight={!full} />
             {keysChanged && (
               <p className="small">Your address stays the same. The new key takes over when the policy activates.</p>
             )}
@@ -166,37 +166,40 @@ function ReviewWatchtowers({
   );
 }
 
-function PublicKeys({ keys, side }: { keys: PolicyView["keys"]; side: "Current" | "Proposed" | "Full" }) {
+export function PublicKeys({ keys, side, highlight = true }: {
+  keys: PolicyView["keys"];
+  side: "Current" | "Proposed";
+  highlight?: boolean;
+}) {
   return keys.map(({ slots }, index) =>
     slots.map(({ publicKey, schemeType }, position) => {
       const scheme = networkSchemes([schemeType])?.[0] ?? "Scheme " + schemeType;
       const keyNumber = keys.length > 1 ? " " + (index + 1) : "";
       const slotLabel = slots.length > 1 ? " · Slot " + (position + 1) : "";
-      const label = side === "Current" ? "Current" : "Proposed";
       return (
         <div
           key={index + "-" + position}
-          className={"policy-address " + (side === "Full" ? "" : side === "Current" ? "minus" : "plus")}
+          className={"policy-address " + (!highlight ? "" : side === "Current" ? "minus" : "plus")}
         >
           <div className="key-label">
-            {side !== "Full" && <b aria-hidden="true">{side === "Current" ? "−" : "+"}</b>}
-            {(side !== "Full" || keyNumber || slotLabel) && (
+            {highlight && <b aria-hidden="true">{side === "Current" ? "−" : "+"}</b>}
+            {(highlight || keyNumber || slotLabel) && (
               <strong>
-                {side === "Full" ? "Key" : side}
+                {!highlight ? "Key" : side}
                 {keyNumber}
                 {slotLabel} ·{" "}
               </strong>
             )}
             {scheme}
           </div>
-          <CopyFull value={publicKey} what={label.toLowerCase() + " public key" + keyNumber + slotLabel} />
+          <CopyFull value={publicKey} what={side.toLowerCase() + " public key" + keyNumber + slotLabel} />
         </div>
       );
     })
   );
 }
 
-function RuleChange({ previous, next }: { previous?: Triplet; next?: Triplet }) {
+export function RuleChange({ previous, next }: { previous?: Triplet; next?: Triplet }) {
   if (!previous || !next) {
     return (
       <span className={(next ? "plus" : "minus") + " token"}>
@@ -213,7 +216,7 @@ function RuleChange({ previous, next }: { previous?: Triplet; next?: Triplet }) 
   return <Change previous={describeRule(previous)} next={describeRule(next)} />;
 }
 
-function Change({ previous, next, context }: { previous: string; next: string; context?: string }) {
+export function Change({ previous, next, context }: { previous: ReactNode; next: ReactNode; context?: string }) {
   return (
     <span className="policy-values-line">
       {context && <span>{context} ·</span>}

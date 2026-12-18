@@ -1,16 +1,20 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { summarize } from "@/lib/chain";
-import type { BlockInfo, BlockTx, Head } from "@/lib/nodeApi";
+import type { AccountState, BlockInfo, BlockTx, Head, TxStatus } from "@/lib/nodeApi";
 
-import { ChainPanel } from "./ChainPanel";
+import { ChainPanel, type ExplorerMode } from "./ChainPanel";
 
 afterEach(cleanup);
 
 const controls = {
-  api: { blockByHash: async () => undefined },
+  mode: "Block" as const,
+  onMode: vi.fn(),
+  resolveAccount: vi.fn(),
+  api: { blockByHash: async () => undefined, transactionStatus: vi.fn(), account: vi.fn() },
   health: "ok" as const, networkId: 1, unavailable: new Set<number>(), labelOf: String, onClose: () => {},
 };
 
@@ -33,7 +37,7 @@ const oldHeadBlock: BlockInfo = {
 describe("ChainPanel", () => {
   it("looks up heights, the latest head and exact hashes without treating a fork as the head", async () => {
     const choose = vi.fn();
-    const api = { blockByHash: vi.fn(async (hash: string) => hash === oldHeadBlock.hash ? oldHeadBlock : undefined) };
+    const api = { ...controls.api, blockByHash: vi.fn(async (hash: string) => hash === oldHeadBlock.hash ? oldHeadBlock : undefined) };
     const current = { ...oldHeadBlock, hash: head.hash };
     const props = {
       ...controls, api, head, now: 1_000_000, window: [current], summary: summarize([current], undefined),
@@ -240,5 +244,197 @@ describe("ChainPanel", () => {
         expect(screen.queryByText("Metadata")).toBeNull();
       }
     }
+  });
+});
+
+describe("Explorer search", () => {
+  const hash = "0x" + "ab".repeat(32);
+  const recipient = "0x" + "44".repeat(32);
+  const sender = "0x" + "45".repeat(32);
+  const inclusion = { kind: "included" as const, blockHash: head.hash, height: 10, position: 0, depth: 1 };
+  const block: BlockInfo = {
+    ...oldHeadBlock, hash: head.hash, txHashes: [hash],
+    transactions: [{
+      hash, sender, nonce: 5, price: "2", priority: "1", action: "transfer", effect: "delayed",
+      transfers: [{ recipient, amount: "9007199254740993" }],
+    }],
+  };
+  const rule = { ownerThreshold: 1, guardianRequired: false, delay: 0 };
+  const policy = {
+    keys: [{ slots: [{ schemeType: 2, publicKey: hash }] }],
+    guardian: null, thresholdAsGuardian: 1, thresholdAsWatcher: null,
+    watchers: [sender], transferTriplets: [rule], changePolicyTriplets: [rule],
+  };
+  const account: AccountState = {
+    address: recipient, balance: "12345", nonce: 8, exists: true, headHeight: 10, headHash: head.hash,
+    policyState: { inForce: policy, pendingChange: undefined },
+  };
+
+  function setup(held: BlockInfo = block) {
+    const api = {
+      blockByHash: vi.fn(async (): Promise<BlockInfo | undefined> => block),
+      transactionStatus: vi.fn(async (): Promise<{ headHeight: number; status: TxStatus }> => ({
+        headHeight: 10, status: { ...inclusion, delayed: { releaseAt: 600, state: "waiting", reason: undefined } },
+      })),
+      account: vi.fn(async (): Promise<AccountState> => account),
+    };
+    const resolveAccount = vi.fn(async (value: string) =>
+      value === "#502" ? { address: recipient, index: 502 } : { address: value, index: undefined });
+    const choose = vi.fn();
+    function Panel({ current }: { current: Head }) {
+      const [mode, setMode] = useState<ExplorerMode>("Block");
+      return <ChainPanel {...controls} api={api} mode={mode} onMode={setMode} resolveAccount={resolveAccount}
+        labelOf={value => value === sender ? "Account 501" : "Account 502"} head={current}
+        now={1_000_000} window={[held]} summary={summarize([held], undefined)}
+        held={new Map([[held.height, held]])} targetSecs={10} blockGasLimit={undefined}
+        selectedHeight={undefined} onSelect={choose} me={undefined} myHashes={new Set()} />;
+    }
+    const { rerender } = render(<Panel current={head} />);
+    return { api, resolveAccount, choose, moveHead: (current: Head) => rerender(<Panel current={current} />) };
+  }
+
+  function search(value: string) {
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value } });
+    fireEvent.keyDown(input, { key: "Enter" });
+  }
+
+  it("links an expanded row to the delayed transfer, its recipient and the exact inclusion block", async () => {
+    const { api, choose } = setup();
+    fireEvent.click(screen.getByTitle(hash));
+    fireEvent.click(screen.getByText("View status"));
+    await screen.findByText("Waiting for release");
+    expect(screen.getByText("Included")).toBeTruthy();
+    expect(screen.getByText("Earliest release").nextElementSibling?.textContent).toBe("1 Jan · 00:10:00 UTC");
+    expect(screen.getByText("Position in block").nextElementSibling?.textContent).toBe("1 of 1");
+    expect(screen.getByText("9,007,199,254,740,993")).toBeTruthy();
+    expect(api.transactionStatus).toHaveBeenCalledWith(hash);
+    expect(api.blockByHash).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Account 502"));
+    await screen.findByText("12,345");
+    expect(api.account).toHaveBeenCalledWith(recipient);
+    fireEvent.click(screen.getByText("Transaction"));
+    fireEvent.click(await screen.findByText("Block 10"));
+    expect(choose).toHaveBeenCalledWith(block);
+  });
+
+  it("validates the hash, surfaces read errors and follows head replacements at the same height", async () => {
+    const { api, moveHead } = setup();
+    fireEvent.click(screen.getByText("Transaction"));
+    search("0x12");
+    expect(screen.getByRole("alert").textContent).toBe("Enter 0x followed by 64 hex digits.");
+    expect(api.transactionStatus).not.toHaveBeenCalled();
+    api.transactionStatus.mockRejectedValueOnce(new Error("Node offline"));
+    search(" " + hash.toUpperCase() + " ");
+    await screen.findByText("Node offline");
+    expect(screen.queryByText("Not included")).toBeNull();
+    api.transactionStatus.mockResolvedValueOnce({ headHeight: 10, status: { kind: "absent", headHash: head.hash } });
+    fireEvent.click(screen.getByText("Try again"));
+    await screen.findByText("Not included");
+    expect(api.transactionStatus).toHaveBeenLastCalledWith(hash);
+    moveHead({ ...head, hash: oldHeadBlock.hash });
+    await screen.findByText("Waiting for release");
+    expect(screen.queryByText("Not included")).toBeNull();
+  });
+
+  it("uses an exact hash on a fork and never attributes an unrelated body to the result", async () => {
+    const { api } = setup(oldHeadBlock);
+    api.blockByHash.mockResolvedValue({ ...block, txHashes: [sender] });
+    api.transactionStatus.mockResolvedValue({ headHeight: 11, status: {
+      ...inclusion, depth: 2, delayed: { releaseAt: 600, state: "dropped", blockHeight: 11, reason: "insufficient_funds" },
+    } });
+    fireEvent.click(screen.getByText("Transaction"));
+    search(hash);
+    await screen.findByText("The inclusion block does not match this transaction.");
+    expect(api.blockByHash).toHaveBeenCalledWith(head.hash);
+    expect(screen.getByText("Dropped")).toBeTruthy();
+    expect(screen.getByText("Insufficient funds")).toBeTruthy();
+    expect(screen.queryByText("From")).toBeNull();
+  });
+
+  it("keeps release information, retries a failed block read on refresh and reuses the result", async () => {
+    const { api, moveHead } = setup(oldHeadBlock);
+    api.blockByHash.mockRejectedValueOnce(new Error("No body"));
+    function advance(height: number) {
+      api.transactionStatus.mockResolvedValueOnce({ headHeight: height, status: {
+        ...inclusion, depth: height - inclusion.height + 1,
+        delayed: { releaseAt: 600, state: "released", blockHeight: 11, reason: undefined },
+      } });
+      moveHead({ ...head, height, hash: "0x" + String(height).repeat(32) });
+    }
+
+    fireEvent.click(screen.getByText("Transaction"));
+    advance(11);
+    search(hash);
+    await screen.findByText("No body");
+    expect(screen.getByText("Released in").nextElementSibling?.textContent).toBe("Block 11");
+    expect(api.blockByHash).toHaveBeenCalledTimes(1);
+
+    advance(12);
+    await screen.findByText("9,007,199,254,740,993");
+    expect(screen.queryByText("No body")).toBeNull();
+    expect(api.blockByHash).toHaveBeenLastCalledWith(head.hash);
+    advance(13);
+    await screen.findByText("At block 13");
+    expect(api.blockByHash).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores a transaction response that arrives after a newer search", async () => {
+    const { api } = setup();
+    let finish: () => void;
+    api.transactionStatus.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ headHeight: 10, status: inclusion });
+    }));
+    fireEvent.click(screen.getByText("Transaction"));
+    search(recipient);
+    search(hash);
+    await screen.findByText("Waiting for release");
+    await act(async () => finish());
+    expect(screen.getByText(hash)).toBeTruthy();
+    expect(screen.getByText("Waiting for release")).toBeTruthy();
+  });
+
+  it("shows each current and pending rule, key rotation, watcher links and alert", async () => {
+    const { api, resolveAccount } = setup();
+    api.account.mockResolvedValueOnce({
+      ...account, alert: { level: 3, levelSetAt: 60 }, policyState: {
+        inForce: policy, pendingChange: {
+          tripletIndex: 0, requestedAt: 10, ownDueAt: 600, expectedActivationAt: 660,
+          proposedPolicy: {
+            ...policy, watchers: [], transferTriplets: [{ ...rule, delay: 1 }, { ...rule, delay: 2 }],
+            keys: [{ slots: [{ schemeType: 3, publicKey: recipient }] }],
+          },
+        },
+      },
+    });
+    fireEvent.click(screen.getByText("Account"));
+    search("#502");
+    await screen.findByText("Current policy");
+    expect(resolveAccount).toHaveBeenCalledWith("#502");
+    expect(api.account).toHaveBeenCalledWith(recipient);
+    expect(screen.getByText("Nonce").nextElementSibling?.textContent).toBe("8");
+    expect(screen.getByText("Level 3 · 2 h since 1 Jan · 00:01:00 UTC")).toBeTruthy();
+    fireEvent.click(screen.getByText("Pending policy"));
+    expect(screen.getByText("Expected activation · 1 Jan · 00:11:00 UTC")).toBeTruthy();
+    expect(screen.getByText("Transfer rule 2").nextElementSibling?.textContent).toBe("+ 1 owner · 30 min");
+    expect(screen.getByText("10 min")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy current public key" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy proposed public key" })).toBeTruthy();
+    fireEvent.click(screen.getByText("Account 501"));
+    await waitFor(() => expect(api.account).toHaveBeenLastCalledWith(sender));
+  });
+
+  it("distinguishes an unpublished key from an unknown account", async () => {
+    const { api } = setup();
+    api.account.mockResolvedValueOnce({
+      ...account, policyState: { inForce: { ...policy, keys: null }, pendingChange: undefined },
+    });
+    fireEvent.click(screen.getByText("Account"));
+    search(recipient);
+    await screen.findByText(/no public key for the original policy/);
+    api.account.mockResolvedValueOnce({ ...account, address: sender, exists: false, nonce: 0, balance: "0" });
+    search(sender);
+    await screen.findByText("No account recorded at this address at block 10.");
+    expect(screen.queryByText("Current policy")).toBeNull();
   });
 });

@@ -1139,6 +1139,31 @@ describe("WalletApp", () => {
     expect(input).toHaveProperty("value", "503");
   });
 
+  it("inspects funded numbers and custom addresses without switching or watching accounts", async () => {
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    render(<WalletApp />);
+    fireEvent.click(await screen.findByRole("button", { name: /Block 10/ }));
+    const explorer = within(screen.getByRole("region", { name: "Chain" }));
+    fireEvent.click(explorer.getByRole("button", { name: "Account" }));
+    const search = (value: string) => {
+      fireEvent.change(explorer.getByRole("textbox"), { target: { value } });
+      fireEvent.click(explorer.getByRole("button", { name: "Find account" }));
+    };
+    search("#512");
+    await explorer.findByText("The devnet funds accounts 0 to 511.");
+    expect(node.accountReads).toBe(0);
+    search("#511");
+    await explorer.findByText("0x" + (511).toString(16).padStart(64, "0"));
+    search(watchedAddress);
+    await explorer.findByText(watchedAddress);
+    expect(node.accountReads).toBe(2);
+    expect(screen.getByLabelText("Or use an account funded at genesis")).toHaveProperty("value", "");
+    expect(screen.queryByRole("button", { name: /^Stop watching/ })).toBeNull();
+  });
+
   it("opens the chain panel from the status strip, at the head block", async () => {
     servesBlocks = true;
     const { node, fetchImpl } = fakeNode();

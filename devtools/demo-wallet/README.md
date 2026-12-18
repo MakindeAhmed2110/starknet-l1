@@ -14,6 +14,15 @@ browser's storage, and must never touch anything of value.
   (`42` or `#42`), a full `0x` block hash or `latest`. **Network stats** shows pace,
   throughput and fill. Open **Block details** for gas, timing and identifiers. Transactions
   appear five at a time, yours first. Expand a transaction for recipients, fees and metadata.
+  Choose **Transaction** and paste a full transaction hash, or select **View status**
+  in an expanded row. Inclusion and payment are separate. A delayed transfer may still
+  be waiting, released or dropped. When there is no inclusion the node cannot distinguish
+  a pooled transaction from one it has never seen.
+  Choose **Account** and enter a funded number or full address to inspect the balance,
+  nonce, rules, signing keys, watchtowers and alerts. **Pending policy** highlights
+  changes and shows the expected activation time. Initial public keys can be unavailable.
+  Results refresh when the head changes. Inspecting an account leaves the active account
+  and watch list unchanged.
 
 It signs and prices transactions with `ledger_core` itself, compiled to WebAssembly, so its
 encoding, hashes, signatures and gas are the node's.

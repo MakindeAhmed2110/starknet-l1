@@ -450,6 +450,24 @@ export class NodeApi {
     return origins;
   }
 
+  /** A single explorer lookup. Keep the head used by the node and surface any read failure. */
+  async transactionStatus(hash: string): Promise<{ headHeight: number; status: TxStatus }> {
+    const result = asRecord(await this.call("spq_getTransactionStatus", { hash }), "status");
+    const head = asRecord(result.head, "status head");
+    const headHeight = asDecimalNumber(head.height, "head height");
+    const status = parseStatus(result);
+    if (status.kind === "included") {
+      if (status.height > headHeight || status.depth - 1 !== headHeight - status.height) {
+        throw new NodeApiError(-32603, "The transaction depth does not match the head.", result);
+      }
+      // The node uses a u32 index. The explorer displays a one-based position.
+      if (status.position > 0xffff_ffff) {
+        throw new NodeApiError(-32603, "Invalid transaction position.", result);
+      }
+    }
+    return { headHeight, status };
+  }
+
   /** Leave failed or malformed reads out so the wallet can keep its last observation. */
   async statuses(hashes: string[]): Promise<Map<string, TxStatus>> {
     const outcomes = await this.batch(
@@ -851,9 +869,13 @@ export function parseHead(value: unknown): Head {
 export function parseAccount(address: string, value: unknown): AccountState {
   const record = asRecord(value, "account");
   const head = asRecord(field(record, "head"), "account head");
+  if (record.address !== undefined && asHex(record.address, "account address") !== address.toLowerCase()) {
+    throw new NodeApiError(-32603, "The node returned a different account address.", value);
+  }
+  if (typeof record.exists !== "boolean") throw new NodeApiError(-32603, "Missing account existence flag.", value);
   return {
     address,
-    exists: field(record, "exists") === true,
+    exists: record.exists,
     balance: asDecimal(field(record, "balance"), "balance"),
     nonce: asDecimalNumber(field(record, "nonce"), "nonce"),
     headHeight: asDecimalNumber(head.height, "head height"),
