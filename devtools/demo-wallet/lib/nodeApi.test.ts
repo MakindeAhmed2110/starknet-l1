@@ -710,6 +710,20 @@ describe("parseBlockTx", () => {
   });
 });
 
+describe("NodeApi.blockByHash", () => {
+  it("requests the exact hash with bodies and releases and checks the response identity", async () => {
+    const results = [BLOCK_1, null, { ...BLOCK_1, hash: BLOCK_1.parent_hash }];
+    const api = new NodeApi(endpoint, async (_url, init) => {
+      const [call] = JSON.parse(String(init?.body)) as SentCall[];
+      expect(call).toMatchObject({ method: "spq_getBlock", params: { block_id: BLOCK_1.hash, bodies: true, releases: true } });
+      return Response.json([{ id: call!.id, result: results.shift() }]);
+    });
+    expect(await api.blockByHash(BLOCK_1.hash)).toEqual(parseBlock(BLOCK_1));
+    expect(await api.blockByHash(BLOCK_1.hash)).toBeUndefined();
+    await expect(api.blockByHash(BLOCK_1.hash)).rejects.toThrow(/different block hash/);
+  });
+});
+
 describe("NodeApi.blocks", () => {
   const tooLarge = { id: null, error: { code: -32011, message: "The batch response was too large" } };
 

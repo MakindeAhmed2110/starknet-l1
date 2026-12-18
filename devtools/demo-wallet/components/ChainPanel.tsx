@@ -1,5 +1,8 @@
 "use client";
 
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { errorText } from "@/lib/errorText";
+import { shortAddress } from "@/lib/recipient";
 import { formatAmount } from "@/lib/amounts";
 import {
   type ChainSummary,
@@ -10,13 +13,13 @@ import {
   touches,
   txKindLabel,
 } from "@/lib/chain";
-import type { BlockInfo, Head } from "@/lib/nodeApi";
+import type { BlockInfo, BlockTx, Head, NodeApi } from "@/lib/nodeApi";
 import { timeAgo } from "@/lib/timeAgo";
 
-import { CopyChip } from "./Copy";
-import { Icon } from "./Icons";
+import { CopyChip, CopyFull } from "./Copy";
+import { Icon, MiniButton, type IconName } from "./Icons";
 
-/** How many of a block's transactions the panel lists. */
+/** How many transactions fit on one page. */
 const LISTED_TXS = 5;
 
 const fmt = (value: number | bigint) => value.toLocaleString("en-US");
@@ -71,7 +74,13 @@ export function StatusStrip(props: StripProps) {
   }
   if (health === "down") {
     return (
-      <button type="button" className="strip down" aria-expanded={props.open} aria-controls="chain" onClick={props.onToggle}>
+      <button
+        type="button"
+        className="strip down"
+        aria-expanded={props.open}
+        aria-controls="chain"
+        onClick={props.onToggle}
+      >
         <span className="dot down" aria-hidden="true" />
         <strong style={{ color: "inherit" }}>No answer from the node</strong>
         {head !== undefined && (
@@ -136,333 +145,634 @@ interface PanelProps {
   targetSecs: number | undefined;
   blockGasLimit: number | undefined;
   selectedHeight: number | undefined;
-  onSelect: (height: number) => void;
+  onSelect: (selection: number | BlockInfo | undefined) => void;
+  exact?: BlockInfo;
+  health: HeadHealth;
+  api: Pick<NodeApi, "blockByHash">;
+  unavailable: ReadonlySet<number>;
+  networkId: number | undefined;
+  labelOf: (address: string) => string;
+  onClose: () => void;
   /** The account the wallet acts as, whose transactions the panel marks. */
   me: string | undefined;
   /** The hashes this browser sent. */
   myHashes: ReadonlySet<string>;
 }
 
+type ChainStatus = "current" | "off-chain" | "unconfirmed";
+
+function hashStatus(exact: BlockInfo | undefined, canonical: BlockInfo | undefined, head: Head | undefined): ChainStatus {
+  if (!exact) return "current";
+  // The lookup may have reached a newer block than the latest head poll.
+  if (head && exact.height <= head.height) {
+    const currentHash = head.height === exact.height ? head.hash : canonical?.hash;
+    if (currentHash !== undefined) return currentHash === exact.hash ? "current" : "off-chain";
+  }
+  // The node returns null releases for a fork. A list only proves membership at lookup
+  // time, since the hash stays pinned across a change of head.
+  return exact.releases === undefined ? "off-chain" : "unconfirmed";
+}
+
 /** The chain panel under the header: the window's figures, its blocks, and one block in detail. */
 export function ChainPanel(props: PanelProps) {
-  const { head, summary } = props;
+  const { head } = props;
+  const [network, setNetwork] = useState(false);
   const selectedHeight = props.selectedHeight ?? head?.height;
   // Within the window's heights only the window's block, which is on the current chain: while
   // the window is short or empty (as mid-repair of a replaced head), a held block there may be the
   // old branch's, and the panel waits for the read. Below the window, the held one.
-  const selected =
+  const canonical =
     selectedHeight === undefined || head === undefined
       ? undefined
       : inWindow(selectedHeight, head.height)
         ? props.window.find((block) => block.height === selectedHeight)
         : props.held.get(selectedHeight);
-  const parent = selectedHeight === undefined ? undefined : props.held.get(selectedHeight - 1);
-  const most = Math.max(1, ...props.window.map((block) => block.txHashes.length));
-  const mine = (block: BlockInfo) => props.me !== undefined && touches(block, props.me, props.myHashes);
-  const n = props.window.length;
+  const block = props.exact ?? canonical;
+  const height = block?.height ?? selectedHeight;
+  const status = hashStatus(props.exact, canonical, head);
   return (
     <section id="chain" className="chain" aria-label="Chain">
       <div className="chain-inner">
-        <div className="tiles">
-          <Tile
-            label="Head"
-            value={head === undefined ? "…" : fmt(head.height)}
-            sub={head === undefined ? "" : `${timeAgo(head.timestamp * 1_000, props.now)} · ${clock(head.timestamp)}`}
-          />
-          <Tile
-            label="Block time"
-            value={seconds(summary.avgIntervalSecs)}
-            sub={`average of ${counted(summary.numIntervals, "interval")}${props.targetSecs === undefined ? "" : ` · target ${props.targetSecs} s`}`}
-          />
-          <Tile
-            label="Throughput"
-            value={summary.txPerSec === undefined ? "–" : `${summary.txPerSec.toFixed(2)} tx/s`}
-            sub={`${counted(summary.txsInSpan, "transaction")} in ${counted(summary.numIntervals, "block")}`}
-          />
-          <Tile
-            label="Block fill"
-            value={summary.avgFill === undefined ? "–" : percent(summary.avgFill)}
-            sub={
-              props.blockGasLimit === undefined
-                ? "gas used of the limit, average"
-                : `gas used of ${fmt(props.blockGasLimit)}, average`
-            }
-          />
-          <Tile label="Next base price" value={head === undefined ? "…" : formatAmount(head.nextBasePrice)} sub="per unit of gas" />
-        </div>
-
-        <div className="chain-row">
-          <div className="card" style={{ flex: "1 1 380px", minWidth: 0, padding: 16, display: "flex", flexDirection: "column", gap: 12 }}>
-            <div className="card-head">
-              <h2 className="minor">Transactions per block</h2>
-              <span className="label">Last {n} blocks. Pick one to see it.</span>
-            </div>
-            <div className="bars">
-              {props.window.map((block) => (
-                <button
-                  key={block.hash}
-                  type="button"
-                  className="barbtn"
-                  aria-pressed={block.height === selectedHeight}
-                  aria-label={`Block ${fmt(block.height)}, ${counted(block.txHashes.length, "transaction")}${mine(block) ? ", with one of yours" : ""}`}
-                  onClick={() => props.onSelect(block.height)}
-                >
-                  {mine(block) && <span className="mine-dot" aria-hidden="true" />}
-                  <span className="count num">{block.txHashes.length}</span>
-                  <span className="fill" style={{ height: 6 + Math.round((block.txHashes.length / most) * 64) }} />
-                  <span className="height mono">
-                    {block.height === selectedHeight || block.height % 5 === 0 ? block.height : ""}
-                  </span>
-                </button>
-              ))}
-            </div>
-            <div className="legend label">
-              <span>
-                <span className="swatch" aria-hidden="true" />
-                Selected
-              </span>
-              <span>
-                <span className="mine-dot" aria-hidden="true" />
-                Holds a transaction of yours
-              </span>
-              {summary.busiest !== undefined && (
-                <span>
-                  Busiest: block {fmt(summary.busiest.height)}, {counted(summary.busiest.txHashes.length, "transaction")}
-                </span>
-              )}
-              {summary.longestGap !== undefined && (
-                <span>
-                  Longest gap: {summary.longestGap.secs} s before block {fmt(summary.longestGap.block.height)}
-                </span>
-              )}
-            </div>
+        <div className="explore">
+          <header className="explore-head">
+            <h2>Block explorer</h2>
+            <span className="network-name">
+              <span className={props.health === "ok" ? "dot" : "dot " + props.health} />
+              Network {props.networkId ?? "…"}
+            </span>
+            <span className="spacer" />
+            <BlockLookup
+              key={props.exact?.hash ?? props.selectedHeight ?? "latest"}
+              api={props.api}
+              head={head}
+              choose={props.onSelect}
+            />
+            <button className="network-toggle" aria-expanded={network} onClick={() => setNetwork(!network)}>
+              <Icon name="activity" size={16} />
+              Network stats
+              <Icon name="down" size={14} />
+            </button>
+            <MiniButton name="x" label="Collapse explorer" onClick={props.onClose} />
+          </header>
+          {network && (
+            <Network
+              {...props}
+              onSelect={(value) => {
+                props.onSelect(value);
+                setNetwork(false);
+              }}
+            />
+          )}
+          <div className="explore-body">
+            <BlockList {...props} block={block} height={height} />
+            <BlockInspector {...props} block={block} height={height} status={status} />
           </div>
-
-          <SelectedBlock
-            {...props}
-            selectedHeight={selectedHeight}
-            selected={selected}
-            parent={parent}
-            mine={selected !== undefined && mine(selected)}
-          />
         </div>
-
-        {selected !== undefined && <BlockTransactions block={selected} me={props.me} myHashes={props.myHashes} />}
       </div>
     </section>
   );
 }
 
-function Tile(props: { label: string; value: string; sub: string }) {
+function Facts({ pairs }: { pairs: [string, ReactNode][] }) {
   return (
-    <div className="card tile">
-      <span className="label">{props.label}</span>
-      <span className="value num">{props.value}</span>
-      <span className="label">{props.sub}</span>
+    <dl className="detail-list">
+      {pairs.map(([label, value]) => (
+        <div key={label}>
+          <dt>{label}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+const number = (n: number | bigint | undefined) => (n === undefined ? "—" : fmt(n));
+const txTotal = (transaction: BlockTx) =>
+  transaction.transfers.reduce((sum, transfer) => sum + BigInt(transfer.amount), 0n);
+
+function BlockLookup({
+  api,
+  head,
+  choose,
+}: {
+  api: PanelProps["api"];
+  head: Head | undefined;
+  choose: PanelProps["onSelect"];
+}) {
+  const [query, setQuery] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  // Typing another query or navigating away invalidates a lookup still in flight.
+  const version = useRef(0);
+  function edit(text: string) {
+    version.current++;
+    setBusy(false);
+    setError("");
+    setQuery(text);
+  }
+  async function lookup() {
+    const value = query.trim().toLowerCase();
+    if (!value || busy) return;
+    if (value === "latest") choose(undefined);
+    else if (/^#?\d+$/.test(value)) {
+      const height = Number(value.replace(/^#/, ""));
+      if (!head || !Number.isSafeInteger(height) || height > head.height) {
+        setError(head ? "Enter a block number from 0 to " + head.height + "." : "Waiting for the latest block.");
+        return;
+      }
+      choose(height);
+    } else if (/^0x[0-9a-f]{64}$/.test(value)) {
+      const request = ++version.current;
+      setBusy(true);
+      try {
+        const found = await api.blockByHash(value);
+        if (!input.current || request !== version.current) return;
+        if (!found) {
+          setError("No block found for this hash.");
+          return;
+        }
+        choose(found);
+      } catch (error) {
+        if (request === version.current) setError(errorText(error));
+        return;
+      } finally {
+        if (request === version.current) setBusy(false);
+      }
+    } else {
+      setError("Enter a block number, a full 0x block hash or latest.");
+      return;
+    }
+    edit("");
+  }
+  return (
+    <div className="block-lookup" role="search">
+      <div className="inline">
+        <div className="search-wrap">
+          <Icon name="search" size={16} />
+          <input
+            aria-label="Block number or hash"
+            placeholder="Block number or hash"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            ref={input}
+            value={query}
+            onChange={(event) => edit(event.target.value)}
+            aria-invalid={!!error}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") lookup();
+              if (event.key === "Escape") {
+                edit("");
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="lookup-go"
+            aria-label="Find block"
+            disabled={busy || !query.trim()}
+            onClick={lookup}
+          >
+            <Icon name="arrow" size={16} />
+          </button>
+        </div>
+      </div>
+      {busy && (
+        <span className="hint" role="status">
+          Looking up block…
+        </span>
+      )}
+      {error && (
+        <div className="error" role="alert">
+          {error}
+        </div>
+      )}
     </div>
   );
 }
 
-function SelectedBlock(
-  props: PanelProps & {
-    selectedHeight: number | undefined;
-    selected: BlockInfo | undefined;
-    parent: BlockInfo | undefined;
-    mine: boolean;
-  },
-) {
-  const { selected, selectedHeight, head } = props;
-  const style = { flex: "2 1 560px", minWidth: 0, padding: 16, display: "flex", flexDirection: "column", gap: 14 } as const;
-  if (selectedHeight === undefined) {
-    return <div className="card" style={style} />;
-  }
-  const atFirst = selectedHeight <= 0;
-  const atLast = head === undefined || selectedHeight >= head.height;
-  const cardHead = (
-    <div className="card-head" style={{ justifyContent: "flex-start", gap: 8 }}>
-      <h2>
-        Block <span className="num">{fmt(selectedHeight)}</span>
-      </h2>
-      {head !== undefined && selectedHeight === head.height && <span className="pill now">Head</span>}
-      {props.mine && <span className="pill mine">Yours in it</span>}
-      {selected !== undefined && (
-        <span className="label">
-          {clock(selected.timestamp)} · {timeAgo(selected.timestamp * 1_000, props.now)}
-        </span>
-      )}
-      <span className="spacer" />
-      <button type="button" className="icon-btn" disabled={atFirst} aria-label="Previous block" onClick={() => props.onSelect(selectedHeight - 1)}>
-        <Icon name="left" />
-      </button>
-      <button type="button" className="icon-btn" disabled={atLast} aria-label="Next block" onClick={() => props.onSelect(selectedHeight + 1)}>
-        <Icon name="right" />
-      </button>
-    </div>
-  );
-  if (selected === undefined) {
+function Network(props: PanelProps) {
+  const { summary, head } = props;
+  const { busiest, longestGap: gap } = summary;
+  function blockLink(height: number) {
     return (
-      <div className="card" style={style}>
-        {cardHead}
-        <p className="empty">Reading block {fmt(selectedHeight)}…</p>
-      </div>
+      <button className="btn link" onClick={() => props.onSelect(height)}>
+        Block {fmt(height)}
+      </button>
     );
   }
-  const stats = blockStats(selected, props.parent);
-  const delta = stats.intervalSecs === undefined || props.targetSecs === undefined ? undefined : stats.intervalSecs - props.targetSecs;
-  const fill = props.blockGasLimit === undefined ? undefined : selected.gas / props.blockGasLimit;
-  // Not past the head: a held block above a rewound head has no depth on the current chain.
-  const depth = head === undefined || selected.height > head.height ? undefined : head.height - selected.height + 1;
   return (
-    <div className="card" style={style}>
-      {cardHead}
-      <div className="stats">
-        <Stat label="Transactions" value={fmt(stats.txs)} sub={stats.transfers === undefined ? "" : `${fmt(stats.transfers)} transfers`} />
-        <Stat label="Senders" value={stats.senders === undefined ? "–" : fmt(stats.senders)} sub="distinct accounts" />
-        <Stat
-          label="Block time"
-          value={stats.intervalSecs === undefined ? "–" : `${stats.intervalSecs} s`}
-          sub={
-            delta === undefined
-              ? "since its parent"
-              : delta === 0
-                ? "on target"
-                : `${delta > 0 ? "+" : "−"}${Math.abs(delta)} s vs ${props.targetSecs} s target`
-          }
-        />
-        <Stat label="Base price" value={formatAmount(selected.basePrice)} sub="per unit of gas" />
-        <Stat label="Fees burned" value={fmt(stats.burned)} sub="gas × base price" />
-        <Stat label="Value moved" value={stats.valueMoved === undefined ? "–" : fmt(stats.valueMoved)} sub="sum of transfer amounts" />
-        <Stat label="Depth" value={depth === undefined ? "–" : fmt(depth)} sub="1 is the head" />
+    <div className="network-info">
+      <div>
+        <h3>Network {props.networkId ?? "…"}</h3>
+        <div className="hint">Last {counted(props.window.length, "block")}</div>
       </div>
-      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-        <div className="card-head">
-          <span className="label">Gas used</span>
-          <span className="label num">
-            {fmt(selected.gas)}
-            {props.blockGasLimit === undefined ? "" : ` of ${fmt(props.blockGasLimit)}`}
-            {fill === undefined ? "" : ` · ${percent(fill)}`}
-          </span>
-        </div>
-        <div className="gasbar">
-          <div style={{ width: `${Math.min(100, (fill ?? 0) * 100)}%` }} />
-        </div>
-      </div>
-      <div className="ids">
-        <div>
-          <span className="label">Hash</span>
-          <CopyChip value={selected.hash} what="block hash" />
-        </div>
-        <div>
-          <span className="label">Parent</span>
-          <CopyChip value={selected.parentHash} what="parent hash" />
-        </div>
-        <div>
-          <span className="label">Producer</span>
-          <CopyChip value={selected.rewardAddress} what="producer address" />
-        </div>
-      </div>
+      <Facts
+        pairs={[
+          ["Latest block", head ? blockLink(head.height) : "—"],
+          ["Average block time", seconds(summary.avgIntervalSecs)],
+          ["Target block time", seconds(props.targetSecs)],
+          ["Throughput", summary.txPerSec === undefined ? "—" : summary.txPerSec.toFixed(2) + " tx/s"],
+        ]}
+      />
+      <Facts
+        pairs={[
+          ["Average gas used", summary.avgFill === undefined ? "—" : percent(summary.avgFill)],
+          ["Next base price", head ? formatAmount(head.nextBasePrice) + " per gas unit" : "—"],
+          [
+            "Most transactions",
+            busiest ? (
+              <>
+                {busiest.txHashes.length} in {blockLink(busiest.height)}
+              </>
+            ) : (
+              "—"
+            ),
+          ],
+          [
+            "Longest gap",
+            gap ? (
+              <>
+                {gap.secs} s before {blockLink(gap.block.height)}
+              </>
+            ) : (
+              "—"
+            ),
+          ],
+        ]}
+      />
+      <p className="hint">
+        {counted(summary.txsInSpan, "transaction")} over {counted(summary.numIntervals, "interval")}.
+        {props.blockGasLimit !== undefined && " Gas limit of " + fmt(props.blockGasLimit) + " per block."}
+      </p>
     </div>
   );
 }
 
-function Stat(props: { label: string; value: string; sub: string }) {
-  return (
-    <div className="stat">
-      <span className="label">{props.label}</span>
-      <span className="value num">{props.value}</span>
-      <span className="label">{props.sub}</span>
-    </div>
-  );
-}
+type SelectionProps = PanelProps & { block: BlockInfo | undefined; height: number | undefined };
 
-function BlockTransactions(props: { block: BlockInfo; me: string | undefined; myHashes: ReadonlySet<string> }) {
-  const { block } = props;
-  const transactions = block.transactions;
-  const total = block.txHashes.length;
-  // Yours first, then the block's order.
-  const yours = (hash: string, sender: string, recipients: string[]) =>
-    // Only with an account active, as the block's marker: the sent log covers every account.
-    props.me !== undefined && (props.myHashes.has(hash) || sender === props.me || recipients.includes(props.me));
-  const listed =
-    transactions === undefined
-      ? []
-      : transactions
-          .map((tx, position) => ({
-            tx,
-            position,
-            mine: tx === null
-              ? props.me !== undefined && props.myHashes.has(block.txHashes[position]!)
-              : yours(tx.hash, tx.sender, tx.transfers.map((t) => t.recipient)),
-          }))
-          .sort((first, second) => Number(second.mine) - Number(first.mine) || first.position - second.position)
-          .slice(0, LISTED_TXS);
+function BlockList(props: SelectionProps) {
+  const blocks = [...props.window].reverse();
+  const most = Math.max(1, ...blocks.map((block) => block.txHashes.length));
+  const mine = (block: BlockInfo) => props.me !== undefined && touches(block, props.me, props.myHashes);
+  const age = (block: BlockInfo) => timeAgo(block.timestamp * 1000, props.now);
+  const description = (block: BlockInfo) =>
+    `Block ${fmt(block.height)}, ${counted(block.txHashes.length, "transaction")}${mine(block) ? ", with one of yours" : ""}`;
+  const ref = useRef<HTMLDivElement>(null);
+  // Scroll on selection or when its block loads. Following the live head should leave manual scrolling alone.
+  const selection = props.exact?.hash ?? props.selectedHeight;
+  const selectedHash = selection === undefined ? undefined : props.block?.hash;
+  useEffect(() => {
+    const scroller = ref.current;
+    const selected = scroller?.querySelector<HTMLElement>("[aria-pressed=true]");
+    if (scroller && selected) {
+      const top = selected.offsetTop;
+      if (top < scroller.scrollTop) scroller.scrollTop = top;
+      if (top + selected.clientHeight > scroller.scrollTop + scroller.clientHeight)
+        scroller.scrollTop = top + selected.clientHeight - scroller.clientHeight;
+    }
+  }, [selection, selectedHash]);
   return (
-    <div className="card" style={{ padding: 16, display: "flex", flexDirection: "column", gap: 8 }}>
-      <div className="card-head">
-        <h2 className="minor">
-          Transactions in block <span className="num">{fmt(block.height)}</span>
-        </h2>
-        <span className="label">
-          {total > LISTED_TXS ? `${fmt(total)} in all, showing ${LISTED_TXS}, yours first` : `${fmt(total)} in all`}
+    <nav className="recent-blocks" aria-label="Recent blocks">
+      <div className="recent-head">
+        <h3>Recent blocks</h3>
+        <span className="with-dot">
+          <span className="mine-dot" />
+          Yours
         </span>
       </div>
-      {transactions?.includes(null) && <p className="empty">Incomplete block data. Some transaction bodies are unavailable.</p>}
-      {total === 0 ? (
-        <p className="empty">No transactions: a block with only its reward.</p>
-      ) : transactions === undefined ? (
-        <p className="empty">The node does not hold this block&apos;s bodies.</p>
-      ) : (
-        <div className="txtable">
-          <div className="txtable-inner">
-            <div className="txrow label">
-              <span>Transaction</span>
-              <span>From → to</span>
-              <span className="right">Transfers</span>
-              <span className="right">Amount</span>
-            </div>
-            {listed.map(({ tx, position, mine }) => {
-              if (tx === null) {
-                const hash = block.txHashes[position]!;
-                return (
-                  <div key={hash} className={mine ? "txrow mine" : "txrow"}>
-                    <CopyChip value={hash} what="transaction hash" />
-                    <span className="label">Body unavailable</span>
-                  </div>
-                );
-              }
-              const first = tx.transfers[0];
-              const amount = tx.transfers.reduce((sum, transfer) => sum + BigInt(transfer.amount), 0n);
-              return (
-                <div key={tx.hash} className={mine ? "txrow mine" : "txrow"}>
-                  <CopyChip value={tx.hash} what="transaction hash" />
-                  <span className="party">
-                    <CopyChip value={tx.sender} what="sender address" />
-                    {first !== undefined && (
-                      <span aria-hidden="true" className="label">
-                        →
-                      </span>
-                    )}
-                    {first !== undefined && <CopyChip value={first.recipient} what="recipient address" />}
-                    {tx.transfers.length > 1 && <span className="label">+{tx.transfers.length - 1} more</span>}
-                    {txKindLabel(tx) !== undefined && <span className="label">{txKindLabel(tx)}</span>}
-                    {tx.metadata !== undefined && (
-                      <>
-                        <span className="label">Metadata</span>
-                        <CopyChip value={tx.metadata} what="metadata" />
-                      </>
-                    )}
-                    {mine && <span className="pill mine">Yours</span>}
-                  </span>
-                  <span className="right num">{tx.transfers.length}</span>
-                  <span className="right num" style={{ fontWeight: 600 }}>
-                    {fmt(amount)}
-                  </span>
-                </div>
-              );
-            })}
+      <div className="block-scroll" ref={ref}>
+        {blocks.map((block) => (
+          <button
+            key={block.hash}
+            className="block-option num"
+            aria-label={description(block)}
+            aria-pressed={props.block?.hash === block.hash}
+            onClick={() => props.onSelect(block.height)}
+          >
+            <span className="height-cell">
+              #{block.height}
+              {mine(block) && <span className="mine-dot" />}
+            </span>
+            <span className="block-age">{age(block).replace(" ago", "")}</span>
+            <span className="mini-hist" aria-hidden="true">
+              <span style={{ width: (block.txHashes.length / most) * 100 + "%" }} />
+            </span>
+            <span className="count-cell">{block.txHashes.length} tx</span>
+          </button>
+        ))}
+      </div>
+      <div className="select-wrap field">
+        <select
+          aria-label="Choose recent block"
+          value={props.block?.hash ?? ""}
+          onChange={(event) => props.onSelect(blocks.find((b) => b.hash === event.target.value)?.height)}
+        >
+          {!blocks.some((b) => b.hash === props.block?.hash) && (
+            <option value={props.block?.hash ?? ""}>Block {props.height ?? "…"}</option>
+          )}
+          {blocks.map((block) => (
+            <option key={block.hash} value={block.hash}>
+              #{block.height} · {age(block)} · {block.txHashes.length} tx{mine(block) ? " · Yours" : ""}
+            </option>
+          ))}
+        </select>
+        <Icon name="down" />
+      </div>
+    </nav>
+  );
+}
+
+function BlockInfoPanel({ block, props, status }: { block: BlockInfo; props: PanelProps; status: ChainStatus }) {
+  const stats = blockStats(block, props.held.get(block.height - 1));
+  const gasLimit = props.blockGasLimit;
+  const used = gasLimit ? block.gas / gasLimit : undefined;
+  const interval = stats.intervalSecs;
+  const delta = interval === undefined || props.targetSecs === undefined ? undefined : interval - props.targetSecs;
+  const time =
+    interval === undefined
+      ? "—"
+      : interval +
+        " s" +
+        (delta === undefined ? "" : delta === 0 ? " (on target)" : ` (${delta > 0 ? "+" : ""}${delta} s vs target)`);
+  const depth =
+    status === "current" && props.head && props.head.height >= block.height
+      ? props.head.height - block.height + 1
+      : undefined;
+  return (
+    <div className="block-info">
+      <div className="gas-line">
+        <div className="around">
+          <span>Gas used</span>
+          <strong>
+            {number(block.gas)}
+            {used !== undefined && " of " + number(gasLimit) + " (" + percent(used) + ")"}
+          </strong>
+        </div>
+        {used !== undefined && (
+          <div className="gasbar">
+            <div style={{ width: Math.min(100, used * 100) + "%" }} />
           </div>
+        )}
+      </div>
+      <div className="data-columns">
+        <Facts
+          pairs={[
+            ["Timestamp", clock(block.timestamp)],
+            ["Depth", number(depth)],
+            ["Block time", time],
+            ["Senders", number(stats.senders)],
+          ]}
+        />
+        <Facts
+          pairs={[
+            ["Transfers", number(stats.transfers)],
+            ["Value moved", number(stats.valueMoved)],
+            ["Base price", formatAmount(block.basePrice)],
+            ["Fees burned", number(stats.burned)],
+          ]}
+        />
+      </div>
+      <div className="block-ids">
+        {(
+          [
+            ["Block hash", block.hash],
+            ["Parent", block.parentHash],
+            ["Producer", block.rewardAddress],
+          ] as const
+        ).map(([label, address]) => (
+          <div key={label}>
+            <span>{label}</span>
+            <CopyChip
+              value={address}
+              what={label === "Parent" ? "parent hash" : label === "Producer" ? "producer address" : "block hash"}
+              plain
+            />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Party({ value, labelOf }: { value: string; labelOf: PanelProps["labelOf"] }) {
+  const label = labelOf(value);
+  return (
+    <span className={label === shortAddress(value) ? "mono" : ""} title={value}>
+      {label}
+    </span>
+  );
+}
+
+function TransferDetails({ transaction: tx, hash }: { transaction: BlockTx | null; hash: string }) {
+  return (
+    <div className="tx-detail">
+      <span className="hint">Transaction hash</span>
+      <CopyFull what="transaction hash" value={hash} />
+      {tx && (
+        <>
+          <div className="data-columns">
+            <Facts
+              pairs={[
+                ["Sender", <CopyChip value={tx.sender} what="sender address" plain />],
+                ["Nonce", tx.nonce],
+                ["Max price", tx.price],
+                ["Priority", tx.priority],
+              ]}
+            />
+            <Facts
+              pairs={[
+                ["Transfers", tx.transfers.length],
+                ...(tx.effect ? [["Result", tx.effect === "paid" ? "Paid" : "Delayed"] as [string, string]] : []),
+                ...(tx.metadata
+                  ? [["Metadata", <CopyChip value={tx.metadata} what="metadata" plain />] as [string, React.ReactNode]]
+                  : []),
+              ]}
+            />
+          </div>
+          {tx.transfers.map((transfer, i) => (
+            <div className="tx-recipient" key={i}>
+              <span>To</span>
+              <CopyChip value={transfer.recipient} what="recipient address" plain />
+              <strong>{formatAmount(transfer.amount)}</strong>
+            </div>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
+function Transactions({
+  block,
+  me,
+  myHashes,
+  labelOf,
+}: Pick<PanelProps, "me" | "myHashes" | "labelOf"> & { block: BlockInfo }) {
+  const [offset, setOffset] = useState(0);
+  const [expanded, setExpanded] = useState("");
+  const count = block.txHashes.length;
+  if (!count) return <p className="tx-empty">This block contains only its reward. No transactions.</p>;
+  const ordered = block.txHashes
+    .map((hash, index) => {
+      const tx = block.transactions?.[index] ?? null;
+      const own =
+        me !== undefined &&
+        (myHashes.has(hash) || tx?.sender === me || !!tx?.transfers.some((t) => t.recipient === me));
+      return { tx, hash, own };
+    })
+    .sort((a, b) => Number(b.own) - Number(a.own));
+  return (
+    <div className="transactions">
+      {(!block.transactions || block.transactions.includes(null)) && (
+        <p className="note">Incomplete block data. Some transaction bodies are unavailable.</p>
+      )}
+      {ordered.slice(offset, offset + LISTED_TXS).map(({ tx, hash, own }) => {
+        const action = tx ? (txKindLabel(tx) ?? "Transfer") : "Body unavailable";
+        const first = tx?.transfers[0];
+        const icon: IconName =
+          tx?.action === "change_policy"
+            ? "shield"
+            : tx?.action === "alert"
+              ? "alert"
+              : me !== undefined && tx?.sender === me
+                ? "out"
+                : own
+                  ? "in"
+                  : "arrow";
+        const open = expanded === hash;
+        return (
+          <Fragment key={hash}>
+            <button className="tx-line transaction" onClick={() => setExpanded(open ? "" : hash)} aria-expanded={open}>
+              <span className="action-cell">
+                <span className={"action-symbol " + (own ? "own" : "")}>
+                  <Icon name={icon} size={16} />
+                </span>
+                <span className="action-type">
+                  {action}
+                  {own && <span className="pill mine">Yours</span>}
+                </span>
+              </span>
+              <span className="tx-id mono" title={hash}>
+                {shortAddress(hash)}
+              </span>
+              <span className="sender-cell">{tx ? <Party labelOf={labelOf} value={tx.sender} /> : "—"}</span>
+              <span className="to-cell">
+                {first ? (
+                  <>
+                    <Icon name="arrow" size={13} />
+                    <Party labelOf={labelOf} value={first.recipient} />
+                    {tx!.transfers.length > 1 && <span className="extra-count">+{tx!.transfers.length - 1}</span>}
+                  </>
+                ) : (
+                  "—"
+                )}
+              </span>
+              <span className="value-cell num">{first ? formatAmount(txTotal(tx!)) : "—"}</span>
+              <span className="tx-chevron">
+                <Icon name="right" size={16} />
+              </span>
+            </button>
+            {open && <TransferDetails transaction={tx} hash={hash} />}
+          </Fragment>
+        );
+      })}
+      {count > LISTED_TXS && (
+        <div className="pagination">
+          <span className="hint num">
+            {offset + 1}–{Math.min(offset + LISTED_TXS, count)} of {count}
+          </span>
+          <MiniButton
+            name="left"
+            label="Previous transactions"
+            disabled={!offset}
+            onClick={() => {
+              setOffset(offset - LISTED_TXS);
+              setExpanded("");
+            }}
+          />
+          <MiniButton
+            name="right"
+            label="Next transactions"
+            disabled={offset + LISTED_TXS >= count}
+            onClick={() => {
+              setOffset(offset + LISTED_TXS);
+              setExpanded("");
+            }}
+          />
         </div>
       )}
     </div>
+  );
+}
+
+function BlockInspector(props: SelectionProps & { status: ChainStatus }) {
+  const { block, height, head, onSelect: choose, status } = props;
+  const [details, setDetails] = useState(false);
+  if (height === undefined) return <p className="tx-empty">Waiting for the latest block…</p>;
+  return (
+    <section className="inspector" aria-label="Selected block">
+      <div className="block-title">
+        <h3 aria-live="polite">Block {fmt(height)}</h3>
+        {props.selectedHeight === undefined && !props.exact ? (
+          <span className="pill now">Latest</span>
+        ) : (
+          <button className="back-head" onClick={() => choose(undefined)}>
+            Go to latest
+          </button>
+        )}
+        {block && (
+          <span className="hint num" title={clock(block.timestamp)}>
+            {timeAgo(block.timestamp * 1000, props.now)}
+          </span>
+        )}
+        <span className="spacer" />
+        <div className="block-arrows">
+          <MiniButton name="left" label="Previous block" disabled={height === 0} onClick={() => choose(height - 1)} />
+          <MiniButton
+            name="right"
+            label="Next block"
+            disabled={!head || height >= head.height}
+            onClick={() => choose(height + 1)}
+          />
+        </div>
+      </div>
+      {status !== "current" && (
+        <p className="note warn">
+          {status === "off-chain"
+            ? "This hash is outside the current chain."
+            : "Cannot confirm whether this hash is on the current chain."}{" "}
+          The arrows browse the current chain by height.
+        </p>
+      )}
+      {!block ? (
+        <p className="tx-empty">
+          {props.unavailable.has(height) ? `Block ${fmt(height)} is unavailable.` : `Reading block ${fmt(height)}…`}
+        </p>
+      ) : (
+        <>
+          <div className="tab-row" role="group" aria-label="Block content">
+            <button aria-pressed={!details} onClick={() => setDetails(false)}>
+              Transactions <span className="num">{block.txHashes.length}</span>
+            </button>
+            <button aria-pressed={details} onClick={() => setDetails(true)}>
+              Block details
+            </button>
+          </div>
+          {details ? (
+            <BlockInfoPanel block={block} props={props} status={status} />
+          ) : (
+            <Transactions
+              key={block.hash}
+              block={block}
+              me={props.me}
+              myHashes={props.myHashes}
+              labelOf={props.labelOf}
+            />
+          )}
+        </>
+      )}
+    </section>
   );
 }

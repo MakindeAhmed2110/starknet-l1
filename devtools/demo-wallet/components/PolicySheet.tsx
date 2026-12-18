@@ -3,21 +3,45 @@
 import { errorText } from "@/lib/errorText";
 import { useEffect, useRef, useState } from "react";
 
-import { type ActiveAccount, type KeyRef, type ReplacementKey, randomSeedHex, submitKeepingKey, withSender } from "@/lib/accounts";
-import { isRecoveryRow, newKeyLine, withOneKey } from "@/lib/recovery";
+import {
+  type ActiveAccount,
+  type KeyRef,
+  type ReplacementKey,
+  fundedKeyRef,
+  randomSeedHex,
+  submitKeepingKey,
+  withSender,
+} from "@/lib/accounts";
+import { isRecoveryRow, withRecoveryRow, newKeyLine, withOneKey } from "@/lib/recovery";
 import { SchemeSelect } from "./SchemeSelect";
 import { formatAmount, offeredPriceAtLeast } from "@/lib/amounts";
 import {
-  CHANGE_FAULTS, type ChangeContext, type ChangeDraft, type ChangeFaultId, applyChangeFault,
-  brokenChangeRule, changeFaultUnavailable, changeFrom, delayText, describeChange, describeRule, expectChangeAnswer, formOf,
+  CHANGE_FAULTS,
+  type ChangeContext,
+  type ChangeDraft,
+  type ChangeFaultId,
+  applyChangeFault,
+  brokenChangeRule,
+  changeFaultUnavailable,
+  changeFrom,
+  describeChange,
+  describeRule,
+  sameRules,
+  delayText,
+  expectChangeAnswer,
+  formOf,
 } from "@/lib/policyChange";
 import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
 import { type Expectation, pendingStop, tamperRaw } from "@/lib/faults";
-import { type AccountState, type DelayParams, MAX_WATCHERS, type NodeApi, withOwnerKey } from "@/lib/nodeApi";
+import { type AccountState, type DelayParams, MAX_TRIPLETS, type NodeApi, withOwnerKey } from "@/lib/nodeApi";
 import { type SentTransaction, describeSent, utcTime } from "@/lib/sentLog";
-import type { ActionPreview, ActionRequest } from "@/lib/signer/protocol";
+import type { ActionPreview, ActionRequest, PolicyView } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
 
+import { Icon, MiniButton, type IconName } from "./Icons";
+import { CopyFull } from "./Copy";
+import { RuleList, type RuleEdit, type RuleKind } from "./RuleList";
+import { Watchtowers } from "./Watchtowers";
 import { FaultPicker } from "./FaultPicker";
 import { NodeAnswer } from "./NodeAnswer";
 
@@ -31,6 +55,7 @@ interface PolicySheetProps {
   schemes: string[];
   timestamp: number;
   watcherChoices: string[];
+  numFundedAccounts: number;
   delayParams: DelayParams;
   /** The account whose policy changes. */
   me: ActiveAccount;
@@ -51,10 +76,18 @@ interface PolicySheetProps {
   onDropReplacementKey: (key: ReplacementKey) => void;
 }
 
-type Mode = "change" | "cancel";
+type Section = "Rules" | "Watchtowers" | "Security" | "Cancel transfers";
+const sections: [Section, IconName][] = [
+  ["Rules", "layers"],
+  ["Watchtowers", "eye"],
+  ["Security", "lock"],
+  ["Cancel transfers", "undo"],
+];
 
 interface Review {
   draft: ChangeDraft;
+  before: PolicyView;
+  cancelOnly: boolean;
   lines: string[];
   /** How long it waits, in seconds, under the policy in force. */
   delaySeconds: number;
@@ -83,17 +116,39 @@ type Step =
   | { kind: "form"; error: string | undefined; busy: boolean }
   | { kind: "review"; review: Review }
   | { kind: "signing"; review: Review }
-  | { kind: "done"; sent: SentTransaction; expectation: Expectation | undefined; newKey: boolean; signingScheme: string };
+  | {
+      kind: "done";
+      sent: SentTransaction;
+      expectation: Expectation | undefined;
+      newKey: boolean;
+      signingScheme: string;
+    };
 
 /** Re-submit the active policy to cancel transfers without editing any rule. */
 export function PolicySheet(props: PolicySheetProps) {
   const policyState = props.myAccount.policyState;
   const inForce = withOwnerKey(policyState.inForce, props.me.keySlot);
-  const [mode, setMode] = useState<Mode>("change");
+  const [section, setSection] = useState<Section>("Rules");
+  const [kind, setKind] = useState<RuleKind>("transferTriplets");
+  const [editing, setEditing] = useState<RuleEdit>();
+  const [info, setInfo] = useState(false);
+  const [query, setQuery] = useState("");
+  const [labels, setLabels] = useState<Record<string, string>>({});
+  const labelOf = (address: string) => labels[address] ?? props.labelOf(address);
+  async function resolveIndex(i: number) {
+    const { address } = await props.signer.loadKey(fundedKeyRef(props.networkId, props.schemes, i));
+    setLabels((previous) => ({ ...previous, [address]: "Account " + i }));
+    return address;
+  }
+  const mode = section === "Cancel transfers" ? "cancel" : "change";
+  const defaultIndex = Math.max(
+    0,
+    inForce.changePolicyTriplets.findIndex((row) => row.ownerThreshold === 1),
+  );
   const [form, setForm] = useState(() => formOf(inForce));
   const [rotate, setRotate] = useState(false);
   const [newScheme, setNewScheme] = useState(props.scheme);
-  const [index, setIndex] = useState(0);
+  const [index, setIndex] = useState(defaultIndex);
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined, busy: false });
   const [pickedFault, setFault] = useState<ChangeFaultId>("none");
   const fault = props.checksOff ? pickedFault : "none";
@@ -103,18 +158,60 @@ export function PolicySheet(props: PolicySheetProps) {
     if (seed === seededFrom.current) return;
     seededFrom.current = seed;
     setForm(formOf(inForce));
-    setIndex(0);
-  }, [inForce]);
+    setIndex(defaultIndex);
+    setEditing(undefined);
+    setRotate(false);
+    setQuery("");
+  }, [inForce, defaultIndex]);
   const policy = inForce;
-  const fields = form;
+  const edited = mode === "cancel" ? policy : changeFrom(policy, form);
   const faultContext: ChangeContext = {
-    address: props.me.address, nonce: props.myAccount.nonce, policy,
-    pending: policyState.pendingChange, now: props.timestamp, params: props.delayParams,
+    address: props.me.address,
+    nonce: props.myAccount.nonce,
+    policy,
+    pending: policyState.pendingChange,
+    now: props.timestamp,
+    params: props.delayParams,
   };
-  const watchers = [...new Set([...props.watcherChoices, ...policy.watchers])];
-  // The first change rule takes the change delay the form sets: a recovery rule there takes it too.
-  const recoveryRow = policy.changePolicyTriplets.slice(1).find(isRecoveryRow);
-  const recoveryFirst = policy.changePolicyTriplets[0] !== undefined && isRecoveryRow(policy.changePolicyTriplets[0]);
+  const recovery = form.changePolicyTriplets.some(isRecoveryRow);
+  const locked = recovery
+    ? form.changePolicyTriplets.every(isRecoveryRow)
+    : policy.guardian === null || form.changePolicyTriplets.length >= MAX_TRIPLETS;
+  const guardian = policy.guardian === null ? null : props.labelOf(policy.guardian);
+  const recoveryHint =
+    guardian === null
+      ? "Needs a guardian, which this account does not have."
+      : locked
+        ? recovery
+          ? "Add an owner rule before removing guardian recovery."
+          : "Free a policy rule slot to enable recovery."
+        : recovery
+          ? `${guardian} can replace keys alone. Recovery delay is ${form.changePolicyTriplets
+              .filter(isRecoveryRow)
+              .map((row) => delayText(row.delay))
+              .join(", ")}. Turning this off removes all guardian-only policy rules.`
+          : policy.changePolicyTriplets.some(isRecoveryRow)
+            ? "This change removes the recovery rule."
+            : `Let ${guardian} replace keys alone. Adds a policy rule with the first rule’s delay.`;
+  const changes = [
+    !sameRules(edited.transferTriplets, policy.transferTriplets),
+    !sameRules(edited.changePolicyTriplets, policy.changePolicyTriplets),
+    edited.watchers.join() !== policy.watchers.join(),
+    edited.thresholdAsWatcher !== policy.thresholdAsWatcher,
+    rotate,
+  ].filter(Boolean).length;
+  const incomplete = mode === "change" && !!query.trim();
+  const rotationConflict =
+    mode === "change" &&
+    rotate &&
+    ([...form.transferTriplets, ...form.changePolicyTriplets].some((row) => row.ownerThreshold > 1) ||
+      (edited.thresholdAsGuardian ?? 0) > 1 ||
+      (edited.thresholdAsWatcher ?? 0) > 1);
+  function navigate(next: Section) {
+    setSection(next);
+    setInfo(false);
+    setStep({ kind: "form", error: undefined, busy: false });
+  }
 
   async function review() {
     const fail = (error: string) => setStep({ kind: "form", error, busy: false });
@@ -129,15 +226,16 @@ export function PolicySheet(props: PolicySheetProps) {
       const hasPending = props.submission?.nonce === mine.nonce;
       const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
       if (pendingError !== undefined) return fail(pendingError);
-      const edited = mode === "cancel" ? policy : changeFrom(policy, fields);
       // A rotation's key is made at Review, so the preview signs over the policy that names it.
-      const newKey = mode === "change" && rotate
-        ? { scheme: newScheme, seed: randomSeedHex(await props.signer.seedLength(newScheme)) }
-        : undefined;
-      const proposedPolicy = newKey === undefined
-        ? edited
-        : withOneKey(edited, (await props.signer.loadKey({ kind: "seed", ...newKey })).keySlot);
-      if (mode === "change" && JSON.stringify(proposedPolicy) === JSON.stringify(policy)) {
+      const newKey =
+        mode === "change" && rotate
+          ? { scheme: newScheme, seed: randomSeedHex(await props.signer.seedLength(newScheme)) }
+          : undefined;
+      const proposedPolicy =
+        newKey === undefined
+          ? edited
+          : withOneKey(edited, (await props.signer.loadKey({ kind: "seed", ...newKey })).keySlot);
+      if (mode === "change" && changes === 0) {
         const text = "Nothing differs from the policy in force. To cancel the waiting transfers, pick that instead.";
         if (!props.checksOff) return fail(text);
         warnings.push(text);
@@ -147,10 +245,17 @@ export function PolicySheet(props: PolicySheetProps) {
       const unavailable = changeFaultUnavailable(fault, context);
       if (unavailable) return fail(unavailable);
       const row = policy.changePolicyTriplets[index]!;
-      const draft = applyChangeFault(fault, {
-        nonce: mine.nonce, priority: "1", signingMode: row.guardianRequired ? "both" : "owner",
-        tripletIndex: index, proposedPolicy,
-      }, context);
+      const draft = applyChangeFault(
+        fault,
+        {
+          nonce: mine.nonce,
+          priority: "1",
+          signingMode: row.guardianRequired ? "both" : "owner",
+          tripletIndex: index,
+          proposedPolicy,
+        },
+        context,
+      );
       const broken = brokenChangeRule(draft, context);
       if (broken) {
         if (!props.checksOff) return fail(broken.text);
@@ -169,7 +274,12 @@ export function PolicySheet(props: PolicySheetProps) {
         kind: "review",
         review: {
           draft,
-          lines: [...describeChange(draft.proposedPolicy, props.labelOf), ...(newKey === undefined ? [] : [newKeyLine(newKey.scheme)])],
+          before: policy,
+          cancelOnly: mode === "cancel",
+          lines: [
+            ...describeChange(draft.proposedPolicy, labelOf),
+            ...(newKey === undefined ? [] : [newKeyLine(newKey.scheme)]),
+          ],
           delaySeconds: DELAY_SECONDS[policy.changePolicyTriplets[draft.tripletIndex]?.delay ?? 0]!,
           now,
           replaces: pending !== undefined,
@@ -200,14 +310,15 @@ export function PolicySheet(props: PolicySheetProps) {
       );
       const sentAt = Date.now();
       const submit = () => props.api.submitSigned(tamperRaw(review.fault, signed.raw), signed.hash);
-      const answer = review.newKey === undefined
-        ? await submit()
-        : await submitKeepingKey(
-          submit,
-          { address: props.me.address, ...review.newKey, createdAt: sentAt },
-          props.onKeepReplacementKey,
-          props.onDropReplacementKey,
-        );
+      const answer =
+        review.newKey === undefined
+          ? await submit()
+          : await submitKeepingKey(
+              submit,
+              { address: props.me.address, ...review.newKey, createdAt: sentAt },
+              props.onKeepReplacementKey,
+              props.onDropReplacementKey,
+            );
       const sent: SentTransaction = {
         kind: "change",
         hash: signed.hash,
@@ -228,7 +339,10 @@ export function PolicySheet(props: PolicySheetProps) {
       };
       props.onSent(sent);
       setStep({
-        kind: "done", sent, expectation: review.expectation, newKey: review.newKey !== undefined,
+        kind: "done",
+        sent,
+        expectation: review.expectation,
+        newKey: review.newKey !== undefined,
         signingScheme: review.signingScheme,
       });
     } catch (error) {
@@ -237,142 +351,260 @@ export function PolicySheet(props: PolicySheetProps) {
   }
 
   return (
-    <Frame>
+    <Frame editing={step.kind === "form"}>
       {step.kind === "form" && (
-        <>
-          <h2 id="policy-title">Policy</h2>
-          <div className="step">Step 1 of 2</div>
-          <dl className="facts">
-            <dt>Transfers</dt>
-            <dd>{policy.transferTriplets.map(describeRule).join(", ")}</dd>
-            <dt>Policy changes</dt>
-            <dd>{policy.changePolicyTriplets.map(describeRule).join(", ")}</dd>
-            <dt>Guardian</dt>
-            <dd>{policy.guardian === null ? "none" : props.labelOf(policy.guardian)}</dd>
-            <dt>Watchtowers</dt>
-            <dd>{policy.watchers.length === 0 ? "none" : policy.watchers.map(props.labelOf).join(", ")}</dd>
-          </dl>
+        <div className="policy-form" inert={step.busy} aria-busy={step.busy}>
+          <header className="policy-heading">
+            <div className="title-line">
+              <div className="policy-mark">
+                <Icon name="shield" size={22} />
+              </div>
+              <div>
+                <h2 id="policy-title">Account policy</h2>
+                <div className="byline">
+                  <span>{props.me.label}</span>
+                  <span className="separator" />
+                  <button type="button" aria-expanded={info} onClick={() => setInfo(!info)}>
+                    Current policy <Icon name="down" size={14} />
+                  </button>
+                </div>
+              </div>
+            </div>
+            <MiniButton name="x" label="Close policy" onClick={props.onClose} />
+          </header>
+          {info && (
+            <div className="policy-info">
+              <dl className="detail-list">
+                <div>
+                  <dt>Transfers</dt>
+                  <dd>{policy.transferTriplets.map(describeRule).join(", ")}</dd>
+                </div>
+                <div>
+                  <dt>Policy changes</dt>
+                  <dd>{policy.changePolicyTriplets.map(describeRule).join(", ")}</dd>
+                </div>
+                <div>
+                  <dt>Guardian</dt>
+                  <dd>{guardian ?? "None"}</dd>
+                </div>
+                <div>
+                  <dt>Watchtowers</dt>
+                  <dd>{policy.watchers.map(props.labelOf).join(", ") || "None"}</dd>
+                </div>
+                <div>
+                  <dt>Send alerts</dt>
+                  <dd>{policy.thresholdAsWatcher === null ? "Off" : "On"}</dd>
+                </div>
+              </dl>
+            </div>
+          )}
           {policyState.pendingChange !== undefined && (
             <PendingNote pending={policyState.pendingChange} labelOf={props.labelOf} />
           )}
-          <fieldset className="choice">
-            <legend>What to send</legend>
-            <label>
-              <input type="radio" name="policy-mode" checked={mode === "change"} onChange={() => setMode("change")} />
-              Change the policy
-            </label>
-            <label>
-              <input type="radio" name="policy-mode" checked={mode === "cancel"} onChange={() => setMode("cancel")} />
-              Cancel waiting transfers and keep the current policy
-            </label>
-          </fieldset>
-          {mode === "change" && (
-            <>
-              <div className="field">
-                <label htmlFor="policy-transfer-delay">Transfer delay (first rule)</label>
-                <select id="policy-transfer-delay" value={form.transferDelay}
-                  onChange={(e) => setForm({ ...form, transferDelay: Number(e.target.value) })}>
-                  {DELAY_SECONDS.slice(0, 9).map((_, tag) => <option key={tag} value={tag}>{delayText(tag)}</option>)}
-                </select>
-              </div>
-              <div className="field">
-                <label htmlFor="policy-change-delay">Policy delay (first rule)</label>
-                <select id="policy-change-delay" value={form.changeDelay}
-                  onChange={(e) => setForm({ ...form, changeDelay: Number(e.target.value) })}>
-                  {DELAY_SECONDS.map((_, tag) => <option key={tag} value={tag}>{delayText(tag)}</option>)}
-                </select>
-              </div>
-              <fieldset className="choice">
-                <legend>Alerts</legend>
-                <label>
-                  <input type="checkbox" checked={form.alerts} onChange={(e) => setForm({ ...form, alerts: e.target.checked })} />
-                  Allow this account to send alerts
-                </label>
-              </fieldset>
-              <fieldset className="choice">
-                <legend>Key</legend>
-                <label>
-                  <input type="checkbox" checked={rotate} onChange={(e) => setRotate(e.target.checked)} />
-                  Replace this account&apos;s key with a new one made in this browser
-                </label>
-                {rotate && props.schemes.length > 1 && (
-                  <SchemeSelect id="policy-new-scheme" label="Scheme of the new key" schemes={props.schemes}
-                    value={newScheme} onChange={setNewScheme} />
-                )}
-                <span className="hint small">
-                  The account keeps its address. Once the change is in force, the wallet signs with the new key.
-                </span>
-              </fieldset>
-              <fieldset className="choice">
-                <legend>Recovery</legend>
-                <label>
-                  <input type="checkbox" checked={form.recovery} disabled={policy.guardian === null && !form.recovery}
-                    onChange={(e) => setForm({ ...form, recovery: e.target.checked })} />
-                  Let the guardian alone replace this account&apos;s keys
-                </label>
-                <span className="hint small">
-                  {policy.guardian === null
-                    ? "Needs a guardian, which this account does not have."
-                    : !form.recovery && (recoveryFirst || recoveryRow !== undefined)
-                      ? "This change removes the recovery rule."
-                      : recoveryFirst
-                      ? "The recovery rule is the first policy rule: it waits the change delay set above."
-                      : recoveryRow === undefined
-                      ? "A recovery rule added now waits as long as the first policy rule."
-                      : `The recovery rule keeps its delay, ${delayText(recoveryRow.delay)}, whatever the first policy rule's.`}
-                </span>
-              </fieldset>
-              <fieldset className="choice">
-                <legend>Watchtowers</legend>
-                {watchers.map((address) => (
-                  <label key={address}>
-                    <input type="checkbox" checked={form.watchers.includes(address)}
-                      disabled={!form.watchers.includes(address) && form.watchers.length >= MAX_WATCHERS}
-                      onChange={(e) => setForm({ ...form, watchers: e.target.checked
-                        ? [...form.watchers, address] : form.watchers.filter((id) => id !== address) })}
-                    />
-                    {props.labelOf(address)}
-                  </label>
-                ))}
-                <span className="hint small">Follow up to {MAX_WATCHERS} accounts. Their alerts can delay transfers and changes.</span>
-              </fieldset>
-            </>
-          )}
-          {policy.changePolicyTriplets.length > 1 && (
-            <fieldset className="choice">
-              <legend>Authorize this change</legend>
-              {policy.changePolicyTriplets.map((row, i) => (
-                <label key={i}>
-                  <input type="radio" name="policy-rule" checked={index === i}
-                    disabled={row.ownerThreshold !== 1} onChange={() => setIndex(i)} />
-                  {describeRule(row)}
-                </label>
+          <div className="policy-main">
+            <nav aria-label="Policy settings" className="settings-nav">
+              {sections.map(([label, icon]) => (
+                <button
+                  type="button"
+                  key={label}
+                  disabled={!!editing}
+                  className={label === "Cancel transfers" ? "cancel-nav" : undefined}
+                  title={label}
+                  aria-label={label}
+                  onClick={() => navigate(label)}
+                  aria-pressed={section === label}
+                >
+                  <Icon name={icon} size={18} />
+                  {label}
+                </button>
               ))}
-            </fieldset>
-          )}
-          {props.checksOff && (
-            <FaultPicker
-              faults={CHANGE_FAULTS}
-              fault={pickedFault}
-              unavailable={(id) => changeFaultUnavailable(id, faultContext)}
-              onChange={setFault}
-            />
-          )}
-          {step.error !== undefined && <p className="error">{step.error}</p>}
-          <div className="sheet-actions">
-            <button className="btn" onClick={props.onClose}>
-              Cancel
-            </button>
-            <button className="btn primary big" onClick={review} disabled={step.busy}>
-              {step.busy ? "Checking…" : "Review"}
-            </button>
+            </nav>
+            <div className="policy-content">
+              {section === "Rules" && (
+                <RuleList
+                  groups={form}
+                  kind={kind}
+                  setKind={setKind}
+                  guardian={guardian}
+                  ownerCount={policy.keys.length}
+                  editing={editing}
+                  setEditing={setEditing}
+                  onChange={setForm}
+                />
+              )}
+              {section === "Watchtowers" && (
+                <Watchtowers
+                  key={JSON.stringify(policy)}
+                  watchers={form.watchers}
+                  onChange={(watchers) => setForm({ ...form, watchers })}
+                  query={query}
+                  setQuery={setQuery}
+                  suggestions={props.watcherChoices}
+                  labelOf={labelOf}
+                  numFundedAccounts={props.numFundedAccounts}
+                  resolveIndex={resolveIndex}
+                />
+              )}
+              {section === "Security" && (
+                <>
+                  <h3>Security</h3>
+                  <div className="security">
+                    <label className="security-row">
+                      <span>
+                        <strong>Send alerts</strong>
+                        <span className="hint">Let this account send watchtower alerts.</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        aria-label="Send alerts"
+                        checked={form.alerts}
+                        onChange={(e) => setForm({ ...form, alerts: e.target.checked })}
+                      />
+                    </label>
+                    <label className="security-row">
+                      <span>
+                        <strong>Replace signing key</strong>
+                        <span className="hint">
+                          Create a key in this browser. The address stays the same. The wallet switches keys when the
+                          change takes effect.
+                        </span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        aria-label="Replace signing key"
+                        checked={rotate}
+                        onChange={(e) => setRotate(e.target.checked)}
+                      />
+                    </label>
+                    {rotate && props.schemes.length > 1 && (
+                      <SchemeSelect
+                        id="policy-new-scheme"
+                        label="Scheme of the new key"
+                        schemes={props.schemes}
+                        value={newScheme}
+                        onChange={setNewScheme}
+                      />
+                    )}
+                    <label className="security-row">
+                      <span>
+                        <strong>Guardian recovery</strong>
+                        <span className="hint">{recoveryHint}</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        aria-label="Guardian recovery"
+                        disabled={locked}
+                        checked={recovery}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            changePolicyTriplets: withRecoveryRow(
+                              edited,
+                              e.target.checked,
+                              form.changePolicyTriplets[0]!.delay,
+                            ).changePolicyTriplets,
+                          })
+                        }
+                      />
+                    </label>
+                  </div>
+                </>
+              )}
+              {mode === "cancel" && (
+                <div className="cancel-only">
+                  <h3>Cancel waiting transfers</h3>
+                  <p>
+                    Submit the current policy again to cancel all transfers waiting for release. Your policy and
+                    watchtowers stay the same.
+                  </p>
+                  <p className="hint">Your draft changes won’t be included.</p>
+                </div>
+              )}
+              {!editing && (
+                <>
+                  {policy.changePolicyTriplets.length > 1 && (
+                    <div className="field">
+                      <label htmlFor="authorize-change">Authorize this change</label>
+                      <select id="authorize-change" value={index} onChange={(e) => setIndex(Number(e.target.value))}>
+                        {policy.changePolicyTriplets.map((row, i) => (
+                          <option key={i} value={i} disabled={row.ownerThreshold !== 1}>
+                            {i + 1} · {describeRule(row)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  {props.checksOff && (
+                    <details className="dev-options">
+                      <summary>Checks off · Test faults</summary>
+                      <FaultPicker
+                        faults={CHANGE_FAULTS}
+                        fault={pickedFault}
+                        unavailable={(id) => changeFaultUnavailable(id, faultContext)}
+                        onChange={setFault}
+                      />
+                    </details>
+                  )}
+                  {incomplete && (
+                    <p className="hint pending-address">
+                      {section === "Watchtowers" ? (
+                        "Add or clear the address before review."
+                      ) : (
+                        <button className="btn link" onClick={() => navigate("Watchtowers")}>
+                          Finish adding the watchtower
+                        </button>
+                      )}
+                    </p>
+                  )}
+                  {rotationConflict && (
+                    <p className="error">A single replacement key cannot meet a threshold above one.</p>
+                  )}
+                  {mode === "change" && !form.changePolicyTriplets.some((row) => row.ownerThreshold === 1) && (
+                    <p className="note warn">
+                      With these rules this wallet cannot sign future policy changes as the owner.
+                    </p>
+                  )}
+                  {step.error !== undefined && (
+                    <p className="error" role="alert">
+                      {step.error}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
           </div>
-        </>
+          {!editing && (
+            <footer className="sheet-actions">
+              {mode === "change" && (
+                <span className="hint draft-count">
+                  {changes || "No"} {changes === 1 ? "change" : "changes"}
+                </span>
+              )}
+              <button className="btn" onClick={() => (mode === "cancel" ? navigate("Rules") : props.onClose())}>
+                {mode === "cancel" ? "Back" : "Cancel"}
+              </button>
+              <button
+                className="btn primary"
+                onClick={review}
+                disabled={
+                  step.busy || incomplete || rotationConflict || (mode === "change" && !changes && !props.checksOff)
+                }
+              >
+                {step.busy ? "Checking…" : mode === "cancel" ? "Review cancellation" : "Review changes"}
+              </button>
+            </footer>
+          )}
+        </div>
       )}
 
       {(step.kind === "review" || step.kind === "signing") && (
         <ReviewStep
           review={step.review}
+          account={props.me.label}
+          labelOf={labelOf}
           signing={step.kind === "signing"}
           scheme={step.review.signingScheme}
           guardianLabel={props.me.guardian?.label}
@@ -390,8 +622,8 @@ export function PolicySheet(props: PolicySheetProps) {
           {step.sent.answer.kind === "accepted" && <p>{describeSent(step.sent)}. Activity shows it.</p>}
           {step.sent.answer.kind === "unconfirmed" && (
             <p className="note">
-              Submission is unconfirmed ({step.sent.answer.reason}). The wallet asks for its status, and Activity
-              shows whether it lands.
+              Submission is unconfirmed ({step.sent.answer.reason}). The wallet asks for its status, and Activity shows
+              whether it lands.
             </p>
           )}
           {step.sent.answer.kind === "refused" && (
@@ -415,28 +647,35 @@ export function PolicySheet(props: PolicySheetProps) {
   );
 }
 
-function Frame(props: { children: React.ReactNode }) {
+function Frame(props: { editing: boolean; children: React.ReactNode }) {
   return (
     <div className="overlay" role="dialog" aria-modal="true" aria-labelledby="policy-title">
-      <div className="sheet">{props.children}</div>
+      <div key={String(props.editing)} className={props.editing ? "sheet policy-editor" : "sheet"}>
+        {props.children}
+      </div>
     </div>
   );
 }
 
 /** The change the account requested last, as the node shows it. */
-export function PendingNote(props: { pending: NonNullable<AccountState["policyState"]>["pendingChange"]; labelOf: (address: string) => string }) {
+export function PendingNote(props: {
+  pending: NonNullable<AccountState["policyState"]>["pendingChange"];
+  labelOf: (address: string) => string;
+}) {
   const pending = props.pending;
   if (pending === undefined) return null;
   const lines = describeChange(pending.proposedPolicy, props.labelOf).join(". ");
   return (
     <p className="note warn">
-      Pending change · {lines}. Expected at {utcTime(pending.expectedActivationAt)}.
-      Transfers are blocked until activation.
+      Pending change · {lines}. Expected at {utcTime(pending.expectedActivationAt)}. Transfers are blocked until
+      activation.
     </p>
   );
 }
 
 function ReviewStep(props: {
+  account: string;
+  labelOf: (address: string) => string;
   review: Review;
   signing: boolean;
   scheme: string;
@@ -449,22 +688,92 @@ function ReviewStep(props: {
   const covered = preview.balanceAfter !== null;
   const unchecked = review.expectation !== undefined;
   const earliestDue = review.now + review.delaySeconds;
+  const after = review.draft.proposedPolicy;
+  const before = review.before;
+  const authorizer = before.changePolicyTriplets[review.draft.tripletIndex];
+  const addresses = [...new Set([...after.watchers, ...before.watchers])];
   return (
     <>
-      <h2 id="policy-title">Review</h2>
-      <div className="step">Step 2 of 2</div>
-      <ul className="review-transfers">
-        {review.lines.map((line) => (
-          <li key={line}>{line}</li>
-        ))}
-      </ul>
-      <p className="note">
+      <div className="title-line">
+        <div className="policy-mark">
+          <Icon name="shield" size={22} />
+        </div>
+        <div>
+          <h2 id="policy-title">{review.cancelOnly ? "Review cancellation" : "Review changes"}</h2>
+          <div className="byline">{props.account} · Step 2 of 2</div>
+        </div>
+      </div>
+      <div className="policy-review">
+        {review.cancelOnly && review.fault === "none" && <p>Your policy stays the same.</p>}
+        <dl className="detail-list">
+          {(["transferTriplets", "changePolicyTriplets"] as const).map((field) =>
+            sameRules(before[field], after[field]) ? null : (
+              <div key={field}>
+                <dt>{field === "transferTriplets" ? "Transfers" : "Policy changes"}</dt>
+                <dd>
+                  {after[field].map((rule, i) => (
+                    <div key={i}>{describeRule(rule)}</div>
+                  ))}
+                </dd>
+              </div>
+            ),
+          )}
+          {after.thresholdAsWatcher !== before.thresholdAsWatcher && (
+            <div>
+              <dt>Send alerts</dt>
+              <dd>{after.thresholdAsWatcher === null ? "Off" : "On"}</dd>
+            </div>
+          )}
+          {review.newKey && (
+            <div>
+              <dt>Signing key</dt>
+              <dd>New {review.newKey.scheme} key</dd>
+            </div>
+          )}
+          {after.guardian !== before.guardian && (
+            <div>
+              <dt>Guardian</dt>
+              <dd>{after.guardian ? props.labelOf(after.guardian) : "None"}</dd>
+            </div>
+          )}
+        </dl>
+        {addresses.map((address) => {
+          const added = !before.watchers.includes(address);
+          const removed = !after.watchers.includes(address);
+          return !added && !removed ? null : (
+            <div className="review-watch" key={address}>
+              <strong>
+                {added ? "Follow" : "Remove"} · {props.labelOf(address)}
+              </strong>
+              <CopyFull value={address} what="watchtower address" />
+            </div>
+          );
+        })}
+        {review.newKey && (
+          <p className="hint">The account keeps its address. The wallet switches keys once the change takes effect.</p>
+        )}
+        <details>
+          <summary>Full proposed policy</summary>
+          <ul className="review-transfers">
+            {review.lines.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+          {after.watchers.map((address) => (
+            <div className="review-watch" key={address}>
+              <CopyFull value={address} what="watchtower address" />
+            </div>
+          ))}
+        </details>
+      </div>
+      <div className="note warn">
+        <strong>This cancels all waiting transfers.</strong>
+        {authorizer && <div>Current rule · {describeRule(authorizer)}</div>}
         {review.delaySeconds === 0
           ? "It can take effect in the inclusion block. A watcher alert can delay activation."
           : `It waits ${formatDuration(review.delaySeconds)} from the block that includes it: due at ${utcTime(earliestDue)} at the earliest. Until then the node refuses this account's transfers.`}{" "}
-        It cancels the transfers of this account that wait for their release.
         {review.replaces && " It replaces the change that waits."}
-      </p>
+      </div>
       {review.draft.signingMode === "both" && (
         <p className="note">
           Signed by this account&apos;s key and co-signed by its guardian, {props.guardianLabel}, whose key this wallet
@@ -480,7 +789,9 @@ function ReviewStep(props: {
         <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
       </dl>
       {!covered && (
-        <p className={unchecked ? "note warn" : "error"}>The balance does not cover a fee of up to {formatAmount(preview.maxFee)}.</p>
+        <p className={unchecked ? "note warn" : "error"}>
+          The balance does not cover a fee of up to {formatAmount(preview.maxFee)}.
+        </p>
       )}
       {review.warnings.map((warning) => (
         <p key={warning} className="note warn">
@@ -535,5 +846,3 @@ function actionOf(draft: ChangeDraft, networkId: number, nextBasePrice: string):
     action: { kind: "changePolicy", proposedPolicy: draft.proposedPolicy, tripletIndex: draft.tripletIndex },
   };
 }
-
-/** A whole number of seconds typed in a field, or `undefined` for anything else. */

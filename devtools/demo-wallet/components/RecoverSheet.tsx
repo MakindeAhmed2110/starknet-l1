@@ -4,7 +4,7 @@ import { useState } from "react";
 
 import { type ActiveAccount, type ReplacementKey, randomSeedHex, submitKeepingKey } from "@/lib/accounts";
 import { formatAmount, offeredPrice } from "@/lib/amounts";
-import { describeRule } from "@/lib/policyChange";
+import { describeRule, sameRule } from "@/lib/policyChange";
 import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
 import { errorText } from "@/lib/errorText";
 import { type Expectation, pendingStop } from "@/lib/faults";
@@ -16,6 +16,7 @@ import {
   expectRecoveryAnswer,
   withOneKey,
   recoveryRowIndex,
+  isRecoveryRow,
 } from "@/lib/recovery";
 import { type SentTransaction, describeSent, utcTime } from "@/lib/sentLog";
 import type { ActionPreview, ActionRequest } from "@/lib/signer/protocol";
@@ -85,7 +86,9 @@ export function RecoverSheet(props: RecoverSheetProps) {
   const [newScheme, setNewScheme] = useState(props.scheme);
   const guardian = props.me.guardian;
   const policy = withOwnerKey(props.myAccount.policyState.inForce, props.me.keySlot);
-  const index = recoveryRowIndex(policy);
+  const [chosen, setChosen] = useState<number>();
+  const recoveryRules = policy.changePolicyTriplets.map((row, i) => ({ row, i })).filter(({ row }) => isRecoveryRow(row));
+  const index = recoveryRules.find(({ i }) => i === chosen)?.i ?? recoveryRowIndex(policy);
 
   async function review() {
     const fail = (error: string) => setStep({ kind: "form", error, busy: false });
@@ -104,7 +107,11 @@ export function RecoverSheet(props: RecoverSheetProps) {
       if (pendingError !== undefined) return fail(pendingError);
       // With no recovery rule, a recovery with the checks off signs for the first change rule,
       // which needs the owner: the node refuses the guardian alone there.
-      const tripletIndex = recoveryRowIndex(current) ?? 0;
+      const chosenRule = index === undefined ? undefined : current.changePolicyTriplets[index];
+      if (index !== undefined && (!chosenRule || !sameRule(chosenRule, policy.changePolicyTriplets[index]!))) {
+        return fail("The recovery rule changed. Check the current rules and try again.");
+      }
+      const tripletIndex = index ?? recoveryRowIndex(current) ?? 0;
       const context: RecoveryContext = {
         policy: current, nonce: mine.nonce, pending: mine.policyState.pendingChange, now, params: props.delayParams,
       };
@@ -198,6 +205,14 @@ export function RecoverSheet(props: RecoverSheetProps) {
               The guardian, {guardian?.label ?? "none"}, signs alone a change that makes a new key, made in this browser,
               the account&apos;s one key. Use it when the owner&apos;s key is lost.
             </p>
+            {recoveryRules.length > 1 && (
+              <div className="field">
+                <label htmlFor="recovery-rule">Recovery rule</label>
+                <select id="recovery-rule" disabled={step.busy} value={index} onChange={event => setChosen(Number(event.target.value))}>
+                  {recoveryRules.map(({ row, i }) => <option key={i} value={i}>{i + 1} · {describeRule(row)}</option>)}
+                </select>
+              </div>
+            )}
             {index === undefined ? (
               <p className="note warn">
                 No change rule of this account lets the guardian sign alone. Policy adds one: the owner turns recovery on.

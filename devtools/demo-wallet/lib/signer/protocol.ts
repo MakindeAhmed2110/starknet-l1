@@ -75,17 +75,16 @@ export interface PreviewContext {
 }
 
 /**
- * The action of `request`: a payment from the key's own account, signed by `signingMode`, the
- * owner alone or, on an account with a guardian, the owner and the guardian.
+ * Build a payment under the selected transfer rule. Guardian-only payments also need a sender.
  */
-export function paymentAction(request: TransferRequest, signingMode: SigningMode = "owner"): ActionRequest {
+export function paymentAction(request: TransferRequest, signingMode: SigningMode = "owner", tripletIndex = 0): ActionRequest {
   const { transfers, allowZeroAmounts, allowSelfTransfer, ...rest } = request;
   return {
     ...rest,
     signingMode,
     action: {
       kind: "transfers",
-      tripletIndex: 0,
+      tripletIndex,
       transfers,
       ...(allowZeroAmounts === undefined ? {} : { allowZeroAmounts }),
       ...(allowSelfTransfer === undefined ? {} : { allowSelfTransfer }),

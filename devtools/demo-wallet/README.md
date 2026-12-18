@@ -9,16 +9,18 @@ browser's storage, and must never touch anything of value.
   payments by address and sorts them before review. Remove the last recipient to advance
   the nonce without paying anyone. The usual fee and delay rules apply.
   Send takes optional metadata, `0x` and 64 hex digits, which is signed with the
-  transaction and public in the chain. The status line in the header opens a chain panel: the last
-  20 blocks, their pace, throughput and fill, and any block's figures and transactions, with their
-  metadata, all from `spq_getBlock`.
+  transaction and public in the chain.
+- **Block explorer.** Open the status line to browse the last 20 blocks. Search by height
+  (`42` or `#42`), a full `0x` block hash or `latest`. **Network stats** shows pace,
+  throughput and fill. Open **Block details** for gas, timing and identifiers. Transactions
+  appear five at a time, yours first. Expand a transaction for recipients, fees and metadata.
 
 It signs and prices transactions with `ledger_core` itself, compiled to WebAssembly, so its
 encoding, hashes, signatures and gas are the node's.
 
 The wallet signs version 1 transactions. It warns that it needs an update if the node's
-`spq_getNetwork.tx_versions` list omits 1. The demo uses the first transfer row and can sign
-with at most one key per role. If the row requires a guardian, the wallet needs its key too.
+`spq_getNetwork.tx_versions` list omits 1. When several transfer rules are active, choose one in Send.
+The wallet signs with at most one key per role. If the row requires a guardian, the wallet needs its key too.
 It cannot send when the owner or guardian threshold exceeds one.
 
 ## Accounts and Mint
@@ -61,19 +63,19 @@ It cannot send when the owner or guardian threshold exceeds one.
   observed on both branches. This keeps a reversed payment from appearing as a
   deposit. If there is no shared balance, Activity marks the interval incomplete
   and starts tracking changes from the next successful balance read.
-- **Policy.** Review the active triplets, guardian and watchers. Policy changes
-  submit a full proposal. The demo lets you edit the first transfer and change
-  delays, enable watcher authority, choose funded accounts to follow, turn
-  recovery on or off for an account with a guardian, and rotate the account's
-  key: the change makes a key made in this browser, of any scheme the network accepts, the
-  account's one key, kept as a recovery's is. Once it is in force the wallet signs with it, for a
-  funded account or one made in this browser alike.
+- **Policy.** Open **Current policy** to see the active rules. **Rules** edits up to six
+  alternatives each for transfers and policy changes. Each specifies the required owner
+  signatures, whether a guardian signs and the delay. Authorize the proposal with a rule
+  already in force. In **Watchtowers**, choose suggestions or enter a funded account
+  number or a full `0x` address. Follow up to six distinct addresses. **Security** controls
+  alert signing, guardian recovery and key rotation. Rotation creates one key in this
+  browser using a scheme the network accepts. Once the change takes effect the wallet uses
+  that key and keeps the same address.
   Resubmitting the active policy cancels earlier queued payments. A pending
   change blocks outgoing transfers until activation. A shorter base delay
   can replace it immediately and an equal one after five minutes.
 - **Recovery.** Turning recovery on adds a change rule that the guardian signs
-  alone. A rule added waits as long as the first change rule; one already there
-  after the first keeps its own delay. **Recover** makes a new key, of any scheme
+  alone. It starts with the first change rule’s delay and can be edited independently. **Recover** makes a new key, of any scheme
   the network accepts, in this browser and has account 0, the guardian, sign a change alone that makes it
   the account's one key. The account pays the fee. The wallet keeps the new key's
   seed before it sends the recovery, and stops using it if the node refuses the

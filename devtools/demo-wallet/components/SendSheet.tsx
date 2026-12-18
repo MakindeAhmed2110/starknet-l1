@@ -3,7 +3,7 @@
 import { errorText } from "@/lib/errorText";
 import { useState } from "react";
 
-import { type ActiveAccount, fundedKeyRef, withSender } from "@/lib/accounts";
+import { type ActiveAccount, type KeyRef, fundedKeyRef, withSender } from "@/lib/accounts";
 import { MAX_AMOUNT, describeAmountInputError, formatAmount, offeredPrice, parseAmountInput } from "@/lib/amounts";
 import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
 import {
@@ -27,10 +27,12 @@ import {
   withOwnerKey,
   type TxStatus,
 } from "@/lib/nodeApi";
+import { describeRule, sameRule } from "@/lib/policyChange";
 import { parseMetadataInput } from "@/lib/metadataInput";
 import { parseRecipient, shortAddress } from "@/lib/recipient";
 import { type SentTransaction, describeSent } from "@/lib/sentLog";
 import {
+  type ActionRequest,
   type SigningMode,
   type TransferPreview,
   type TransferRequest,
@@ -82,7 +84,11 @@ interface Review {
   createdRecords: number;
   combined: boolean;
   request: TransferRequest;
-  /** Who signs: the owner, or the owner and the account's guardian. */
+  /** Keep the exact action and signing keys used at review, even across a poll. */
+  action: ActionRequest;
+  key: KeyRef;
+  coSigner: KeyRef | undefined;
+  rule: string | undefined;
   signingMode: SigningMode;
   /** The transfer delay in force, in seconds. */
   transferDelaySeconds: number | undefined;
@@ -104,7 +110,7 @@ type Step =
   | { kind: "form"; error: string | undefined; busy: boolean }
   | { kind: "review"; review: Review }
   | { kind: "signing"; review: Review }
-  | { kind: "done"; sent: SentTransaction; expectation: Expectation | undefined };
+  | { kind: "done"; sent: SentTransaction; guardianOnly: boolean; expectation: Expectation | undefined };
 
 const EMPTY_ROW: TransferDraft = { to: "", amount: "" };
 
@@ -117,12 +123,15 @@ export function SendSheet(props: SendSheetProps) {
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined, busy: false });
   const [pickedFault, setFault] = useState<FaultId>("none");
   const fault = props.checksOff ? pickedFault : "none";
+  const rules = props.myAccount.policyState.inForce.transferTriplets;
+  const [choice, setChoice] = useState<number>();
+  const index = choice !== undefined && rules[choice] ? choice : Math.max(0, rules.findIndex(row => row.ownerThreshold <= 1));
   const polledContext: FaultContext = {
     nonce: props.myAccount.nonce,
     balance: props.myAccount.balance,
     nextBasePrice: props.nextBasePrice,
     hasPending: props.submission?.nonce === props.myAccount.nonce,
-    hasGuardian: props.me.guardian !== undefined,
+    guardianRequired: rules[index]?.guardianRequired === true,
     hasRecipient: rows.length > 0,
     transfersBlocked: props.myAccount.policyState.pendingChange !== undefined,
   };
@@ -213,11 +222,17 @@ export function SendSheet(props: SendSheetProps) {
       if (mine.policyState.inForce.guardian !== (guardian?.address ?? null)) {
         return fail("The guardian in force differs from this wallet’s signing keys. Refresh the account.");
       }
-      // The demo pays with the first transfer rule and one key per role.
-      const row = mine.policyState.inForce.transferTriplets[0];
-      if (row && row.ownerThreshold !== 1) return fail("This wallet needs a one-owner transfer rule.");
-      const signingMode: SigningMode = row?.guardianRequired && fault !== "withoutGuardian" ? "both" : "owner";
-      if (signingMode === "both" && !guardian?.key) return fail("This wallet cannot sign with the required guardian.");
+      const row = mine.policyState.inForce.transferTriplets[index];
+      // A single rule has no choice to invalidate. Always price that one from the fresh read.
+      if (!row || ((rules.length > 1 || mine.policyState.inForce.transferTriplets.length > 1)
+        && (!rules[index] || !sameRule(row, rules[index])))) {
+        return fail("The transfer rule changed. Check the current rules and try again.");
+      }
+      if (row.ownerThreshold > 1) return fail("This wallet can sign with only one owner key.");
+      const signingMode: SigningMode = !row.guardianRequired || fault === "withoutGuardian"
+        ? "owner" : row.ownerThreshold === 0 ? "guardian" : "both";
+      const key = signingMode === "guardian" ? guardian?.key : props.me.key;
+      if (!key || (signingMode === "both" && !guardian?.key)) return fail("This wallet cannot sign with the required guardian.");
       const newRecipients = recipients.filter((address) => !read(address).exists);
       const createdRecords = newRecipients.length;
       const built: TransferRequest = {
@@ -234,7 +249,7 @@ export function SendSheet(props: SendSheetProps) {
         balance: mine.balance,
         nextBasePrice: props.nextBasePrice,
         hasPending,
-        hasGuardian: guardian !== undefined,
+        guardianRequired: row.guardianRequired,
         hasRecipient: transfers.length > 0,
         transfersBlocked: mine.policyState.pendingChange !== undefined,
       };
@@ -245,7 +260,9 @@ export function SendSheet(props: SendSheetProps) {
       // its transfer delay: the signer prices them so. Otherwise the signer reads whether they
       // wait from the policy in force.
       const alertStepSeconds = await followedAlertStep(props.api, mine);
-      const preview = await props.signer.previewAction(props.me.key, withSender(props.me, paymentAction(request, signingMode)), {
+      const payment = paymentAction(request, signingMode, index);
+      const action = signingMode === "guardian" ? { ...payment, sender: props.me.address } : withSender(props.me, payment);
+      const preview = await props.signer.previewAction(key, action, {
         policy: withOwnerKey(mine.policyState.inForce, props.me.keySlot),
         newRecipients,
         ...(alertStepSeconds === undefined ? {} : { waits: true }),
@@ -267,7 +284,9 @@ export function SendSheet(props: SendSheetProps) {
           combined: transfers.length < checked.length,
           request,
           signingMode,
-          transferDelaySeconds: row && DELAY_SECONDS[row.delay],
+          action, key, coSigner: signingMode === "both" ? guardian?.key : undefined,
+          rule: rules.length > 1 ? describeRule(row) : undefined,
+          transferDelaySeconds: DELAY_SECONDS[row.delay],
           alertStepSeconds,
           preview,
           fault,
@@ -285,11 +304,7 @@ export function SendSheet(props: SendSheetProps) {
   async function confirm(review: Review) {
     setStep({ kind: "signing", review });
     try {
-      const signed = await props.signer.signAction(
-        props.me.key,
-        withSender(props.me, paymentAction(review.request, review.signingMode)),
-        review.signingMode === "both" ? props.me.guardian?.key : undefined,
-      );
+      const signed = await props.signer.signAction(review.key, review.action, review.coSigner);
       const expectation = await heldExpectation(props.api, review, signed.hash);
       // Internal errors and missing replies both leave the submission unconfirmed.
       // Stamped before the request: a block can land, and the poll see it, while it is under way.
@@ -318,7 +333,7 @@ export function SendSheet(props: SendSheetProps) {
       const verdict = expectation !== undefined && answer.kind === "accepted" && answer.where === "waiting"
         ? expectHeld(review.fault, expectation, "waiting")
         : expectation;
-      setStep({ kind: "done", sent, expectation: verdict });
+      setStep({ kind: "done", sent, guardianOnly: review.signingMode === "guardian", expectation: verdict });
     } catch (error) {
       setStep({ kind: "form", error: errorText(error), busy: false });
     }
@@ -337,6 +352,14 @@ export function SendSheet(props: SendSheetProps) {
                 {props.checksOff && " The checks are off: you can send anyway."}
               </p>
             )}
+            {rules.length > 1 && <div className="field">
+              <label htmlFor="transfer-rule">Transfer rule</label>
+              <select id="transfer-rule" disabled={step.busy} value={index} onChange={e => setChoice(Number(e.target.value))}>
+                {rules.map((row, i) => <option key={i} value={i} disabled={row.ownerThreshold > 1}>
+                  {i + 1} · {describeRule(row)}
+                </option>)}
+              </select>
+            </div>}
             {pasting ? (
               <div className="field">
                 <label htmlFor="send-paste">Transfers, one per line</label>
@@ -481,7 +504,7 @@ export function SendSheet(props: SendSheetProps) {
             review={step.review}
             nextBasePrice={props.nextBasePrice}
             signing={step.kind === "signing"}
-            scheme={props.scheme}
+            scheme={step.review.signingMode === "guardian" ? "guardian key" : props.scheme}
             guardianLabel={props.me.guardian?.label}
             onBack={() => setStep({ kind: "form", error: undefined, busy: false })}
             onConfirm={() => confirm(step.review)}
@@ -492,7 +515,7 @@ export function SendSheet(props: SendSheetProps) {
           <>
             <h2 id="send-title">{step.sent.answer.kind === "refused" ? "Not sent" : "Sent"}</h2>
             <div className="step">
-              Signed in {(step.sent.signingMs / 1000).toFixed(2)} s with {props.scheme}
+              Signed in {(step.sent.signingMs / 1000).toFixed(2)} s with {step.guardianOnly ? "guardian key" : props.scheme}
             </div>
             {step.sent.answer.kind === "accepted" && (
               <p>
@@ -576,6 +599,8 @@ function ReviewStep(props: {
         </p>
       )}
       {review.combined && <p className="note">Amounts for repeated recipients have been combined.</p>}
+      {review.rule && <p>Transfer rule · {review.rule}</p>}
+      {review.signingMode === "guardian" && <p className="note">Only the guardian, {props.guardianLabel}, signs this payment.</p>}
       <p className="note">{timingText(review, many)}</p>
       {review.signingMode === "both" && (
         <p className="note">

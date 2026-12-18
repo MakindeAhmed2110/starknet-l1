@@ -1,0 +1,278 @@
+import { useRef, useState } from "react";
+import { MAX_WATCHERS } from "@/lib/nodeApi";
+import { errorText } from "@/lib/errorText";
+import { parseRecipient, shortAddress } from "@/lib/recipient";
+import { CopyChip, CopyFull } from "./Copy";
+import { Icon } from "./Icons";
+
+function Portrait({ address, known = true, small = false }: { address: string; known?: boolean; small?: boolean }) {
+  // An address has the same symmetric identicon in search and selection.
+  const bits = address
+    .slice(2, 17)
+    .split("")
+    .map((char) => parseInt(char, 16));
+  return (
+    <svg
+      className={"portrait " + (small ? "tiny " : "") + (known ? "known" : "custom")}
+      viewBox="0 0 32 32"
+      aria-hidden="true"
+    >
+      <rect width="32" height="32" rx="16" fill="var(--wash)" />
+      {bits.map((digit, i) =>
+        digit < 7 ? null : (
+          <path
+            key={i}
+            opacity={digit > 10 ? 1 : 0.59}
+            fill="currentColor"
+            d={`M${6 + 4 * (i % 3)} ${6 + Math.floor(i / 3) * 4}h4v4h-4Z M${22 - 4 * (i % 3)} ${6 + Math.floor(i / 3) * 4}h4v4h-4Z`}
+          />
+        ),
+      )}
+    </svg>
+  );
+}
+
+interface WatchtowerProps {
+  watchers: string[];
+  suggestions: string[];
+  numFundedAccounts: number;
+  labelOf: (address: string) => string;
+  resolveIndex: (index: number) => Promise<string>;
+  query: string;
+  setQuery: (text: string) => void;
+  onChange: (watchers: string[]) => void;
+}
+
+export function Watchtowers({
+  watchers,
+  suggestions,
+  numFundedAccounts,
+  labelOf,
+  resolveIndex,
+  query,
+  setQuery,
+  onChange,
+}: WatchtowerProps) {
+  const [busy, setBusy] = useState(false);
+  function nameFor(address: string) {
+    const label = labelOf(address);
+    return label === address || label === shortAddress(address) ? "" : label;
+  }
+  const [showOptions, setShowOptions] = useState(false);
+  const [error, setError] = useState("");
+  const [opened, setOpened] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const full = watchers.length >= MAX_WATCHERS;
+  const trimmed = query.trim();
+  const parsed = parseRecipient(trimmed.replace(/^account\s+/i, ""), numFundedAccounts);
+  const choices = suggestions.filter(
+    (address) =>
+      !watchers.includes(address) &&
+      (!trimmed || (parsed.kind === "index" && labelOf(address) === "Account " + parsed.index)),
+  );
+  async function add(address?: string) {
+    if (full || busy || (!address && !trimmed)) return;
+    setShowOptions(false);
+    if (!address) {
+      if (parsed.kind === "invalid") {
+        setError(parsed.reason);
+        return;
+      }
+      if (parsed.kind === "address") address = parsed.address;
+      else {
+        setBusy(true);
+        try {
+          address = choices[0] ?? (await resolveIndex(parsed.index));
+          // Ignore a late result after a policy refresh or a switch to another section.
+          if (!input.current) return;
+        } catch (error) {
+          setError(errorText(error));
+          return;
+        } finally {
+          setBusy(false);
+        }
+      }
+    }
+    if (watchers.includes(address)) {
+      setError("Already following this address.");
+      return;
+    }
+    onChange([...watchers, address]);
+    setQuery("");
+    setError("");
+    setOpened("");
+  }
+  function remove(address: string) {
+    setError("");
+    setOpened("");
+    onChange(watchers.filter((item) => item !== address));
+  }
+  const list = watchers.length > 0 && (
+    <div className="watch-list">
+      {watchers.map((address) => (
+        <div className="watch-entry" key={address}>
+          <button
+            type="button"
+            className="watch-name"
+            onClick={() => setOpened(opened === address ? "" : address)}
+            aria-expanded={opened === address}
+            title={address}
+          >
+            <Portrait address={address} known={!!nameFor(address)} />
+            <span>{nameFor(address) || "Custom address"}</span>
+          </button>
+          <CopyChip value={address} what="watchtower address" plain />
+          <button
+            type="button"
+            className="remove"
+            disabled={busy}
+            aria-label={"Remove " + (nameFor(address) || shortAddress(address))}
+            onClick={() => remove(address)}
+          >
+            <Icon name="x" size={17} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+  const chooser = (
+    <div
+      className="watch-chooser"
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setShowOptions(false);
+      }}
+    >
+      <div className="inline">
+        <div className="search-wrap">
+          <Icon name="search" size={17} />
+          <input
+            ref={input}
+            aria-label="Watchtower account or address"
+            placeholder={full ? "Limit reached" : "Account # or 0x address"}
+            autoCorrect="off"
+            spellCheck={false}
+            autoComplete="off"
+            disabled={full || busy}
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setError("");
+              setShowOptions(true);
+            }}
+            onClick={() => setShowOptions(true)}
+            onFocus={() => setShowOptions(true)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                add();
+              }
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                setShowOptions(false);
+              }
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                setShowOptions(true);
+                event.currentTarget
+                  .closest(".watch-chooser")
+                  ?.querySelector<HTMLButtonElement>(".choices button")
+                  ?.focus();
+              }
+            }}
+            aria-invalid={!!error}
+            aria-expanded={showOptions && choices.length > 0}
+            role="combobox"
+            aria-controls="watch-options"
+            aria-autocomplete="list"
+          />
+          {query && (
+            <button
+              className="clear-query"
+              disabled={busy}
+              aria-label="Clear watchtower input"
+              onClick={() => {
+                setQuery("");
+                setError("");
+                input.current?.focus();
+              }}
+            >
+              <Icon name="x" size={15} />
+            </button>
+          )}
+        </div>
+        <button className="btn add" type="button" onClick={() => add()} disabled={full || busy || !trimmed}>
+          <Icon name="plus" size={15} />
+          {busy ? "Adding…" : "Add"}
+        </button>
+      </div>
+      {showOptions && choices.length > 0 && !full && (
+        <div
+          className="choices"
+          id="watch-options"
+          role="listbox"
+          aria-label="Funded accounts"
+          onKeyDown={(event) => {
+            const target = event.target as HTMLElement;
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              input.current?.focus();
+              setShowOptions(false);
+            }
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              const next =
+                event.key === "ArrowDown"
+                  ? target.nextElementSibling
+                  : (target.previousElementSibling ?? input.current);
+              if (next instanceof HTMLElement) next.focus();
+            }
+          }}
+        >
+          {choices.map((address) => (
+            <button
+              type="button"
+              key={address}
+              role="option"
+              aria-selected={false}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => add(address)}
+            >
+              <Portrait address={address} small /> {labelOf(address)} <span className="spacer" />
+              <span className="mono">{shortAddress(address)}</span>
+              <Icon name="plus" size={16} />
+            </button>
+          ))}
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
+      {full && (
+        <p className="hint" role="status">
+          Remove a watchtower before adding another.
+        </p>
+      )}
+    </div>
+  );
+  return (
+    <section className="watch-area">
+      <div className="around">
+        <h3>Watchtowers</h3>
+        <span className="hint num" aria-live="polite">
+          {watchers.length} of {MAX_WATCHERS}
+        </span>
+      </div>
+      <p className="hint">Their alerts can delay transfers and policy changes.</p>
+      {chooser}
+      {list}
+      {opened && (
+        <div className="show-address">
+          <CopyFull value={opened} what="full address" />
+        </div>
+      )}
+      {!watchers.length && <p className="empty">You aren’t following any watchtowers.</p>}
+    </section>
+  );
+}

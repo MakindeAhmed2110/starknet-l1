@@ -95,10 +95,13 @@ function node(account: unknown, error?: { code: number; message: string }, edgeR
 function renderSheet(
   recovery: boolean,
   options: {
-    checksOff?: boolean; error?: { code: number; message: string }; edgeRefusesSubmit?: boolean; schemes?: string[];
+    checksOff?: boolean; error?: { code: number; message: string }; edgeRefusesSubmit?: boolean; schemes?: string[]; secondRule?: boolean;
   } = {},
 ) {
   const nodeAccount = accountJson(recovery);
+  if (options.secondRule) nodeAccount.policy_state.in_force.change_policy_triplets.push({
+    guardian_required: true, owner_threshold: 0, delay: 2,
+  });
   const previewAction = vi.fn<SignerClient["previewAction"]>(async () => preview);
   const signAction = vi.fn<SignerClient["signAction"]>(async () => signed);
   const seedLength = vi.fn<SignerClient["seedLength"]>(async () => 48);
@@ -140,6 +143,14 @@ function renderSheet(
 }
 
 describe("RecoverSheet", () => {
+  it("lets the guardian use a later recovery rule and previews its wait", async () => {
+    const { previewAction } = renderSheet(true, { secondRule: true });
+    fireEvent.change(screen.getByLabelText("Recovery rule"), { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    await screen.findByText(/waits 30 min from the block that includes it/);
+    expect(previewAction.mock.calls[0]?.[1].action).toMatchObject({ tripletIndex: 2 });
+  });
+
   it("has the guardian alone sign the recovery rule's change to a new key, and keeps the key for the account", async () => {
     const { previewAction, signAction, onSent, onKeepReplacementKey, onDropReplacementKey } = renderSheet(true);
     fireEvent.click(screen.getByRole("button", { name: "Review" }));

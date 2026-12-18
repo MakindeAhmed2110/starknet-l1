@@ -361,6 +361,7 @@ input:focus-visible {
   background: var(--bg);
 }
 .chain-inner {
+  container-type: inline-size;
   max-width: 1200px;
   margin: 0 auto;
   padding: 20px 24px 24px;
@@ -368,110 +369,11 @@ input:focus-visible {
   flex-direction: column;
   gap: 16px;
 }
-.tiles {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 12px;
-}
-.tile {
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.tile .value {
-  font-size: 22px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-}
-.chain-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-}
-.bars {
-  display: flex;
-  align-items: flex-end;
-  gap: 4px;
-  height: 128px;
-  padding-top: 4px;
-}
-.barbtn {
-  flex: 1 1 0;
-  min-width: 10px;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 4px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-}
-.barbtn .fill {
-  display: block;
-  width: 100%;
-  max-width: 24px;
-  border-radius: 4px 4px 2px 2px;
-  background: var(--bar);
-}
-.barbtn[aria-pressed="true"] .fill {
-  background: var(--accent);
-}
-.barbtn:hover .fill {
-  filter: brightness(0.9);
-}
-.barbtn .count {
-  font-size: 10px;
-  color: var(--fg3);
-}
-.barbtn .height {
-  font-size: 10px;
-  height: 13px;
-  color: var(--fg3);
-}
-.barbtn[aria-pressed="true"] .height {
-  color: var(--accent);
-  font-weight: 600;
-}
 .mine-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--mine);
-}
-.legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 16px;
-}
-.legend span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.swatch {
-  width: 10px;
-  height: 10px;
-  border-radius: 2px;
-  background: var(--accent);
-}
-.stats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 14px 20px;
-}
-.stat {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.stat .value {
-  font-size: 16px;
-  font-weight: 600;
 }
 .gasbar {
   height: 8px;
@@ -484,49 +386,6 @@ input:focus-visible {
   border-radius: 4px;
   background: var(--accent);
 }
-.ids {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 10px 20px;
-  padding-top: 12px;
-  border-top: 1px solid var(--row-line);
-}
-.ids > div {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-.txtable {
-  overflow-x: auto;
-}
-.txtable-inner {
-  min-width: 720px;
-}
-.txrow {
-  display: grid;
-  grid-template-columns: 190px minmax(0, 1fr) 80px 130px;
-  gap: 12px;
-  align-items: center;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--row-line);
-}
-.txrow.mine {
-  background: var(--mine-bg);
-}
-.txrow .right {
-  text-align: right;
-}
-.party {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-
-/* Page */
 .page {
   max-width: 1200px;
   margin: 0 auto;
@@ -1263,5 +1122,129 @@ input:focus-visible {
 @media (max-width: 720px) {
   .checks-band {
     padding: 8px 16px;
+  }
+}
+/* Shared controls for the policy sheet and block explorer */
+.policy-editor,
+.explore {
+  --space: 24px;
+  --muted: color-mix(in srgb, var(--bg) 75%, var(--panel));
+  --radius: 14px;
+}
+:where(.policy-editor, .explore) :where(button) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+:where(.policy-editor, .explore) button:disabled {
+  cursor: default;
+}
+:where(.policy-editor, .explore) button svg {
+  flex-shrink: 0;
+}
+:where(.policy-editor, .explore) :where(p, h2, h3, dl, dd) {
+  margin: 0;
+}
+:where(.policy-editor, .explore) :where(strong, h3) {
+  font-weight: 600;
+}
+:where(.policy-editor, .explore) h2 {
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 28px;
+  letter-spacing: -0.025em;
+}
+:where(.policy-editor, .explore) h3 {
+  font-size: 14px;
+  line-height: 20px;
+}
+.around,
+.title-line,
+.byline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.around {
+  justify-content: space-between;
+}
+:where(.policy-editor, .explore) .hint,
+.byline {
+  color: var(--fg3);
+  font-size: 13px;
+  line-height: 19px;
+}
+.around .hint {
+  font-size: 12px;
+}
+.detail-list {
+  font-size: 13px;
+}
+.detail-list > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 7px 0;
+}
+.detail-list dt {
+  color: var(--fg3);
+}
+.detail-list dd {
+  font-weight: 500;
+  max-width: 100%;
+  text-align: right;
+  margin-left: auto;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.select-wrap {
+  position: relative;
+  display: flex;
+}
+.select-wrap select {
+  appearance: none;
+  flex: 1;
+  min-width: 0;
+  padding-right: 32px;
+  cursor: pointer;
+}
+.select-wrap svg {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: var(--fg2);
+}
+.search-wrap {
+  display: flex;
+  flex: 1;
+  position: relative;
+  min-width: 0;
+}
+.search-wrap svg {
+  position: absolute;
+  left: 13px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--fg3);
+  pointer-events: none;
+}
+.search-wrap input {
+  width: 100%;
+  padding-left: 39px;
+  font-size: 13px;
+}
+.search-wrap input[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+.search-wrap input:disabled {
+  background: var(--panel2);
+}
+@media (max-width: 540px) {
+  .policy-editor {
+    --space: 16px;
   }
 }

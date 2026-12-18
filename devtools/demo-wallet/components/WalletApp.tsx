@@ -182,7 +182,8 @@ export function WalletApp() {
   const [blockGasLimit, setBlockGasLimit] = useState<number>();
   const [chainOpen, setChainOpen] = useState(false);
   // The block the chain panel shows; `undefined` follows the head.
-  const [selectedHeight, setSelectedHeight] = useState<number>();
+  const [pickedBlock, setPickedBlock] = useState<number | BlockInfo>();
+  const selectedHeight = typeof pickedBlock === "number" ? pickedBlock : pickedBlock?.height;
 
   const scheme = network === undefined || network.schemes.includes(DEFAULT_SCHEME)
     ? DEFAULT_SCHEME
@@ -401,12 +402,11 @@ export function WalletApp() {
     };
   }, [signer, network, choice, ownAccounts, people, storeKey, replacementKeys, replacedPolicies]);
 
-  // The block the chain panel shows: none above the head, which a devnet restart can bring below
-  // a height picked before it; the panel then follows the head.
+  // Follow a rewound head for height navigation. Exact hash results stay separate from the canonical cache.
   const selection = selectedHeight !== undefined && head !== undefined && selectedHeight > head.height ? undefined : selectedHeight;
   useEffect(() => {
-    if (head !== undefined && selectedHeight !== undefined && selectedHeight > head.height) setSelectedHeight(undefined);
-  }, [head, selectedHeight]);
+    if (head !== undefined && typeof pickedBlock === "number" && pickedBlock > head.height) setPickedBlock(undefined);
+  }, [head, pickedBlock]);
 
   // The active account's activity, and the received changes whose senders the wallet looks for:
   // the newest `RECEIVED_LOOKUPS` of the ones Activity shows as received.
@@ -1042,7 +1042,7 @@ export function WalletApp() {
     return lookupIncoming(change, held, head.height, unavailable, active.address, ownRows, lookupOrigins);
   };
   const openBlock = (height: number) => {
-    setSelectedHeight(height);
+    setPickedBlock(height);
     setChainOpen(true);
     globalThis.scrollTo?.({ top: 0, behavior: "smooth" });
   };
@@ -1100,7 +1100,14 @@ export function WalletApp() {
             targetSecs={network?.blockIntervalSeconds}
             blockGasLimit={blockGasLimit}
             selectedHeight={selection}
-            onSelect={setSelectedHeight}
+            onSelect={setPickedBlock}
+            health={health}
+            exact={typeof pickedBlock === "object" ? pickedBlock : undefined}
+            unavailable={unavailable}
+            api={api}
+            networkId={network?.networkId}
+            labelOf={labelOf}
+            onClose={() => setChainOpen(false)}
             me={active?.address}
             myHashes={myHashes}
           />
@@ -1407,6 +1414,7 @@ export function WalletApp() {
         network !== undefined && (
           <PolicySheet
             watcherChoices={[...fundedLabels.keys()]}
+            numFundedAccounts={numFunded}
             timestamp={head.timestamp}
             // Another account starts a sheet of its own, so a review never signs as an account it did not show.
             key={active.address}

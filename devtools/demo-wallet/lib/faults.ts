@@ -37,8 +37,8 @@ export interface FaultContext {
   nextBasePrice: string;
   /** Whether this wallet has an outstanding submission at the same nonce. */
   hasPending: boolean;
-  /** Whether the sender has a guardian, which co-signs its transfers. */
-  hasGuardian: boolean;
+  /** Whether the selected transfer rule requires a guardian signature. */
+  guardianRequired: boolean;
   /** Whether a policy change of the sender waits and is not due, which blocks its transfers. */
   transfersBlocked: boolean;
   hasRecipient: boolean;
@@ -72,7 +72,7 @@ export const FAULTS: readonly Fault[] = [
   {
     id: "withoutGuardian",
     label: "Without the guardian",
-    detail: "Signed by the owner alone, on an account whose guardian co-signs its transfers.",
+    detail: "Sign with the owner alone under a rule that requires a guardian signature.",
   },
   { id: "badSignature", label: "Broken signature", detail: "One bit of the last signature flipped." },
   { id: "truncated", label: "Truncated bytes", detail: "The encoding without its last byte." },
@@ -96,7 +96,7 @@ export function faultUnavailable(id: FaultId, context: FaultContext): string | u
         ? undefined
         : "Send a transaction from this wallet first, then try again before it reaches a block.";
     case "withoutGuardian":
-      return context.hasGuardian ? undefined : "Needs an account with a guardian: one of odd index funded at genesis.";
+      return context.guardianRequired ? undefined : "Select a transfer rule that requires a guardian signature.";
     default:
       return undefined;
   }

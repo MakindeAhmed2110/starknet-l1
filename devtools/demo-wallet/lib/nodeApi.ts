@@ -398,6 +398,15 @@ export class NodeApi {
     return parseSubmit(outcome.result);
   }
 
+  /** Exact lookup, kept separate from the current chain since a hash can name another branch. */
+  async blockByHash(hash: string): Promise<BlockInfo | undefined> {
+    const result = await this.call("spq_getBlock", { block_id: hash, bodies: true, releases: true });
+    if (result === null) return undefined;
+    const block = parseBlock(result);
+    if (block.hash !== hash) throw new NodeApiError(-32603, "The node returned a different block hash.", result);
+    return block;
+  }
+
   /**
    * The blocks at `heights` on the node's current chain, with their transactions' bodies and
    * their releases when `bodies` is set, read in batches of at most `MAX_BATCH_CALLS`: the blocks read, the heights
@@ -737,7 +746,7 @@ const DIGEST_BYTES = 32;
 
 export const MAX_KEYS = 12;
 export const MAX_WATCHERS = 6;
-const MAX_TRIPLETS = 6;
+export const MAX_TRIPLETS = 6;
 
 /**
  * `value` as lowercase 0x hex of at most `maxBytes` bytes. The cap keeps a node's oversized value

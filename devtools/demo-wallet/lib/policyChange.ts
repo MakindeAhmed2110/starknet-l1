@@ -2,46 +2,43 @@
 import { DELAY_SECONDS, formatDuration } from "./duration";
 import { type Expectation, expectActionAnswer, refused } from "./faults";
 import type { DelayParams, PendingChange } from "./nodeApi";
-import { recoveryRowIndex, withRecoveryRow } from "./recovery";
 import type { PolicyView, SigningMode, Triplet } from "./signer/protocol";
 
-export interface PolicyForm {
-  transferDelay: number;
-  changeDelay: number;
-  watchers: string[];
+export interface PolicyForm extends Pick<PolicyView, "transferTriplets" | "changePolicyTriplets" | "watchers"> {
   alerts: boolean;
-  /** Whether a change rule lets the guardian alone replace the keys. */
-  recovery: boolean;
 }
 
 export function formOf(policy: PolicyView): PolicyForm {
   return {
-    transferDelay: policy.transferTriplets[0]!.delay,
-    changeDelay: policy.changePolicyTriplets[0]!.delay,
+    transferTriplets: policy.transferTriplets,
+    changePolicyTriplets: policy.changePolicyTriplets,
     watchers: policy.watchers,
     alerts: policy.thresholdAsWatcher !== null,
-    recovery: recoveryRowIndex(policy) !== undefined,
   };
 }
 
-function firstDelay(rows: Triplet[], delay: number): Triplet[] {
-  return rows.map((row, i) => i === 0 ? { ...row, delay } : row);
-}
-
-/** `policy` with `form`'s fields. A recovery rule it adds waits as long as the first change rule. */
+/** Rule indices matter for signing. Only the watcher addresses have a canonical sort order. */
 export function changeFrom(policy: PolicyView, form: PolicyForm): PolicyView {
-  const edited = {
+  return {
     ...policy,
-    transferTriplets: firstDelay(policy.transferTriplets, form.transferDelay),
-    changePolicyTriplets: firstDelay(policy.changePolicyTriplets, form.changeDelay),
+    transferTriplets: form.transferTriplets,
+    changePolicyTriplets: form.changePolicyTriplets,
     watchers: form.watchers.map((id) => id.toLowerCase()).sort(),
     thresholdAsWatcher: form.alerts ? (policy.thresholdAsWatcher ?? 1) : null,
   };
-  return withRecoveryRow(edited, form.recovery, form.changeDelay);
 }
 
 export function delayText(tag: number): string {
   return tag === 0 ? "none" : formatDuration(DELAY_SECONDS[tag]!);
+}
+
+export function sameRule(a: Triplet, b: Triplet): boolean {
+  return a.delay === b.delay && a.ownerThreshold === b.ownerThreshold && a.guardianRequired === b.guardianRequired;
+}
+
+/** Equivalent rules must occupy the same index, regardless of how a draft was constructed. */
+export function sameRules(a: Triplet[], b: Triplet[]): boolean {
+  return a.length === b.length && a.every((rule, index) => sameRule(rule, b[index]!));
 }
 
 export function describeRule(rule: Triplet): string {

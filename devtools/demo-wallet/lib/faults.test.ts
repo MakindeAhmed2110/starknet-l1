@@ -33,7 +33,7 @@ const context: FaultContext = {
   balance: "1000",
   nextBasePrice: "1",
   hasPending: false,
-  hasGuardian: false,
+  guardianRequired: false,
   transfersBlocked: false,
   hasRecipient: true,
 };
@@ -94,7 +94,7 @@ describe("tamperRaw", () => {
 
 describe("faultUnavailable", () => {
   it("requires a recipient only for faults that change the first amount", () => {
-    const withRecipient = { ...context, hasPending: true, hasGuardian: true };
+    const withRecipient = { ...context, hasPending: true, guardianRequired: true };
     const withoutRecipient = { ...withRecipient, hasRecipient: false };
     for (const { id } of FAULTS) {
       expect(faultUnavailable(id, withRecipient), id).toBeUndefined();
@@ -116,9 +116,9 @@ describe("faultUnavailable", () => {
     );
     expect(faultUnavailable("replaceNotOutbid", { ...context, hasPending: true })).toBeUndefined();
     expect(faultUnavailable("withoutGuardian", context)).toBe(
-      "Needs an account with a guardian: one of odd index funded at genesis.",
+      "Select a transfer rule that requires a guardian signature.",
     );
-    expect(faultUnavailable("withoutGuardian", { ...context, hasGuardian: true })).toBeUndefined();
+    expect(faultUnavailable("withoutGuardian", { ...context, guardianRequired: true })).toBeUndefined();
   });
 });
 
@@ -152,12 +152,12 @@ describe("expectAnswer", () => {
     expect(expected("truncated")).toBe("MALFORMED_TRANSACTION");
     expect(expected("trailingByte")).toBe("MALFORMED_TRANSACTION");
     expect(expected("replaceNotOutbid", { ...context, hasPending: true })).toBe("accepted or REPLACEMENT_UNDERPRICED");
-    expect(expected("withoutGuardian", { ...context, hasGuardian: true })).toBe("SIGNATURE_COUNT_MISMATCH");
+    expect(expected("withoutGuardian", { ...context, guardianRequired: true })).toBe("SIGNATURE_COUNT_MISMATCH");
     expect(expected("none", { ...context, transfersBlocked: true })).toBe("TRANSFER_BLOCKED");
   });
 
   it("puts the rules of execution after the nonce and before the balance, as the executor does", () => {
-    const guarded = { ...context, hasGuardian: true, transfersBlocked: true };
+    const guarded = { ...context, guardianRequired: true, transfersBlocked: true };
     // The row's required signatures are checked before the pending change.
     expect(expected("withoutGuardian", guarded, false)).toBe("SIGNATURE_COUNT_MISMATCH");
     expect(expected("none", guarded, false)).toBe("TRANSFER_BLOCKED");

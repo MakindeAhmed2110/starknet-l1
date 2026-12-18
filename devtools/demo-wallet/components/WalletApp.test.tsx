@@ -767,8 +767,11 @@ describe("WalletApp", () => {
     await policyButton();
     fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:502" } });
     fireEvent.click(await policyButton());
-    fireEvent.change(await screen.findByLabelText(/Policy delay/), { target: { value: "1" } });
-    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Policy changes/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Edit Policy changes rule 1/ }));
+    fireEvent.change(screen.getByLabelText("Delay"), { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save rule" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     await screen.findByRole("button", { name: "Confirm" });
     fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:504" } });
     await waitFor(() => expect(screen.getByLabelText("Switch account")).toHaveProperty("value", "funded:504"));
@@ -1152,15 +1155,17 @@ describe("WalletApp", () => {
 
     const chain = screen.getByRole("region", { name: "Chain" });
     expect(within(chain).getByRole("button", { name: "Block 10, 1 transaction", pressed: true })).toBeDefined();
-    expect(within(chain).getByText("Transactions in block")).toBeDefined();
-    // One transaction in the window: singular wherever it is counted.
-    expect(within(chain).getByText("Busiest: block 10, 1 transaction")).toBeDefined();
-    // The block's value moved, and the one transaction's amount.
-    expect(within(chain).getAllByText("2,500,000")).toHaveLength(2);
+    fireEvent.click(within(chain).getByRole("button", { name: "Network stats" }));
+    expect(within(chain).getByText(/1 transaction over/)).toBeDefined();
+    expect(within(chain).getByText("Most transactions")).toBeDefined();
+    fireEvent.click(within(chain).getByRole("button", { name: "Block details" }));
+    expect(within(chain).getByText("2,500,000")).toBeDefined();
+    fireEvent.click(within(chain).getByRole("button", { name: /Transactions 1/ }));
+    fireEvent.click(within(chain).getByText("2,500,000"));
     expect(within(chain).getByRole("button", { name: "Copy sender address" })).toBeDefined();
     // Block 9 is one click back.
     fireEvent.click(within(chain).getByRole("button", { name: "Previous block" }));
-    expect(within(chain).getByText("No transactions: a block with only its reward.")).toBeDefined();
+    expect(within(chain).getByText("This block contains only its reward. No transactions.")).toBeDefined();
   });
 
   it("exports the accounts this browser holds, and imports a file of them into another", async () => {
@@ -1398,11 +1403,11 @@ describe("WalletApp", () => {
     const strip = await screen.findByRole("button", { name: /Block 10/ });
     fireEvent.click(strip);
     const chain = screen.getByRole("region", { name: "Chain" });
-    await within(chain).findByText("Transactions in block");
+    await within(chain).findByRole("button", { name: /Transactions / });
     // Back to block 1 while reads run: each pick asks for a read, as the poll does.
     for (let step = 0; step < 9; step++) fireEvent.click(within(chain).getByRole("button", { name: "Previous block" }));
     await within(chain).findByRole("heading", { name: "Block 1" });
-    await within(chain).findByText("No transactions: a block with only its reward.");
+    await within(chain).findByText("This block contains only its reward. No transactions.");
     expect(node.mostBlockReadsInFlight).toBe(1);
   });
 
@@ -1416,12 +1421,12 @@ describe("WalletApp", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /Block 25/ }));
     const chain = screen.getByRole("region", { name: "Chain" });
-    await within(chain).findByText("Transactions in block");
+    await within(chain).findByRole("button", { name: /Transactions / });
     // The window is blocks 6 to 25; block 5 is read only when picked. Time is not advanced to the
     // next poll (5 s), so only the read the pick starts can bring it.
     for (let step = 0; step < 20; step++) fireEvent.click(within(chain).getByRole("button", { name: "Previous block" }));
     await within(chain).findByRole("heading", { name: "Block 5" });
-    await within(chain).findByText("No transactions: a block with only its reward.");
+    await within(chain).findByText("This block contains only its reward. No transactions.");
   });
 
   it("says it is connecting, not that the node is down, before the first answer", async () => {

@@ -114,6 +114,7 @@ function sheetProps(
     schemes: [scheme, OTHER_SCHEME],
     timestamp: 1_050,
     watcherChoices: [TOWER],
+    numFundedAccounts: 512,
     delayParams: PARAMS,
     me: account,
     myAccount,
@@ -145,9 +146,13 @@ function signerMock() {
   };
 }
 
+function click(name: string | RegExp) {
+  fireEvent.click(screen.getByRole("button", { name }));
+}
+
 function cancelAndReview() {
-  fireEvent.click(screen.getByLabelText(/Cancel waiting transfers/));
-  fireEvent.click(screen.getByRole("button", { name: "Review" }));
+  click("Cancel transfers");
+  click("Review cancellation");
 }
 
 const NEW_PUBLIC_KEY = "0x" + "0b".repeat(32);
@@ -175,17 +180,20 @@ describe("PendingNote", () => {
 describe("PolicySheet", () => {
   it("shows the actual rules, alert opt-in and what to send, in words", () => {
     renderSheet({}, alone, accountJson(null, 0));
-    expect(screen.getByLabelText("Change the policy")).toHaveProperty("checked", true);
-    expect(screen.getByLabelText("Cancel waiting transfers and keep the current policy")).toHaveProperty("checked", false);
-    expect(screen.getByLabelText(/Allow this account/)).toHaveProperty("checked", false);
+    expect(screen.getByRole("button", { name: "Rules", pressed: true })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Cancel transfers", pressed: false })).toBeDefined();
+    click("Security");
+    expect(screen.getByLabelText("Send alerts")).toHaveProperty("checked", false);
+    click("Current policy");
     expect(screen.getAllByText("1 owner · immediate")).toHaveLength(2);
   });
 
   it("adds a recovery rule for an account with a guardian, and offers none without one", async () => {
     const signer = signerMock();
     renderSheet(signer, guarded, accountJson(GUARDIAN, 1));
-    fireEvent.click(screen.getByLabelText(/Let the guardian alone replace/));
-    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    click("Security");
+    fireEvent.click(screen.getByLabelText("Guardian recovery"));
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     await screen.findByText("Policy 2 · Guardian · 10 min");
     expect(signer.previewAction.mock.calls[0]?.[1].action).toMatchObject({
       proposedPolicy: { changePolicyTriplets: [
@@ -195,24 +203,28 @@ describe("PolicySheet", () => {
     });
     cleanup();
     renderSheet({}, alone, accountJson(null, 0));
-    expect(screen.getByLabelText(/Let the guardian alone replace/)).toHaveProperty("disabled", true);
+    click("Security");
+    expect(screen.getByLabelText("Guardian recovery")).toHaveProperty("disabled", true);
   });
 
   it("says a recovery rule added waits as the first policy rule, and one already there keeps its own delay", () => {
     renderSheet({}, guarded, accountJson(GUARDIAN, 1));
-    expect(screen.getByText("A recovery rule added now waits as long as the first policy rule.")).toBeTruthy();
+    click("Security");
+    expect(screen.getByText(/Adds a policy rule with the first rule’s delay/)).toBeTruthy();
     cleanup();
     const withRecovery = accountJson(GUARDIAN, 1);
     withRecovery.policy_state.in_force.change_policy_triplets.push({ guardian_required: true, owner_threshold: 0, delay: 2 });
     renderSheet({}, guarded, withRecovery);
-    expect(screen.getByText("The recovery rule keeps its delay, 30 min, whatever the first policy rule's.")).toBeTruthy();
-    fireEvent.click(screen.getByLabelText(/Let the guardian alone replace/));
+    click("Security");
+    expect(screen.getByText(/Recovery delay is 30 min/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Guardian recovery"));
     expect(screen.getByText("This change removes the recovery rule.")).toBeTruthy();
     cleanup();
     const recoveryFirst = accountJson(GUARDIAN, 1);
     recoveryFirst.policy_state.in_force.change_policy_triplets.unshift({ guardian_required: true, owner_threshold: 0, delay: 2 });
     renderSheet({}, guarded, recoveryFirst);
-    expect(screen.getByText("The recovery rule is the first policy rule: it waits the change delay set above.")).toBeTruthy();
+    click("Security");
+    expect(screen.getByText(/Recovery delay is 30 min/)).toBeTruthy();
   });
 
   it("rotates the account's key to one made at Review, kept before it is sent", async () => {
@@ -224,8 +236,9 @@ describe("PolicySheet", () => {
       return { kind: "accepted" as const, hash: signed.hash, where: "pool" as const };
     });
     render(<PolicySheet {...props} />);
-    fireEvent.click(screen.getByLabelText(/Replace this account's key with a new one/));
-    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    click("Security");
+    fireEvent.click(screen.getByLabelText("Replace signing key"));
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     expect(await screen.findByText("Keys · one new SLH-BLAKE2s-128s key, made in this browser")).toBeTruthy();
     const request = signer.previewAction.mock.calls[0]![1];
     expect(request.action).toMatchObject({
@@ -247,7 +260,8 @@ describe("PolicySheet", () => {
   it("shows no scheme picker for the new key on a network of one scheme", () => {
     const props = { ...sheetProps(rotatingSignerMock(), alone, accountJson(null, 0)), schemes: [scheme] };
     render(<PolicySheet {...props} />);
-    fireEvent.click(screen.getByLabelText(/Replace this account's key with a new one/));
+    click("Security");
+    fireEvent.click(screen.getByLabelText("Replace signing key"));
     expect(screen.queryByLabelText("Scheme of the new key")).toBeNull();
   });
 
@@ -256,12 +270,13 @@ describe("PolicySheet", () => {
     const props = sheetProps(signer, alone, accountJson(null, 0));
     render(<PolicySheet {...props} />);
     expect(screen.queryByLabelText("Scheme of the new key")).toBeNull();
-    fireEvent.click(screen.getByLabelText(/Replace this account's key with a new one/));
+    click("Security");
+    fireEvent.click(screen.getByLabelText("Replace signing key"));
     const picker = screen.getByLabelText("Scheme of the new key") as HTMLSelectElement;
     expect(picker.value).toBe(scheme);
     expect([...picker.options].map((option) => option.value)).toEqual([scheme, OTHER_SCHEME]);
     fireEvent.change(picker, { target: { value: OTHER_SCHEME } });
-    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     expect(await screen.findByText("Keys · one new SLH-BLAKE2s-128f key, made in this browser")).toBeTruthy();
     expect(signer.seedLength).toHaveBeenCalledWith(OTHER_SCHEME);
     const seed = signer.loadKey.mock.calls[0]![0];
@@ -277,8 +292,9 @@ describe("PolicySheet", () => {
     const signer = rotatingSignerMock();
     const props = sheetProps(signer, alone, accountJson(null, 0), { error: { code: 18, message: "INVALID_ACCOUNT_POLICY" } });
     render(<PolicySheet {...props} />);
-    fireEvent.click(screen.getByLabelText(/Replace this account's key with a new one/));
-    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    click("Security");
+    fireEvent.click(screen.getByLabelText("Replace signing key"));
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
     await screen.findByText(/The wallet will not sign with the new key/);
     expect(props.onDropReplacementKey).toHaveBeenCalledWith(props.onKeepReplacementKey.mock.calls[0]![0]);
@@ -314,10 +330,15 @@ describe("PolicySheet", () => {
   it("submits a complete proposal with the selected delay, watcher and threshold", async () => {
     const signer = signerMock();
     const onSent = renderSheet(signer, alone, accountJson(null, 0));
-    fireEvent.change(screen.getByLabelText(/Transfer delay/), { target: { value: "1" } });
-    fireEvent.click(screen.getByLabelText("Account 252"));
-    fireEvent.click(screen.getByLabelText(/Allow this account/));
-    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    click(/Edit Transfers rule 1/);
+    fireEvent.change(screen.getByLabelText("Delay"), { target: { value: "1" } });
+    click("Save rule");
+    click("Watchtowers");
+    fireEvent.focus(screen.getByRole("combobox"));
+    fireEvent.click(screen.getByRole("option", { name: /Account 252/ }));
+    click("Security");
+    fireEvent.click(screen.getByLabelText("Send alerts"));
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     await screen.findByText("Watchers · Account 252");
     const request = signer.previewAction.mock.calls[0]?.[1];
     expect(request).toMatchObject({
@@ -345,20 +366,89 @@ describe("PolicySheet", () => {
     expect(signer.signAction.mock.calls[0]?.[1]).toMatchObject({ price: "2" });
   });
 
+  it("accepts a full address and a funded index outside suggestions, catching duplicate and incomplete input", async () => {
+    const signer = rotatingSignerMock();
+    renderSheet(signer, alone, accountJson(null, 0));
+    click("Watchtowers");
+    const input = screen.getByRole("combobox");
+    const enter = (value: string) => {
+      fireEvent.change(input, { target: { value } });
+      fireEvent.keyDown(input, { key: "Enter" });
+    };
+    enter("0x12");
+    expect(screen.getByText(/64 hex digits/)).toBeTruthy();
+    enter("0x" + "AB".repeat(32));
+    enter("0x" + "ab".repeat(32));
+    expect(screen.getByText(/Already following/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Review changes" })).toHaveProperty("disabled", true);
+    enter("#7");
+    await screen.findByText("Account 7");
+    expect(signer.loadKey).toHaveBeenCalledWith(expect.objectContaining({ index: 7 }));
+    click("Review changes");
+    await screen.findByRole("button", { name: "Confirm" });
+    expect(signer.previewAction.mock.calls[0]?.[1].action).toMatchObject({
+      proposedPolicy: { watchers: ["0x" + "ab".repeat(32), "0x" + "ee".repeat(32)] },
+    });
+  });
+
+  it("edits both sets of rules, rejects duplicates and authorizes under a current rule", async () => {
+    const signer = signerMock();
+    const account = accountJson(null, 0);
+    account.policy_state.in_force.change_policy_triplets.push({ owner_threshold: 1, guardian_required: false, delay: 2 });
+    renderSheet(signer, alone, account);
+    click("Add rule");
+    fireEvent.change(screen.getByLabelText("Delay"), { target: { value: "0" } });
+    expect(screen.getByText(/already exists/)).toBeDefined();
+    fireEvent.change(screen.getByLabelText("Delay"), { target: { value: "3" } });
+    click("Add rule");
+    click(/Policy changes/);
+    click(/Edit Policy changes rule 2/);
+    fireEvent.change(screen.getByLabelText("Delay"), { target: { value: "11" } });
+    click("Save rule");
+    fireEvent.change(screen.getByLabelText("Authorize this change"), { target: { value: "1" } });
+    click("Review changes");
+    await screen.findByRole("button", { name: "Confirm" });
+    expect(signer.previewAction.mock.calls[0]?.[1].action).toMatchObject({
+      tripletIndex: 1,
+      proposedPolicy: { transferTriplets: [{ delay: 0 }, { delay: 3 }], changePolicyTriplets: [{ delay: 0 }, { delay: 11 }] },
+    });
+  });
+
+  it("ignores Enter on a blank watcher query and still allows picking a suggestion", () => {
+    renderSheet({}, alone, accountJson(null, 0));
+    click("Watchtowers");
+    const input = screen.getByRole("combobox");
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "   " } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.getAttribute("aria-invalid")).toBe("false");
+    fireEvent.click(screen.getByRole("option", { name: /Account 252/ }));
+    expect(screen.getByRole("button", { name: "Remove Account 252" })).toBeTruthy();
+  });
+
   it("caps the watcher selection at six", () => {
     const ids = Array.from({ length: 7 }, (_, i) => "0x" + String(i).repeat(64));
     const props = sheetProps({}, alone, accountJson(null, 0));
     render(<PolicySheet {...props} watcherChoices={ids} labelOf={String} />);
-    for (const id of ids.slice(0, 6)) fireEvent.click(screen.getByLabelText(id));
-    expect(screen.getByLabelText(ids[6]!)).toHaveProperty("disabled", true);
+    click("Watchtowers");
+    const input = screen.getByRole("combobox");
+    for (const id of ids.slice(0, 6)) {
+      fireEvent.change(input, { target: { value: id } });
+      click("Add");
+    }
+    expect(input).toHaveProperty("disabled", true);
+    fireEvent.click(screen.getAllByRole("button", { name: /Remove / })[0]!);
+    expect(input).toHaveProperty("disabled", false);
   });
 
   it("refreshes the form when the active policy changes", () => {
     const props = sheetProps({}, alone, accountJson(null, 0));
     const { rerender } = render(<PolicySheet {...props} />);
-    fireEvent.change(screen.getByLabelText(/Transfer delay/), { target: { value: "3" } });
+    click(/Edit Transfers rule 1/);
+    fireEvent.change(screen.getByLabelText("Delay"), { target: { value: "3" } });
     rerender(<PolicySheet {...sheetProps({}, alone, accountJson(null, 2))} />);
-    expect(screen.getByLabelText(/Transfer delay/)).toHaveProperty("value", "2");
+    click(/Edit Transfers rule 1/);
+    expect(screen.getByLabelText("Delay")).toHaveProperty("value", "2");
   });
 
   it("uses an unchanged proposal to cancel and co-signs when the row requires it", async () => {
@@ -408,7 +498,8 @@ describe("PolicySheet", () => {
 
   it("distinguishes accidental no-op edits from deliberate cancellation", async () => {
     renderSheet({}, alone, accountJson(null, 0));
-    fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    expect(await screen.findByText(/Nothing differs/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Review changes" })).toHaveProperty("disabled", true);
+    click("Cancel transfers");
+    expect(screen.getByRole("button", { name: "Review cancellation" })).toHaveProperty("disabled", false);
   });
 });

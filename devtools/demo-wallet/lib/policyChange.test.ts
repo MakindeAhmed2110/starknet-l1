@@ -5,6 +5,7 @@ import {
   applyChangeFault, brokenChangeRule, changeFaultUnavailable, changeFrom, delayText,
   describeChange, describeRule, expectChangeAnswer, formOf,
 } from "./policyChange";
+import { withRecoveryRow } from "./recovery";
 import type { PolicyView } from "./signer/protocol";
 
 const address = (n: number) => "0x" + n.toString(16).padStart(64, "0");
@@ -30,7 +31,7 @@ describe("complete policy changes", () => {
   });
 
   it("orders watchers and preserves slot and triplet order", () => {
-    const proposed = changeFrom(policy, { ...formOf(policy), transferDelay: 3, watchers: [address(7), address(2)] });
+    const proposed = changeFrom(policy, { ...formOf(policy), transferTriplets: [{ ...row, delay: 3 }], watchers: [address(7), address(2)] });
     expect(proposed.watchers).toEqual([address(2), address(7)]);
     expect(proposed.keys).toEqual(policy.keys);
     expect(proposed.changePolicyTriplets).toEqual(policy.changePolicyTriplets);
@@ -38,7 +39,7 @@ describe("complete policy changes", () => {
   });
 
   it("changes only the first policy delay", () => {
-    const proposed = changeFrom(policy, { ...formOf(policy), changeDelay: 11 });
+    const proposed = changeFrom(policy, { ...formOf(policy), changePolicyTriplets: [{ ...row, delay: 11 }, ...policy.changePolicyTriplets.slice(1)] });
     expect(proposed.changePolicyTriplets.slice(1)).toEqual(policy.changePolicyTriplets.slice(1));
     expect(proposed.changePolicyTriplets[0]?.delay).toBe(11);
   });
@@ -50,14 +51,12 @@ describe("complete policy changes", () => {
   });
 
   it("adds a recovery rule that waits as the first change rule does, and removes it", () => {
-    expect(formOf(policy).recovery).toBe(false);
-    const on = changeFrom(policy, { ...formOf(policy), changeDelay: 3, recovery: true });
+    const on = withRecoveryRow({ ...policy, changePolicyTriplets: [{ ...row, delay: 3 }, ...policy.changePolicyTriplets.slice(1)] }, true, 3);
     expect(on.changePolicyTriplets).toEqual([
       { ...row, delay: 3 }, { ...row, delay: 2 }, { ...row, guardianRequired: true, delay: 0 },
       { guardianRequired: true, ownerThreshold: 0, delay: 3 },
     ]);
-    expect(formOf(on).recovery).toBe(true);
-    expect(changeFrom(on, { ...formOf(on), recovery: false }).changePolicyTriplets).toEqual(on.changePolicyTriplets.slice(0, 3));
+    expect(withRecoveryRow(on, false, 3).changePolicyTriplets).toEqual(on.changePolicyTriplets.slice(0, 3));
     // Unchanged, a recovery rule already there stays as it is.
     expect(changeFrom(on, formOf(on))).toEqual(on);
   });

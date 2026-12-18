@@ -565,8 +565,11 @@ describe("SendSheet on an account with a guardian", () => {
   });
   const head = { hash: "0x" + "22".repeat(32), height: "119" };
 
+  const guardedPolicy = policy("0x" + "aa".repeat(32), 1, guardianAddress);
+  const guardedPoll = { ...polled, policyState: { ...polled.policyState, inForce: parsePolicy(guardedPolicy) } };
+
   /** A node where the guarded account waits 10 min. */
-  function guardedNode(submit: { error?: { code: number; message: string; data?: unknown } } = {}) {
+  function guardedNode(submit: { error?: { code: number; message: string; data?: unknown } } = {}, current = guardedPolicy) {
     return (async (_url: string | URL | Request, init?: RequestInit) => {
       const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params?: { address?: string } }[];
       const answers = calls.map((call) => {
@@ -581,7 +584,7 @@ describe("SendSheet on an account with a guardian", () => {
         const address = call.params?.address;
         const result =
           address === guarded.address
-            ? { head, exists: true, balance: "1000000", nonce: "4", policy_state: policyStateOf(policy("0x" + "aa".repeat(32), 1, guardianAddress)) }
+            ? { head, exists: true, balance: "1000000", nonce: "4", policy_state: policyStateOf(current) }
             : address === guardianAddress
               ? { head, exists: true, balance: "5", nonce: "9", policy_state: policyStateOf(policy("0x" + "cc".repeat(32), 0, null)) }
               : { head, exists: true, balance: "5", nonce: "0", policy_state: SINGLE_KEY_POLICY_STATE };
@@ -591,10 +594,37 @@ describe("SendSheet on an account with a guardian", () => {
     }) as typeof fetch;
   }
 
+  const twoRules = {
+    ...guardedPolicy,
+    transfer_triplets: [...guardedPolicy.transfer_triplets, { guardian_required: false, owner_threshold: 1, delay: 0 }],
+  };
+  const twoRuleAccount = { ...polled, policyState: { ...polled.policyState, inForce: parsePolicy(twoRules) } };
+
+  it("explains when the selected rule does not require the account’s guardian", () => {
+    renderSheet({}, guardedNode({}, twoRules), vi.fn(), true, twoRuleAccount, guarded);
+    expect(screen.getByLabelText(/Without the guardian/)).toHaveProperty("disabled", false);
+    fireEvent.change(screen.getByLabelText("Transfer rule"), { target: { value: "1" } });
+    expect(screen.getByLabelText(/Without the guardian/)).toHaveProperty("disabled", true);
+    expect(screen.getByText("Select a transfer rule that requires a guardian signature.")).toBeTruthy();
+  });
+
+  it("prices and signs a non-first transfer rule with its own signer requirements", async () => {
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
+    const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
+    renderSheet({ previewAction, signAction }, guardedNode({}, twoRules), vi.fn(), false, twoRuleAccount, guarded);
+    expect(screen.getAllByRole("combobox")).toHaveLength(1);
+    fireEvent.change(screen.getByLabelText("Transfer rule"), { target: { value: "1" } });
+    fillAndReview();
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
+    const request = previewAction.mock.calls[0]?.[1];
+    expect(request).toMatchObject({ signingMode: "owner", action: { tripletIndex: 1 } });
+    expect(signAction).toHaveBeenCalledWith(guarded.key, request, undefined);
+  });
+
   it("co-signs with the guardian's key, priced with both signatures, and says the transfer waits", async () => {
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, waits: true });
     const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
-    const onSent = renderSheet({ previewAction, signAction }, guardedNode(), vi.fn(), false, polled, guarded);
+    const onSent = renderSheet({ previewAction, signAction }, guardedNode(), vi.fn(), false, guardedPoll, guarded);
 
     fillAndReview();
     await screen.findByText(/This transfer waits out its transfer delay, 10 min\. You pay the fee now/);
@@ -617,7 +647,7 @@ describe("SendSheet on an account with a guardian", () => {
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, waits: true });
     const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
     const error = { code: 5, message: "SIGNATURE_COUNT_MISMATCH", data: { role: "guardian", expected: 1, actual: 0 } };
-    const onSent = renderSheet({ previewAction, signAction }, guardedNode({ error }), vi.fn(), true, polled, guarded);
+    const onSent = renderSheet({ previewAction, signAction }, guardedNode({ error }), vi.fn(), true, guardedPoll, guarded);
 
     fireEvent.click(screen.getByLabelText(/Without the guardian/));
     fillAndReview();
