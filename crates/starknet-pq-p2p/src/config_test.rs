@@ -118,7 +118,7 @@ fn invalid_configs_are_named() {
 fn config_with_two_accounts_and_two_schemes() -> NodeConfig {
     let mut config = config();
     config.network = NetworkId(0x0102_0304_0506_0708);
-    config.genesis_accounts = vec![(address(2), 5), (address(1), u128::MAX)];
+    config.genesis_accounts = vec![(address(2), Amount(5)), (address(1), Amount(u128::MAX))];
     config.signature_schemes = SchemeSet::new(&[
         SignatureScheme::SlhBlake2s128f,
         SignatureScheme::SlhDsaSha2_128s,
@@ -181,7 +181,7 @@ fn test_genesis_hash_differs_for_every_change_to_state_or_rules() {
     let changes: [fn(&mut NodeConfig); 10] = [
         |_| {},
         |config| config.network = NetworkId(1),
-        |config| config.genesis_accounts[0].1 = 6,
+        |config| config.genesis_accounts[0].1 = Amount(6),
         |config| config.genesis_accounts[0].0 = address(3),
         |config| config.genesis_accounts.reverse(),
         |config| {

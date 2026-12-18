@@ -280,7 +280,7 @@ fn aux_block(
     chain_id: ChainId,
     target_name: TargetName,
 ) -> Result<Value, CallError> {
-    let coinbase_value = coinbase_value(*candidate.credit, UNIT_DECIMALS).map_err(
+    let coinbase_value = coinbase_value(candidate.credit, UNIT_DECIMALS).map_err(
         |past: CreditPastCoinbaseValueError| CallError::new(INTERNAL_ERROR, past.to_string()),
     )?;
     let difficulty_target = candidate.header.difficulty_target;

@@ -5,8 +5,8 @@ use core::fmt;
 
 use ledger_core::domain_tags::GENESIS_CONFIG_TAG;
 use ledger_core::{
-    DelayParams, Encode, GasAmount, GasPrice, Height, KIND_GAS_MAX, LedgerHash, LedgerHasher,
-    MAX_BLOCK_TIMESTAMP, SignatureScheme, encode_len, encode_list,
+    Amount, DelayParams, Encode, GasAmount, GasPrice, Height, KIND_GAS_MAX, LedgerHash,
+    LedgerHasher, MAX_BLOCK_TIMESTAMP, SignatureScheme, encode_len, encode_list,
 };
 use starknet_pq_pow::compact_target::CompactTarget;
 
@@ -67,7 +67,7 @@ pub struct NodeConfig {
     /// The state after genesis: `(address, balance)` pairs. Empty on a real network; a
     /// development network may fund accounts here. The genesis hash covers the list in this
     /// order ([`Self::genesis_config_digest`]).
-    pub genesis_accounts: Vec<(Address, u128)>,
+    pub genesis_accounts: Vec<(Address, Amount)>,
     /// The signature schemes the network accepts: a transaction with a signature under another
     /// scheme is never includable. An account's keys may be of any of these.
     pub signature_schemes: SchemeSet,

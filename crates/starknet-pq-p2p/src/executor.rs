@@ -46,13 +46,15 @@ pub enum StateFailure {
     /// The header's `gas_used` is not the sum of the gas of its transactions, which is `found`.
     GasMismatch {
         header_gas_used: GasAmount,
-        found: u128,
+        found: GasAmount,
     },
     /// The header's `gas_used` is above `block_gas_limit`.
     GasAboveLimit,
     /// The header's [`release_commitment`] differs from the digest of the final release outcomes.
     ReleaseCommitmentMismatch { expected: Digest },
-    /// A balance or a nonce would overflow.
+    /// A sum over the block's transactions, of their gas or of their priority fees, would
+    /// overflow at the transaction at `index`; or, with `index` the number of transactions, the
+    /// producer's income or its balance once credited would.
     Overflow { index: usize },
     /// A transaction of the account design is invalid at its point ([`Executor::apply_kinds`]).
     Tx { index: usize, failure: TxFailure },
@@ -380,7 +382,7 @@ impl Executor {
 struct BlockTotals {
     num_txs: usize,
     /// The sum of their gas.
-    gas_sum: u128,
+    gas_sum: GasAmount,
     /// The sum of the producer's part of their fees.
     priority_fees: Amount,
 }
@@ -402,7 +404,7 @@ fn execute_transactions(
     now: u64,
     transactions: &[SignedBody<'_>],
 ) -> Result<ExecutedTransactions, StateFailure> {
-    let mut gas_sum = 0u128;
+    let mut gas_sum = GasAmount(0);
     let mut priority_fees = Amount(0);
     let mut signers = Vec::with_capacity(transactions.len());
     let mut delayed_requests = Vec::new();
@@ -416,7 +418,9 @@ fn execute_transactions(
             transaction.signers,
         )
         .map_err(|failure| StateFailure::Tx { index, failure })?;
-        gas_sum += u128::from(outcome.gas.0);
+        gas_sum = gas_sum
+            .checked_add(outcome.gas)
+            .ok_or(StateFailure::Overflow { index })?;
         priority_fees = priority_fees
             .checked_add(outcome.priority_fee)
             .ok_or(StateFailure::Overflow { index })?;
@@ -455,7 +459,7 @@ fn close_block(
     block_totals: BlockTotals,
 ) -> Result<(), StateFailure> {
     // The Gas rule on the block: the header's `gas_used` is the sum, within the limit.
-    if block_totals.gas_sum != u128::from(header.gas_used.0) {
+    if block_totals.gas_sum != header.gas_used {
         return Err(StateFailure::GasMismatch {
             header_gas_used: header.gas_used,
             found: block_totals.gas_sum,

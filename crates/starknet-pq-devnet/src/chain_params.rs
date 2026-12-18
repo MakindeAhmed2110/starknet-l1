@@ -182,7 +182,7 @@ impl ChainParams {
     /// reward address ([`NodeConfig::genesis_header`]), so that networks that differ in their
     /// id, schemes, funded accounts or delay parameters have different genesis hashes.
     /// The header also binds the starting target and the minimum price directly.
-    pub fn genesis_header(&self, genesis_accounts: Vec<(Address, u128)>) -> BlockHeader {
+    pub fn genesis_header(&self, genesis_accounts: Vec<(Address, Amount)>) -> BlockHeader {
         self.node_config(genesis_accounts, false, None)
             .genesis_header()
     }
@@ -240,7 +240,7 @@ impl ChainParams {
     /// producer when `producer` is given.
     pub fn node_config(
         &self,
-        genesis_accounts: Vec<(Address, u128)>,
+        genesis_accounts: Vec<(Address, Amount)>,
         relay_txs: bool,
         producer: Option<ProducerConfig>,
     ) -> NodeConfig {
@@ -455,10 +455,10 @@ impl FundedAccounts {
     }
 
     /// The state after genesis: every account holds [`FUNDED_BALANCE`].
-    pub fn genesis_accounts(&self) -> Vec<(Address, u128)> {
+    pub fn genesis_accounts(&self) -> Vec<(Address, Amount)> {
         self.keys
             .iter()
-            .map(|key| (key.address(), *FUNDED_BALANCE))
+            .map(|key| (key.address(), FUNDED_BALANCE))
             .collect()
     }
 }

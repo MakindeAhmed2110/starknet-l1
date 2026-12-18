@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::iter::once;
 
-use ledger_core::{Delay, RoleLists};
+use ledger_core::{Amount, Delay, RoleLists};
 
 use crate::authorization_record::{AuthorizationRecord, KeyBits, RecordSigners, SignerKeys};
 use crate::block::test_support::{header, relayed};
@@ -547,7 +547,7 @@ fn test_a_transaction_the_proof_does_not_cover_is_the_copy_its_block_lists() {
     };
     let (by_first_key, by_second_key) = (signed_by(5), signed_by(6));
     let mut config = config_with_a_two_key_account();
-    config.genesis_accounts.push((address(3), FUNDS));
+    config.genesis_accounts.push((address(3), Amount(FUNDS)));
     // The lister's block 1 holds the copy the account's first key signed, which the proof
     // does not cover, and a transaction it covers.
     let mut lister = two_key_node(config.clone());
@@ -599,7 +599,7 @@ fn a_transaction_of_the_interval_whose_signature_does_not_verify_bans_its_peer_a
         ),
     };
     let mut config = config_with_a_two_key_account();
-    config.genesis_accounts.push((address(3), FUNDS));
+    config.genesis_accounts.push((address(3), Amount(FUNDS)));
     // The lister's block 1 holds a transaction the proof does not cover, which the syncing
     // node fetches whole, and one it covers.
     let mut lister = two_key_node(config.clone());

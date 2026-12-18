@@ -54,7 +54,7 @@ const NETWORK: NetworkId = NetworkId(7);
 const WAIT: Duration = Duration::from_secs(20);
 /// The key of the account the genesis state funds.
 static PAYER: LazyLock<SigningKey> = LazyLock::new(|| SigningKey::slh_blake2s_128s(&[1; 48]));
-const PAYER_FUNDS: u128 = 1_000_000_000;
+const PAYER_FUNDS: Amount = Amount(1_000_000_000);
 
 fn payer_address() -> Address {
     PAYER.address()
@@ -384,7 +384,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
         let payer = node.account(payer_address()).await.unwrap();
         // The gas at the base price of 1 is burned; the gas at the priority of 2 goes to the
         // producer, with the block reward.
-        assert_eq!(*payer.balance, PAYER_FUNDS - 100 - 3 * gas);
+        assert_eq!(*payer.balance, *PAYER_FUNDS - 100 - 3 * gas);
         assert_eq!(*payer.nonce, 1);
         let producer_account = node.account(Address::from([1; 32])).await.unwrap();
         assert_eq!(*producer_account.balance, REWARD + 2 * gas);
@@ -597,7 +597,7 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
     let funded = AccountAtHead {
         head: genesis_head,
         record: AccountRecord {
-            balance: Amount(PAYER_FUNDS),
+            balance: PAYER_FUNDS,
             ..AccountRecord::default()
         },
         policy_state: PolicyStateAtHead::default(),

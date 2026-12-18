@@ -79,7 +79,7 @@ pub(super) fn funded(accounts: &[(u8, u128)]) -> NodeConfig {
     let mut config = config();
     config.genesis_accounts = accounts
         .iter()
-        .map(|(seed, balance)| (address(*seed), *balance))
+        .map(|(seed, balance)| (address(*seed), Amount(*balance)))
         .collect();
     config
 }
@@ -906,7 +906,9 @@ fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
         (no_amount, TxFailure::Body(TxBodyError::ZeroTransferAmount)),
     ] {
         let mut config = funded(&[(1, FUNDS)]);
-        config.genesis_accounts.push((tx.body.sender, FUNDS));
+        config
+            .genesis_accounts
+            .push((tx.body.sender, Amount(FUNDS)));
         let mut node = node_with(config);
         let peer = pool_peer(&mut node, 1);
         let actions = deliver(&mut node, peer, &tx);
@@ -949,7 +951,9 @@ fn a_network_of_two_schemes_admits_both_and_puts_them_in_one_block() {
     // An SLH-DSA-SHA2-128s account at the hash of its key, so with its key's initial policy.
     let sha2_key = SigningKey::slh_dsa_sha2_128s(&[6; 48]);
     let mut config = with_producer(funded(&[(1, FUNDS), (3, FUNDS)]));
-    config.genesis_accounts.push((sha2_key.address(), FUNDS));
+    config
+        .genesis_accounts
+        .push((sha2_key.address(), Amount(FUNDS)));
     let sha2_body = TxBody {
         sender: sha2_key.address(),
         ..body(1, 0, 2, 3, 100)
@@ -8595,7 +8599,7 @@ fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outc
     let policy = policy(&[1], Delay::TenMinutes, vec![]);
     let sender = address(1);
     let mut config = with_producer(funded(&[]));
-    config.genesis_accounts = vec![(sender, FUNDS)];
+    config.genesis_accounts = vec![(sender, Amount(FUNDS))];
     let mut node = node_with_policy(config, 1, policy);
     let peer = pool_peer(&mut node, 1);
     let delayed = signed_by(
@@ -8714,7 +8718,7 @@ fn node_with_a_waiting_transfer_and_candidate_cap(
     let funds = waiting_transfer_fee(WAITING_TRANSFER_PRIORITY, gas_creating())
         + WAITING_TRANSFER_AMOUNT
         + balance_left_by_the_release();
-    config.genesis_accounts = vec![(sender, funds)];
+    config.genesis_accounts = vec![(sender, Amount(funds))];
     config
         .producer
         .as_mut()
@@ -9122,7 +9126,7 @@ fn test_admission_judges_a_transaction_at_the_heads_timestamp_and_not_at_the_clo
     let policy = policy(&[1], Delay::TenMinutes, vec![]);
     let sender = address(1);
     let mut config = with_producer(funded(&[]));
-    config.genesis_accounts = vec![(sender, FUNDS)];
+    config.genesis_accounts = vec![(sender, Amount(FUNDS))];
     let mut node = node_with_policy(config, 1, policy);
     let peer = pool_peer(&mut node, 1);
     let change = signed_by(
@@ -9199,7 +9203,10 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
     let (owner_address, guardian_address) = (owner.address(), guardian.address());
     let mut config = with_producer(funded(&[]));
     config.network = FAKE_NETWORK;
-    config.genesis_accounts = vec![(owner_address, FUNDS), (guardian_address, FUNDS)];
+    config.genesis_accounts = vec![
+        (owner_address, Amount(FUNDS)),
+        (guardian_address, Amount(FUNDS)),
+    ];
     let mut node = node_with(config);
     let peer = pool_peer(&mut node, 1);
     node.storage

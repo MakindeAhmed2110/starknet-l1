@@ -1584,7 +1584,7 @@ proptest::proptest! {
             };
             let mut outcome = apply(&header);
             if let Err(StateFailure::GasMismatch { found, .. }) = outcome {
-                header.gas_used = GasAmount(u64::try_from(found).expect("the gas of a few transactions"));
+                header.gas_used = found;
                 outcome = apply(&header);
             }
             let Ok(applied_block) = outcome else {

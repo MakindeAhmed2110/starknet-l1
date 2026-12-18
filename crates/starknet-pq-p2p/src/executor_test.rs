@@ -421,7 +421,7 @@ fn gas_charges_for_a_record_only_where_the_transfer_creates_it() {
         apply(&mut executor, &storage, &header, &txs),
         Err(StateFailure::GasMismatch {
             header_gas_used: GasAmount(u64::try_from(2 * gas_creating(0)).unwrap()),
-            found: in_order,
+            found: GasAmount(u64::try_from(in_order).unwrap()),
         })
     );
     let header = block(9, in_order);
@@ -566,7 +566,7 @@ fn the_gas_rule_is_checked_against_the_state() {
             ),
             Err(StateFailure::GasMismatch {
                 header_gas_used: GasAmount(wrong),
-                found: gas_creating(0),
+                found: GasAmount(exact),
             })
         );
     }
@@ -1161,7 +1161,7 @@ proptest::proptest! {
             let mut outcome = apply(&mut executor, &storage, &header, &txs);
             if let Err(StateFailure::GasMismatch { found, .. }) = outcome {
                 prop_assert_eq!(&generated_views(&executor, &storage), &generated_rows(&storage));
-                header.gas_used = GasAmount(u64::try_from(found).expect("the gas of a few transactions"));
+                header.gas_used = found;
                 outcome = apply(&mut executor, &storage, &header, &txs);
             }
             let Ok(mut ops) = outcome else {

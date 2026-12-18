@@ -124,7 +124,7 @@ fn funded_accounts_are_distinct_reproducible_and_differ_per_network() {
     assert!(
         genesis
             .iter()
-            .all(|(_, balance)| *balance == *FUNDED_BALANCE)
+            .all(|(_, balance)| *balance == FUNDED_BALANCE)
     );
     assert_eq!(genesis[3].0, accounts.address(3));
     assert_eq!(accounts.key(3).address(), accounts.address(3));
@@ -178,15 +178,15 @@ fn the_pinned_addresses_are_the_ones_the_genesis_state_funds() {
         num_funded_accounts: 4,
         ..params(1, 10)
     });
-    let funded: Vec<(String, u128)> = accounts
+    let funded: Vec<(String, Amount)> = accounts
         .genesis_accounts()
         .into_iter()
         .map(|(address, balance)| (address.to_string(), balance))
         .collect();
-    let pinned: Vec<(String, u128)> = PINNED_FUNDED_ADDRESSES
+    let pinned: Vec<(String, Amount)> = PINNED_FUNDED_ADDRESSES
         .iter()
         .filter(|&&(network, scheme, index, _)| network == 1 && scheme == SLH_BLAKE2S && index < 4)
-        .map(|&(_, _, _, address_hex)| (address_hex.to_owned(), *FUNDED_BALANCE))
+        .map(|&(_, _, _, address_hex)| (address_hex.to_owned(), FUNDED_BALANCE))
         .collect();
     assert_eq!(funded, pinned);
 }

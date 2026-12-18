@@ -637,7 +637,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     WriteOp::PutStateRow(StateRow::Account(
                         *address,
                         AccountRecord {
-                            balance: Amount(*balance),
+                            balance: *balance,
                             nonce: Nonce(0),
                         },
                     ))
