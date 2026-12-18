@@ -42,8 +42,8 @@ fn test_generated_transactions_are_authorized_and_funded_exactly() {
         );
     }
     let owner = generator.account();
-    let payload = Action::ChangePolicy(TripletIndex::new(0).unwrap(), owner.policy().clone());
-    let body = generator.action_body_with(&owner, Nonce(0), payload);
+    let action = Action::ChangePolicy(TripletIndex::new(0).unwrap(), owner.policy().clone());
+    let body = generator.tx_body_with(&owner, Nonce(0), action);
     let tx = owner.sign_action(body).unwrap();
     let gas = action_max_gas(&tx.body, num_required_signatures(&tx.authorization));
     assert_eq!(
@@ -82,7 +82,7 @@ fn test_generated_bodies_cover_the_documented_ranges() {
     let mut priorities = BTreeSet::new();
     let (mut num_changes, mut num_transfer_actions) = (0, 0);
     for _ in 0..200 {
-        let body = generator.action_body(&account);
+        let body = generator.tx_body(&account);
         nonces.insert(*body.nonce);
         prices.insert(body.price.0);
         priorities.insert(body.priority.0);
@@ -100,7 +100,7 @@ fn test_generated_bodies_cover_the_documented_ranges() {
             body.priority,
             body.price
         );
-        match &body.payload {
+        match &body.action {
             Action::Transfer(_, transfers) => {
                 transfer_counts.insert(transfers.len());
                 num_transfer_actions += 1;
@@ -162,7 +162,7 @@ fn test_same_seed_reproduces_and_another_seed_differs() {
 fn test_funded_record_is_none_when_the_cost_overflows() {
     let mut generator = FakeTxGenerator::new(8);
     let account = generator.account();
-    let mut body = generator.action_body(&account);
+    let mut body = generator.tx_body(&account);
     let record =
         funded_action_record(&account.sign_action(body.clone()).unwrap()).expect("small amounts");
     assert_eq!(record.nonce, body.nonce);
@@ -193,8 +193,8 @@ fn test_a_guarded_account_with_watchtowers_sends_a_co_signed_transfer_funded_exa
     let owner = owner.with_policy(policy.clone());
     assert_eq!(owner.policy(), &policy);
     assert_eq!(owner.address(), address);
-    let payload = Action::Transfer(TripletIndex::new(0).unwrap(), generator.transfers());
-    let body = generator.action_body_with(&owner, Nonce(0), payload);
+    let action = Action::Transfer(TripletIndex::new(0).unwrap(), generator.transfers());
+    let body = generator.tx_body_with(&owner, Nonce(0), action);
     let both = owner.co_sign_action(body.clone(), &guardian).unwrap();
     assert_eq!(
         both.authorization.verify_signatures(
@@ -211,7 +211,7 @@ fn test_a_guarded_account_with_watchtowers_sends_a_co_signed_transfer_funded_exa
 }
 
 #[test]
-fn test_an_action_body_with_a_chosen_action_keeps_it_and_draws_the_rest_in_range() {
+fn test_a_tx_body_with_a_chosen_action_keeps_it_and_draws_the_rest_in_range() {
     let mut generator = FakeTxGenerator::new(8);
     let watchtower = generator.account();
     let owner = generator.account();
@@ -224,11 +224,11 @@ fn test_an_action_body_with_a_chosen_action_keeps_it_and_draws_the_rest_in_range
     let mut priorities = BTreeSet::new();
     for nonce in 0..100 {
         for (account, action) in &actions {
-            let body = generator.action_body_with(account, Nonce(nonce), action.clone());
+            let body = generator.tx_body_with(account, Nonce(nonce), action.clone());
             assert_eq!(body.version, TransactionVersion::V1);
             assert_eq!(body.sender, account.address());
             assert_eq!(body.nonce, Nonce(nonce));
-            assert_eq!(&body.payload, action);
+            assert_eq!(&body.action, action);
             assert_eq!(body.check(SchemeSet::single(generator.scheme())), Ok(()));
             prices.insert(body.price.0);
             priorities.insert(body.priority.0);
@@ -237,7 +237,7 @@ fn test_an_action_body_with_a_chosen_action_keeps_it_and_draws_the_rest_in_range
     assert_eq!(prices, (1..=10).collect());
     assert_eq!(priorities, (0..=9).collect());
     // Signed by its sender, the alert carries the signature of the watchtower's own key.
-    let alert = generator.action_body_with(&watchtower, Nonce(1), Action::Alert(Delay::TwoHours));
+    let alert = generator.tx_body_with(&watchtower, Nonce(1), Action::Alert(Delay::TwoHours));
     let signed = watchtower.sign_action(alert).expect("signs");
     assert_eq!(
         signed.authorization.sender()[0].public_key().address(),

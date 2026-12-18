@@ -79,7 +79,7 @@ fn test_any_key_s_signature_holds_under_its_own_hash_and_under_no_other() {
     let sender = generator.account();
     let signer = generator.account();
     let transaction = signer
-        .sign_action(generator.action_body(&sender))
+        .sign_action(generator.tx_body(&sender))
         .expect("signs");
     let witness = AuthorizationWitness::of(&signature_of(&transaction));
     assert_eq!(
@@ -187,7 +187,7 @@ fn signed_witnesses(count: usize) -> Vec<AuthorizationWitness> {
 
 /// A random action of `account`, signed by it.
 fn sign(account: &FakeAccount, generator: &mut FakeTxGenerator) -> Transaction {
-    let body = generator.action_body(account);
+    let body = generator.tx_body(account);
     account.sign_action(body).expect("signs")
 }
 

@@ -17,7 +17,7 @@ use ledger_core::{
 };
 use starknet_pq_p2p::hash::Address;
 use starknet_pq_p2p::transaction::{
-    Action, ActionBody, Amount, Nonce, Transfer, Transfers, action_least_gas,
+    Action, Amount, Nonce, Transfer, Transfers, TxBody, action_least_gas,
 };
 use starknet_pq_wallet::wallet::{Order, Payment};
 use starknet_pq_wallet::wallet_loop::OrderSource;
@@ -56,14 +56,14 @@ pub fn fake_payment_gas() -> GasAmount {
 }
 
 /// One transfer at the maximum priority, reserving the amount promised before an overdraft.
-fn sample_payment(price: GasPrice) -> ActionBody {
-    ActionBody {
+fn sample_payment(price: GasPrice) -> TxBody {
+    TxBody {
         version: TransactionVersion::V1,
         sender: Address::default(),
         nonce: Nonce(1),
         price,
         priority: MAX_PAYMENT_PRIORITY,
-        payload: Action::Transfer(
+        action: Action::Transfer(
             TripletIndex::new(0).expect("the initial transfer row"),
             Transfers::new(vec![Transfer {
                 recipient: Address::from([1; 32]),

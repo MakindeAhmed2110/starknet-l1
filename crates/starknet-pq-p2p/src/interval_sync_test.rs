@@ -39,7 +39,7 @@ use crate::storage::{
 use crate::transaction::test_support::{
     TEST_NETWORK, address, body, key_hash, signing_key, transaction,
 };
-use crate::transaction::{ActionBody, Transaction};
+use crate::transaction::{Transaction, TxBody};
 use crate::transfer_status::{DelayedState, DelayedStatus, TransferStatusEntry};
 use crate::units::{Height, NetworkId, PeerId};
 use starknet_pq_authorization_proof::ProofVerifier;
@@ -530,7 +530,7 @@ fn a_transaction_the_proof_does_not_cover_is_fetched_whole_and_its_signature_ver
 #[test]
 fn test_a_transaction_the_proof_does_not_cover_is_the_copy_its_block_lists() {
     let account_body = body(5, 0, 1, 2, 10);
-    let tx_hash = account_body.action_hash(TEST_NETWORK);
+    let tx_hash = account_body.tx_hash(TEST_NETWORK);
     let signed_by = |seed: u8| Transaction {
         body: account_body.clone(),
         authorization: RoleLists::from_single_signers(
@@ -587,7 +587,7 @@ fn test_a_transaction_the_proof_does_not_cover_is_the_copy_its_block_lists() {
 #[test]
 fn a_transaction_of_the_interval_whose_signature_does_not_verify_bans_its_peer_as_a_fault() {
     let account_body = body(5, 0, 1, 2, 10);
-    let tx_hash = account_body.action_hash(TEST_NETWORK);
+    let tx_hash = account_body.tx_hash(TEST_NETWORK);
     let by_first_key = Transaction {
         body: account_body.clone(),
         authorization: RoleLists::from_single_signers(
@@ -1487,7 +1487,7 @@ fn test_bodies_from_another_network_do_not_match_or_reach_proof_verification() {
 #[test]
 fn test_a_held_copy_signed_by_other_keys_than_its_record_names_gives_way_to_the_body() {
     let account_body = body(5, 0, 1, 2, 10);
-    let tx_hash = account_body.action_hash(TEST_NETWORK);
+    let tx_hash = account_body.tx_hash(TEST_NETWORK);
     let signed_by = |seed: u8| Transaction {
         body: account_body.clone(),
         authorization: RoleLists::from_single_signers(
@@ -1556,19 +1556,19 @@ fn test_a_held_copy_signed_by_other_keys_than_its_record_names_gives_way_to_the_
 #[test]
 fn test_a_copy_held_for_a_pending_block_does_not_replace_the_body_an_interval_wrote() {
     let account_body = |priority: u128| body(5, 0, priority, 2, 10);
-    let signed = |body: &ActionBody, seed: u8| Transaction {
+    let signed = |body: &TxBody, seed: u8| Transaction {
         body: body.clone(),
         authorization: RoleLists::from_single_signers(
             Some(
                 signing_key(seed)
-                    .authorize_tx(&body.action_hash(TEST_NETWORK))
+                    .authorize_tx(&body.tx_hash(TEST_NETWORK))
                     .expect("a signature"),
             ),
             None,
         ),
     };
     let included = account_body(1);
-    let tx_hash = included.action_hash(TEST_NETWORK);
+    let tx_hash = included.tx_hash(TEST_NETWORK);
     let (by_first_key, by_second_key) = (signed(&included, 5), signed(&included, 6));
     let record_keys = RecordSigners {
         owner: vec![key_hash(5)],

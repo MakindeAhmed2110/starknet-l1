@@ -469,7 +469,7 @@ pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHas
     node.set_proof_verifier(Box::new(HashingVerifier));
     let peer = pool_peer(&mut node, 1);
     let guarded_body = body(8, 0, 1, 2, 10);
-    let tx_hash = guarded_body.action_hash(TEST_NETWORK);
+    let tx_hash = guarded_body.tx_hash(TEST_NETWORK);
     let co_signed = Transaction {
         body: guarded_body,
         authorization: RoleLists::from_single_signers(
@@ -1942,7 +1942,7 @@ fn test_a_record_of_other_keys_than_its_block_lists_disconnects_its_sender() {
 #[test]
 fn test_a_range_covers_the_keys_its_block_lists_whatever_copy_the_node_holds() {
     let account_body = body(5, 0, 1, 2, 10);
-    let tx_hash = account_body.action_hash(TEST_NETWORK);
+    let tx_hash = account_body.tx_hash(TEST_NETWORK);
     let signed_by = |seed: u8| Transaction {
         body: account_body.clone(),
         authorization: RoleLists::from_single_signers(

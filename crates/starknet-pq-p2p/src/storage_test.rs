@@ -723,7 +723,7 @@ fn the_proven_chain_is_kept_by_range_start_block_and_checkpoint_height() {
 /// co-signed. Its hash does not depend on `guardian`.
 fn co_signed(guardian: u8) -> Transaction {
     let co_signed_body = body(5, 0, 5, 2, 10);
-    let tx_hash = co_signed_body.action_hash(TEST_NETWORK);
+    let tx_hash = co_signed_body.tx_hash(TEST_NETWORK);
     Transaction {
         body: co_signed_body,
         authorization: RoleLists::from_single_signers(

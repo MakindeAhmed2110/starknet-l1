@@ -271,9 +271,8 @@ def main():
             )
         document = {
             "source": "docs/signed_transaction_vectors.py, an implementation apart from "
-            "ledger_core, with keys and signatures from "
-            + " ".join(openssl("version").decode().split()[:2])
-            + ".",
+            "ledger_core, with the keys and deterministic signatures of FIPS 205 SLH-DSA, which "
+            "any conforming signer reproduces byte for byte.",
             "vectors": vectors,
             "undecodable": [
                 {"name": name, "encoding": to_hex(encoding), "why": why}

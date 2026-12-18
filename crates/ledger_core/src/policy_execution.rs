@@ -6,9 +6,9 @@ use core::fmt;
 
 use crate::transaction::total_amount;
 use crate::{
-    AccountPolicyState, Action, ActionBody, Address, AlertTransitionError, Amount, CancelCount,
-    Delay, DelayedTransfer, MAX_BLOCK_TIMESTAMP, PolicyChangeError, PolicyRef, PublicKey,
-    RoleLists, SchemeSet, SignatureScheme, SignerError, WatcherState, due,
+    AccountPolicyState, Action, Address, AlertTransitionError, Amount, CancelCount, Delay,
+    DelayedTransfer, MAX_BLOCK_TIMESTAMP, PolicyChangeError, PolicyRef, PublicKey, RoleLists,
+    SchemeSet, SignatureScheme, SignerError, TxBody, WatcherState, due,
 };
 
 /// What the action does at inclusion. The fee is separate for every action.
@@ -87,7 +87,7 @@ impl std::error::Error for PreparationError {}
 /// Rejects invalid timestamps, ineligible signers, blocked or overflowing transfers,
 /// forbidden replacements and invalid alert transitions.
 pub fn prepare_action<'a, 'w>(
-    body: &ActionBody,
+    body: &TxBody,
     signers: &RoleLists<PublicKey>,
     timestamp: u64,
     mut account: impl FnMut(Address) -> Option<&'a AccountPolicyState>,
@@ -117,7 +117,7 @@ pub fn prepare_action<'a, 'w>(
         )
         .map_err(PreparationError::Signers)?;
 
-    match &body.payload {
+    match &body.action {
         Action::Transfer(_, transfers) => {
             if sender.is_some_and(|view| view.pending.is_some()) {
                 return Err(PreparationError::PendingChange);

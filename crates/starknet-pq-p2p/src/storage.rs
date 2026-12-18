@@ -30,7 +30,7 @@ use crate::chain_proof::ChainProof;
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::proven_range::ProvenRange;
 use crate::release_outcome::ReleaseListEntry;
-use crate::transaction::{ActionBody, Transaction};
+use crate::transaction::{Transaction, TxBody};
 use crate::transfer_status::{TransferEffect, TransferStatusEntry};
 use crate::tx_list_entry::{TxListEntry, listed_tx_hashes};
 use crate::units::Height;
@@ -51,7 +51,7 @@ pub enum BlockStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockBody {
     /// Signed fields fetched from local storage.
-    pub body: ActionBody,
+    pub body: TxBody,
     /// Original transfer outcome, independent of later release or rescheduling.
     pub effect: Option<TransferEffect>,
 }
@@ -59,12 +59,12 @@ pub struct BlockBody {
 impl BlockBody {
     /// Read the inclusion row only for a known transfer on the current chain.
     pub fn new(
-        body: ActionBody,
+        body: TxBody,
         canonical: Option<BlockHash>,
         requested: impl FnOnce(BlockHash) -> bool,
     ) -> Self {
         let effect = canonical
-            .filter(|_| matches!(body.payload, Action::Transfer(..)))
+            .filter(|_| matches!(body.action, Action::Transfer(..)))
             .map(|hash| {
                 if requested(hash) {
                     TransferEffect::Delayed
@@ -184,7 +184,7 @@ pub enum WriteOp {
     /// checks in place of its signatures, in whichever block holds it.
     PutProvenBody {
         tx_hash: TxHash,
-        body: ActionBody,
+        body: TxBody,
         signers: RecordSigners,
         after: BlockHash,
     },
@@ -369,11 +369,11 @@ pub trait Storage: StateStorage {
     }
 
     /// The transaction's body, with or without its authorization; `None` for no row.
-    fn tx_body(&self, tx_hash: TxHash) -> Option<ActionBody>;
+    fn tx_body(&self, tx_hash: TxHash) -> Option<TxBody>;
 
     /// [`Self::tx_body`] of each of `tx_hashes`, in their order: an implementation on disk reads
     /// them in one go.
-    fn tx_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<ActionBody>> {
+    fn tx_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<TxBody>> {
         tx_hashes
             .iter()
             .map(|tx_hash| self.tx_body(*tx_hash))
@@ -422,7 +422,7 @@ pub trait Storage: StateStorage {
     /// its signatures, which the node verified before it wrote the row. A row without one has
     /// the keys it was written with ([`Self::proven_signers`]), which a proof the node
     /// verified covers. An implementation on disk reads them in one go.
-    fn signed_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<(ActionBody, RecordSigners)>> {
+    fn signed_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<(TxBody, RecordSigners)>> {
         tx_hashes
             .iter()
             .map(|tx_hash| {
@@ -539,7 +539,7 @@ pub struct MemoryStorage {
     /// The `txs` rows with their authorization.
     txs: HashMap<TxHash, Transaction>,
     /// The `txs` rows without one: bodies a proof authorized (design §8.7).
-    tx_bodies: HashMap<TxHash, ActionBody>,
+    tx_bodies: HashMap<TxHash, TxBody>,
     /// `tx_hash` → the block hash its row without an authorization is marked with; absent for
     /// a row authorized by its signature.
     proven_txs: HashMap<TxHash, (BlockHash, RecordSigners)>,
@@ -828,7 +828,7 @@ impl Storage for MemoryStorage {
         self.txs.get(&tx_hash).cloned()
     }
 
-    fn tx_body(&self, tx_hash: TxHash) -> Option<ActionBody> {
+    fn tx_body(&self, tx_hash: TxHash) -> Option<TxBody> {
         self.txs
             .get(&tx_hash)
             .map(|transaction| transaction.body.clone())

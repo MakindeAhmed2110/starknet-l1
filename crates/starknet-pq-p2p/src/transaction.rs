@@ -1,9 +1,9 @@
-//! The canonical action body and both ordered lists of authorizations.
+//! The canonical transaction body and both ordered lists of authorizations.
 //! A block commits the signing keys separately from the network-bound transaction hash.
 
-pub use ledger_core::transaction::{MAX_ACTION_BODY_BYTES, Transaction, have_positive_amounts};
+pub use ledger_core::transaction::{MAX_TX_BODY_BYTES, Transaction, have_positive_amounts};
 pub use ledger_core::{
-    Action, ActionBody, Amount, Nonce, SignatureScheme, Transfer, Transfers, action_least_gas,
+    Action, Amount, Nonce, SignatureScheme, Transfer, Transfers, TxBody, action_least_gas,
 };
 
 use crate::hash::AuthorizationDigest;
@@ -12,8 +12,6 @@ use ledger_core::hash_encoded;
 
 /// Longest encoded transaction, in bytes.
 pub const MAX_TRANSACTION_BYTES: usize = Transaction::MAX_ENCODED_BYTES;
-/// Longest encoded transaction body, in bytes.
-pub const MAX_TX_BODY_BYTES: usize = ActionBody::MAX_ENCODED_BYTES;
 
 /// `H` over the transaction's authorization bytes: with the transaction hash, the key of a
 /// signature verdict (design §5.2). A different signed copy needs its own verification.
@@ -195,14 +193,14 @@ pub(crate) mod test_support {
     /// A body of account `from` paying `amount` to account `to`, with a `priority` per unit of
     /// gas and a price that leaves room for all of it at any base price up to
     /// [`MAX_BASE_PRICE`]. Signed by the owner alone, for [`TEST_NETWORK`].
-    pub(crate) fn body(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> ActionBody {
-        ActionBody {
+    pub(crate) fn body(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> TxBody {
+        TxBody {
             version: TransactionVersion::V1,
             sender: address(from),
             nonce: Nonce(nonce),
             price: GasPrice(MAX_BASE_PRICE + priority),
             priority: GasPrice(priority),
-            payload: Action::Transfer(
+            action: Action::Transfer(
                 TripletIndex::new(0).unwrap(),
                 Transfers::new(vec![Transfer {
                     recipient: address(to),
@@ -215,8 +213,8 @@ pub(crate) mod test_support {
     }
 
     /// `body` signed by test account `signer` as the owner, with no custody authorization.
-    pub(crate) fn signed_by(signer: u8, body: ActionBody) -> Transaction {
-        let owner = authorization_by(signer, body.action_hash(TEST_NETWORK));
+    pub(crate) fn signed_by(signer: u8, body: TxBody) -> Transaction {
+        let owner = authorization_by(signer, body.tx_hash(TEST_NETWORK));
         Transaction {
             body,
             authorization: RoleLists::from_single_signers(Some(owner), None),
@@ -236,12 +234,12 @@ pub(crate) mod test_support {
 
     /// `body` under a signature of its sender's that is on another transaction: the key is
     /// the sender's, the signature does not verify.
-    pub(crate) fn forged(from: u8, body: ActionBody) -> Transaction {
-        let other = ActionBody {
+    pub(crate) fn forged(from: u8, body: TxBody) -> Transaction {
+        let other = TxBody {
             price: GasPrice(body.price.0 + 1_000),
             ..body.clone()
         };
-        let owner = authorization_by(from, other.action_hash(TEST_NETWORK));
+        let owner = authorization_by(from, other.tx_hash(TEST_NETWORK));
         Transaction {
             body,
             authorization: RoleLists::from_single_signers(Some(owner), None),
@@ -250,8 +248,8 @@ pub(crate) mod test_support {
 
     /// The gas of `body`, a transfer of a single-key test account with no delay, where
     /// `num_created_records` of its recipients have no record yet.
-    pub(crate) fn gas_of(body: &ActionBody, num_created_records: usize) -> GasAmount {
-        let Action::Transfer(_, transfers) = &body.payload else {
+    pub(crate) fn gas_of(body: &TxBody, num_created_records: usize) -> GasAmount {
+        let Action::Transfer(_, transfers) = &body.action else {
             panic!("a test transfer");
         };
         let mut num_to_create = num_created_records;

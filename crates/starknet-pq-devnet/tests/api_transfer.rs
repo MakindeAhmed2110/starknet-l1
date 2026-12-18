@@ -31,7 +31,7 @@ use starknet_pq_p2p::hash::Address;
 use starknet_pq_p2p::release_outcome::release_commitment;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::{
-    Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
+    Action, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers, TxBody,
 };
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_pow::aux_pow::AuxPow;
@@ -227,7 +227,7 @@ fn number_of(field: &Value) -> u64 {
 
 /// The bytes a result's hex string `field` stands for: a raw header or a raw body.
 fn bytes_of_hex(field: &Value) -> Vec<u8> {
-    from_hex(field.as_str().unwrap(), ActionBody::MAX_ENCODED_BYTES).unwrap()
+    from_hex(field.as_str().unwrap(), TxBody::MAX_ENCODED_BYTES).unwrap()
 }
 
 fn initial_policy_state() -> Value {
@@ -245,19 +245,14 @@ fn transfer(node: &DevnetProducer, nonce: u64, recipient: Address, amount: u128)
     signed(node, transfer_body(node, nonce, recipient, amount))
 }
 
-fn transfer_body(
-    node: &DevnetProducer,
-    nonce: u64,
-    recipient: Address,
-    amount: u128,
-) -> ActionBody {
-    ActionBody {
+fn transfer_body(node: &DevnetProducer, nonce: u64, recipient: Address, amount: u128) -> TxBody {
+    TxBody {
         version: TransactionVersion::V1,
         sender: node.accounts.address(PAYER),
         nonce: Nonce(nonce),
         price: GasPrice(BASE_PRICE.0 + PRIORITY),
         priority: GasPrice(PRIORITY),
-        payload: Action::Transfer(
+        action: Action::Transfer(
             TripletIndex::new(0).unwrap(),
             Transfers::new(vec![Transfer {
                 recipient,
@@ -270,16 +265,16 @@ fn transfer_body(
 }
 
 /// `body` signed with the payer's key.
-fn signed(node: &DevnetProducer, body: ActionBody) -> Transaction {
+fn signed(node: &DevnetProducer, body: TxBody) -> Transaction {
     signed_by(node, PAYER, body)
 }
 
 /// `body` signed with the key of funded account `account` alone.
-fn signed_by(node: &DevnetProducer, account: usize, body: ActionBody) -> Transaction {
+fn signed_by(node: &DevnetProducer, account: usize, body: TxBody) -> Transaction {
     let owner = node
         .accounts
         .key(account)
-        .authorize_tx(&body.action_hash(PARAMS.network))
+        .authorize_tx(&body.tx_hash(PARAMS.network))
         .unwrap();
     Transaction {
         body,
@@ -443,7 +438,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         )
     );
     // The maximum fee overflows even though the price fits its own field.
-    let expensive = ActionBody {
+    let expensive = TxBody {
         price: GasPrice(u128::MAX),
         ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
     };
@@ -457,8 +452,8 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         (16, "ZERO_TRANSFER_AMOUNT".to_string(), Value::Null)
     );
     // An empty list is valid and competes for the same nonce like any other transfer.
-    let no_recipient = ActionBody {
-        payload: Action::Transfer(
+    let no_recipient = TxBody {
+        action: Action::Transfer(
             TripletIndex::new(0).unwrap(),
             Transfers::new(Vec::new()).expect("no transfer is in bounds"),
         ),
@@ -473,8 +468,8 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         )
     );
     // The default policy disables alerts.
-    let alert = ActionBody {
-        payload: Action::Alert(Delay::TwoHours),
+    let alert = TxBody {
+        action: Action::Alert(Delay::TwoHours),
         ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
     };
     assert_eq!(
@@ -546,7 +541,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         authorization: RoleLists::from_single_signers(
             Some(
                 other_key
-                    .authorize_tx(&wrong_scheme_body.action_hash(PARAMS.network))
+                    .authorize_tx(&wrong_scheme_body.tx_hash(PARAMS.network))
                     .unwrap(),
             ),
             None,
@@ -712,7 +707,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     // Genesis has none.
     let raw_genesis = result(api, "spq_getBlock", json!({"block_id": "0", "raw": true})).await;
     assert_eq!(raw_genesis.get("raw_aux_pow"), Some(&json!(null)));
-    let raw_bodies: Vec<ActionBody> = raw["raw_bodies"]
+    let raw_bodies: Vec<TxBody> = raw["raw_bodies"]
         .as_array()
         .unwrap()
         .iter()
@@ -721,7 +716,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(raw_bodies, vec![paid.body.clone()]);
     let hashes_of_raw_bodies: Vec<String> = raw_bodies
         .iter()
-        .map(|body| hex(body.action_hash(PARAMS.network).as_bytes()))
+        .map(|body| hex(body.tx_hash(PARAMS.network).as_bytes()))
         .collect();
     assert_eq!(json!(hashes_of_raw_bodies), json!([paid_hash]));
     // Raw and decoded requests expose the same signer lists.
@@ -935,7 +930,7 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
     let recipient_address = Address::from([0xcd; 32]);
     let recipient = hex(recipient_address.as_bytes());
     let payer = hex(api_node.accounts.address(PAYER).as_bytes());
-    let body = ActionBody {
+    let body = TxBody {
         metadata: Some(Metadata(metadata_bytes)),
         ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
     };
@@ -1040,13 +1035,13 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
         Some(1),
     )
     .unwrap();
-    let make = |nonce, payload| {
+    let make = |nonce, action| {
         signed_by(
             &api_node,
             watchtower,
-            ActionBody {
+            TxBody {
                 sender,
-                payload,
+                action,
                 ..transfer_body(&api_node, nonce, Address::default(), AMOUNT)
             },
         )
@@ -1124,9 +1119,9 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
     let setup = signed_by(
         &api_node,
         DELAYED_PAYER,
-        ActionBody {
+        TxBody {
             sender: api_node.accounts.address(DELAYED_PAYER),
-            payload: Action::ChangePolicy(TripletIndex::new(0).unwrap(), policy.clone()),
+            action: Action::ChangePolicy(TripletIndex::new(0).unwrap(), policy.clone()),
             ..transfer_body(&api_node, 0, Address::default(), AMOUNT)
         },
     );
@@ -1159,16 +1154,16 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
         .then_some(())
     })
     .await;
-    let body = ActionBody {
+    let body = TxBody {
         sender: api_node.accounts.address(DELAYED_PAYER),
         ..transfer_body(&api_node, 1, Address::from([0xac; 32]), AMOUNT)
     };
-    let action_hash = body.action_hash(PARAMS.network);
+    let tx_hash = body.tx_hash(PARAMS.network);
     let sign = |account: usize| {
         api_node
             .accounts
             .key(account)
-            .authorize_tx(&action_hash)
+            .authorize_tx(&tx_hash)
             .unwrap()
     };
     let transfer = Transaction {
@@ -1178,7 +1173,7 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
         ),
         body,
     };
-    let transfer_hash = hex(action_hash.as_bytes());
+    let transfer_hash = hex(tx_hash.as_bytes());
     let submitted = submit(api, &transfer).await;
     assert_eq!(submitted["result"]["hash"], transfer_hash, "{submitted}");
     let included = wait_for("the transfer to be included", || async {

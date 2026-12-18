@@ -8,7 +8,7 @@ use core::ops::{Deref, DerefMut};
 use serde::{Serialize, Serializer};
 
 use crate::decimal_string_json::decimal_string_json;
-use crate::domain_tags::ACTION_HASH_TAG;
+use crate::domain_tags::TX_HASH_TAG;
 use crate::encoding::BoundedVec;
 use crate::hash::Digest;
 use crate::impl_digest_newtype;
@@ -99,8 +99,8 @@ impl Decode for NetworkId {
 
 decimal_string_json!(NetworkId);
 
-/// Maximum encoded action body. A full policy is larger than sixteen payments.
-pub const MAX_ACTION_BODY_BYTES: usize = 1
+/// Maximum encoded transaction body. A full policy is larger than sixteen payments.
+pub const MAX_TX_BODY_BYTES: usize = 1
     + DIGEST_BYTES
     + NONCE_BYTES
     + 2 * GAS_PRICE_BYTES
@@ -126,7 +126,7 @@ impl Action {
     const ALERT_TAG: u8 = 2;
 
     /// The action to authorize and its policy row, if applicable.
-    pub const fn action(&self) -> PolicyAction {
+    pub const fn policy_action(&self) -> PolicyAction {
         match self {
             Self::Transfer(index, _) => PolicyAction::Transfer(*index),
             Self::ChangePolicy(index, _) => PolicyAction::ChangePolicy(*index),
@@ -179,7 +179,7 @@ impl Decode for Action {
 
 /// The bytes signed by both roles after prefixing the network ID.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ActionBody {
+pub struct TxBody {
     /// The first byte of the signed body.
     pub version: TransactionVersion,
     /// The account whose nonce and balance are charged.
@@ -191,18 +191,18 @@ pub struct ActionBody {
     /// Maximum part of the price per unit of gas paid to the producer.
     pub priority: GasPrice,
     /// The action and any selected triplet index.
-    pub payload: Action,
+    pub action: Action,
     /// Optional signed bytes with no execution effect. All zeros differs from absence.
     pub metadata: Option<Metadata>,
 }
 
-impl ActionBody {
-    /// Largest body including the action payload and optional metadata, in bytes.
-    pub const MAX_ENCODED_BYTES: usize = MAX_ACTION_BODY_BYTES;
+impl TxBody {
+    /// Largest body including the action and optional metadata, in bytes.
+    pub const MAX_ENCODED_BYTES: usize = MAX_TX_BODY_BYTES;
 
     /// The encoded size used for gas and peer limits.
     pub fn encoded_len(&self) -> usize {
-        let payload = match &self.payload {
+        let action_bytes = match &self.action {
             Action::Transfer(_, transfers) => 1 + 1 + transfers.len() * TRANSFER_BYTES,
             Action::ChangePolicy(_, policy) => 1 + policy.encoded_len(),
             Action::Alert(_) => 1,
@@ -211,7 +211,7 @@ impl ActionBody {
             + NONCE_BYTES
             + 2 * GAS_PRICE_BYTES
             + 1
-            + payload
+            + action_bytes
             + 1
             + self.metadata.map_or(0, |_| METADATA_BYTES)
     }
@@ -222,23 +222,21 @@ impl ActionBody {
     /// # Errors
     ///
     /// A priority above the price takes precedence over an invalid action.
-    pub fn check(&self, enabled: SchemeSet) -> Result<(), ActionBodyError> {
+    pub fn check(&self, enabled: SchemeSet) -> Result<(), TxBodyError> {
         if self.priority > self.price {
-            return Err(ActionBodyError::PriorityAbovePrice);
+            return Err(TxBodyError::PriorityAbovePrice);
         }
-        match &self.payload {
+        match &self.action {
             Action::Transfer(_, transfers) => {
                 if !have_positive_amounts(transfers.as_slice()) {
-                    return Err(ActionBodyError::ZeroTransferAmount);
+                    return Err(TxBodyError::ZeroTransferAmount);
                 }
                 check_recipients(self.sender, transfers)
             }
-            Action::Alert(level) if !level.is_alert_level() => {
-                Err(ActionBodyError::InvalidAlertLevel)
-            }
+            Action::Alert(level) if !level.is_alert_level() => Err(TxBodyError::InvalidAlertLevel),
             Action::ChangePolicy(_, policy) => policy
                 .check_for_account(self.sender, enabled)
-                .map_err(ActionBodyError::InvalidPolicy),
+                .map_err(TxBodyError::InvalidPolicy),
             Action::Alert(_) => Ok(()),
         }
     }
@@ -259,7 +257,7 @@ impl ActionBody {
     ) -> Result<Delay, SignerError> {
         let sender = policy_at(self.sender);
         signers.authorize(
-            self.payload.action(),
+            self.action.policy_action(),
             (self.sender, sender),
             || {
                 sender
@@ -272,26 +270,26 @@ impl ActionBody {
     }
 
     /// The transaction ID and signing digest. The network comes from the caller.
-    pub fn action_hash(&self, network: NetworkId) -> TxHash {
+    pub fn tx_hash(&self, network: NetworkId) -> TxHash {
         let mut input = network.encode();
         self.encode_to(&mut input);
-        TxHash(LedgerHasher::hash(ACTION_HASH_TAG, &input))
+        TxHash(LedgerHasher::hash(TX_HASH_TAG, &input))
     }
 }
 
-impl Encode for ActionBody {
+impl Encode for TxBody {
     fn encode_to(&self, out: &mut Vec<u8>) {
         self.version.encode_to(out);
         self.sender.encode_to(out);
         self.nonce.encode_to(out);
         self.price.encode_to(out);
         self.priority.encode_to(out);
-        self.payload.encode_to(out);
+        self.action.encode_to(out);
         encode_option(self.metadata.as_ref(), out);
     }
 }
 
-impl Decode for ActionBody {
+impl Decode for TxBody {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             version: TransactionVersion::decode_from(reader)?,
@@ -299,8 +297,8 @@ impl Decode for ActionBody {
             nonce: Nonce::decode_from(reader)?,
             price: GasPrice::decode_from(reader)?,
             priority: GasPrice::decode_from(reader)?,
-            payload: Action::decode_from(reader)?,
-            metadata: decode_option(reader, "ActionBody.metadata")?,
+            action: Action::decode_from(reader)?,
+            metadata: decode_option(reader, "TxBody.metadata")?,
         })
     }
 }
@@ -310,15 +308,15 @@ impl Decode for ActionBody {
 /// # Errors
 ///
 /// Reject the sender anywhere in the list, then the first equal or descending pair.
-pub fn check_recipients(sender: Address, transfers: &Transfers) -> Result<(), ActionBodyError> {
+pub fn check_recipients(sender: Address, transfers: &Transfers) -> Result<(), TxBodyError> {
     let entries = transfers.as_slice();
     if entries.iter().any(|entry| entry.recipient == sender) {
-        return Err(ActionBodyError::SelfTransfer);
+        return Err(TxBodyError::SelfTransfer);
     }
     for [left, right] in entries.array_windows() {
         match left.recipient.cmp(&right.recipient) {
-            Ordering::Equal => return Err(ActionBodyError::DuplicateRecipient),
-            Ordering::Greater => return Err(ActionBodyError::InvalidRecipientOrder),
+            Ordering::Equal => return Err(TxBodyError::DuplicateRecipient),
+            Ordering::Greater => return Err(TxBodyError::InvalidRecipientOrder),
             Ordering::Less => {}
         }
     }
@@ -327,7 +325,7 @@ pub fn check_recipients(sender: Address, transfers: &Transfers) -> Result<(), Ac
 
 /// A decoded body that cannot be included under the network's rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ActionBodyError {
+pub enum TxBodyError {
     /// The priority per unit of gas is above the price per unit of gas.
     PriorityAbovePrice,
     /// At least one listed recipient would receive zero units.
@@ -344,7 +342,7 @@ pub enum ActionBodyError {
     InvalidPolicy(PolicyError),
 }
 
-impl fmt::Display for ActionBodyError {
+impl fmt::Display for TxBodyError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::PriorityAbovePrice => formatter.write_str("the priority exceeds the price"),
@@ -360,13 +358,13 @@ impl fmt::Display for ActionBodyError {
     }
 }
 
-impl std::error::Error for ActionBodyError {}
+impl std::error::Error for TxBodyError {}
 
 /// On the wire the body is immediately followed by the authorization, without framing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transaction {
     /// The signed fields that determine the transaction ID.
-    pub body: ActionBody,
+    pub body: TxBody,
     /// Sender entries followed by guardian entries. Neither list enters the ID.
     pub authorization: RoleLists<Authorization>,
 }
@@ -374,11 +372,11 @@ pub struct Transaction {
 impl Transaction {
     /// Largest signed transaction in bytes, including one count byte per role.
     pub const MAX_ENCODED_BYTES: usize =
-        MAX_ACTION_BODY_BYTES + 2 + MAX_SIGNATURES as usize * MAX_AUTHORIZATION_BYTES;
+        MAX_TX_BODY_BYTES + 2 + MAX_SIGNATURES as usize * MAX_AUTHORIZATION_BYTES;
 
     /// Only the body enters the signing digest.
     pub fn tx_hash(&self, network: NetworkId) -> TxHash {
-        self.body.action_hash(network)
+        self.body.tx_hash(network)
     }
 
     /// Body and both counted signature lists, in bytes.
@@ -422,10 +420,10 @@ impl Encode for Transaction {
 
 impl Decode for Transaction {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let body = ActionBody::decode_from(reader)?;
+        let body = TxBody::decode_from(reader)?;
         let authorization = RoleLists::decode_from(reader).map_err(|error| match error {
             DecodeError::InvalidRoleList(error) => DecodeError::InvalidPolicySignatures {
-                action: body.payload.action(),
+                action: body.action.policy_action(),
                 error,
             },
             other => other,

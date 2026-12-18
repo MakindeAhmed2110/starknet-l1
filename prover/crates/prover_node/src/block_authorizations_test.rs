@@ -27,21 +27,19 @@ fn test_only_transactions_signed_wholly_under_the_proven_scheme_are_covered() {
     let sha2 = account(SignatureScheme::SlhDsaSha2_128s, 3);
     let blake2s_fast = account(SignatureScheme::SlhBlake2s128f, 4);
 
-    let owner_alone = blake2s
-        .sign_action(generator.action_body(&blake2s))
-        .unwrap();
-    let other_scheme = sha2.sign_action(generator.action_body(&sha2)).unwrap();
+    let owner_alone = blake2s.sign_action(generator.tx_body(&blake2s)).unwrap();
+    let other_scheme = sha2.sign_action(generator.tx_body(&sha2)).unwrap();
     // The proven family at another parameter set is another scheme.
     let other_parameter_set = blake2s_fast
-        .sign_action(generator.action_body(&blake2s_fast))
+        .sign_action(generator.tx_body(&blake2s_fast))
         .unwrap();
     // An owner of the proven scheme with a guardian of another: one signature the proof
     // cannot cover leaves the whole transaction uncovered.
     let mixed_signers = blake2s
-        .co_sign_action(generator.action_body(&blake2s), &sha2)
+        .co_sign_action(generator.tx_body(&blake2s), &sha2)
         .unwrap();
     let co_signed = blake2s
-        .co_sign_action(generator.action_body(&blake2s), &blake2s_guardian)
+        .co_sign_action(generator.tx_body(&blake2s), &blake2s_guardian)
         .unwrap();
     let transactions = [
         owner_alone.clone(),
@@ -114,7 +112,7 @@ fn test_only_transactions_signed_wholly_under_the_proven_scheme_are_covered() {
 fn test_a_block_of_no_proven_signature_has_records_and_no_signature() {
     let mut generator = FakeTxGenerator::new(2);
     let sha2 = account(SignatureScheme::SlhDsaSha2_128s, 5);
-    let transaction = sha2.sign_action(generator.action_body(&sha2)).unwrap();
+    let transaction = sha2.sign_action(generator.tx_body(&sha2)).unwrap();
     let owner_only_signer_keys = SignerKeys {
         owner_keys: KeyBits::from_byte(0b1),
         custody_keys: KeyBits::from_byte(0),

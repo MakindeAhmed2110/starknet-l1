@@ -170,7 +170,7 @@ The [account design](ACCOUNT_TX_DESIGN.md) details the rules implemented in
     [triplets](ACCOUNT_TX_DESIGN.md#triplet-encoding). Each row specifies a
     guardian requirement, an exact owner count and a base delay. Every action
     signs the [body](ACCOUNT_TX_DESIGN.md#policy-transaction-encoding) under
-    `SNPQ/TX/ACTION/v0` with the network ID supplied locally. Item 35 describes
+    `SNPQ/TX/v0` with the network ID supplied locally. Item 35 describes
     the separate block commitment to the public keys.
 For the state of the account design (sections 4.2 and 5.1; the node storage layout design):
 
@@ -261,7 +261,7 @@ through them (`Executor::apply_kinds`, item 34):
       changing the weight of a transfer. A pending change can activate and
       change the required signatures. A guardian can change its own threshold.
 
-    **Checks and parameters.** `ActionBody::check` checks that `priority ≤ price`,
+    **Checks and parameters.** `TxBody::check` checks that `priority ≤ price`,
     then the transfer list, proposed policy or alert level, independently of account state. Execution
     checks the nonce, resolves the policies in force at the transaction's block
     position, authorizes both roles and applies the action rules. The fee and
@@ -295,7 +295,7 @@ through them (`Executor::apply_kinds`, item 34):
     ahead of its clock, 60 seconds as a placeholder where Bitcoin has two hours.
 33. **Bounds on a transaction** (item 30 has an action's gas).
     Besides the Gas rule of block validity, the encoding bounds a transaction's
-    size. An action body holds up to 16 transfers, a policy change or an alert, and its optional
+    size. A transaction body holds up to 16 transfers, a policy change or an alert, and its optional
     metadata (item 36). A one-byte transfer count precedes up to 16 entries of 48 bytes each.
     The delayed row uses the same count. General lists and byte strings
     retain four-byte lengths. The largest body is a full proposal with metadata
@@ -722,7 +722,7 @@ validation, execution) is section 4.
   burned, and `priority_fee = min(priority, price − base_price)`, which goes to the producer. Never more than
   `price`.
 - `tx_hash` hashes the network ID (eight little-endian bytes) followed by the encoded body under
-  `SNPQ/TX/ACTION/v0`. The node supplies its network ID locally. The authorization lists are
+  `SNPQ/TX/v0`. The node supplies its network ID locally. The authorization lists are
   outside this hash. The block commits to the signer keys through `tx_entry`, leaving the
   signature bytes outside the commitment.
 - The header commits to the ordered list of `tx_entry` by a simple Merkle root (6.1).
@@ -1461,7 +1461,7 @@ below.
 
 1. Malformed or over the size limit → protocol violation (4.8).
 2. **Stateless checks.** Refuse disabled signature schemes and bodies that
-   fail `ActionBody::check`. Check that `priority ≤ price`, then the transfer list
+   fail `TxBody::check`. Check that `priority ≤ price`, then the transfer list
    and amounts, the proposed policy or the alert level before reading the account.
    A transfer cannot pay its sender or name recipients out of order or more than once.
    The price must meet the network minimum, even for a pending block.

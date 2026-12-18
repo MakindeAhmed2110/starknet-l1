@@ -2,10 +2,10 @@
 
 use fakes::{FAKE_NETWORK, FakeTxGenerator};
 use ledger_core::{
-    AccountPolicy, AccountPolicyState, ActionBodyError, BoundedVec, DELAYED_ROW_GAS, DecodeError,
-    Delay, Encode as _, GasAmount, GasPrice, LogicalKey, Metadata, NetworkId, NonZeroGasPrice,
+    AccountPolicy, AccountPolicyState, BoundedVec, DELAYED_ROW_GAS, DecodeError, Delay,
+    Encode as _, GasAmount, GasPrice, LogicalKey, Metadata, NetworkId, NonZeroGasPrice,
     PreparationError, RoleLists, SignaturePosition, SignatureScheme, SignerError, SigningKey,
-    Triplet, TripletIndex, decode_exact,
+    Triplet, TripletIndex, TxBodyError, decode_exact,
 };
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr};
@@ -41,7 +41,7 @@ use crate::transaction::test_support::{
     one_transfer_gas_creating, signed_by, signing_key, transaction,
 };
 use crate::transaction::test_support::{configured, first_row, policy};
-use crate::transaction::{Action as TxAction, ActionBody, Amount, Nonce};
+use crate::transaction::{Action as TxAction, Amount, Nonce, TxBody};
 use crate::transfer_status::{
     DelayedState, DelayedStatus, DropReason, TransferEffect, TransferStatusEntry,
 };
@@ -316,7 +316,7 @@ fn block_above_minimum(parent: BlockHash, txs: &[&Transaction], salt: u64) -> Re
 fn bid(from: u8, to: u8, price: u128) -> Transaction {
     signed_by(
         from,
-        ActionBody {
+        TxBody {
             price: GasPrice(price),
             ..body(from, 0, 0, to, 100)
         },
@@ -882,12 +882,12 @@ fn the_same_failed_authorization_is_not_verified_twice() {
 fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
     // Signed under a scheme that is not the network's.
     let key = SigningKey::slh_dsa_sha2_128s(&[5; 48]);
-    let other_scheme_body = ActionBody {
+    let other_scheme_body = TxBody {
         sender: key.address(),
         ..body(1, 0, 2, 2, 100)
     };
     let owner = key
-        .authorize_tx(&other_scheme_body.action_hash(TEST_NETWORK))
+        .authorize_tx(&other_scheme_body.tx_hash(TEST_NETWORK))
         .unwrap();
     let other_scheme = Transaction {
         body: other_scheme_body,
@@ -906,10 +906,7 @@ fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
     for (tx, reason) in [
         (other_scheme, TxFailure::DisabledScheme),
         (bid(2, 1, 0), TxFailure::PriceBelowMinimum),
-        (
-            no_amount,
-            TxFailure::Body(ActionBodyError::ZeroTransferAmount),
-        ),
+        (no_amount, TxFailure::Body(TxBodyError::ZeroTransferAmount)),
     ] {
         let mut config = funded(&[(1, FUNDS)]);
         config.genesis_accounts.push((tx.body.sender, FUNDS));
@@ -960,12 +957,12 @@ fn a_network_of_two_schemes_admits_both_and_puts_them_in_one_block() {
     let sha2_key = SigningKey::slh_dsa_sha2_128s(&[6; 48]);
     let mut config = with_producer(funded(&[(1, FUNDS), (3, FUNDS)]));
     config.genesis_accounts.push((sha2_key.address(), FUNDS));
-    let sha2_body = ActionBody {
+    let sha2_body = TxBody {
         sender: sha2_key.address(),
         ..body(1, 0, 2, 3, 100)
     };
     let sha2_owner = sha2_key
-        .authorize_tx(&sha2_body.action_hash(TEST_NETWORK))
+        .authorize_tx(&sha2_body.tx_hash(TEST_NETWORK))
         .unwrap();
     let sha2_tx = Transaction {
         body: sha2_body,
@@ -1422,7 +1419,7 @@ fn a_higher_price_replaces_the_pool_transaction_and_the_other_waits() {
     // A priority up by the margin, 10 to 12, under the same price: both fields must rise by it.
     let priority_only = signed_by(
         1,
-        ActionBody {
+        TxBody {
             priority: GasPrice(12),
             ..cheap.body.clone()
         },
@@ -1469,7 +1466,7 @@ fn a_head_change_keeps_the_pool_transaction_over_a_waiting_one_that_does_not_mee
     // waits beside the pool's transaction.
     let rival = signed_by(
         1,
-        ActionBody {
+        TxBody {
             priority: GasPrice(12),
             ..pooled.body.clone()
         },
@@ -2699,7 +2696,7 @@ impl Storage for CountingStorage {
         self.count_tx_read();
         self.inner.tx(tx_hash)
     }
-    fn tx_body(&self, tx_hash: TxHash) -> Option<ActionBody> {
+    fn tx_body(&self, tx_hash: TxHash) -> Option<TxBody> {
         self.count_tx_read();
         self.inner.tx_body(tx_hash)
     }
@@ -2715,7 +2712,7 @@ impl Storage for CountingStorage {
         self.inner.proven_signers(tx_hash)
     }
     /// One read for each transaction, as the storage on disk reads each row once.
-    fn signed_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<(ActionBody, RecordSigners)>> {
+    fn signed_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<(TxBody, RecordSigners)>> {
         tx_hashes.iter().for_each(|_| self.count_tx_read());
         self.inner.signed_bodies(tx_hashes)
     }
@@ -4203,7 +4200,7 @@ fn test_resubmission_replaces_stale_guardian_signatures() {
         guarded_transfer_policy(),
     );
     let transfer = body(1, 0, 2, 2, 100);
-    let hash = transfer.action_hash(TEST_NETWORK);
+    let hash = transfer.tx_hash(TEST_NETWORK);
     let co_signed = |guardian| Transaction {
         body: transfer.clone(),
         authorization: RoleLists::from_single_signers(
@@ -6783,7 +6780,7 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
         fn tx(&self, tx_hash: TxHash) -> Option<Transaction> {
             self.inner.tx(tx_hash)
         }
-        fn tx_body(&self, tx_hash: TxHash) -> Option<ActionBody> {
+        fn tx_body(&self, tx_hash: TxHash) -> Option<TxBody> {
             self.inner.tx_body(tx_hash)
         }
         fn has_tx(&self, tx_hash: TxHash) -> bool {
@@ -8971,7 +8968,7 @@ fn test_shorter_triplet_replaces_an_expensive_transfer() {
     let mut node = node_with_policy(funded(&[(1, FUNDS), (2, FUNDS)]), 1, policy);
     let expensive = transaction(1, 0, 50, 2, 100);
     let mut lower = body(1, 0, 1, 2, 100);
-    let TxAction::Transfer(ref mut index, _) = lower.payload else {
+    let TxAction::Transfer(ref mut index, _) = lower.action else {
         unreachable!()
     };
     *index = TripletIndex::new(1).unwrap();
@@ -9004,7 +9001,7 @@ fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outc
     let peer = pool_peer(&mut node, 1);
     let delayed = signed_by(
         1,
-        ActionBody {
+        TxBody {
             sender,
             ..body(1, 0, 2, 9, AMOUNT)
         },
@@ -9137,7 +9134,7 @@ fn node_with_a_waiting_transfer_and_candidate_cap(
     let peer = pool_peer(&mut node, 1);
     let first = signed_by(
         1,
-        ActionBody {
+        TxBody {
             sender,
             ..body(1, 0, WAITING_TRANSFER_PRIORITY, 9, WAITING_TRANSFER_AMOUNT)
         },
@@ -9167,7 +9164,7 @@ fn node_with_a_waiting_transfer_and_candidate_cap(
 fn next_transfer(first: &Transaction, priority: u128) -> Transaction {
     signed_by(
         1,
-        ActionBody {
+        TxBody {
             sender: first.body.sender,
             ..body(1, 1, priority, 9, WAITING_TRANSFER_AMOUNT)
         },
@@ -9582,9 +9579,9 @@ fn test_admission_judges_a_transaction_at_the_heads_timestamp_and_not_at_the_clo
     let peer = pool_peer(&mut node, 1);
     let change = signed_by(
         1,
-        ActionBody {
+        TxBody {
             sender,
-            payload: TxAction::ChangePolicy(
+            action: TxAction::ChangePolicy(
                 first_row(),
                 AccountPolicy::single_key(signing_key(1).public_key().clone()),
             ),
@@ -9613,7 +9610,7 @@ fn test_admission_judges_a_transaction_at_the_heads_timestamp_and_not_at_the_clo
     // the next block would take it.
     let transfer = signed_by(
         1,
-        ActionBody {
+        TxBody {
             sender,
             ..body(1, 1, 2, 9, 1_000)
         },
@@ -9679,7 +9676,7 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
             Some(configured(owner.policy().clone())),
         ))]);
     // Priced for every base price of the test chain.
-    let priced = |body: ActionBody| ActionBody {
+    let priced = |body: TxBody| TxBody {
         price: GasPrice(MAX_BASE_PRICE),
         priority: GasPrice(0),
         ..body
@@ -9688,7 +9685,7 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
     // The guardian spends once before co-signing.
     let guardian_transfers = generator.transfers();
     let guardian_first = guardian
-        .sign_action(priced(generator.action_body_with(
+        .sign_action(priced(generator.tx_body_with(
             &guardian,
             Nonce(0),
             TxAction::Transfer(first_row(), guardian_transfers),
@@ -9718,7 +9715,7 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
     let transfers = generator.transfers();
     let delayed = owner
         .co_sign_action(
-            priced(generator.action_body_with(
+            priced(generator.tx_body_with(
                 &owner,
                 Nonce(0),
                 TxAction::Transfer(first_row(), transfers.clone()),
@@ -10021,9 +10018,9 @@ fn test_cancellation_is_reported_only_while_the_drop_block_is_canonical() {
     // cancel count: the transfer is canceled, though no block has dropped it yet.
     let change = signed_by(
         1,
-        ActionBody {
+        TxBody {
             sender: transfer.sender(),
-            payload: TxAction::ChangePolicy(
+            action: TxAction::ChangePolicy(
                 first_row(),
                 AccountPolicy::single_key(signing_key(1).public_key().clone()),
             ),

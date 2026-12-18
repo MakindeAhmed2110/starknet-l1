@@ -17,8 +17,8 @@ use crate::delayed_transfer::DelayedTransfer;
 use crate::fee::max_fee;
 use crate::quantities::GasAmount;
 use crate::transaction::{
-    Action, ActionBody, Address, Amount, MAX_ACTION_BODY_BYTES, MAX_RECIPIENTS, Transfer,
-    Transfers, total_amount,
+    Action, Address, Amount, MAX_RECIPIENTS, MAX_TX_BODY_BYTES, Transfer, Transfers, TxBody,
+    total_amount,
 };
 use crate::{AccountPolicy, MAX_SIGNATURES, RoleLists};
 
@@ -79,7 +79,7 @@ const MAX_EFFECT_GAS: GasAmount = {
 /// fits a block of its own.
 pub const KIND_GAS_MAX: GasAmount = GasAmount(
     MAX_SIGNATURES as u64 * SIGNATURE_VERIFICATION_GAS.0
-        + MAX_ACTION_BODY_BYTES as u64 * BODY_BYTE_GAS.0
+        + MAX_TX_BODY_BYTES as u64 * BODY_BYTE_GAS.0
         + BALANCE_CHANGE_GAS.0
         + MAX_EFFECT_GAS.0,
 );
@@ -102,7 +102,7 @@ const _: () = assert!(
     "the length of a policy fits a u16"
 );
 const _: () = assert!(
-    MAX_ACTION_BODY_BYTES <= u16::MAX as usize,
+    MAX_TX_BODY_BYTES <= u16::MAX as usize,
     "the length of every body of the account design fits a u16"
 );
 const _: () = assert!(
@@ -251,12 +251,12 @@ enum Effect {
 /// Gas for `body` with the signature count from [`num_required_signatures`] and the
 /// [`GasEffect`] determined by the block state. At most [`KIND_GAS_MAX`].
 pub fn action_gas(
-    body: &ActionBody,
+    body: &TxBody,
     num_signatures: NumRequiredSignatures,
     effect: GasEffect,
 ) -> GasAmount {
     let num_body_bytes = u16::try_from(body.encoded_len())
-        .expect("an action body encodes to at most MAX_ACTION_BODY_BYTES, which fits a u16");
+        .expect("a transaction body encodes to at most MAX_TX_BODY_BYTES, which fits a u16");
     GasAmount(base_gas(num_signatures.0, num_body_bytes) + effect.gas())
 }
 
@@ -271,19 +271,19 @@ fn base_gas(num_signatures: u16, num_body_bytes: u16) -> u64 {
 
 /// A valid action needs at least one signature. Even a delayed transfer
 /// costs at least the gas of immediate credits to existing accounts.
-pub fn action_least_gas(action: &ActionBody) -> GasAmount {
-    let effect = match &action.payload {
+pub fn action_least_gas(body: &TxBody) -> GasAmount {
+    let effect = match &body.action {
         Action::Transfer(_, transfers) => GasEffect::pays(transfers, |_| true),
         Action::ChangePolicy(_, policy) => GasEffect::writes(policy),
         Action::Alert(_) => GasEffect::NOTHING,
     };
-    action_gas(action, NumRequiredSignatures(1), effect)
+    action_gas(body, NumRequiredSignatures(1), effect)
 }
 
 /// Upper bound for this body and signer count, including the cost of
 /// queuing a payment to previously unknown recipients.
-pub fn action_max_gas(body: &ActionBody, num_signatures: NumRequiredSignatures) -> GasAmount {
-    let effect = match &body.payload {
+pub fn action_max_gas(body: &TxBody, num_signatures: NumRequiredSignatures) -> GasAmount {
+    let effect = match &body.action {
         Action::Transfer(_, transfers) => GasEffect::delays_every_new_recipient(transfers),
         Action::ChangePolicy(_, policy) => GasEffect::writes(policy),
         Action::Alert(_) => GasEffect::NOTHING,
@@ -294,9 +294,9 @@ pub fn action_max_gas(body: &ActionBody, num_signatures: NumRequiredSignatures) 
 /// Budget for the largest fee and the full principal. The wallet wants a
 /// delayed payment to succeed at release even though inclusion only costs its fee.
 /// Returns `None` if the maximum fee, total principal or their sum overflows `u128`.
-pub fn action_max_cost(body: &ActionBody, gas: GasAmount) -> Option<Amount> {
+pub fn action_max_cost(body: &TxBody, gas: GasAmount) -> Option<Amount> {
     let fees = max_fee(gas, body.price)?;
-    match &body.payload {
+    match &body.action {
         Action::Transfer(_, transfers) => total_amount(transfers.as_slice())?.checked_add(fees),
         Action::ChangePolicy(..) | Action::Alert(_) => Some(fees),
     }

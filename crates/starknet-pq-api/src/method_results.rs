@@ -12,7 +12,7 @@ use starknet_pq_net::service::{
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::release_outcome::{FinalRelease, ReleaseOutcome, outcomes_of};
 use starknet_pq_p2p::storage::{AccountRecord, BlockBody, ChainHead};
-use starknet_pq_p2p::transaction::ActionBody;
+use starknet_pq_p2p::transaction::TxBody;
 use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus, DropReason, TransferEffect};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::Height;
@@ -350,13 +350,13 @@ pub struct BodyResult {
     pub priority: GasPrice,
     /// Optional 32-byte transaction metadata.
     pub metadata: Option<Metadata>,
-    /// Action name and its signed payload fields.
+    /// The action's name and its signed fields.
     #[serde(flatten)]
     pub action: ActionResult,
 }
 
-impl From<&ActionBody> for BodyResult {
-    fn from(body: &ActionBody) -> Self {
+impl From<&TxBody> for BodyResult {
+    fn from(body: &TxBody) -> Self {
         Self {
             version: body.version,
             sender: body.sender,
@@ -364,7 +364,7 @@ impl From<&ActionBody> for BodyResult {
             price: body.price,
             priority: body.priority,
             metadata: body.metadata,
-            action: match &body.payload {
+            action: match &body.action {
                 Action::Transfer(index, transfers) => ActionResult::Transfer {
                     triplet_index: index.get(),
                     transfers: transfers.as_slice().to_vec(),
@@ -379,7 +379,7 @@ impl From<&ActionBody> for BodyResult {
     }
 }
 
-/// Signed payload of a transfer, policy change or alert.
+/// The signed action: a transfer, a policy change or an alert.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ActionResult {

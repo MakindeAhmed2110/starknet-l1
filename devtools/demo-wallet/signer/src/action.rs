@@ -4,12 +4,12 @@
 use std::fmt;
 
 use ledger_core::transaction::{
-    ActionBodyError, MAX_RECIPIENTS, Transaction, check_recipients, total_amount,
+    MAX_RECIPIENTS, Transaction, TxBodyError, check_recipients, total_amount,
 };
 use ledger_core::{
-    Action, ActionBody, Address, Amount, BalanceError, Delay, DelayedTransfer, Encode, GasEffect,
-    GasPrice, Metadata, NetworkId, Nonce, PolicyRef, RoleLists, SigningError, SigningKey,
-    TransactionVersion, Transfer, Transfers, TripletIndex, TxHash, action_gas, action_least_gas,
+    Action, Address, Amount, BalanceError, Delay, DelayedTransfer, Encode, GasEffect, GasPrice,
+    Metadata, NetworkId, Nonce, PolicyRef, RoleLists, SigningError, SigningKey, TransactionVersion,
+    Transfer, Transfers, TripletIndex, TxBody, TxHash, action_gas, action_least_gas,
     action_max_gas, balance_after, decode_exact, fee_in_block, max_fee, num_new_recipients,
     num_required_signatures,
 };
@@ -119,7 +119,7 @@ pub enum ActionError {
     /// its policy: a recovery is priced by the policy of the account it recovers.
     NoSenderPolicy,
     /// The signed recipient list violates a body rule.
-    Recipients(ActionBodyError),
+    Recipients(TxBodyError),
     /// The request has `num_transfers` transfers, above the 16 a body holds.
     TooManyTransfers { num_transfers: usize },
     /// Transfer `index` moves nothing (the Amount rule), and the request does not allow it.
@@ -194,10 +194,7 @@ impl From<SigningError> for ActionError {
 /// # Errors
 ///
 /// An [`ActionError`] for the first field that gives no valid body.
-pub fn action_body(
-    own_address: Address,
-    request: &ActionRequest,
-) -> Result<ActionBody, ActionError> {
+pub fn tx_body(own_address: Address, request: &ActionRequest) -> Result<TxBody, ActionError> {
     let sender = match &request.sender {
         Some(text) => parse_address(text).map_err(ActionError::Sender)?,
         None if request.signing_mode == SigningMode::Guardian => {
@@ -211,13 +208,13 @@ pub fn action_body(
         .map(|text| parse_digest(text).map(|digest| Metadata(digest.0)))
         .transpose()
         .map_err(ActionError::Metadata)?;
-    Ok(ActionBody {
+    Ok(TxBody {
         version: TransactionVersion::V1,
         sender,
         nonce: Nonce(request.nonce),
         price: GasPrice(amount_field("price", &request.price)?),
         priority: GasPrice(amount_field("priority", &request.priority)?),
-        payload: action(sender, &request.action)?,
+        action: action(sender, &request.action)?,
         metadata,
     })
 }
@@ -235,7 +232,7 @@ fn action(sender: Address, request: &ActionKindRequest) -> Result<Action, Action
             let payments = transfer_list(transfers, *allow_zero_amounts)?;
             match check_recipients(sender, &payments) {
                 Ok(()) => {}
-                Err(ActionBodyError::SelfTransfer) if *allow_self_transfer => {}
+                Err(TxBodyError::SelfTransfer) if *allow_self_transfer => {}
                 Err(error) => return Err(ActionError::Recipients(error)),
             }
             Action::Transfer(index, payments)
@@ -365,7 +362,7 @@ pub struct ActionPreview {
 /// with the amounts, does not fit a `u128`.
 pub fn preview_action(
     own_address: Address,
-    body: &ActionBody,
+    body: &TxBody,
     signing_mode: SigningMode,
     context: &PreviewContext,
 ) -> Result<ActionPreview, ActionError> {
@@ -399,7 +396,7 @@ pub fn preview_action(
         .map(|text| parse_address(text).map_err(ActionError::NewRecipient))
         .collect::<Result<Vec<_>, _>>()?;
     let record_exists = |recipient: &Address| !new_recipients.contains(recipient);
-    let waits = match &body.payload {
+    let waits = match &body.action {
         Action::Transfer(index, _) => context.waits.unwrap_or_else(|| {
             active
                 .transfer_triplets()
@@ -408,7 +405,7 @@ pub fn preview_action(
         }),
         _ => false,
     };
-    let effect = match &body.payload {
+    let effect = match &body.action {
         Action::Transfer(_, transfers) if waits => {
             let num_records_paid_for = num_new_recipients(transfers.as_slice(), record_exists);
             let delayed_transfer = DelayedTransfer::new(
@@ -431,7 +428,7 @@ pub fn preview_action(
     let base_price = GasPrice(amount_field("base price", &context.base_price)?);
     let balance = amount_field("balance", &context.balance)?;
     let most_fee = max_fee(gas, body.price).ok_or(ActionError::Overflow)?;
-    let amount = match &body.payload {
+    let amount = match &body.action {
         Action::Transfer(_, transfers) => {
             total_amount(transfers.as_slice()).ok_or(ActionError::Overflow)?
         }
@@ -470,11 +467,11 @@ pub fn preview_action(
     })
 }
 
-/// A signed action, ready for `spq_submitTransaction`.
+/// A signed transaction, ready for `spq_submitTransaction`.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SignedAction {
-    /// The transaction's hash, `0x` hex: the hash of its body under the action's tag.
+    /// The transaction's hash, `0x` hex: the hash of the network's ID and its body, under the transaction hash's tag.
     pub hash: String,
     /// The transaction's canonical encoding, `0x` hex: the body, then the authorization.
     pub raw: String,
@@ -490,13 +487,13 @@ pub struct SignedAction {
 ///
 /// The requested key is missing or signing failed.
 pub fn sign_action(
-    body: ActionBody,
+    body: TxBody,
     network: NetworkId,
     signing_mode: SigningMode,
     owner_key: Option<&SigningKey>,
     guardian_key: Option<&SigningKey>,
 ) -> Result<SignedAction, ActionError> {
-    let tx_hash = body.action_hash(network);
+    let tx_hash = body.tx_hash(network);
     let sender = match signing_mode {
         SigningMode::Guardian => None,
         _ => Some(

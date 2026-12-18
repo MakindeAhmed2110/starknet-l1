@@ -1,10 +1,9 @@
 use crate::{
-    AccountPolicy, AccountPolicyState, Action, ActionBody, Address, AlertTransitionError, Amount,
-    BalanceError, BoundedVec, CancelCount, Delay, DelayedTransfer, GasPrice, LogicalKey,
-    MAX_BLOCK_TIMESTAMP, NetworkId, Nonce, PreparationError, PreparedAction, PublicKey,
-    ReleaseDecision, RoleLists, SchemeSet, SignatureScheme, SignerError, TransactionVersion,
-    Transfer, Transfers, Triplet, TripletIndex, WatcherState, balance_after, prepare_action,
-    release_decision,
+    AccountPolicy, AccountPolicyState, Action, Address, AlertTransitionError, Amount, BalanceError,
+    BoundedVec, CancelCount, Delay, DelayedTransfer, GasPrice, LogicalKey, MAX_BLOCK_TIMESTAMP,
+    NetworkId, Nonce, PreparationError, PreparedAction, PublicKey, ReleaseDecision, RoleLists,
+    SchemeSet, SignatureScheme, SignerError, TransactionVersion, Transfer, Transfers, Triplet,
+    TripletIndex, TxBody, WatcherState, balance_after, prepare_action, release_decision,
 };
 
 #[test]
@@ -74,11 +73,11 @@ fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cance
             cancel_count: CancelCount(1)
         }
     );
-    let Action::Transfer(_, transfers) = &payment.payload else {
+    let Action::Transfer(_, transfers) = &payment.action else {
         unreachable!()
     };
     let entry = DelayedTransfer::new(
-        payment.action_hash(NetworkId(1)),
+        payment.tx_hash(NetworkId(1)),
         payment.sender,
         101,
         1,
@@ -151,7 +150,7 @@ fn test_alerts_require_opt_in_and_apply_to_the_previous_watcher_row() {
 }
 
 fn prepare(
-    body: &ActionBody,
+    body: &TxBody,
     sender: Option<&AccountPolicyState>,
     timestamp: u64,
     watcher: &WatcherState,
@@ -200,7 +199,7 @@ fn policy(delay: Delay, watchers: Vec<Address>) -> AccountPolicy {
     .unwrap()
 }
 
-fn transfer(amounts: &[u128]) -> ActionBody {
+fn transfer(amounts: &[u128]) -> TxBody {
     let transfers = amounts
         .iter()
         .zip(3_u8..)
@@ -215,14 +214,14 @@ fn transfer(amounts: &[u128]) -> ActionBody {
     ))
 }
 
-fn body(payload: Action) -> ActionBody {
-    ActionBody {
+fn body(action: Action) -> TxBody {
+    TxBody {
         version: TransactionVersion::V1,
         sender: key().address(),
         nonce: Nonce(0),
         price: GasPrice(1),
         priority: GasPrice(0),
-        payload,
+        action,
         metadata: None,
     }
 }

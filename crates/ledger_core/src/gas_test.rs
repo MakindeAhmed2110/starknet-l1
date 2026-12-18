@@ -13,7 +13,7 @@ use crate::gas::{
 };
 use crate::metadata::{METADATA_BYTES, Metadata};
 use crate::transaction::{
-    Action, ActionBody, MAX_ACTION_BODY_BYTES, MAX_RECIPIENTS, TransactionVersion, TxHash,
+    Action, MAX_RECIPIENTS, MAX_TX_BODY_BYTES, TransactionVersion, TxBody, TxHash,
 };
 use crate::{
     AccountPolicy, Delay, LogicalKey, MAX_SIGNATURES, PublicKey, RoleLists, SignatureScheme,
@@ -63,14 +63,14 @@ fn policy(count: u8) -> AccountPolicy {
     )
     .unwrap()
 }
-fn action_body(payload: Action) -> ActionBody {
-    ActionBody {
+fn tx_body(action: Action) -> TxBody {
+    TxBody {
         version: TransactionVersion::V1,
         sender: Address(Digest([0x11; 32])),
         nonce: Nonce(7),
         price: GasPrice(5),
         priority: GasPrice(3),
-        payload,
+        action,
         metadata: None,
     }
 }
@@ -155,7 +155,7 @@ fn test_the_heaviest_delayed_transfer_creates_a_record_for_each_of_the_most_reci
 #[test]
 fn test_every_transaction_pays_for_its_signatures_its_body_and_one_balance_change() {
     // An alert's body is 76 bytes. A raise does nothing more.
-    let alert = action_body(Action::Alert(Delay::TwoWeeks));
+    let alert = tx_body(Action::Alert(Delay::TwoWeeks));
     assert_eq!(alert.encoded_len(), 76);
     assert_eq!(
         action_gas(&alert, ONE_SIGNATURE, GasEffect::NOTHING),
@@ -171,8 +171,8 @@ fn test_every_transaction_pays_for_its_signatures_its_body_and_one_balance_chang
 fn test_metadata_costs_the_gas_of_its_bytes_in_the_body_and_nothing_else() {
     // An alert with metadata: the 76 bytes of its body and the 32 of the metadata, at the
     // price of any byte of a body.
-    let alert = action_body(Action::Alert(Delay::TwoWeeks));
-    let alert_with_metadata = ActionBody {
+    let alert = tx_body(Action::Alert(Delay::TwoWeeks));
+    let alert_with_metadata = TxBody {
         metadata: Some(Metadata([0x5a; METADATA_BYTES])),
         ..alert.clone()
     };
@@ -191,7 +191,7 @@ fn test_metadata_costs_the_gas_of_its_bytes_in_the_body_and_nothing_else() {
         Some(GasAmount(52_228))
     );
     // Which bytes they are changes nothing: zeros cost what any others do.
-    let alert_with_zeros = ActionBody {
+    let alert_with_zeros = TxBody {
         metadata: Some(Metadata([0; METADATA_BYTES])),
         ..alert
     };
@@ -202,9 +202,9 @@ fn test_metadata_costs_the_gas_of_its_bytes_in_the_body_and_nothing_else() {
 
     // One transfer with metadata, in a body of 125 + 32 bytes: its least gas and its most
     // are those of the transfer with none and the 512 of the metadata.
-    let transfer_with_metadata = ActionBody {
+    let transfer_with_metadata = TxBody {
         metadata: Some(Metadata([0x5a; METADATA_BYTES])),
-        ..action_body(Action::Transfer(first(), transfers(1)))
+        ..tx_body(Action::Transfer(first(), transfers(1)))
     };
     assert_eq!(transfer_with_metadata.encoded_len(), 157);
     assert_eq!(
@@ -239,11 +239,11 @@ fn test_metadata_costs_the_gas_of_its_bytes_in_the_body_and_nothing_else() {
 #[test]
 fn test_a_transfer_that_pays_now_pays_for_each_credit_and_each_new_record() {
     // One transfer: a body of 75 + 1 + 48 + 1 bytes.
-    let body = action_body(Action::Transfer(first(), transfers(1)));
+    let body = tx_body(Action::Transfer(first(), transfers(1)));
     assert_eq!(body.encoded_len(), 125);
     let base = 50_000 + 125 * 16 + 500;
     assert_eq!(base, 52_500);
-    let Action::Transfer(_, one_transfer) = &body.payload else {
+    let Action::Transfer(_, one_transfer) = &body.action else {
         unreachable!("the body was built with transfers");
     };
     // To a recipient with a record, and to one without.
@@ -290,7 +290,7 @@ fn test_a_transfer_that_pays_now_pays_for_each_credit_and_each_new_record() {
 #[test]
 fn test_a_transfer_that_waits_pays_for_its_weight() {
     // One transfer to a recipient that has a record: the row and the credit its release makes.
-    let transfer = action_body(Action::Transfer(first(), transfers(1)));
+    let transfer = tx_body(Action::Transfer(first(), transfers(1)));
     let to_a_record = GasEffect::delays(&queued_transfer(1, 0));
     assert_eq!(
         to_a_record,
@@ -313,7 +313,7 @@ fn test_a_transfer_that_waits_pays_for_its_weight() {
         GasAmount(52_500 + 20_000 + 500 + 20_000)
     );
     // What the request pays beside the gas of being included is the weight of its row.
-    let sixteen = action_body(Action::Transfer(first(), transfers(16)));
+    let sixteen = tx_body(Action::Transfer(first(), transfers(16)));
     let heaviest = queued_transfer(16, 16);
     assert_eq!(
         action_gas(&sixteen, ONE_SIGNATURE, GasEffect::delays(&heaviest)).checked_sub(action_gas(
@@ -325,7 +325,7 @@ fn test_a_transfer_that_waits_pays_for_its_weight() {
     );
     assert_eq!(delayed_transfer_weight(&heaviest), GasAmount(348_000));
     // A transfer that waits costs the row more than the same transfer paid in its block.
-    let Action::Transfer(_, sixteen_transfers) = &sixteen.payload else {
+    let Action::Transfer(_, sixteen_transfers) = &sixteen.action else {
         unreachable!("the body was built with transfers");
     };
     assert_eq!(
@@ -342,7 +342,7 @@ fn test_a_transfer_that_waits_pays_for_its_weight() {
 fn test_complete_policy_is_charged_for_the_body_and_the_written_bytes() {
     let proposal = policy(1);
     let len = proposal.encode().len();
-    let change = action_body(Action::ChangePolicy(first(), proposal.clone()));
+    let change = tx_body(Action::ChangePolicy(first(), proposal.clone()));
     assert_eq!(change.encoded_len(), 76 + len);
     let expected = GasAmount(50_000 + 500 + 76 * 16 + u64::try_from(len).unwrap() * (16 + 64));
     assert_eq!(action_least_gas(&change), expected);
@@ -367,13 +367,13 @@ fn test_signature_charge_counts_both_roles() {
 fn test_maximum_bounds_two_full_roles_and_the_heaviest_effect() {
     assert_eq!(
         KIND_GAS_MAX,
-        GasAmount(18 * 50_000 + u64::try_from(MAX_ACTION_BODY_BYTES).unwrap() * 16 + 500 + 348_000)
+        GasAmount(18 * 50_000 + u64::try_from(MAX_TX_BODY_BYTES).unwrap() * 16 + 500 + 348_000)
     );
 }
 
 #[test]
 fn test_max_transfer_gas_includes_a_record_per_recipient() {
-    let batch = action_body(Action::Transfer(first(), transfers(3)));
+    let batch = tx_body(Action::Transfer(first(), transfers(3)));
     let least = GasAmount(50_000 + 221 * 16 + 500 + 3 * 500);
     assert_eq!(action_least_gas(&batch), least);
     assert_eq!(
@@ -384,7 +384,7 @@ fn test_max_transfer_gas_includes_a_record_per_recipient() {
 
 #[test]
 fn test_least_and_max_alert_cost() {
-    let alert = action_body(Action::Alert(Delay::TwoHours));
+    let alert = tx_body(Action::Alert(Delay::TwoHours));
     assert_eq!(action_least_gas(&alert), GasAmount(51_716));
     assert_eq!(
         action_max_gas(&alert, NumRequiredSignatures(2)),
@@ -395,7 +395,7 @@ fn test_least_and_max_alert_cost() {
 #[test]
 fn test_the_max_cost_of_an_action_is_its_transfers_and_its_gas_at_its_price() {
     // Transfers of 1 and 2, at a price of 5.
-    let two = action_body(Action::Transfer(first(), transfers(2)));
+    let two = tx_body(Action::Transfer(first(), transfers(2)));
     assert_eq!(
         action_max_cost(&two, GasAmount(1_000)),
         Some(Amount(3 + 1_000 * 5))
@@ -410,18 +410,18 @@ fn test_the_max_cost_of_an_action_is_its_transfers_and_its_gas_at_its_price() {
     assert_eq!(action_max_cost(&two, gas), Some(Amount(3 + 114_268 * 5)));
     assert_eq!(action_max_cost(&two, gas), Some(Amount(571_343)));
     // A change and an alert move nothing: the gas at the price.
-    let change = action_body(Action::ChangePolicy(first(), policy(2)));
+    let change = tx_body(Action::ChangePolicy(first(), policy(2)));
     assert_eq!(
         action_max_cost(&change, GasAmount(1_000)),
         Some(Amount(5_000))
     );
-    let alert = action_body(Action::Alert(Delay::TwoHours));
+    let alert = tx_body(Action::Alert(Delay::TwoHours));
     assert_eq!(
         action_max_cost(&alert, GasAmount(1_000)),
         Some(Amount(5_000))
     );
     // At a price of 0: the transfers alone.
-    let free = ActionBody {
+    let free = TxBody {
         price: GasPrice(0),
         priority: GasPrice(0),
         ..two
@@ -432,19 +432,19 @@ fn test_the_max_cost_of_an_action_is_its_transfers_and_its_gas_at_its_price() {
 #[test]
 fn test_the_max_cost_of_an_action_that_overflows_is_none() {
     // The fees alone overflow.
-    let huge_price = ActionBody {
+    let huge_price = TxBody {
         price: GasPrice(u128::MAX / 2),
-        ..action_body(Action::Alert(Delay::TwoHours))
+        ..tx_body(Action::Alert(Delay::TwoHours))
     };
     assert_eq!(action_max_cost(&huge_price, GasAmount(3)), None);
     // The transfers alone overflow.
-    let huge_transfers = action_body(Action::Transfer(
+    let huge_transfers = tx_body(Action::Transfer(
         first(),
         Transfers::new(vec![transfer(1, u128::MAX), transfer(2, 1)]).expect("two transfers"),
     ));
     assert_eq!(action_max_cost(&huge_transfers, GasAmount(0)), None);
     // Each fits, and their sum does not: u128::MAX transferred and a fee of 5.
-    let at_the_limit = action_body(Action::Transfer(
+    let at_the_limit = tx_body(Action::Transfer(
         first(),
         Transfers::new(vec![transfer(1, u128::MAX)]).expect("one transfer"),
     ));
@@ -483,7 +483,7 @@ fn arb_effect_of(action: &Action) -> BoxedStrategy<GasEffect> {
     }
 }
 
-fn arb_action_and_effect() -> impl Strategy<Value = (ActionBody, GasEffect)> {
+fn arb_action_and_effect() -> impl Strategy<Value = (TxBody, GasEffect)> {
     let action = prop_oneof![
         (0..=MAX_RECIPIENTS).prop_map(|count| Action::Transfer(first(), transfers(count))),
         (1..=12u8).prop_map(|count| Action::ChangePolicy(first(), policy(count))),
@@ -497,9 +497,9 @@ fn arb_action_and_effect() -> impl Strategy<Value = (ActionBody, GasEffect)> {
         .prop_flat_map(|(action, metadata)| {
             arb_effect_of(&action).prop_map(move |effect| {
                 (
-                    ActionBody {
+                    TxBody {
                         metadata,
-                        ..action_body(action.clone())
+                        ..tx_body(action.clone())
                     },
                     effect,
                 )
@@ -558,7 +558,7 @@ proptest! {
         // The least gas of a transfer, written out: the fewest signatures, the body, the
         // payer's balance change, and its credits to existing
         // records. Some state gives it exactly this.
-        if let Action::Transfer(_,transfers) = &body.payload {
+        if let Action::Transfer(_,transfers) = &body.action {
             let fewest_signatures = 1;
             let credits = u64::try_from(transfers.len()).unwrap() * 500;
             prop_assert_eq!(

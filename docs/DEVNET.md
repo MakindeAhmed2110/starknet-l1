@@ -254,7 +254,7 @@ flag is independent.
 - `raw` adds `raw_header`, `raw_bodies` in transaction order and `raw_aux_pow`
   (null at genesis). An unavailable body has a null slot. The signing hash
   uses the little-endian network ID followed by the encoded body under
-  `SNPQ/TX/ACTION/v0`. Submission also needs the two authorization lists.
+  `SNPQ/TX/v0`. Submission also needs the two authorization lists.
 
 An exact retry returns the local status. The transaction hash covers the body alone.
 If the authorization changes for a pooled or waiting transaction, the node checks

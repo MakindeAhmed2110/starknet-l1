@@ -37,7 +37,7 @@ use crate::storage::{
     AccountRecord, BlockStatus, ChainHead, StateRow, Storage, StoredHeader, WriteOp,
 };
 use crate::transaction::{
-    Action as TxAction, ActionBody, Amount, Nonce, Transaction, have_positive_amounts,
+    Action as TxAction, Amount, Nonce, Transaction, TxBody, have_positive_amounts,
 };
 use crate::transfer_status::{self, DelayedStatus, DelayedStatusError};
 use crate::tx_execution::TxFailure;
@@ -1319,11 +1319,11 @@ fn check_timestamp(header: &BlockHeader, parent: &StoredHeader) -> Result<(), He
 
 /// The stateless rules one transaction of a block must meet (design §4.1): the second half of
 /// the Price rule and the Amount rule.
-fn check_tx_rules(header: &BlockHeader, action: &ActionBody) -> Result<(), BlockRuleFailure> {
-    if action.price < header.base_price {
+fn check_tx_rules(header: &BlockHeader, body: &TxBody) -> Result<(), BlockRuleFailure> {
+    if body.price < header.base_price {
         return Err(BlockRuleFailure::PriceBelowBase);
     }
-    if let TxAction::Transfer(_, transfers) = &action.payload
+    if let TxAction::Transfer(_, transfers) = &body.action
         && !have_positive_amounts(transfers.as_slice())
     {
         return Err(BlockRuleFailure::NonPositiveAmount);

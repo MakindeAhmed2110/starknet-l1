@@ -24,7 +24,7 @@ mod wallet_account;
 
 pub use action::{
     ActionError, ActionKindRequest, ActionPreview, ActionRequest, PreviewContext, SignedAction,
-    SigningMode, TransferLine, action_body, preview_action, sign_action,
+    SigningMode, TransferLine, preview_action, sign_action, tx_body,
 };
 pub use decimal_amount::{AmountError, parse_amount};
 pub use fakes::funded_account::{FUNDED_KEY_TAG, funded_seed};

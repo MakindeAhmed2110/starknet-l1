@@ -1,7 +1,7 @@
 use ledger_core::{
-    AccountPolicy, AccountPolicyState, Action, ActionBody, ActionBodyError, BLOCK_GAS_LIMIT, Delay,
-    Digest, GasEffect, Height, NetworkId, PreparationError, SchemeSet, SignaturePosition,
-    SignerError, TransactionVersion, action_gas, num_required_signatures,
+    AccountPolicy, AccountPolicyState, Action, BLOCK_GAS_LIMIT, Delay, Digest, GasEffect, Height,
+    NetworkId, PreparationError, SchemeSet, SignaturePosition, SignerError, TransactionVersion,
+    TxBody, TxBodyError, action_gas, num_required_signatures,
 };
 use proptest::prelude::*;
 
@@ -43,7 +43,7 @@ fn address(seed: u8) -> Address {
 /// A transaction as a test builds it: its body, and the key said to have signed it.
 #[derive(Clone, Debug)]
 struct Tx {
-    body: ActionBody,
+    body: TxBody,
     signers: Signers,
 }
 
@@ -63,12 +63,7 @@ fn signed(transactions: &[Tx]) -> Vec<SignedBody<'_>> {
 /// A body of `sender` at `nonce` paying each (recipient, amount) of `list`,
 /// a `priority` per unit of gas and a price that leaves room for all of it at any base price up
 /// to [`MAX_BASE_PRICE`].
-fn transfer_body(
-    sender: Address,
-    nonce: u64,
-    priority: u128,
-    list: &[(Address, u128)],
-) -> ActionBody {
+fn transfer_body(sender: Address, nonce: u64, priority: u128, list: &[(Address, u128)]) -> TxBody {
     let transfers = list
         .iter()
         .map(|(recipient, amount)| Transfer {
@@ -76,13 +71,13 @@ fn transfer_body(
             amount: Amount(*amount),
         })
         .collect();
-    ActionBody {
+    TxBody {
         version: TransactionVersion::V1,
         sender,
         nonce: Nonce(nonce),
         price: GasPrice(MAX_BASE_PRICE + priority),
         priority: GasPrice(priority),
-        payload: Action::Transfer(
+        action: Action::Transfer(
             first_row(),
             Transfers::new(transfers).expect("within the cap"),
         ),
@@ -91,12 +86,12 @@ fn transfer_body(
 }
 
 /// A body of account `from` paying `amount` to account `to`.
-fn body(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> ActionBody {
+fn body(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> TxBody {
     transfer_body(address(from), nonce, priority, &[(address(to), amount)])
 }
 
 /// `body` signed by the key of test account `signer`.
-fn signed_by(signer: u8, body: ActionBody) -> Tx {
+fn signed_by(signer: u8, body: TxBody) -> Tx {
     Tx {
         body,
         signers: Signers::from_single_signers(Some(key(signer)), None),
@@ -110,8 +105,8 @@ fn transaction(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> Tx
 
 /// The gas of `body`, a transfer signed by one key, where `record_exists` says which recipients
 /// have a record.
-fn gas_with(body: &ActionBody, record_exists: impl FnMut(&Address) -> bool) -> u128 {
-    let Action::Transfer(_, transfers) = &body.payload else {
+fn gas_with(body: &TxBody, record_exists: impl FnMut(&Address) -> bool) -> u128 {
+    let Action::Transfer(_, transfers) = &body.action else {
         unreachable!("a test body is a transfer");
     };
     let one_key = num_required_signatures(&Signers::from_single_signers(Some(key(1)), None));
@@ -450,7 +445,7 @@ fn test_a_block_cannot_pay_the_same_recipient_twice_in_one_transaction() {
         apply(&mut executor, &storage, &block(9, 0), &[tx]),
         Err(StateFailure::Tx {
             index: 0,
-            failure: TxFailure::Body(ActionBodyError::DuplicateRecipient),
+            failure: TxFailure::Body(TxBodyError::DuplicateRecipient),
         })
     );
 }
@@ -712,7 +707,7 @@ fn test_a_block_cannot_pay_the_sender() {
         apply(&mut executor, &storage, &block(9, 0), &txs),
         Err(StateFailure::Tx {
             index: 0,
-            failure: TxFailure::Body(ActionBodyError::SelfTransfer),
+            failure: TxFailure::Body(TxBodyError::SelfTransfer),
         })
     );
 }
@@ -952,7 +947,7 @@ fn apply_and_revert_need_the_execution_state_and_no_node_storage() {
     expected.push(WriteOp::DeleteBlockReleases { block_hash });
     // The block's one transaction has no entry in the status index: deleting it deletes
     // nothing, and the executor need not know.
-    let tx_hash = txs[0].body.action_hash(NETWORK);
+    let tx_hash = txs[0].body.tx_hash(NETWORK);
     expected.push(WriteOp::DeleteTransferStatus {
         tx_hash,
         block_hash,

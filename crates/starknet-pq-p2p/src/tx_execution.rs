@@ -7,11 +7,11 @@ use std::collections::HashMap;
 
 use ledger_core::transaction::total_amount;
 use ledger_core::{
-    AccountPolicyState, Action, ActionBody, ActionBodyError, Address, Amount, BalanceError,
-    DelayParams, DelayedTransfer, GasAmount, GasEffect, GasPrice, MAX_BLOCK_TIMESTAMP, NetworkId,
-    Nonce, PolicyRef, PreparationError, PreparedAction, PublicKey, RoleLists, SchemeSet, Transfers,
-    WatcherState, action_gas, balance_after, fee_in_block, max_fee, num_new_recipients,
-    num_required_signatures, prepare_action, priority_fee_per_gas,
+    AccountPolicyState, Action, Address, Amount, BalanceError, DelayParams, DelayedTransfer,
+    GasAmount, GasEffect, GasPrice, MAX_BLOCK_TIMESTAMP, NetworkId, Nonce, PolicyRef,
+    PreparationError, PreparedAction, PublicKey, RoleLists, SchemeSet, Transfers, TxBody,
+    TxBodyError, WatcherState, action_gas, balance_after, fee_in_block, max_fee,
+    num_new_recipients, num_required_signatures, prepare_action, priority_fee_per_gas,
 };
 
 use crate::authorization_record::{RecordSigners, SignerKeys};
@@ -56,7 +56,7 @@ pub enum Pricing {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxFailure {
     DisabledScheme,
-    Body(ActionBodyError),
+    Body(TxBodyError),
     Nonce { expected: u64, found: u64 },
     BrokenInvariant(BrokenInvariant),
     Preparation(PreparationError),
@@ -68,8 +68,8 @@ pub enum TxFailure {
     Overflow,
 }
 
-impl From<ActionBodyError> for TxFailure {
-    fn from(error: ActionBodyError) -> Self {
+impl From<TxBodyError> for TxFailure {
+    fn from(error: TxBodyError) -> Self {
         Self::Body(error)
     }
 }
@@ -150,7 +150,7 @@ pub(crate) const fn check_block_timestamp(now: u64) -> Result<(), TxFailure> {
     Ok(())
 }
 
-pub(crate) fn check_body(enabled: SchemeSet, body: &ActionBody) -> Result<(), TxFailure> {
+pub(crate) fn check_body(enabled: SchemeSet, body: &TxBody) -> Result<(), TxFailure> {
     body.check(enabled).map_err(TxFailure::Body)
 }
 
@@ -162,7 +162,7 @@ pub(crate) fn execute_tx(
     params: &ExecutionParams,
     pricing: Pricing,
     now: u64,
-    body: &ActionBody,
+    body: &TxBody,
     signers: &Signers,
 ) -> Result<TxOutcome, TxFailure> {
     check_block_timestamp(now)?;
@@ -176,7 +176,7 @@ pub(crate) fn execute_signed_tx(
     params: &ExecutionParams,
     pricing: Pricing,
     now: u64,
-    body: &ActionBody,
+    body: &TxBody,
     signers: &Signers,
 ) -> Result<(TxOutcome, ResolvedSigners), TxFailure> {
     // Nothing is written before the checks of the body on its own.
@@ -206,7 +206,7 @@ fn execute_action(
     params: &ExecutionParams,
     pricing: Pricing,
     now: u64,
-    body: &ActionBody,
+    body: &TxBody,
     signers: &Signers,
 ) -> Result<(TxOutcome, ResolvedSigners), TxFailure> {
     let mut sender = state.account(body.sender);
@@ -221,7 +221,7 @@ fn execute_action(
     if let Some(policy) = &row {
         load_watchers(state, policy, &mut watchers);
     }
-    if matches!(body.payload, Action::Alert(_)) {
+    if matches!(body.action, Action::Alert(_)) {
         watchers
             .entry(body.sender)
             .or_insert_with(|| state.watcher(body.sender));
@@ -260,7 +260,7 @@ fn execute_action(
         key_hashes: RecordSigners::of_signatures(signers),
     };
     let caps = params.delay_params.tip_caps();
-    let cap = match body.payload {
+    let cap = match body.action {
         Action::ChangePolicy(..) => Some(caps.max_policy_change_tip),
         Action::Alert(_) => Some(caps.max_alert_tip),
         Action::Transfer(..) => None,
@@ -275,7 +275,7 @@ fn execute_action(
     }
 
     let mut delayed = None;
-    let effect = match (&body.payload, &prepared) {
+    let effect = match (&body.action, &prepared) {
         (Action::Transfer(_, transfers), PreparedAction::Pay { .. }) => {
             GasEffect::pays(transfers, |id| state.account_exists(*id))
         }
@@ -289,7 +289,7 @@ fn execute_action(
             let num_records =
                 num_new_recipients(transfers.as_slice(), |id| state.account_exists(*id));
             let request = DelayedTransfer::new(
-                body.action_hash(params.network),
+                body.tx_hash(params.network),
                 body.sender,
                 now,
                 cancel_count.0,
@@ -315,7 +315,7 @@ fn execute_action(
     let release_time = delayed.as_ref().map(|(time, _)| *time);
     match prepared {
         PreparedAction::Pay { .. } => {
-            let Action::Transfer(_, transfers) = &body.payload else {
+            let Action::Transfer(_, transfers) = &body.action else {
                 unreachable!("only a transfer can prepare an immediate payment")
             };
             pay(state, transfers)?;

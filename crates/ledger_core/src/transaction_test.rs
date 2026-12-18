@@ -29,26 +29,26 @@ proptest! {
     ) {
         let key = |byte| PublicKey::new(scheme, &[byte; 32]).unwrap();
         let index = TripletIndex::new(index).unwrap();
-        let payload = match kind {
+        let action = match kind {
             0 => Action::Transfer(index, list(recipients.into_iter().map(|(address, amount)| {
                 Transfer { recipient: address.into(), amount: Amount(amount) }
             }).collect())),
             1 => Action::ChangePolicy(index, AccountPolicy::single_key(key(sender[0]))),
             _ => Action::Alert(decode_exact(&[level]).unwrap()),
         };
-        let body = ActionBody {
+        let body = TxBody {
             version: TransactionVersion::V1,
             sender: sender.into(),
             nonce: Nonce(nonce),
             price: GasPrice(price),
             priority: GasPrice(priority),
-            payload,
+            action,
             metadata: metadata.map(Metadata),
         };
         let bytes = body.encode();
         prop_assert_eq!(body.encoded_len(), bytes.len());
-        prop_assert!(bytes.len() <= ActionBody::MAX_ENCODED_BYTES);
-        prop_assert_eq!(decode_exact::<ActionBody>(&bytes), Ok(body.clone()));
+        prop_assert!(bytes.len() <= TxBody::MAX_ENCODED_BYTES);
+        prop_assert_eq!(decode_exact::<TxBody>(&bytes), Ok(body.clone()));
 
         let role = |count| (0..count).map(|byte| {
             let signature = Signature::new(scheme, &vec![byte; scheme.signature_bytes()]).unwrap();
@@ -78,7 +78,10 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
         payment.check(SchemeSet::single(SignatureScheme::SlhBlake2s128f)),
         Ok(())
     );
-    assert_eq!(payment.payload.action(), PolicyAction::Transfer(index));
+    assert_eq!(
+        payment.action.policy_action(),
+        PolicyAction::Transfer(index)
+    );
     let bytes = payment.encode();
     let mut expected_bytes = vec![1];
     expected_bytes.extend([0x11; 32]);
@@ -90,15 +93,15 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
     expected_bytes.extend(1000_u128.to_le_bytes());
     expected_bytes.push(0); // No metadata.
     assert_eq!(bytes, expected_bytes);
-    let id = payment.action_hash(NetworkId(42));
+    let id = payment.tx_hash(NetworkId(42));
     assert_eq!(
         id.0.to_string(),
-        "e080c424854bb9647db900d56636672a6d63da92c9b7d329dcc37a2b0366fc32"
+        "4f3034876fb7944f10bc2b08507fa1f58f015bcc3b0bb5c09037d9bcbf83b258"
     );
     let other_triplet = body(Action::Transfer(TripletIndex::new(1).unwrap(), transfers));
     assert_eq!(
-        other_triplet.action_hash(NetworkId(42)).0.to_string(),
-        "a71358eb768f8e23ed2f0dfcb422f7137ced3ed01a9800e9e0c43df8afaf9798"
+        other_triplet.tx_hash(NetworkId(42)).0.to_string(),
+        "cca73e2c02eaa807f4f5cef093c9565f8694cb38a2e40b033fe27163762b3d07"
     );
 
     let signature = SigningKey::slh_blake2s_128f(&[1; 48])
@@ -148,7 +151,7 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
 #[test]
 fn test_alert_has_only_a_level_and_triplet_indices_are_bounded() {
     let clear = Action::Alert(Delay::Zero);
-    assert_eq!(clear.action(), PolicyAction::Alert);
+    assert_eq!(clear.policy_action(), PolicyAction::Alert);
     assert_eq!(clear.encode(), [2, 0]);
     assert_eq!(decode_exact::<Action>(&[2, 0]), Ok(clear));
     assert_eq!(
@@ -200,7 +203,7 @@ fn test_body_check_allows_empty_transfers_but_rejects_zero_amounts_and_non_alert
     };
     assert_eq!(
         payment(vec![transfer]).check(enabled),
-        Err(ActionBodyError::ZeroTransferAmount)
+        Err(TxBodyError::ZeroTransferAmount)
     );
 
     for tag in 0..=11 {
@@ -211,7 +214,7 @@ fn test_body_check_allows_empty_transfers_but_rejects_zero_amounts_and_non_alert
         } else {
             assert_eq!(
                 result,
-                Err(ActionBodyError::InvalidAlertLevel),
+                Err(TxBodyError::InvalidAlertLevel),
                 "delay tag {tag}"
             );
         }
@@ -232,27 +235,27 @@ fn test_body_check_accepts_a_priority_up_to_the_price_for_every_action_and_check
     let key = PublicKey::new(SignatureScheme::SlhBlake2s128s, &[4; 32]).unwrap();
     let change = Action::ChangePolicy(index, AccountPolicy::single_key(key));
     let alert = Action::Alert(Delay::TwoHours);
-    for payload in [payment, change, alert] {
-        let priced = |price, priority| ActionBody {
+    for action in [payment, change, alert] {
+        let priced = |price, priority| TxBody {
             price: GasPrice(price),
             priority: GasPrice(priority),
-            ..body(payload.clone())
+            ..body(action.clone())
         };
-        assert_eq!(priced(5, 5).check(enabled), Ok(()), "{payload:?}");
+        assert_eq!(priced(5, 5).check(enabled), Ok(()), "{action:?}");
         assert_eq!(
             priced(5, 6).check(enabled),
-            Err(ActionBodyError::PriorityAbovePrice),
-            "{payload:?}"
+            Err(TxBodyError::PriorityAbovePrice),
+            "{action:?}"
         );
-        assert_eq!(priced(0, 0).check(enabled), Ok(()), "{payload:?}");
+        assert_eq!(priced(0, 0).check(enabled), Ok(()), "{action:?}");
         assert_eq!(
             priced(u128::MAX - 1, u128::MAX).check(enabled),
-            Err(ActionBodyError::PriorityAbovePrice),
-            "{payload:?}"
+            Err(TxBodyError::PriorityAbovePrice),
+            "{action:?}"
         );
     }
     // The fee fields precede the action in the body, and their rule is checked first.
-    let zero_amount = ActionBody {
+    let zero_amount = TxBody {
         priority: GasPrice(6),
         ..body(Action::Transfer(
             index,
@@ -264,7 +267,7 @@ fn test_body_check_accepts_a_priority_up_to_the_price_for_every_action_and_check
     };
     assert_eq!(
         zero_amount.check(enabled),
-        Err(ActionBodyError::PriorityAbovePrice)
+        Err(TxBodyError::PriorityAbovePrice)
     );
 }
 
@@ -285,13 +288,10 @@ fn test_recipient_rules_check_the_sender_then_the_first_unordered_pair() {
         .check(SchemeSet::single(SignatureScheme::SlhBlake2s128s))
     };
     assert_eq!(check(&[1, 2, 3]), Ok(()));
-    assert_eq!(check(&[0x11]), Err(ActionBodyError::SelfTransfer));
-    assert_eq!(check(&[2, 1, 0x11]), Err(ActionBodyError::SelfTransfer));
-    assert_eq!(check(&[2, 2, 1]), Err(ActionBodyError::DuplicateRecipient));
-    assert_eq!(
-        check(&[1, 2, 1]),
-        Err(ActionBodyError::InvalidRecipientOrder)
-    );
+    assert_eq!(check(&[0x11]), Err(TxBodyError::SelfTransfer));
+    assert_eq!(check(&[2, 1, 0x11]), Err(TxBodyError::SelfTransfer));
+    assert_eq!(check(&[2, 2, 1]), Err(TxBodyError::DuplicateRecipient));
+    assert_eq!(check(&[1, 2, 1]), Err(TxBodyError::InvalidRecipientOrder));
 }
 
 #[test]
@@ -322,11 +322,14 @@ fn test_largest_policy_change_with_two_full_signature_lists() {
     let index = TripletIndex::new(5).unwrap();
     let mut change = body(Action::ChangePolicy(index, policy));
     change.metadata = Some(Metadata([0; 32]));
-    assert_eq!(change.payload.action(), PolicyAction::ChangePolicy(index));
+    assert_eq!(
+        change.action.policy_action(),
+        PolicyAction::ChangePolicy(index)
+    );
     assert_eq!(change.check(SchemeSet::single(scheme)), Ok(()));
     assert_eq!(
         change.check(SchemeSet::single(SignatureScheme::SlhBlake2s128s)),
-        Err(ActionBodyError::InvalidPolicy(PolicyError::NoEnabledScheme))
+        Err(TxBodyError::InvalidPolicy(PolicyError::NoEnabledScheme))
     );
     let bytes = change.encode();
     assert_eq!(bytes.len(), 1181);
@@ -370,7 +373,7 @@ fn test_two_empty_lists_decode_but_cannot_authorize_an_initial_transfer() {
     assert_eq!(
         transaction
             .authorization
-            .verify_signatures(&payment.action_hash(NetworkId(42)), enabled),
+            .verify_signatures(&payment.tx_hash(NetworkId(42)), enabled),
         Ok(())
     );
     assert_eq!(
@@ -537,14 +540,14 @@ fn test_bodies_encode_and_hash_as_the_vectors_say() {
         assert_eq!(body.check(every_scheme), Ok(()), "{name}");
         assert_eq!(body.encode(), body_encoding, "{name}");
         assert_eq!(body.encoded_len(), body_encoding.len(), "{name}");
-        assert_eq!(body.action_hash(network), tx_hash, "{name}");
+        assert_eq!(body.tx_hash(network), tx_hash, "{name}");
         assert_eq!(
-            decode_exact::<ActionBody>(&body_encoding),
+            decode_exact::<TxBody>(&body_encoding),
             Ok(body.clone()),
             "{name}"
         );
         if name == "change_to_the_largest_policy" {
-            assert_eq!(body_encoding.len(), ActionBody::MAX_ENCODED_BYTES);
+            assert_eq!(body_encoding.len(), TxBody::MAX_ENCODED_BYTES);
         }
         // A transaction is its body, then the counts of its two lists of signatures, and its
         // hash is the body's.
@@ -681,7 +684,7 @@ fn test_the_undecodable_encodings_of_the_vectors_do_not_decode() {
         ),
         ("threshold_as_watcher_above_keys", role_threshold),
         ("unknown_alert_delay_12", unknown_tag("Delay", 12)),
-        ("metadata_byte_2", unknown_tag("ActionBody.metadata", 2)),
+        ("metadata_byte_2", unknown_tag("TxBody.metadata", 2)),
         ("metadata_cut_short", unexpected_end(32, 31)),
         ("trailing_byte", DecodeError::TrailingBytes { num_bytes: 1 }),
         ("no_metadata_byte", unexpected_end(1, 0)),
@@ -698,7 +701,7 @@ fn test_the_undecodable_encodings_of_the_vectors_do_not_decode() {
     );
     for (entry, (name, expected_error)) in undecodable.iter().zip(expected_errors) {
         assert_eq!(
-            decode_exact::<ActionBody>(&bytes_of_hex(&entry["encoding"])),
+            decode_exact::<TxBody>(&bytes_of_hex(&entry["encoding"])),
             Err(expected_error),
             "{name}"
         );
@@ -741,7 +744,7 @@ fn test_signed_transactions_encode_and_verify_as_the_vectors_say() {
         let body = body_of_vector(&vector["body"]);
         let tx_hash = TxHash(digest_of_hex(&vector["tx_hash"]));
         let encoding = bytes_of_hex(&vector["encoding"]);
-        assert_eq!(body.action_hash(network), tx_hash, "{name}");
+        assert_eq!(body.tx_hash(network), tx_hash, "{name}");
         let transaction = Transaction {
             body,
             authorization: RoleLists::new(
@@ -892,14 +895,14 @@ fn test_the_undecodable_signed_encodings_of_the_vectors_do_not_decode() {
     }
 }
 
-fn body(payload: Action) -> ActionBody {
-    ActionBody {
+fn body(action: Action) -> TxBody {
+    TxBody {
         version: TransactionVersion::V1,
         sender: Address::from([0x11; 32]),
         nonce: Nonce(7),
         price: GasPrice(5),
         priority: GasPrice(3),
-        payload,
+        action,
         metadata: None,
     }
 }
@@ -1068,33 +1071,33 @@ fn policy_of_vector(policy: &Value) -> AccountPolicy {
 fn action_of_vector(action: &Value) -> Action {
     let fields = action.as_object().expect("an object");
     assert_eq!(fields.len(), 1, "one kind of action");
-    let (kind, payload) = fields.iter().next().expect("one field");
+    let (kind, kind_fields) = fields.iter().next().expect("one field");
     match kind.as_str() {
         "transfer" => Action::Transfer(
-            triplet_index_of_vector(&payload["triplet_index"]),
-            list_of_vector(&payload["transfers"], |transfer| Transfer {
+            triplet_index_of_vector(&kind_fields["triplet_index"]),
+            list_of_vector(&kind_fields["transfers"], |transfer| Transfer {
                 recipient: address_of_hex(&transfer["recipient"]),
                 amount: Amount(integer(&transfer["amount"])),
             }),
         ),
         "change_policy" => Action::ChangePolicy(
-            triplet_index_of_vector(&payload["triplet_index"]),
-            policy_of_vector(&payload["policy"]),
+            triplet_index_of_vector(&kind_fields["triplet_index"]),
+            policy_of_vector(&kind_fields["policy"]),
         ),
-        "alert_seconds" => Action::Alert(delay_of_seconds(payload)),
+        "alert_seconds" => Action::Alert(delay_of_seconds(kind_fields)),
         other => panic!("an action of kind {other}"),
     }
 }
 
 /// The body a vector writes field by field.
-fn body_of_vector(body: &Value) -> ActionBody {
-    ActionBody {
+fn body_of_vector(body: &Value) -> TxBody {
+    TxBody {
         version: TransactionVersion::from_number(integer(&body["version"])).expect("a version"),
         sender: address_of_hex(&body["sender"]),
         nonce: Nonce(integer(&body["nonce"])),
         price: GasPrice(integer(&body["price"])),
         priority: GasPrice(integer(&body["priority"])),
-        payload: action_of_vector(&body["action"]),
+        action: action_of_vector(&body["action"]),
         metadata: optional(&body["metadata"], |metadata| {
             Metadata(bytes_of_hex(metadata).try_into().expect("32 bytes"))
         }),

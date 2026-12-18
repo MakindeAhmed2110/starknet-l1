@@ -11,8 +11,8 @@
 use crate::hash::DomainTag;
 use crate::slh_blake2s::{F_TAG, H_MSG_MGF1_TAG, H_MSG_TAG, H_TAG, PRF_MSG_TAG, PRF_TAG, T_TAG};
 
-/// Domain tag of an action's hash, the transaction hash.
-pub const ACTION_HASH_TAG: DomainTag = DomainTag::new("SNPQ/TX/ACTION/v0");
+/// Domain tag of the transaction hash, over the network's ID and then the encoded body.
+pub const TX_HASH_TAG: DomainTag = DomainTag::new("SNPQ/TX/v0");
 /// Domain tag of an address: addr = H(`ADDRESS_TAG`, scheme tag || public key bytes).
 pub const ADDRESS_TAG: DomainTag = DomainTag::new("SNPQ/ADDRESS/v0");
 /// Domain tag of the digest of a transaction's authorization bytes, which keys signature
@@ -44,7 +44,7 @@ pub const RELEASE_EMPTY_TAG: DomainTag = DomainTag::new("SNPQ/RELEASE-LIST/EMPTY
 /// Every tag the module doc names. A new tag of a protocol hash is defined above and added
 /// here, and the check below then refuses it if it repeats one.
 const PROTOCOL_TAGS: [DomainTag; 20] = [
-    ACTION_HASH_TAG,
+    TX_HASH_TAG,
     ADDRESS_TAG,
     AUTHORIZATION_DIGEST_TAG,
     AUTHORIZATION_LIST_TAG,

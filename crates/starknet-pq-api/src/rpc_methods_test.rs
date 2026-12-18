@@ -87,7 +87,7 @@ fn test_rule_failures_report_the_matching_rpc_error() {
             },
         ),
         (
-            TxFailure::Body(ActionBodyError::InvalidAlertLevel),
+            TxFailure::Body(TxBodyError::InvalidAlertLevel),
             ApiError::InvalidAlertLevel,
         ),
         (
@@ -105,11 +105,11 @@ fn test_rule_failures_report_the_matching_rpc_error() {
             },
         ),
         (
-            TxFailure::Body(ActionBodyError::PriorityAbovePrice),
+            TxFailure::Body(TxBodyError::PriorityAbovePrice),
             ApiError::PriorityAbovePrice,
         ),
         (
-            TxFailure::Body(ActionBodyError::ZeroTransferAmount),
+            TxFailure::Body(TxBodyError::ZeroTransferAmount),
             ApiError::ZeroTransferAmount,
         ),
         (TxFailure::Overflow, ApiError::ArithmeticOverflow),

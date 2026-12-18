@@ -139,13 +139,13 @@ The first stored policy replaces every field, including disabled roles.
 
 ### Policy transaction encoding
 
-A `Transaction` encodes an `ActionBody` followed by the two signature lists below.
+A `Transaction` encodes a `TxBody` followed by the two signature lists below.
 
 The body starts with version (one byte), sender (32 bytes), nonce (eight
 bytes), price and priority (16 bytes each). Integers are little-endian.
-The next byte selects the payload.
+The next byte selects the action.
 
-| Tag | Payload |
+| Tag | Action |
 |---|---|
 | 0 | Transfer triplet index, then a one-byte count and up to 16 recipient and amount pairs. |
 | 1 | ChangePolicy triplet index, then the complete proposed account policy. |
@@ -156,7 +156,7 @@ refer to a missing row. The decoder accepts all known delay tags. Only
 0 and 3–9 are valid alert levels. The final body field is a metadata
 flag, 0 for absent or 1 followed by 32 bytes.
 
-Before signature and state checks, call `ActionBody::check`. The priority must
+Before signature and state checks, call `TxBody::check`. The priority must
 be at most the price: a larger one pays what the price does in every block. A transfer can name
 zero to 16 recipients. Each amount must be positive. The sender cannot
 be a recipient. Addresses must be strictly increasing by their 32 bytes, so
@@ -165,7 +165,7 @@ For other actions, check the alert level or validate the proposed policy
 against the sender and enabled schemes. Checking whether the selected triplet exists needs the active policy.
 
 The caller supplies the network ID. Hash its eight little-endian bytes
-followed by the encoded body under `SNPQ/TX/ACTION/v0`. Both roles sign the
+followed by the encoded body under `SNPQ/TX/v0`. Both roles sign the
 same transaction hash. The block entry commits the ordered public keys for both roles.
 Neither signature list contributes to it. The network ID takes no space on the wire.
 
@@ -186,7 +186,7 @@ action because every valid rule requires at least one signature.
 
 Within each list, require strictly increasing pairs of numeric scheme
 tag and unsigned public key bytes. Signature bytes never break a tie.
-A node checks the body (`ActionBody::check`), derives the transaction hash with
+A node checks the body (`TxBody::check`), derives the transaction hash with
 its own network ID and verifies each supplied signature against it
 (`RoleLists::verify_signatures`). The API does so before reading any account; a
 transaction from a peer has its state checked first unless a pending block lists
@@ -194,7 +194,7 @@ it (`WORKING_DESIGN.md` gives the admission steps). Check the sender before the
 guardian and stop at the first disabled scheme or invalid signature. Positions start at zero in each list.
 The signer lists omit signature bytes and preserve both roles and order.
 
-`ActionBody::authorize` reads the sender's active policy and looks up
+`TxBody::authorize` reads the sender's active policy and looks up
 the named guardian only when the selected row requires one. Check the
 sender count first, then the guardian count. Return only the first
 mismatch. Require exactly the selected row's owner count. A required guardian supplies

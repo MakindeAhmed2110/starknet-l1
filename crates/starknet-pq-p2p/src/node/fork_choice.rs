@@ -11,7 +11,7 @@ use crate::message::Message;
 use crate::node::fast_sync::count_of;
 use crate::rules::ConsensusRules;
 use crate::storage::{BlockStatus, Storage, WriteOp};
-use crate::transaction::{ActionBody, Transaction};
+use crate::transaction::{Transaction, TxBody};
 use crate::tx_list_entry::listed_tx_hashes;
 
 use crate::node::{Action, CopySource, FIRST_SEEN_RETENTION, Node, Offer, Relay, touched_address};
@@ -149,7 +149,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     pub(crate) fn stored_signed_bodies(
         &self,
         tx_hashes: &[TxHash],
-    ) -> Vec<(ActionBody, RecordSigners)> {
+    ) -> Vec<(TxBody, RecordSigners)> {
         self.storage
             .signed_bodies(tx_hashes)
             .into_iter()
@@ -227,7 +227,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let tx_hashes = listed_tx_hashes(&tx_list);
         // The block executes under the keys its list names, which its commitment covers,
         // whatever the keys of the `txs` rows of its transactions (design §4.4 step 3).
-        let bodies: Vec<ActionBody> = self
+        let bodies: Vec<TxBody> = self
             .storage
             .tx_bodies(&tx_hashes)
             .into_iter()

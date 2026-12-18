@@ -100,7 +100,7 @@ pub fn view_transaction(raw: &[u8], network: NetworkId) -> Result<TransactionVie
     let hash = tx.tx_hash(network);
     let body = &tx.body;
     let auth = &tx.authorization;
-    let (action, triplet_index, transfers, proposed_policy, alert_level) = match &body.payload {
+    let (action, triplet_index, transfers, proposed_policy, alert_level) = match &body.action {
         Action::Transfer(index, items) => (
             "transfer",
             Some(index.get()),

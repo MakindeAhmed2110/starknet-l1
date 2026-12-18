@@ -13,7 +13,7 @@ Usage: python3 docs/transaction_vectors.py > docs/transaction_vectors.json
 import hashlib
 import json
 
-ACTION_HASH_TAG = "SNPQ/TX/ACTION/v0"
+TX_HASH_TAG = "SNPQ/TX/v0"
 SCHEME_TAGS = {
     "slh_dsa_sha2_128s": 1,
     "slh_blake2s_128s": 2,
@@ -130,7 +130,7 @@ def encode_body(body):
 
 def tx_hash(network, encoding):
     """The hash both roles sign: the network's ID comes before the body and is not in it."""
-    return ledger_hash(ACTION_HASH_TAG, uint(network, 8) + encoding)
+    return ledger_hash(TX_HASH_TAG, uint(network, 8) + encoding)
 
 
 def address(byte):

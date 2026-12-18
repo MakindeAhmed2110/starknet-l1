@@ -17,9 +17,9 @@ use crate::tx_execution::{
     ExecutionParams, Pricing, ResolvedSigners, Signers, TxFailure, TxOutcome, execute_tx,
 };
 use ledger_core::{
-    AccountPolicy, AccountPolicyState, Action, ActionBody, BLOCK_GAS_LIMIT, BoundedVec, Delay,
-    DelayParams, DelayedTransfer, DelayedTransferKey, Digest, GasAmount, GasPrice, LogicalKey,
-    NetworkId, PublicKey, SchemeSet, TipCaps, TransactionVersion, Triplet, TripletIndex,
+    AccountPolicy, AccountPolicyState, Action, BLOCK_GAS_LIMIT, BoundedVec, Delay, DelayParams,
+    DelayedTransfer, DelayedTransferKey, Digest, GasAmount, GasPrice, LogicalKey, NetworkId,
+    PublicKey, SchemeSet, TipCaps, TransactionVersion, Triplet, TripletIndex, TxBody,
 };
 
 pub(crate) const NETWORK: NetworkId = NetworkId(9);
@@ -115,7 +115,7 @@ pub(crate) fn guarded(seed: u8, guardian: &TestAccount, watchers: Vec<Address>) 
 
 #[derive(Clone, Debug)]
 pub(crate) struct Tx {
-    pub body: ActionBody,
+    pub body: TxBody,
     pub signers: Signers,
 }
 
@@ -127,10 +127,10 @@ impl Tx {
         }
     }
     pub(crate) fn tx_hash(&self) -> TxHash {
-        self.body.action_hash(NETWORK)
+        self.body.tx_hash(NETWORK)
     }
     pub(crate) fn by_both(mut self, guardian: &TestAccount) -> Self {
-        if let Action::ChangePolicy(index, _) = &mut self.body.payload {
+        if let Action::ChangePolicy(index, _) = &mut self.body.action {
             *index = TripletIndex::new(1).unwrap();
         }
         self.signers = Signers::from_single_signers(
@@ -140,7 +140,7 @@ impl Tx {
         self
     }
     pub(crate) fn by_guardian(mut self, guardian: &TestAccount) -> Self {
-        let Action::ChangePolicy(index, _) = &mut self.body.payload else {
+        let Action::ChangePolicy(index, _) = &mut self.body.action else {
             panic!("guardian recovery requires a change")
         };
         *index = TripletIndex::new(2).unwrap();
@@ -165,13 +165,13 @@ pub(crate) fn transfers(list: &[(Address, u128)]) -> Transfers {
 /// signed by the owner alone: by the key of `sender`.
 pub(crate) fn action(sender: &TestAccount, nonce: u64, action: Action) -> Tx {
     Tx {
-        body: ActionBody {
+        body: TxBody {
             version: TransactionVersion::V1,
             sender: sender.address,
             nonce: Nonce(nonce),
             price: GasPrice(PRICE),
             priority: GasPrice(PRIORITY),
-            payload: action,
+            action,
             metadata: None,
         },
         signers: Signers::from_single_signers(Some(sender.key.clone()), None),

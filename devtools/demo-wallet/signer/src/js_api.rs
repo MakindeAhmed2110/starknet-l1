@@ -5,7 +5,7 @@ use ledger_core::{NetworkId, SignatureScheme, Transaction};
 use wasm_bindgen::prelude::*;
 
 use crate::action::{
-    ActionRequest, PreviewContext, SigningMode, action_body, preview_action, sign_action,
+    ActionRequest, PreviewContext, SigningMode, preview_action, sign_action, tx_body,
 };
 use crate::hex_bytes::{from_hex_capped, to_hex};
 use crate::transaction_view::{policy_view, view_transaction};
@@ -124,7 +124,7 @@ impl WalletKey {
         let request = parse_json::<ActionRequest>(request_json)?;
         let context = parse_json::<PreviewContext>(context_json)?;
         let address = self.account.address();
-        let body = action_body(address, &request).map_err(to_js_error)?;
+        let body = tx_body(address, &request).map_err(to_js_error)?;
         let preview =
             preview_action(address, &body, request.signing_mode, &context).map_err(to_js_error)?;
         to_json(&preview)
@@ -134,7 +134,7 @@ impl WalletKey {
 impl WalletKey {
     fn signed(&self, request_json: &str, guardian: Option<&WalletKey>) -> Result<String, JsError> {
         let request = parse_json::<ActionRequest>(request_json)?;
-        let body = action_body(self.account.address(), &request).map_err(to_js_error)?;
+        let body = tx_body(self.account.address(), &request).map_err(to_js_error)?;
         let own_key = self.account.signing_key();
         let (owner_key, guardian_key) = match request.signing_mode {
             SigningMode::Owner => (Some(own_key), None),

@@ -6,7 +6,7 @@ use crate::FakeRng;
 
 /// The proof covers two transaction hashes, independent of how a transaction encodes today.
 /// Keep these inputs shared between the stable verifier and the proof reproduction test.
-/// The hashes are the first two action hashes from generator seed 41 at commit 3badc821.
+/// The hashes are the first two transaction hashes from generator seed 41 at commit 3badc821.
 pub fn proof_vector_inputs() -> [(TxHash, SigningKey); 2] {
     let first = TxHash::from([
         0x3b, 0xe9, 0x71, 0xce, 0xa1, 0xc1, 0x09, 0xe8, 0x12, 0xa6, 0xbf, 0x1f, 0xb5, 0xfa, 0x91,

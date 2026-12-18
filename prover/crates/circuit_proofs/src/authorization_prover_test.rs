@@ -67,7 +67,7 @@ fn test_two_keys_may_sign_one_transaction() {
     // entry, as for an account whose definition has two keys.
     let mut generator = FakeTxGenerator::with_scheme(3, SignatureScheme::SlhBlake2s128s);
     let (first, second) = (generator.account(), generator.account());
-    let body = generator.action_body(&first);
+    let body = generator.tx_body(&first);
     let signatures = [&first, &second].map(|account| {
         TxSignature::of_transaction(
             FAKE_NETWORK,

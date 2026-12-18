@@ -42,7 +42,7 @@ use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{AccountRecord, MemoryStorage, Storage, WriteOp};
 use starknet_pq_p2p::transaction::{
-    Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
+    Action, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers, TxBody,
 };
 use starknet_pq_p2p::tx_list_entry::listed_tx_hashes;
 use starknet_pq_p2p::units::{Height, NetworkId, ProtocolVersion};
@@ -173,14 +173,14 @@ async fn serve(node: Node<MemoryStorage, FixedTargetRules>) -> NodeHandle {
 
 /// A body of the funded account paying `amount` to `to` with a `priority` per unit of gas,
 /// under a price that leaves room for all of it at a base price up to 2.
-fn payment_body(nonce: u64, priority: u128, to: Address, amount: u128) -> ActionBody {
-    ActionBody {
+fn payment_body(nonce: u64, priority: u128, to: Address, amount: u128) -> TxBody {
+    TxBody {
         version: TransactionVersion::V1,
         sender: payer_address(),
         nonce: Nonce(nonce),
         price: GasPrice(2 + priority),
         priority: GasPrice(priority),
-        payload: Action::Transfer(
+        action: Action::Transfer(
             TripletIndex::new(0).unwrap(),
             Transfers::new(vec![Transfer {
                 recipient: to,
@@ -193,8 +193,8 @@ fn payment_body(nonce: u64, priority: u128, to: Address, amount: u128) -> Action
 }
 
 /// `body` signed by the funded account.
-fn signed(body: ActionBody) -> Transaction {
-    let owner = PAYER.authorize_tx(&body.action_hash(NETWORK)).unwrap();
+fn signed(body: TxBody) -> Transaction {
+    let owner = PAYER.authorize_tx(&body.tx_hash(NETWORK)).unwrap();
     Transaction {
         body,
         authorization: RoleLists::from_single_signers(Some(owner), None),
@@ -205,7 +205,7 @@ fn signed(body: ActionBody) -> Transaction {
 /// record yet.
 fn gas_creating_a_record(transaction: &Transaction) -> GasAmount {
     let body = &transaction.body;
-    let Action::Transfer(_, transfers) = &body.payload else {
+    let Action::Transfer(_, transfers) = &body.action else {
         panic!("a payment");
     };
     action_gas(

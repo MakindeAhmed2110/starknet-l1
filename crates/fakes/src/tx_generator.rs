@@ -1,9 +1,9 @@
 //! Fake signed transactions, and the account records that fund them.
 
 use ledger_core::{
-    AccountPolicy, AccountRecord, Action, ActionBody, Address, Amount, GasPrice, NetworkId, Nonce,
+    AccountPolicy, AccountRecord, Action, Address, Amount, GasPrice, NetworkId, Nonce,
     SignatureScheme, SigningError, Transaction, TransactionVersion, Transfer, Transfers,
-    TripletIndex, action_max_cost, action_max_gas, num_required_signatures,
+    TripletIndex, TxBody, action_max_cost, action_max_gas, num_required_signatures,
 };
 
 use crate::fake_account::FakeAccount;
@@ -94,7 +94,7 @@ impl FakeTxGenerator {
     }
 
     /// A random action of the account design from `account`.
-    pub fn action_body(&mut self, account: &FakeAccount) -> ActionBody {
+    pub fn tx_body(&mut self, account: &FakeAccount) -> TxBody {
         let index = TripletIndex::new(0).expect("the first triplet index");
         let action = if self.rng.below(8) == 0 {
             Action::ChangePolicy(index, account.policy().clone())
@@ -102,26 +102,21 @@ impl FakeTxGenerator {
             Action::Transfer(index, self.transfers())
         };
         let nonce = Nonce(self.rng.below(4));
-        self.action_body_with(account, nonce, action)
+        self.tx_body_with(account, nonce, action)
     }
 
     /// Choose the nonce and action explicitly and draw prices from the usual ranges.
-    pub fn action_body_with(
-        &mut self,
-        account: &FakeAccount,
-        nonce: Nonce,
-        action: Action,
-    ) -> ActionBody {
+    pub fn tx_body_with(&mut self, account: &FakeAccount, nonce: Nonce, action: Action) -> TxBody {
         let price_above_min = self.rng.below(10);
-        // Below the price, which `ActionBody::check` requires to be at least the priority.
+        // Below the price, which `TxBody::check` requires to be at least the priority.
         let priority = self.rng.below(price_above_min + 1);
-        ActionBody {
+        TxBody {
             version: TransactionVersion::V1,
             sender: account.address(),
             nonce,
             price: GasPrice(MIN_FAKE_PRICE.0 + u128::from(price_above_min)),
             priority: GasPrice(u128::from(priority)),
-            payload: action,
+            action,
             metadata: None,
         }
     }
@@ -130,7 +125,7 @@ impl FakeTxGenerator {
     /// and the policy a state must hold of its sender.
     pub fn action_transaction(&mut self) -> Result<FakeAction, SigningError> {
         let account = self.account();
-        let body = self.action_body(&account);
+        let body = self.tx_body(&account);
         let transaction = account.sign_action(body)?;
         let sender_record =
             funded_action_record(&transaction).expect("fake amounts are far too small to overflow");

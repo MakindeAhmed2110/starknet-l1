@@ -11,7 +11,7 @@ use circuit_common::N_RESERVED;
 use circuits::context::{Context, Var};
 use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::guess;
-use ledger_core::domain_tags::ACTION_HASH_TAG;
+use ledger_core::domain_tags::TX_HASH_TAG;
 use ledger_core::hash::domain_prefix;
 use stwo::core::fields::m31::M31;
 use stwo::core::fields::qm31::QM31;
@@ -77,7 +77,7 @@ const LONG_PREIMAGE_BYTES: usize = 256 * 1024;
 fn test_hash_gadget_matches_blake2s_on_a_long_preimage() {
     // A long preimage: a ledger tag's framing, then 256 KiB of data.
     // Thousands of BLAKE2s blocks, so the block counter runs far past the short cases.
-    let prefix = domain_prefix(ACTION_HASH_TAG);
+    let prefix = domain_prefix(TX_HASH_TAG);
     let data: Vec<u8> = (0..LONG_PREIMAGE_BYTES)
         .map(|index| u8::try_from((index * 31 + 7) % 256).expect("below 256"))
         .collect();
@@ -193,7 +193,7 @@ fn test_words_after_a_partial_word_are_refused() {
 fn test_packed_words_hash_under_a_ledger_tag_framing() {
     let mut context = Context::<QM31>::new(0);
     let preimage = [
-        constant_bytes(&domain_prefix(ACTION_HASH_TAG)),
+        constant_bytes(&domain_prefix(TX_HASH_TAG)),
         constant_bytes(b"x"),
     ]
     .concat();
@@ -201,11 +201,11 @@ fn test_packed_words_hash_under_a_ledger_tag_framing() {
     // The tag's 4-byte length, the tag, and one byte of data.
     assert_eq!(
         packed.len(),
-        (4 + ACTION_HASH_TAG.as_str().len() + 1).div_ceil(4)
+        (4 + TX_HASH_TAG.as_str().len() + 1).div_ceil(4)
     );
     let digest = hash_bytes(&mut context, &preimage);
     let expected: [u8; 32] =
-        Blake2s256::digest([domain_prefix(ACTION_HASH_TAG), b"x".to_vec()].concat()).into();
+        Blake2s256::digest([domain_prefix(TX_HASH_TAG), b"x".to_vec()].concat()).into();
     let first = u32::from_le_bytes(expected[..4].try_into().expect("four bytes"));
     assert_eq!(
         context.get(*digest.0[0].raw()),

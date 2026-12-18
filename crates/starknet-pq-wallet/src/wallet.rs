@@ -17,12 +17,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ledger_core::transaction::{
-    ActionBodyError, Transaction, check_recipients, have_positive_amounts, total_amount,
+    Transaction, TxBodyError, check_recipients, have_positive_amounts, total_amount,
 };
 use ledger_core::{
-    AccountPolicy, AccountRecord, Action, ActionBody, Address, Amount, Delay, GasPrice, KeyHash,
-    Metadata, NetworkId, Nonce, PolicyRef, RoleLists, SigningError, SigningKey, TransactionVersion,
-    Transfer, Transfers, Triplet, TripletIndex, TxHash, action_max_cost, action_max_gas, max_fee,
+    AccountPolicy, AccountRecord, Action, Address, Amount, Delay, GasPrice, KeyHash, Metadata,
+    NetworkId, Nonce, PolicyRef, RoleLists, SigningError, SigningKey, TransactionVersion, Transfer,
+    Transfers, Triplet, TripletIndex, TxBody, TxHash, action_max_cost, action_max_gas, max_fee,
     num_required_signatures,
 };
 use starknet_pq_metrics::histogram::Histogram;
@@ -113,9 +113,9 @@ pub enum OrderError {
     /// The balance does not cover the most the transaction can cost on top of the amounts of
     /// the account's delayed transfers that await their release.
     InsufficientFunds,
-    /// The body breaks a rule of [`ActionBody::check`]: its priority is above its price, or
+    /// The body breaks a rule of [`TxBody::check`]: its priority is above its price, or
     /// its transfer list breaks a payment rule.
-    InvalidBody(ActionBodyError),
+    InvalidBody(TxBodyError),
     /// A different policy needs the first nonce for its setup change.
     SetupRequired,
     /// The setup change is only for a fresh account.
@@ -274,7 +274,7 @@ impl Sent {
     }
 
     fn confirmed_transfer(&self) -> bool {
-        self.confirmed && matches!(self.transaction.body.payload, Action::Transfer(..))
+        self.confirmed && matches!(self.transaction.body.action, Action::Transfer(..))
     }
 
     /// The nonce from which `keep_nonces` counts, at `nonce`: its own, or the account's nonce
@@ -572,7 +572,7 @@ impl Account {
 /// An order the wallet agreed to send, before its signature. Signing takes long
 /// under the hash-based schemes, so it is done on this value, away from the wallet.
 pub struct UnsignedOrder {
-    body: ActionBody,
+    body: TxBody,
     /// The sum of the order's transfer amounts; zero for a change.
     amounts: Amount,
     owner: Option<Arc<SigningKey>>,
@@ -587,7 +587,7 @@ impl UnsignedOrder {
     ///
     /// The scheme's signing failed.
     pub fn sign(self) -> Result<SignedOrder, OrderError> {
-        let tx_hash = self.body.action_hash(self.network);
+        let tx_hash = self.body.tx_hash(self.network);
         let sign = |key: Arc<SigningKey>| key.authorize_tx(&tx_hash);
         let authorization = RoleLists::from_single_signers(
             self.owner.map(sign).transpose()?,
@@ -908,7 +908,7 @@ impl Wallet {
         let mut overdraft_recipient = None;
         let active = entry.policy_in_force();
         let first = TripletIndex::new(0).expect("first row");
-        let (payload, amounts, price, priority, metadata) = match order {
+        let (action, amounts, price, priority, metadata) = match order {
             Order::Pay(payment) => {
                 let transfers = combine_transfers(payment.transfers)?;
                 let total =
@@ -986,7 +986,7 @@ impl Wallet {
                 )
             }
         };
-        let triplet = match &payload {
+        let triplet = match &action {
             Action::Transfer(index, _) => active.transfer_triplets()[usize::from(index.get())],
             Action::ChangePolicy(index, _) => {
                 active.change_policy_triplets()[usize::from(index.get())]
@@ -1010,19 +1010,19 @@ impl Wallet {
             guardian.as_ref().map(|key| key.public_key().clone()),
         );
         let num_signatures = num_required_signatures(&keys);
-        let mut body = ActionBody {
+        let mut body = TxBody {
             version: TransactionVersion::V1,
             sender: entry.address,
             nonce,
             price,
             priority,
-            payload,
+            action,
             metadata,
         };
         if priority > price {
-            return Err(OrderError::InvalidBody(ActionBodyError::PriorityAbovePrice));
+            return Err(OrderError::InvalidBody(TxBodyError::PriorityAbovePrice));
         }
-        if let Action::Transfer(_, transfers) = &body.payload {
+        if let Action::Transfer(_, transfers) = &body.action {
             check_recipients(entry.address, transfers).map_err(OrderError::InvalidBody)?;
         }
         let max_gas = action_max_gas(&body, num_signatures);
@@ -1037,7 +1037,7 @@ impl Wallet {
                 .checked_sub(most_fees)
                 .filter(|amount| *amount > Amount(0))
                 .ok_or(OrderError::InsufficientFunds)?;
-            body.payload = Action::Transfer(first, one_transfer(recipient, amount));
+            body.action = Action::Transfer(first, one_transfer(recipient, amount));
             (amount, Some(Amount(0)))
         } else {
             // The amounts of the account's delayed transfers that await their release are
@@ -1064,7 +1064,7 @@ impl Wallet {
     /// Records `signed`, signed from a [`Self::prepare`] of `account`, as sent at `now`.
     pub fn record_sent(&mut self, account: usize, signed: SignedOrder, now: u64) {
         let nonce = signed.nonce;
-        let is_transfer = matches!(signed.transaction.body.payload, Action::Transfer(..));
+        let is_transfer = matches!(signed.transaction.body.action, Action::Transfer(..));
         let sent = Sent {
             transaction: signed.transaction,
             amounts: signed.amounts,
@@ -1223,7 +1223,7 @@ impl Wallet {
 /// payment needs no allocation.
 fn combine_transfers(transfers: Transfers) -> Result<Transfers, OrderError> {
     if !have_positive_amounts(transfers.as_slice()) {
-        return Err(OrderError::InvalidBody(ActionBodyError::ZeroTransferAmount));
+        return Err(OrderError::InvalidBody(TxBodyError::ZeroTransferAmount));
     }
     if transfers.len() <= 1 {
         return Ok(transfers);

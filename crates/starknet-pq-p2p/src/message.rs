@@ -8,7 +8,7 @@ use crate::hash::{BlockHash, TxHash};
 use crate::proven_ranges_reply::{
     MAX_PROVEN_RANGES_PER_REPLY, MAX_RECORDS_PER_REPLY, ProvenRangesReply,
 };
-use crate::transaction::{ActionBody, MAX_TX_BODY_BYTES, Transaction};
+use crate::transaction::{MAX_TX_BODY_BYTES, Transaction, TxBody};
 use crate::tx_list_entry::TxListEntry;
 use crate::units::{NetworkId, ProtocolVersion};
 use ledger_core::{
@@ -122,7 +122,7 @@ impl Decode for TxsReply {
 /// hash, which must be one of the hashes `GetBodies` asked for.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct BodiesReply {
-    pub bodies: Vec<ActionBody>,
+    pub bodies: Vec<TxBody>,
     pub not_found: Vec<TxHash>,
 }
 

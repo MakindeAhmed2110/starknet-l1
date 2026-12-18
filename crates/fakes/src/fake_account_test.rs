@@ -1,8 +1,8 @@
 use crate::{FAKE_NETWORK, FakeAccount};
 use ledger_core::{
-    AccountPolicy, Action, ActionBody, Address, GasPrice, Nonce, PolicyRef, SchemeLengthError,
-    SchemeSet, SignaturePosition, SignatureScheme, SignerError, SigningKey, TransactionVersion,
-    Transfers, TripletIndex,
+    AccountPolicy, Action, Address, GasPrice, Nonce, PolicyRef, SchemeLengthError, SchemeSet,
+    SignaturePosition, SignatureScheme, SignerError, SigningKey, TransactionVersion, Transfers,
+    TripletIndex, TxBody,
 };
 
 #[test]
@@ -48,7 +48,7 @@ fn test_seed_of_the_wrong_length_is_rejected() {
 fn test_signed_action_is_authorized_for_its_sender() {
     let account = account();
     for nonce in [0, 1] {
-        let body = action_body(account.address(), nonce);
+        let body = tx_body(account.address(), nonce);
         let transaction = account.sign_action(body.clone()).expect("signs");
         assert_eq!(transaction.body, body);
         assert_eq!(
@@ -72,9 +72,7 @@ fn test_signature_valid_for_another_sender_is_unauthorized() {
     let other = another();
     let enabled = SchemeSet::single(owner.scheme());
     for nonce in [0, 1] {
-        let tx = owner
-            .sign_action(action_body(other.address(), nonce))
-            .unwrap();
+        let tx = owner.sign_action(tx_body(other.address(), nonce)).unwrap();
         assert_eq!(
             tx.authorization
                 .verify_signatures(&tx.tx_hash(FAKE_NETWORK), enabled),
@@ -82,7 +80,7 @@ fn test_signature_valid_for_another_sender_is_unauthorized() {
         );
         assert_eq!(
             tx.authorization.signers().authorize(
-                tx.body.payload.action(),
+                tx.body.action.policy_action(),
                 (other.address(), PolicyRef::Stored(other.policy())),
                 || None,
                 enabled,
@@ -97,15 +95,15 @@ fn test_signature_valid_for_another_sender_is_unauthorized() {
 fn test_co_signatures_and_recovery_keep_the_roles_separate() {
     let owner = account();
     let guardian = another();
-    let body = action_body(owner.address(), 0);
+    let body = tx_body(owner.address(), 0);
     let both = owner.co_sign_action(body.clone(), &guardian).unwrap();
     assert_eq!(both.body, body);
     assert_eq!(
         both.authorization.sender()[0].public_key(),
         owner.signing_key().public_key()
     );
-    let change = ActionBody {
-        payload: Action::ChangePolicy(TripletIndex::new(0).unwrap(), owner.policy().clone()),
+    let change = TxBody {
+        action: Action::ChangePolicy(TripletIndex::new(0).unwrap(), owner.policy().clone()),
         ..body
     };
     let recovery = guardian.sign_as_guardian(change.clone()).unwrap();
@@ -144,14 +142,14 @@ fn account() -> FakeAccount {
     FakeAccount::from_seed(SignatureScheme::SlhBlake2s128s, &[4; 48]).expect("48 bytes")
 }
 
-fn action_body(sender: Address, nonce: u64) -> ActionBody {
-    ActionBody {
+fn tx_body(sender: Address, nonce: u64) -> TxBody {
+    TxBody {
         version: TransactionVersion::V1,
         sender,
         nonce: Nonce(nonce),
         price: GasPrice(1),
         priority: GasPrice(0),
-        payload: Action::Transfer(
+        action: Action::Transfer(
             TripletIndex::new(0).unwrap(),
             Transfers::new(Vec::new()).expect("empty"),
         ),

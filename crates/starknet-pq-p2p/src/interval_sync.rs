@@ -45,7 +45,7 @@ use crate::storage::{
     AccountPolicyState, AccountRecord, BlockStatus, ChainHead, DelayedTransfer, DelayedTransferKey,
     StateRow, StateRowKey, StateStorage, Storage, StoredHeader, WatcherState, WriteOp,
 };
-use crate::transaction::{ActionBody, Transaction};
+use crate::transaction::{Transaction, TxBody};
 use crate::tx_list_entry::{TxListEntry, listed_tx_hashes};
 use crate::units::PeerId;
 use starknet_pq_authorization_proof::ProofOutput;
@@ -111,7 +111,7 @@ struct IntervalCheck {
     /// The size of the listing.
     listed: IntervalSize,
     /// The bodies of each block's transactions, in the block's order.
-    block_bodies: Vec<Vec<ActionBody>>,
+    block_bodies: Vec<Vec<TxBody>>,
     /// The keys of each block's transactions, in the block's order: those its entry names,
     /// which every transaction executed under, a covered body and a copy fetched whole alike.
     /// Each covered record was checked against their bits ([`check_record`]).
@@ -186,7 +186,7 @@ pub(crate) struct IntervalSync {
     range_num_txs: usize,
     /// The blocks whose transaction hashes were asked for and not answered yet.
     tx_hashes_asked: Vec<BlockHash>,
-    bodies: HashMap<TxHash, ActionBody>,
+    bodies: HashMap<TxHash, TxBody>,
     /// The transactions the proof does not cover, each with its signature verified.
     transactions: HashMap<TxHash, Transaction>,
     bodies_to_ask: VecDeque<TxHash>,
@@ -814,7 +814,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         };
         let mut num_taken = 0;
         for body in reply.bodies {
-            let tx_hash = body.action_hash(self.config.network);
+            let tx_hash = body.tx_hash(self.config.network);
             if sync.bodies_awaited.remove(&tx_hash) {
                 sync.bodies.insert(tx_hash, body);
                 num_taken += 1;
@@ -999,14 +999,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         };
         let mut executor = Executor::new(self.config.account_cache_size);
         let mut block_writes: Vec<Vec<WriteOp>> = Vec::with_capacity(sync.blocks.len());
-        let mut block_bodies: Vec<Vec<ActionBody>> = Vec::with_capacity(sync.blocks.len());
+        let mut block_bodies: Vec<Vec<TxBody>> = Vec::with_capacity(sync.blocks.len());
         let mut block_signers: Vec<Vec<RecordSigners>> = Vec::with_capacity(sync.blocks.len());
         let mut block_releases: Vec<Vec<ReleaseListEntry>> = Vec::with_capacity(sync.blocks.len());
         for block in &sync.blocks {
             let header = &block.stored.header;
             // Each transaction's body: of a covered one as the interval holds it, of another
             // the copy fetched whole, signed by the keys its entry names.
-            let mut tx_bodies: Vec<ActionBody> = Vec::with_capacity(block.tx_list.len());
+            let mut tx_bodies: Vec<TxBody> = Vec::with_capacity(block.tx_list.len());
             for (tx_hash, record) in block
                 .tx_list
                 .iter()

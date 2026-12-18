@@ -7,8 +7,8 @@ use jsonrpsee::core::RegisterMethodError;
 use jsonrpsee::types::error::ErrorCode;
 use jsonrpsee::types::{ErrorObjectOwned, Params};
 use ledger_core::{
-    ActionBodyError, AlertTransitionError, DecodeError, PolicyAction, PolicyChangeError,
-    PreparationError, RoleListError, SignaturePosition, SignerError, decode_exact,
+    AlertTransitionError, DecodeError, PolicyAction, PolicyChangeError, PreparationError,
+    RoleListError, SignaturePosition, SignerError, TxBodyError, decode_exact,
 };
 use starknet_pq_net::service::{BlockParts, NodeHandle, SubmitReport};
 use starknet_pq_p2p::hash::TxHash;
@@ -277,13 +277,13 @@ fn signer_error(action: PolicyAction, error: SignerError) -> ApiError {
 fn rule_error(action: PolicyAction, failure: TxFailure) -> ApiError {
     match failure {
         TxFailure::PriceBelowMinimum => ApiError::PriceBelowMinimum,
-        TxFailure::Body(ActionBodyError::PriorityAbovePrice) => ApiError::PriorityAbovePrice,
-        TxFailure::Body(ActionBodyError::ZeroTransferAmount) => ApiError::ZeroTransferAmount,
-        TxFailure::Body(ActionBodyError::SelfTransfer) => ApiError::SelfTransfer,
-        TxFailure::Body(ActionBodyError::DuplicateRecipient) => ApiError::DuplicateRecipient,
-        TxFailure::Body(ActionBodyError::InvalidRecipientOrder) => ApiError::InvalidRecipientOrder,
-        TxFailure::Body(ActionBodyError::InvalidAlertLevel) => ApiError::InvalidAlertLevel,
-        TxFailure::Body(ActionBodyError::InvalidPolicy(_)) => ApiError::InvalidAccountPolicy,
+        TxFailure::Body(TxBodyError::PriorityAbovePrice) => ApiError::PriorityAbovePrice,
+        TxFailure::Body(TxBodyError::ZeroTransferAmount) => ApiError::ZeroTransferAmount,
+        TxFailure::Body(TxBodyError::SelfTransfer) => ApiError::SelfTransfer,
+        TxFailure::Body(TxBodyError::DuplicateRecipient) => ApiError::DuplicateRecipient,
+        TxFailure::Body(TxBodyError::InvalidRecipientOrder) => ApiError::InvalidRecipientOrder,
+        TxFailure::Body(TxBodyError::InvalidAlertLevel) => ApiError::InvalidAlertLevel,
+        TxFailure::Body(TxBodyError::InvalidPolicy(_)) => ApiError::InvalidAccountPolicy,
         TxFailure::PriorityFeeAboveCap { priority, cap } => {
             ApiError::PriorityAboveCap { priority, cap }
         }
@@ -343,7 +343,7 @@ async fn submit_transaction(
             _ => ApiError::MalformedTransaction,
         }
     })?;
-    let action = transaction.body.payload.action();
+    let action = transaction.body.action.policy_action();
     let network = context.network.network_id;
     let rules = context.node.admission_rules();
     rules

@@ -22,8 +22,8 @@ use std::path::Path;
 use ledger_core::encoding::{Decode, DecodeError, Encode, Reader, decode_exact};
 use ledger_core::transaction::Transaction;
 use ledger_core::{
-    AccountPolicyState, AccountRecord, ActionBody, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer,
-    DelayedTransferKey, PublicKey, RoleLists, WatcherState,
+    AccountPolicyState, AccountRecord, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer,
+    DelayedTransferKey, PublicKey, RoleLists, TxBody, WatcherState,
 };
 use redb::{
     Database, Durability, MultimapTableDefinition, ReadTransaction, ReadableDatabase,
@@ -593,7 +593,7 @@ impl RedbStorage {
     fn try_map_bodies<T>(
         read: &ReadTransaction,
         tx_hashes: &[TxHash],
-        map: impl Fn(TxHash, ActionBody) -> T,
+        map: impl Fn(TxHash, TxBody) -> T,
     ) -> Result<Vec<Option<T>>, redb::Error> {
         let (txs, tx_bodies) = (read.open_table(TXS)?, read.open_table(TX_BODIES)?);
         let mut bodies = Vec::with_capacity(tx_hashes.len());
@@ -602,7 +602,7 @@ impl RedbStorage {
                 // A signed copy starts with the body. Leave the entire authorization unread.
                 Some(row) => Some(or_abort(
                     "txs",
-                    ActionBody::decode_from(&mut Reader::new(row.value())),
+                    TxBody::decode_from(&mut Reader::new(row.value())),
                 )),
                 None => tx_bodies
                     .get(tx_hash.as_bytes())?
@@ -618,7 +618,7 @@ impl RedbStorage {
     fn try_signed_bodies(
         &self,
         tx_hashes: &[TxHash],
-    ) -> Result<Vec<Option<(ActionBody, RecordSigners)>>, redb::Error> {
+    ) -> Result<Vec<Option<(TxBody, RecordSigners)>>, redb::Error> {
         let read = self.database.begin_read()?;
         let (txs, tx_bodies) = (read.open_table(TXS)?, read.open_table(TX_BODIES)?);
         let proven_signers = read.open_table(PROVEN_SIGNERS)?;
@@ -626,7 +626,7 @@ impl RedbStorage {
         for tx_hash in tx_hashes {
             if let Some(row) = txs.get(tx_hash.as_bytes())? {
                 let signed = decoded("txs", row.value(), |reader| {
-                    let body = ActionBody::decode_from(reader)?;
+                    let body = TxBody::decode_from(reader)?;
                     let signers = RoleLists::<StoredSigner>::decode_from(reader)?;
                     Ok::<_, DecodeError>((body, RecordSigners::of_signatures(&signers)))
                 });
@@ -835,12 +835,12 @@ impl Storage for RedbStorage {
     }
 
     /// One read transaction over both tables.
-    fn tx_body(&self, tx_hash: TxHash) -> Option<ActionBody> {
+    fn tx_body(&self, tx_hash: TxHash) -> Option<TxBody> {
         self.tx_bodies(&[tx_hash]).pop().flatten()
     }
 
     /// One read transaction for all of `tx_hashes`.
-    fn tx_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<ActionBody>> {
+    fn tx_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<TxBody>> {
         let read = or_abort("reading bodies", self.database.begin_read());
         or_abort(
             "txs and tx_bodies",
@@ -895,7 +895,7 @@ impl Storage for RedbStorage {
     }
 
     /// One read transaction for all of `tx_hashes`, over the three tables.
-    fn signed_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<(ActionBody, RecordSigners)>> {
+    fn signed_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<(TxBody, RecordSigners)>> {
         or_abort(
             "txs, tx_bodies and proven_signers",
             self.try_signed_bodies(tx_hashes),

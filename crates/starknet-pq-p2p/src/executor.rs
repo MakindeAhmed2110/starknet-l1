@@ -30,7 +30,7 @@ use crate::release_outcome::{ReleaseListEntry, outcomes_of, release_commitment};
 use crate::release_phase::run_release_phase;
 use crate::rules::ConsensusRules;
 use crate::storage::{AccountRecord, BlockUndo, StateRow, StateStorage, WriteOp};
-use crate::transaction::{ActionBody, Amount};
+use crate::transaction::{Amount, TxBody};
 use crate::transfer_status::TransferStatusEntry;
 use crate::tx_execution::{
     ExecutionParams, Pricing, ResolvedSigners, Signers, TxFailure, TxOutcome, execute_signed_tx,
@@ -96,12 +96,12 @@ pub struct AppliedBlock {
 /// A transaction body and the signer keys committed by its block entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SignedBody<'a> {
-    pub body: &'a ActionBody,
+    pub body: &'a TxBody,
     pub signers: &'a Signers,
 }
 
 impl<'a> SignedBody<'a> {
-    pub(crate) fn from_entry(body: &'a ActionBody, entry: &'a TxListEntry) -> Self {
+    pub(crate) fn from_entry(body: &'a TxBody, entry: &'a TxListEntry) -> Self {
         Self {
             body,
             signers: &entry.keys,
@@ -308,7 +308,7 @@ impl Executor {
         storage: &impl StateStorage,
         params: &ExecutionParams,
         now: u64,
-        body: &ActionBody,
+        body: &TxBody,
         signers: &Signers,
     ) -> Result<TxOutcome, TxFailure> {
         let mut state = BlockState::new(self, storage);
@@ -440,7 +440,7 @@ fn execute_transactions(
             .ok_or(StateFailure::Overflow { index })?;
         signers.push(tx_signers);
         if let Some(release_time) = outcome.release_time {
-            delayed_requests.push((transaction.body.action_hash(params.network), release_time));
+            delayed_requests.push((transaction.body.tx_hash(params.network), release_time));
         }
     }
     let block_totals = BlockTotals {

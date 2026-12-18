@@ -62,14 +62,14 @@ fn transaction(sender: u8, nonce: u64) -> Transaction {
         &vec![nonce.to_le_bytes()[0]; scheme.signature_bytes()],
     )
     .expect("the scheme's signature length");
-    let body = ActionBody {
+    let body = TxBody {
         version: TransactionVersion::V1,
 
         sender: sender_address(sender),
         nonce: Nonce(nonce),
         price: GasPrice(3),
         priority: GasPrice(1),
-        payload: Action::Transfer(
+        action: Action::Transfer(
             TripletIndex::new(0).unwrap(),
             Transfers::new(vec![Transfer {
                 recipient: Address::from([9; 32]),
@@ -424,7 +424,7 @@ fn writes() -> Vec<Vec<WriteOp>> {
 struct TxContents {
     tx_hash: TxHash,
     row: Option<Transaction>,
-    body: Option<ActionBody>,
+    body: Option<TxBody>,
     held: bool,
     blocks_including: Vec<(BlockHash, u32)>,
     proven_by: Option<BlockHash>,
@@ -456,9 +456,9 @@ fn signer_keys(owner_bits: u8, custody_bits: u8) -> SignerKeys {
 struct Contents {
     txs: Vec<TxContents>,
     /// The bodies of the known transactions, read in one go.
-    bodies_read_together: Vec<Option<ActionBody>>,
+    bodies_read_together: Vec<Option<TxBody>>,
     /// The known transactions as a block executes them, read in one go.
-    signed_bodies_read_together: Vec<Option<(ActionBody, RecordSigners)>>,
+    signed_bodies_read_together: Vec<Option<(TxBody, RecordSigners)>>,
     pool_members: Vec<(TxHash, u64)>,
     blocks: Vec<BlockRows>,
     /// The undo record of every stored block, `None` for a block that has none.
@@ -560,12 +560,12 @@ fn contents(storage: &impl Storage) -> Contents {
         .collect();
     let mut bans = storage.bans();
     bans.sort();
-    let one_by_one: Vec<Option<ActionBody>> =
+    let one_by_one: Vec<Option<TxBody>> =
         txs.iter().map(|tx: &TxContents| tx.body.clone()).collect();
     assert_eq!(bodies_read_together, one_by_one);
     // Read together, each is its row's body with the keys of its signatures, or its body
     // with the keys its row without an authorization was written with.
-    let signed_one_by_one: Vec<Option<(ActionBody, RecordSigners)>> = txs
+    let signed_one_by_one: Vec<Option<(TxBody, RecordSigners)>> = txs
         .iter()
         .map(|tx: &TxContents| {
             let signers = match &tx.row {
@@ -1410,7 +1410,7 @@ fn generated_txs(
     executor: &Executor,
     on_disk: &RedbStorage,
     block: &GeneratedBlock,
-) -> Vec<(ActionBody, Signers)> {
+) -> Vec<(TxBody, Signers)> {
     let mut num_sent = [0u64; NUM_GENERATED_ACCOUNTS as usize];
     block
         .1
@@ -1419,14 +1419,14 @@ fn generated_txs(
             let sent = &mut num_sent[usize::from(*sender)];
             let nonce = *executor.view(on_disk, generated_address(*sender)).nonce + *sent;
             *sent += 1;
-            let body = ActionBody {
+            let body = TxBody {
                 version: TransactionVersion::V1,
 
                 sender: generated_address(*sender),
                 nonce: Nonce(nonce),
                 price: GasPrice(4),
                 priority: GasPrice(1),
-                payload: Action::Transfer(
+                action: Action::Transfer(
                     TripletIndex::new(0).unwrap(),
                     Transfers::new(vec![Transfer {
                         recipient: generated_address(*recipient),

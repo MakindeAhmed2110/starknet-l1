@@ -93,13 +93,13 @@ fn every_payment_has_the_fake_payment_gas() {
     let payments = default_payments(Arc::clone(&accounts), 0..accounts.len(), 5);
     let body_of = |account: usize, nonce: u64| {
         let payment = payments.payment(account, Nonce(nonce));
-        ActionBody {
+        TxBody {
             version: TransactionVersion::V1,
             sender: accounts.address(account),
             nonce: Nonce(nonce),
             price: payment.price,
             priority: payment.priority,
-            payload: Action::Transfer(TripletIndex::new(0).unwrap(), payment.transfers),
+            action: Action::Transfer(TripletIndex::new(0).unwrap(), payment.transfers),
             metadata: None,
         }
     };
@@ -267,7 +267,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
     let change = policy.with_single_key(recovery_key.clone()).unwrap();
     assert_eq!(recovery.body.nonce, RECOVERY_NONCE);
     assert_eq!(
-        recovery.body.payload,
+        recovery.body.action,
         Action::ChangePolicy(TripletIndex::new(1).unwrap(), change.clone())
     );
     recovery
@@ -284,7 +284,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
         .send(5, payments.order(5, Nonce(*RECOVERY_NONCE + 1)), 1_010)
         .unwrap();
     assert_eq!(
-        payment.body.payload,
+        payment.body.action,
         Action::Transfer(
             TripletIndex::new(0).unwrap(),
             payments.payment(5, Nonce(*RECOVERY_NONCE + 1)).transfers
@@ -339,7 +339,7 @@ fn test_the_overdrawn_amount_exceeds_fees_at_the_default_price() {
             1_000,
         )
         .unwrap();
-    let Action::Transfer(_, transfers) = &overdraft.body.payload else {
+    let Action::Transfer(_, transfers) = &overdraft.body.action else {
         panic!("an overdraft is a transfer");
     };
     let most_fees = *FUNDED_BALANCE - *transfers.as_slice()[0].amount;

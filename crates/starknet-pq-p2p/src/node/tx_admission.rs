@@ -11,7 +11,7 @@ use crate::node::fast_sync::count_of;
 use crate::pool::{CheckedBid, PoolEntry};
 use crate::rules::ConsensusRules;
 use crate::storage::{Storage, WriteOp};
-use crate::transaction::{ActionBody, Transaction, authorization_digest, size_bytes};
+use crate::transaction::{Transaction, TxBody, authorization_digest, size_bytes};
 use crate::tx_execution::{TxFailure, check_body};
 use crate::tx_list_entry::TxListEntry;
 
@@ -29,7 +29,7 @@ pub struct AdmissionRules {
 
 impl AdmissionRules {
     /// Validate `body` against the network rules, including the minimum price.
-    pub fn check_body(&self, body: &ActionBody) -> Result<(), TxFailure> {
+    pub fn check_body(&self, body: &TxBody) -> Result<(), TxFailure> {
         check_body(self.signature_schemes, body)?;
         if body.price < self.min_price {
             return Err(TxFailure::PriceBelowMinimum);
@@ -172,8 +172,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Fast sync can check a body without its authorization (design §8.7).
-    pub(super) fn is_body_includable(&self, action: &ActionBody) -> bool {
-        self.admission_rules().check_body(action).is_ok()
+    pub(super) fn is_body_includable(&self, body: &TxBody) -> bool {
+        self.admission_rules().check_body(body).is_ok()
     }
 
     /// Returns the gas required at the current head or the reason for refusal.
@@ -248,7 +248,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Check both bids on the same head. Return the hash to move to waiting if the
     /// offer wins and is authorized. A stale incumbent skips waiting.
-    fn replacement(&mut self, body: &ActionBody, id: TxHash) -> Result<Option<TxHash>, Refusal> {
+    fn replacement(&mut self, body: &TxBody, id: TxHash) -> Result<Option<TxHash>, Refusal> {
         let head = self.chain.head().hash;
         let cached = self.pool.get(id).and_then(|entry| entry.checked_bid);
         let policy_state = self.account_policy_state(body.sender);
@@ -256,8 +256,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .active
             .as_ref()
             .map_or(PolicyRef::Initial, PolicyRef::Stored);
-        let bid = |body: &ActionBody| {
-            let action = match &body.payload {
+        let bid = |body: &TxBody| {
+            let action = match &body.action {
                 Action::Transfer(index, _) => PoolAction::Transfer(
                     active
                         .transfer_triplets()
@@ -599,7 +599,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// The body of a transaction the node holds, with or without its authorization (design
     /// §8.7): what the stateless block rules and execution read.
-    pub(crate) fn held_body(&self, tx_hash: TxHash) -> Option<ActionBody> {
+    pub(crate) fn held_body(&self, tx_hash: TxHash) -> Option<TxBody> {
         self.pending
             .held(tx_hash)
             .map(|tx| tx.body.clone())

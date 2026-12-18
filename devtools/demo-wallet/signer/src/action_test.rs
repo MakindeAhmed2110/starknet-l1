@@ -1,14 +1,13 @@
 use ledger_core::transaction::Transaction;
 use ledger_core::{
-    Action, ActionBody, ActionBodyError, Address, Amount, Delay, Digest, Encode, GasPrice,
-    Metadata, NetworkId, Nonce, RoleListError, RoleLists, SchemeSet, SignaturePosition,
-    SignatureScheme, SigningKey, TransactionVersion, Transfer, Transfers, TripletIndex,
-    decode_exact,
+    Action, Address, Amount, Delay, Digest, Encode, GasPrice, Metadata, NetworkId, Nonce,
+    RoleListError, RoleLists, SchemeSet, SignaturePosition, SignatureScheme, SigningKey,
+    TransactionVersion, Transfer, Transfers, TripletIndex, TxBody, TxBodyError, decode_exact,
 };
 
 use super::{
     ActionError, ActionKindRequest, ActionRequest, PreviewContext, SigningMode, TransferLine,
-    action_body, preview_action, sign_action,
+    preview_action, sign_action, tx_body,
 };
 use crate::decimal_amount::AmountError;
 use crate::hex_bytes::{HexError, from_hex, to_hex};
@@ -77,8 +76,8 @@ fn request(nonce: u64, transfers: &[(u8, &str)]) -> ActionRequest {
     }
 }
 
-fn body(nonce: u64, transfers: &[(u8, &str)]) -> ActionBody {
-    action_body(sender(), &request(nonce, transfers)).unwrap()
+fn body(nonce: u64, transfers: &[(u8, &str)]) -> TxBody {
+    tx_body(sender(), &request(nonce, transfers)).unwrap()
 }
 
 /// The sender uses its initial policy and the recipients `new_recipients` have no record.
@@ -97,7 +96,7 @@ fn context(new_recipients: &[Address], base_price: u128, balance: u128) -> Previ
 
 fn preview_transfer(
     own_address: Address,
-    body: &ActionBody,
+    body: &TxBody,
     new_recipients: &[Address],
     base_price: u128,
     balance: u128,
@@ -112,7 +111,7 @@ fn preview_transfer(
 
 fn sign_transfer(
     signing_key: &SigningKey,
-    body: ActionBody,
+    body: TxBody,
 ) -> Result<super::SignedAction, ActionError> {
     sign_action(
         body,
@@ -144,13 +143,13 @@ fn transfers(lines: &[(u8, u128)]) -> Transfers {
 fn test_builds_the_action_the_request_names() {
     assert_eq!(
         body(LATER_NONCE, &[(2, "250000"), (3, "5")]),
-        ActionBody {
+        TxBody {
             version: TransactionVersion::V1,
             sender: sender(),
             nonce: Nonce(LATER_NONCE),
             price: GasPrice(2),
             priority: GasPrice(1),
-            payload: Action::Transfer(
+            action: Action::Transfer(
                 TripletIndex::new(0).unwrap(),
                 transfers(&[(2, 250_000), (3, 5)])
             ),
@@ -173,7 +172,7 @@ fn test_uses_the_same_sender_at_every_nonce() {
 
 #[test]
 fn test_transfer_list_limits_and_recipient_rules() {
-    let body_of = |transfers: &[(u8, &str)]| action_body(sender(), &request(1, transfers));
+    let body_of = |transfers: &[(u8, &str)]| tx_body(sender(), &request(1, transfers));
     assert_eq!(body_of(&[]).map(|body| body.encoded_len()), Ok(77));
     assert_eq!(
         body_of(&[(2, "10"), (3, "0")]),
@@ -181,17 +180,15 @@ fn test_transfer_list_limits_and_recipient_rules() {
     );
     assert_eq!(
         body_of(&[(1, "1")]),
-        Err(ActionError::Recipients(ActionBodyError::SelfTransfer))
+        Err(ActionError::Recipients(TxBodyError::SelfTransfer))
     );
     assert_eq!(
         body_of(&[(3, "2"), (2, "1")]),
-        Err(ActionError::Recipients(
-            ActionBodyError::InvalidRecipientOrder
-        ))
+        Err(ActionError::Recipients(TxBodyError::InvalidRecipientOrder))
     );
     assert_eq!(
         body_of(&[(2, "1"), (2, "2")]),
-        Err(ActionError::Recipients(ActionBodyError::DuplicateRecipient))
+        Err(ActionError::Recipients(TxBodyError::DuplicateRecipient))
     );
     let seventeen: Vec<(u8, &str)> = (0..17).map(|index| (index, "1")).collect();
     assert_eq!(
@@ -212,7 +209,7 @@ fn test_names_the_field_that_is_malformed() {
     let mut bad_price = request(1, &[(2, "1")]);
     bad_price.price = "1.5".to_owned();
     assert_eq!(
-        action_body(sender(), &bad_price),
+        tx_body(sender(), &bad_price),
         Err(ActionError::Amount {
             field: "price".to_owned(),
             error: AmountError::NotADigit { position: 1 }
@@ -224,7 +221,7 @@ fn test_names_the_field_that_is_malformed() {
     };
     transfers[0].recipient = "0x12".to_owned();
     assert_eq!(
-        action_body(sender(), &bad_recipient),
+        tx_body(sender(), &bad_recipient),
         Err(ActionError::Recipient {
             index: 0,
             error: HexError::WrongLength {
@@ -234,7 +231,7 @@ fn test_names_the_field_that_is_malformed() {
         })
     );
     assert_eq!(
-        action_body(sender(), &request(1, &[(2, "-5")])),
+        tx_body(sender(), &request(1, &[(2, "-5")])),
         Err(ActionError::Amount {
             field: "amount of transfer 0".to_owned(),
             error: AmountError::NotADigit { position: 0 }
@@ -249,13 +246,13 @@ const METADATA_HEX: &str = "0x404142434445464748494a4b4c4d4e4f505152535455565758
 fn test_a_request_carries_the_metadata_it_names_and_none_otherwise() {
     // No metadata unless the request names some.
     let without = request(LATER_NONCE, &[(2, "250000")]);
-    assert_eq!(action_body(sender(), &without).unwrap().metadata, None);
+    assert_eq!(tx_body(sender(), &without).unwrap().metadata, None);
     // The 32 bytes the request names, in the order it writes them.
     let with = ActionRequest {
         metadata: Some(METADATA_HEX.to_owned()),
         ..without.clone()
     };
-    let body = action_body(sender(), &with).unwrap();
+    let body = tx_body(sender(), &with).unwrap();
     assert_eq!(
         body.metadata,
         Some(Metadata(core::array::from_fn(|index| {
@@ -264,9 +261,9 @@ fn test_a_request_carries_the_metadata_it_names_and_none_otherwise() {
     );
     assert_eq!(
         body,
-        ActionBody {
+        TxBody {
             metadata: body.metadata,
-            ..action_body(sender(), &without).unwrap()
+            ..tx_body(sender(), &without).unwrap()
         }
     );
     // 64 zeros are metadata, not none.
@@ -275,7 +272,7 @@ fn test_a_request_carries_the_metadata_it_names_and_none_otherwise() {
         ..without.clone()
     };
     assert_eq!(
-        action_body(sender(), &zeros).unwrap().metadata,
+        tx_body(sender(), &zeros).unwrap().metadata,
         Some(Metadata([0; 32]))
     );
     // The page sends it as the field `metadata`, and may leave it out.
@@ -297,11 +294,11 @@ fn test_a_request_carries_the_metadata_it_names_and_none_otherwise() {
 
     // It is signed with the rest of the body, and the node reads it back.
     let account = slh_sha2_account();
-    let body = action_body(account.address(), &with).unwrap();
+    let body = tx_body(account.address(), &with).unwrap();
     let signed = sign_transfer(account.signing_key(), body.clone()).unwrap();
     assert_eq!(
         signed.hash,
-        to_hex(body.action_hash(NetworkId(NETWORK)).as_bytes())
+        to_hex(body.tx_hash(NetworkId(NETWORK)).as_bytes())
     );
     assert_eq!(signed.body_bytes, 157);
     let transaction = decoded(&signed.raw);
@@ -312,7 +309,7 @@ fn test_a_request_carries_the_metadata_it_names_and_none_otherwise() {
 #[test]
 fn test_refuses_metadata_that_is_not_32_bytes_of_hex() {
     let with = |metadata: &str| {
-        action_body(
+        tx_body(
             sender(),
             &ActionRequest {
                 metadata: Some(metadata.to_owned()),
@@ -494,11 +491,11 @@ fn decoded(raw_hex: &str) -> Transaction {
 #[test]
 fn test_signs_a_first_payment_the_node_decodes_and_verifies() {
     let account = slh_sha2_account();
-    let body = action_body(account.address(), &request(0, &[(2, "250000")])).unwrap();
+    let body = tx_body(account.address(), &request(0, &[(2, "250000")])).unwrap();
     let signed = sign_transfer(account.signing_key(), body.clone()).unwrap();
     assert_eq!(
         signed.hash,
-        to_hex(body.action_hash(NetworkId(NETWORK)).as_bytes())
+        to_hex(body.tx_hash(NetworkId(NETWORK)).as_bytes())
     );
     let raw = from_hex(&signed.raw).unwrap();
     assert_eq!(raw.len(), signed.transaction_bytes);
@@ -529,7 +526,7 @@ fn test_signs_a_first_payment_the_node_decodes_and_verifies() {
 #[test]
 fn test_signs_a_later_payment_with_the_key_the_account_s_policy_lists() {
     let account = slh_sha2_account();
-    let body = action_body(account.address(), &request(LATER_NONCE, &[(2, "250000")])).unwrap();
+    let body = tx_body(account.address(), &request(LATER_NONCE, &[(2, "250000")])).unwrap();
     let signed = sign_transfer(account.signing_key(), body.clone()).unwrap();
     assert_eq!(signed.body_bytes, 125);
     let transaction = decoded(&signed.raw);
@@ -542,7 +539,7 @@ fn test_signs_under_the_devnet_scheme() {
     let scheme = SignatureScheme::SlhBlake2s128s;
     let key = SigningKey::from_seed(scheme, &[9; 48]).expect("48 bytes is SLH-BLAKE2s-128s's seed");
     let account = WalletAccount::new(key);
-    let body = action_body(account.address(), &request(0, &[(2, "1")])).unwrap();
+    let body = tx_body(account.address(), &request(0, &[(2, "1")])).unwrap();
     let signed = sign_transfer(account.signing_key(), body).unwrap();
     let transaction = decoded(&signed.raw);
     check_signatures(&transaction, Some(account.signing_key()), None);
@@ -561,7 +558,7 @@ fn test_signature_verification_returns_the_key_for_execution_to_check() {
     let account = slh_sha2_account();
     let other_key = SigningKey::from_seed(SignatureScheme::SlhDsaSha2_128s, &[8; 48])
         .expect("48 bytes is SLH-DSA's seed");
-    let later = action_body(account.address(), &request(LATER_NONCE, &[(2, "1")])).unwrap();
+    let later = tx_body(account.address(), &request(LATER_NONCE, &[(2, "1")])).unwrap();
     let transaction = decoded(&sign_transfer(&other_key, later).unwrap().raw);
     check_signatures(&transaction, Some(&other_key), None);
     assert_eq!(
@@ -574,7 +571,7 @@ fn test_signature_verification_returns_the_key_for_execution_to_check() {
 fn test_builds_a_zero_amount_only_when_the_request_allows_it() {
     let mut zero = request(LATER_NONCE, &[(2, "10"), (3, "0")]);
     assert_eq!(
-        action_body(sender(), &zero),
+        tx_body(sender(), &zero),
         Err(ActionError::ZeroAmount { index: 1 })
     );
     let ActionKindRequest::Transfers {
@@ -584,16 +581,13 @@ fn test_builds_a_zero_amount_only_when_the_request_allows_it() {
         panic!("a payment's action is transfers");
     };
     *allow_zero_amounts = true;
-    let body = action_body(sender(), &zero).unwrap();
-    let Action::Transfer(_, transfers) = &body.payload else {
+    let body = tx_body(sender(), &zero).unwrap();
+    let Action::Transfer(_, transfers) = &body.action else {
         panic!("a payment's action is transfers");
     };
     assert_eq!(transfers.as_slice()[1].amount, Amount(0));
     // The node's Amount rule: such a body is never includable.
-    assert_eq!(
-        body.check(schemes()),
-        Err(ActionBodyError::ZeroTransferAmount)
-    );
+    assert_eq!(body.check(schemes()), Err(TxBodyError::ZeroTransferAmount));
 }
 
 #[test]
@@ -620,7 +614,7 @@ fn test_reads_allow_zero_amounts_from_json_and_takes_its_absence_as_false() {
 #[test]
 fn test_owner_signature_precedes_the_guardian_count() {
     let account = slh_sha2_account();
-    let body = action_body(account.address(), &request(LATER_NONCE, &[(2, "1")])).unwrap();
+    let body = tx_body(account.address(), &request(LATER_NONCE, &[(2, "1")])).unwrap();
     let raw = from_hex(
         &sign_transfer(account.signing_key(), body.clone())
             .unwrap()
@@ -689,7 +683,7 @@ fn test_signs_both_only_with_both_keys() {
     let owner = slh_sha2_account();
     let guardian_key = SigningKey::from_seed(SignatureScheme::SlhDsaSha2_128s, &[8; 48])
         .expect("48 bytes is SLH-DSA's seed");
-    let body = action_body(
+    let body = tx_body(
         owner.address(),
         &later_request(SigningMode::Both, payment(2, "1")),
     )
@@ -746,16 +740,16 @@ fn test_a_recovery_is_the_guardian_s_alone_for_the_account_it_names() {
         )
     };
     assert_eq!(
-        action_body(guardian.address(), &recovery(None, LATER_NONCE)),
+        tx_body(guardian.address(), &recovery(None, LATER_NONCE)),
         Err(ActionError::RecoveryWithoutSender)
     );
-    let at_zero = action_body(
+    let at_zero = tx_body(
         guardian.address(),
         &recovery(Some(to_hex(guarded.as_bytes())), 0),
     )
     .unwrap();
     assert_eq!(at_zero.sender, guarded);
-    let body = action_body(
+    let body = tx_body(
         guardian.address(),
         &recovery(Some(to_hex(guarded.as_bytes())), LATER_NONCE),
     )
@@ -820,7 +814,7 @@ fn test_prices_a_change_by_the_policy_it_leaves() {
     let mut proposed_policy = policy_view(slh_sha2_account().policy());
     proposed_policy.transfer_triplets[0].delay = Delay::TenMinutes.tag();
     let proposal = |proposed_policy| {
-        action_body(
+        tx_body(
             sender(),
             &later_request(
                 SigningMode::Owner,
@@ -832,7 +826,7 @@ fn test_prices_a_change_by_the_policy_it_leaves() {
         )
     };
     let body = proposal(proposed_policy.clone()).unwrap();
-    let Action::ChangePolicy(_, changed) = &body.payload else {
+    let Action::ChangePolicy(_, changed) = &body.action else {
         panic!("expected policy replacement");
     };
     let preview = preview_action(
@@ -860,13 +854,13 @@ fn test_prices_a_change_by_the_policy_it_leaves() {
 #[test]
 fn test_an_alert_names_a_level_and_costs_what_every_action_costs() {
     let alert = |level| {
-        action_body(
+        tx_body(
             sender(),
             &later_request(SigningMode::Owner, ActionKindRequest::Alert { level }),
         )
     };
     assert_eq!(
-        alert(3).map(|body| body.payload),
+        alert(3).map(|body| body.action),
         Ok(Action::Alert(Delay::TwoHours))
     );
     assert_eq!(alert(2), Err(ActionError::AlertLevel { level: 2 }));

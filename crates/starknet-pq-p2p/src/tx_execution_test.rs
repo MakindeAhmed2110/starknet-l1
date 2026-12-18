@@ -7,9 +7,9 @@ use crate::test_world::{
 };
 use crate::tx_execution::{Signers, TxFailure};
 use ledger_core::{
-    AccountPolicy, ActionBodyError, AlertTransitionError, BoundedVec, Delay, GasAmount, GasPrice,
+    AccountPolicy, AlertTransitionError, BoundedVec, Delay, GasAmount, GasPrice,
     MAX_BLOCK_TIMESTAMP, Metadata, PolicyChangeError, PreparationError, SignaturePosition,
-    SignerError, Triplet,
+    SignerError, Triplet, TxBodyError,
 };
 use proptest::prelude::*;
 
@@ -39,11 +39,11 @@ fn test_body_checks_precede_nonce_and_account_checks() {
     for (tx, error) in [
         (
             transfer(&sender, 42, &[(fresh(44), 0)]),
-            ActionBodyError::ZeroTransferAmount,
+            TxBodyError::ZeroTransferAmount,
         ),
         (
             alert(&sender, 42, Delay::TenMinutes),
-            ActionBodyError::InvalidAlertLevel,
+            TxBodyError::InvalidAlertLevel,
         ),
     ] {
         assert_eq!(world.failure(START, &tx), TxFailure::Body(error));

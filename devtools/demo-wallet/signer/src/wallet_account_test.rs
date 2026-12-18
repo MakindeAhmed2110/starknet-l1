@@ -7,7 +7,7 @@ use ledger_core::{
 
 use super::WalletAccount;
 use crate::action::{
-    ActionKindRequest, ActionRequest, SigningMode, TransferLine, action_body, sign_action,
+    ActionKindRequest, ActionRequest, SigningMode, TransferLine, sign_action, tx_body,
 };
 use crate::hex_bytes::{HexError, from_hex, to_hex};
 use crate::seed_key::SeedKeyError;
@@ -84,7 +84,7 @@ fn test_signs_a_transfer_of_an_odd_account_with_account_0_as_its_guardian() {
     let odd = WalletAccount::funded(7, 1, &[SLH_BLAKE2S]);
     let account_0 = WalletAccount::funded(7, 0, &[SLH_BLAKE2S]);
     assert_eq!(odd.guardian(), Some(account_0.address()));
-    let body = action_body(odd.address(), &request).unwrap();
+    let body = tx_body(odd.address(), &request).unwrap();
     let enabled = SchemeSet::single(SLH_BLAKE2S);
     assert_eq!(body.check(enabled), Ok(()));
     let signed = sign_action(

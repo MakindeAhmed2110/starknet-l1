@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use ledger_core::domain_tags::{ACTION_HASH_TAG, BLOCK_HASH_TAG};
+use ledger_core::domain_tags::{BLOCK_HASH_TAG, TX_HASH_TAG};
 use ledger_core::{
     AccountPolicy, BoundedVec, Delay, GasAmount, GasPrice, LogicalKey, METADATA_BYTES, Metadata,
     NetworkId, PublicKey, RoleLists, SignatureScheme, TransactionVersion, Triplet, TripletIndex,
@@ -15,7 +15,7 @@ use starknet_pq_p2p::hash::{BlockHash, Digest};
 use starknet_pq_p2p::node::{PolicyStateAtHead, TxInclusion};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
-use starknet_pq_p2p::transaction::{Action, ActionBody, Amount, Nonce, Transfer, Transfers};
+use starknet_pq_p2p::transaction::{Action, Amount, Nonce, Transfer, Transfers, TxBody};
 use starknet_pq_p2p::transfer_status::DelayedStatusError;
 use starknet_pq_p2p::units::Height;
 use starknet_pq_pow::aux_pow::ChainId;
@@ -315,19 +315,19 @@ fn a_submission_names_the_hash_and_the_place() {
 }
 
 /// A body of account 7 at nonce 3 that does `action`.
-fn body_with(payload: Action) -> ActionBody {
-    ActionBody {
+fn body_with(action: Action) -> TxBody {
+    TxBody {
         version: TransactionVersion::V1,
         sender: Address(Digest([7; 32])),
         nonce: Nonce(3),
         price: GasPrice(30),
         priority: GasPrice(2),
-        payload,
+        action,
         metadata: None,
     }
 }
 
-fn body() -> ActionBody {
+fn body() -> TxBody {
     body_with(Action::Transfer(
         TripletIndex::new(0).unwrap(),
         Transfers::new(vec![
@@ -370,7 +370,7 @@ fn test_a_body_that_is_not_a_transfer_shows_what_its_action_carries() {
 fn test_a_body_shows_its_metadata_as_hex_and_none_as_null() {
     let metadata_bytes: [u8; METADATA_BYTES] =
         core::array::from_fn(|index| 0x40 + u8::try_from(index).unwrap());
-    let with = |action: Action, metadata: Option<Metadata>| ActionBody {
+    let with = |action: Action, metadata: Option<Metadata>| TxBody {
         metadata,
         ..body_with(action)
     };
@@ -399,8 +399,8 @@ fn test_a_body_shows_its_metadata_as_hex_and_none_as_null() {
         json!("0x404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f")
     );
     assert_ne!(
-        some.action_hash(NetworkId(1)),
-        with(transfers(), None).action_hash(NetworkId(1))
+        some.tx_hash(NetworkId(1)),
+        with(transfers(), None).tx_hash(NetworkId(1))
     );
     let zeros = BodyResult::from(&with(transfers(), Some(Metadata([0; METADATA_BYTES]))));
     assert_eq!(
@@ -476,11 +476,11 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
     let contents = |bodies| BlockContents {
         bodies,
         ..block_contents(vec![TxListEntry {
-            tx_hash: body.action_hash(NetworkId(1)),
+            tx_hash: body.tx_hash(NetworkId(1)),
             keys: RoleLists::from_single_signers(Some(block_key(0xc1)), Some(block_key(0xc2))),
         }])
     };
-    let tx_hash = to_hex(body.action_hash(NetworkId(1)).as_bytes());
+    let tx_hash = to_hex(body.tx_hash(NetworkId(1)).as_bytes());
     let without = json!({
         "hash": hex_of(0xbb),
         "height": "12",
@@ -708,7 +708,7 @@ fn test_unrequested_raw_fields_are_absent() {
 #[test]
 fn the_raw_form_is_the_header_and_every_body_encoded_beside_the_decoded_fields() {
     let bodies = vec![
-        ActionBody {
+        TxBody {
             metadata: Some(Metadata([0x4d; METADATA_BYTES])),
             ..body()
         },
@@ -792,7 +792,7 @@ fn the_raw_bodies_are_null_and_the_raw_header_is_there_when_the_node_holds_no_bo
     assert_eq!(header_of_raw(&result), header());
     assert_eq!(
         result["tx_entries"][0]["tx_hash"],
-        json!(to_hex(body().action_hash(NetworkId(1)).as_bytes()))
+        json!(to_hex(body().tx_hash(NetworkId(1)).as_bytes()))
     );
 }
 
@@ -893,11 +893,11 @@ fn aux_pow_of(contents: &BlockContents) -> AuxPow {
 
 /// A stored block with `header` under its own hash and `bodies`, each listed under its own hash,
 /// read with its bodies.
-fn block_of(header: BlockHeader, bodies: Vec<ActionBody>) -> BlockContents {
+fn block_of(header: BlockHeader, bodies: Vec<TxBody>) -> BlockContents {
     let tx_list = bodies
         .iter()
         .map(|body| TxListEntry {
-            tx_hash: body.action_hash(NetworkId(1)),
+            tx_hash: body.tx_hash(NetworkId(1)),
             keys: RoleLists::from_single_signers(Some(block_key(0xc1)), None),
         })
         .collect();
@@ -916,7 +916,7 @@ fn block_of(header: BlockHeader, bodies: Vec<ActionBody>) -> BlockContents {
 /// The bytes of a result's hex string `field`, at most those of the longest body, which is
 /// longer than a header.
 fn bytes_of_hex(field: &Value) -> Vec<u8> {
-    from_hex(field.as_str().unwrap(), ActionBody::MAX_ENCODED_BYTES).unwrap()
+    from_hex(field.as_str().unwrap(), TxBody::MAX_ENCODED_BYTES).unwrap()
 }
 
 /// What a result's hex string `field` decodes to, from all of its bytes.
@@ -930,7 +930,7 @@ fn header_of_raw(result: &Value) -> BlockHeader {
 }
 
 /// The bodies a client decodes from a result's `raw_bodies`, in order.
-fn bodies_of_raw(result: &Value) -> Vec<ActionBody> {
+fn bodies_of_raw(result: &Value) -> Vec<TxBody> {
     result["raw_bodies"]
         .as_array()
         .unwrap()
@@ -941,7 +941,7 @@ fn bodies_of_raw(result: &Value) -> Vec<ActionBody> {
 
 /// Asserts what lets a client check a block from the bytes alone, with no decoder: the hash of
 /// `raw_header` under the block hash's tag is the result's `hash`, and the hash of each entry
-/// of `raw_bodies` under the tag of an action's hash is the entry of `tx_entries` at the same
+/// of `raw_bodies` under the transaction hash's tag is the entry of `tx_entries` at the same
 /// position. And `raw_aux_pow` commits to that block hash; its work is not checked here, since
 /// a header of these tests may name a target its AuxPoW was not ground for.
 fn assert_raw_form_hashes_to_the_decoded_one(result: &Value) {
@@ -959,7 +959,7 @@ fn assert_raw_form_hashes_to_the_decoded_one(result: &Value) {
         .map(|raw_body| {
             json!(to_hex(
                 LedgerHasher::hash(
-                    ACTION_HASH_TAG,
+                    TX_HASH_TAG,
                     &[1u64.to_le_bytes().as_slice(), &bytes_of_hex(raw_body)].concat(),
                 )
                 .as_bytes()
@@ -1007,7 +1007,7 @@ fn any_header() -> impl Strategy<Value = BlockHeader> {
 
 /// A body of any sender, nonce, prices and metadata, that pays one recipient or raises an
 /// alert.
-fn any_body() -> impl Strategy<Value = ActionBody> {
+fn any_body() -> impl Strategy<Value = TxBody> {
     let action = prop_oneof![
         (any::<[u8; 32]>(), 1..=u128::MAX).prop_map(|(recipient, amount)| {
             Action::Transfer(
@@ -1029,7 +1029,7 @@ fn any_body() -> impl Strategy<Value = ActionBody> {
         action,
     )
         .prop_map(
-            |(sender, nonce, [price, priority], metadata, action)| ActionBody {
+            |(sender, nonce, [price, priority], metadata, action)| TxBody {
                 sender: Address(Digest(sender)),
                 nonce: Nonce(nonce),
                 price: GasPrice(price),
@@ -1201,7 +1201,7 @@ fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
             effect: None,
         })]),
         ..block_contents(vec![TxListEntry {
-            tx_hash: body.action_hash(NetworkId(1)),
+            tx_hash: body.tx_hash(NetworkId(1)),
             keys: RoleLists::from_single_signers(Some(block_key(0xc1)), Some(block_key(0xc2))),
         }])
     };
