@@ -30,11 +30,11 @@ proptest! {
         let key = |byte| PublicKey::new(scheme, &[byte; 32]).unwrap();
         let index = TripletIndex::new(index).unwrap();
         let action = match kind {
-            0 => Action::Transfer(index, list(recipients.into_iter().map(|(address, amount)| {
+            0 => Action::Transfer { triplet_index: index, transfers: list(recipients.into_iter().map(|(address, amount)| {
                 Transfer { recipient: address.into(), amount: Amount(amount) }
-            }).collect())),
-            1 => Action::ChangePolicy(index, AccountPolicy::single_key(key(sender[0]))),
-            _ => Action::Alert(decode_exact(&[level]).unwrap()),
+            }).collect()) },
+            1 => Action::ChangePolicy { triplet_index: index, proposed_policy: AccountPolicy::single_key(key(sender[0])) },
+            _ => Action::Alert { level: decode_exact(&[level]).unwrap() },
         };
         let body = TxBody {
             version: TransactionVersion::V1,
@@ -73,7 +73,10 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
     }])
     .unwrap();
     let index = TripletIndex::new(2).unwrap();
-    let payment = body(Action::Transfer(index, transfers.clone()));
+    let payment = body(Action::Transfer {
+        triplet_index: index,
+        transfers: transfers.clone(),
+    });
     assert_eq!(
         payment.check(SchemeSet::single(SignatureScheme::SlhBlake2s128f)),
         Ok(())
@@ -98,7 +101,10 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
         id.0.to_string(),
         "4f3034876fb7944f10bc2b08507fa1f58f015bcc3b0bb5c09037d9bcbf83b258"
     );
-    let other_triplet = body(Action::Transfer(TripletIndex::new(1).unwrap(), transfers));
+    let other_triplet = body(Action::Transfer {
+        triplet_index: TripletIndex::new(1).unwrap(),
+        transfers,
+    });
     assert_eq!(
         other_triplet.tx_hash(NetworkId(42)).0.to_string(),
         "cca73e2c02eaa807f4f5cef093c9565f8694cb38a2e40b033fe27163762b3d07"
@@ -150,13 +156,15 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
 
 #[test]
 fn test_alert_has_only_a_level_and_triplet_indices_are_bounded() {
-    let clear = Action::Alert(Delay::Zero);
+    let clear = Action::Alert { level: Delay::Zero };
     assert_eq!(clear.policy_action(), PolicyAction::Alert);
     assert_eq!(clear.encode(), [2, 0]);
     assert_eq!(decode_exact::<Action>(&[2, 0]), Ok(clear));
     assert_eq!(
         decode_exact::<Action>(&[2, 11]),
-        Ok(Action::Alert(Delay::EightWeeks))
+        Ok(Action::Alert {
+            level: Delay::EightWeeks
+        })
     );
     assert_eq!(
         decode_exact::<Action>(&[2, 12]),
@@ -195,7 +203,12 @@ fn test_alert_has_only_a_level_and_triplet_indices_are_bounded() {
 fn test_body_check_allows_empty_transfers_but_rejects_zero_amounts_and_non_alert_durations() {
     let enabled = SchemeSet::single(SignatureScheme::SlhBlake2s128s);
     let index = TripletIndex::new(0).unwrap();
-    let payment = |entries| body(Action::Transfer(index, list(entries)));
+    let payment = |entries| {
+        body(Action::Transfer {
+            triplet_index: index,
+            transfers: list(entries),
+        })
+    };
     assert_eq!(payment(vec![]).check(enabled), Ok(()));
     let transfer = Transfer {
         recipient: [3; 32].into(),
@@ -225,16 +238,21 @@ fn test_body_check_allows_empty_transfers_but_rejects_zero_amounts_and_non_alert
 fn test_body_check_accepts_a_priority_up_to_the_price_for_every_action_and_checks_it_first() {
     let enabled = SchemeSet::single(SignatureScheme::SlhBlake2s128s);
     let index = TripletIndex::new(0).unwrap();
-    let payment = Action::Transfer(
-        index,
-        list(vec![Transfer {
+    let payment = Action::Transfer {
+        triplet_index: index,
+        transfers: list(vec![Transfer {
             recipient: [3; 32].into(),
             amount: Amount(1),
         }]),
-    );
+    };
     let key = PublicKey::new(SignatureScheme::SlhBlake2s128s, &[4; 32]).unwrap();
-    let change = Action::ChangePolicy(index, AccountPolicy::single_key(key));
-    let alert = Action::Alert(Delay::TwoHours);
+    let change = Action::ChangePolicy {
+        triplet_index: index,
+        proposed_policy: AccountPolicy::single_key(key),
+    };
+    let alert = Action::Alert {
+        level: Delay::TwoHours,
+    };
     for action in [payment, change, alert] {
         let priced = |price, priority| TxBody {
             price: GasPrice(price),
@@ -257,13 +275,13 @@ fn test_body_check_accepts_a_priority_up_to_the_price_for_every_action_and_check
     // The fee fields precede the action in the body, and their rule is checked first.
     let zero_amount = TxBody {
         priority: GasPrice(6),
-        ..body(Action::Transfer(
-            index,
-            list(vec![Transfer {
+        ..body(Action::Transfer {
+            triplet_index: index,
+            transfers: list(vec![Transfer {
                 recipient: [3; 32].into(),
                 amount: Amount(0),
             }]),
-        ))
+        })
     };
     assert_eq!(
         zero_amount.check(enabled),
@@ -281,10 +299,10 @@ fn test_recipient_rules_check_the_sender_then_the_first_unordered_pair() {
                 amount: Amount(1),
             })
             .collect();
-        body(Action::Transfer(
-            TripletIndex::new(0).unwrap(),
-            list(entries),
-        ))
+        body(Action::Transfer {
+            triplet_index: TripletIndex::new(0).unwrap(),
+            transfers: list(entries),
+        })
         .check(SchemeSet::single(SignatureScheme::SlhBlake2s128s))
     };
     assert_eq!(check(&[1, 2, 3]), Ok(()));
@@ -320,7 +338,10 @@ fn test_largest_policy_change_with_two_full_signature_lists() {
     )
     .unwrap();
     let index = TripletIndex::new(5).unwrap();
-    let mut change = body(Action::ChangePolicy(index, policy));
+    let mut change = body(Action::ChangePolicy {
+        triplet_index: index,
+        proposed_policy: policy,
+    });
     change.metadata = Some(Metadata([0; 32]));
     assert_eq!(
         change.action.policy_action(),
@@ -359,13 +380,13 @@ fn test_largest_policy_change_with_two_full_signature_lists() {
 
 #[test]
 fn test_two_empty_lists_decode_but_cannot_authorize_an_initial_transfer() {
-    let payment = body(Action::Transfer(
-        TripletIndex::new(0).unwrap(),
-        list(vec![Transfer {
+    let payment = body(Action::Transfer {
+        triplet_index: TripletIndex::new(0).unwrap(),
+        transfers: list(vec![Transfer {
             recipient: [3; 32].into(),
             amount: Amount(1),
         }]),
-    ));
+    });
     let wire = [payment.encode(), vec![0, 0]].concat();
     let transaction = decode_exact::<Transaction>(&wire).unwrap();
     let enabled = SchemeSet::single(SignatureScheme::SlhBlake2s128f);
@@ -403,7 +424,10 @@ fn test_duplicate_watcher_keeps_the_action_and_the_list_position() {
     .unwrap()
     .encode();
     let wire = [
-        body(Action::Alert(Delay::TwoHours)).encode(),
+        body(Action::Alert {
+            level: Delay::TwoHours,
+        })
+        .encode(),
         vec![2],
         entry.clone(),
         entry,
@@ -437,13 +461,13 @@ fn test_authorization_uses_the_active_guardian_and_rechecks_slot_safety() {
         Some(1),
     )
     .unwrap();
-    let payment = body(Action::Transfer(
-        TripletIndex::new(0).unwrap(),
-        list(vec![Transfer {
+    let payment = body(Action::Transfer {
+        triplet_index: TripletIndex::new(0).unwrap(),
+        transfers: list(vec![Transfer {
             recipient: [3; 32].into(),
             amount: Amount(1),
         }]),
-    ));
+    });
     let signers = RoleLists::new(list(vec![key.clone()]), list(vec![key.clone()])).unwrap();
     let mut reads = Vec::new();
     let result = payment.authorize(
@@ -474,7 +498,7 @@ fn test_authorization_uses_the_active_guardian_and_rechecks_slot_safety() {
         ),
         Err(SignerError::WrongScheme(SignaturePosition::Sender(0)))
     );
-    let alert = body(Action::Alert(Delay::Zero));
+    let alert = body(Action::Alert { level: Delay::Zero });
     let watcher = RoleLists::new(list(vec![key]), list(vec![])).unwrap();
     assert_eq!(
         alert.authorize(
@@ -1073,18 +1097,20 @@ fn action_of_vector(action: &Value) -> Action {
     assert_eq!(fields.len(), 1, "one kind of action");
     let (kind, kind_fields) = fields.iter().next().expect("one field");
     match kind.as_str() {
-        "transfer" => Action::Transfer(
-            triplet_index_of_vector(&kind_fields["triplet_index"]),
-            list_of_vector(&kind_fields["transfers"], |transfer| Transfer {
+        "transfer" => Action::Transfer {
+            triplet_index: triplet_index_of_vector(&kind_fields["triplet_index"]),
+            transfers: list_of_vector(&kind_fields["transfers"], |transfer| Transfer {
                 recipient: address_of_hex(&transfer["recipient"]),
                 amount: Amount(integer(&transfer["amount"])),
             }),
-        ),
-        "change_policy" => Action::ChangePolicy(
-            triplet_index_of_vector(&kind_fields["triplet_index"]),
-            policy_of_vector(&kind_fields["policy"]),
-        ),
-        "alert_seconds" => Action::Alert(delay_of_seconds(kind_fields)),
+        },
+        "change_policy" => Action::ChangePolicy {
+            triplet_index: triplet_index_of_vector(&kind_fields["triplet_index"]),
+            proposed_policy: policy_of_vector(&kind_fields["policy"]),
+        },
+        "alert_seconds" => Action::Alert {
+            level: delay_of_seconds(kind_fields),
+        },
         other => panic!("an action of kind {other}"),
     }
 }

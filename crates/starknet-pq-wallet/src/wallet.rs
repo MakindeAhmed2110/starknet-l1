@@ -274,7 +274,7 @@ impl Sent {
     }
 
     fn confirmed_transfer(&self) -> bool {
-        self.confirmed && matches!(self.transaction.body.action, Action::Transfer(..))
+        self.confirmed && matches!(self.transaction.body.action, Action::Transfer { .. })
     }
 
     /// The nonce from which `keep_nonces` counts, at `nonce`: its own, or the account's nonce
@@ -914,7 +914,10 @@ impl Wallet {
                 let total =
                     total_amount(transfers.as_slice()).ok_or(OrderError::InsufficientFunds)?;
                 (
-                    Action::Transfer(first, transfers),
+                    Action::Transfer {
+                        triplet_index: first,
+                        transfers,
+                    },
                     total,
                     payment.price,
                     payment.priority,
@@ -926,7 +929,10 @@ impl Wallet {
                     return Err(OrderError::AlreadyUsed);
                 }
                 (
-                    Action::ChangePolicy(first, entry.account.policy().clone()),
+                    Action::ChangePolicy {
+                        triplet_index: first,
+                        proposed_policy: entry.account.policy().clone(),
+                    },
                     Amount(0),
                     price,
                     priority,
@@ -940,7 +946,10 @@ impl Wallet {
                 })
                 .ok_or(OrderError::NoCancelRow)?;
                 (
-                    Action::ChangePolicy(index, policy.clone()),
+                    Action::ChangePolicy {
+                        triplet_index: index,
+                        proposed_policy: policy.clone(),
+                    },
                     Amount(0),
                     price,
                     priority,
@@ -954,7 +963,10 @@ impl Wallet {
             } => {
                 overdraft_recipient = Some(recipient);
                 (
-                    Action::Transfer(first, one_transfer(recipient, Amount(1))),
+                    Action::Transfer {
+                        triplet_index: first,
+                        transfers: one_transfer(recipient, Amount(1)),
+                    },
                     Amount(1),
                     price,
                     priority,
@@ -978,7 +990,10 @@ impl Wallet {
                     .with_single_key(recovery.key.public_key().clone())
                     .map_err(|_| OrderError::RecoveryThresholdAboveOne)?;
                 (
-                    Action::ChangePolicy(index, proposal),
+                    Action::ChangePolicy {
+                        triplet_index: index,
+                        proposed_policy: proposal,
+                    },
                     Amount(0),
                     price,
                     priority,
@@ -987,11 +1002,17 @@ impl Wallet {
             }
         };
         let triplet = match &action {
-            Action::Transfer(index, _) => active.transfer_triplets()[usize::from(index.get())],
-            Action::ChangePolicy(index, _) => {
-                active.change_policy_triplets()[usize::from(index.get())]
+            Action::Transfer {
+                triplet_index: index,
+                ..
+            } => active.transfer_triplets()[usize::from(index.get())],
+            Action::ChangePolicy {
+                triplet_index: index,
+                ..
+            } => active.change_policy_triplets()[usize::from(index.get())],
+            Action::Alert { .. } => {
+                unreachable!("simulator orders are transfers or policy changes")
             }
-            Action::Alert(_) => unreachable!("simulator orders are transfers or policy changes"),
         };
         let owner = match triplet.owner_threshold() {
             0 => None,
@@ -1022,7 +1043,7 @@ impl Wallet {
         if priority > price {
             return Err(OrderError::InvalidBody(TxBodyError::PriorityAbovePrice));
         }
-        if let Action::Transfer(_, transfers) = &body.action {
+        if let Action::Transfer { transfers, .. } = &body.action {
             check_recipients(entry.address, transfers).map_err(OrderError::InvalidBody)?;
         }
         let max_gas = action_max_gas(&body, num_signatures);
@@ -1037,7 +1058,10 @@ impl Wallet {
                 .checked_sub(most_fees)
                 .filter(|amount| *amount > Amount(0))
                 .ok_or(OrderError::InsufficientFunds)?;
-            body.action = Action::Transfer(first, one_transfer(recipient, amount));
+            body.action = Action::Transfer {
+                triplet_index: first,
+                transfers: one_transfer(recipient, amount),
+            };
             (amount, Some(Amount(0)))
         } else {
             // The amounts of the account's delayed transfers that await their release are
@@ -1064,7 +1088,7 @@ impl Wallet {
     /// Records `signed`, signed from a [`Self::prepare`] of `account`, as sent at `now`.
     pub fn record_sent(&mut self, account: usize, signed: SignedOrder, now: u64) {
         let nonce = signed.nonce;
-        let is_transfer = matches!(signed.transaction.body.action, Action::Transfer(..));
+        let is_transfer = matches!(signed.transaction.body.action, Action::Transfer { .. });
         let sent = Sent {
             transaction: signed.transaction,
             amounts: signed.amounts,

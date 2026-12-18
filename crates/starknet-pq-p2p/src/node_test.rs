@@ -8584,10 +8584,10 @@ fn test_shorter_triplet_replaces_an_expensive_transfer() {
     let mut node = node_with_policy(funded(&[(1, FUNDS), (2, FUNDS)]), 1, policy);
     let expensive = transaction(1, 0, 50, 2, 100);
     let mut lower = body(1, 0, 1, 2, 100);
-    let TxAction::Transfer(ref mut index, _) = lower.action else {
+    let TxAction::Transfer { triplet_index, .. } = &mut lower.action else {
         unreachable!()
     };
-    *index = TripletIndex::new(1).unwrap();
+    *triplet_index = TripletIndex::new(1).unwrap();
     let cheaper = signed_by(1, lower);
     let next = cheaper.tx_hash(TEST_NETWORK);
     assert_eq!(node.submit_transaction(expensive, NOW), SubmitOutcome::Pool);
@@ -9138,10 +9138,10 @@ fn test_admission_judges_a_transaction_at_the_heads_timestamp_and_not_at_the_clo
         1,
         TxBody {
             sender,
-            action: TxAction::ChangePolicy(
-                first_row(),
-                AccountPolicy::single_key(signing_key(1).public_key().clone()),
-            ),
+            action: TxAction::ChangePolicy {
+                triplet_index: first_row(),
+                proposed_policy: AccountPolicy::single_key(signing_key(1).public_key().clone()),
+            },
             ..body(1, 0, 2, 9, 1)
         },
     );
@@ -9229,7 +9229,10 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
         .sign_action(priced(generator.tx_body_with(
             &guardian,
             Nonce(0),
-            TxAction::Transfer(first_row(), guardian_transfers),
+            TxAction::Transfer {
+                triplet_index: first_row(),
+                transfers: guardian_transfers,
+            },
         )))
         .expect("signs");
     deliver(&mut node, peer, &guardian_first);
@@ -9248,7 +9251,10 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
             priced(generator.tx_body_with(
                 &owner,
                 Nonce(0),
-                TxAction::Transfer(first_row(), transfers.clone()),
+                TxAction::Transfer {
+                    triplet_index: first_row(),
+                    transfers: transfers.clone(),
+                },
             )),
             &guardian,
         )
@@ -9528,10 +9534,10 @@ fn test_cancellation_is_reported_only_while_the_drop_block_is_canonical() {
         1,
         TxBody {
             sender: transfer.sender(),
-            action: TxAction::ChangePolicy(
-                first_row(),
-                AccountPolicy::single_key(signing_key(1).public_key().clone()),
-            ),
+            action: TxAction::ChangePolicy {
+                triplet_index: first_row(),
+                proposed_policy: AccountPolicy::single_key(signing_key(1).public_key().clone()),
+            },
             ..body(1, 1, 2, 9, 1)
         },
     );

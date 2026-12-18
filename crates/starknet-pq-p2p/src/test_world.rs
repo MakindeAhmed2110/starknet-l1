@@ -130,7 +130,11 @@ impl Tx {
         self.body.tx_hash(NETWORK)
     }
     pub(crate) fn by_both(mut self, guardian: &TestAccount) -> Self {
-        if let Action::ChangePolicy(index, _) = &mut self.body.action {
+        if let Action::ChangePolicy {
+            triplet_index: index,
+            ..
+        } = &mut self.body.action
+        {
             *index = TripletIndex::new(1).unwrap();
         }
         self.signers = Signers::from_single_signers(
@@ -140,7 +144,11 @@ impl Tx {
         self
     }
     pub(crate) fn by_guardian(mut self, guardian: &TestAccount) -> Self {
-        let Action::ChangePolicy(index, _) = &mut self.body.action else {
+        let Action::ChangePolicy {
+            triplet_index: index,
+            ..
+        } = &mut self.body.action
+        else {
             panic!("guardian recovery requires a change")
         };
         *index = TripletIndex::new(2).unwrap();
@@ -183,13 +191,23 @@ pub(crate) fn transfer(sender: &TestAccount, nonce: u64, list: &[(Address, u128)
     action(
         sender,
         nonce,
-        Action::Transfer(first_row(), transfers(list)),
+        Action::Transfer {
+            triplet_index: first_row(),
+            transfers: transfers(list),
+        },
     )
 }
 
 /// A policy change of `sender` at `nonce`, signed by the owner alone.
 pub(crate) fn change(sender: &TestAccount, nonce: u64, change: AccountPolicy) -> Tx {
-    action(sender, nonce, Action::ChangePolicy(first_row(), change))
+    action(
+        sender,
+        nonce,
+        Action::ChangePolicy {
+            triplet_index: first_row(),
+            proposed_policy: change,
+        },
+    )
 }
 
 /// The trivial change of `sender` at `nonce`, signed by the owner alone.
@@ -199,7 +217,7 @@ pub(crate) fn trivial_change(sender: &TestAccount, nonce: u64) -> Tx {
 
 /// An alert of `sender` to `level` at `nonce`.
 pub(crate) fn alert(sender: &TestAccount, nonce: u64, level: Delay) -> Tx {
-    action(sender, nonce, Action::Alert(level))
+    action(sender, nonce, Action::Alert { level })
 }
 
 /// A block that was applied: its header, the hash and the gas of each of its transactions, and

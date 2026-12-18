@@ -77,10 +77,10 @@ fn transfer_body(sender: Address, nonce: u64, priority: u128, list: &[(Address, 
         nonce: Nonce(nonce),
         price: GasPrice(MAX_BASE_PRICE + priority),
         priority: GasPrice(priority),
-        action: Action::Transfer(
-            first_row(),
-            Transfers::new(transfers).expect("within the cap"),
-        ),
+        action: Action::Transfer {
+            triplet_index: first_row(),
+            transfers: Transfers::new(transfers).expect("within the cap"),
+        },
         metadata: None,
     }
 }
@@ -106,7 +106,7 @@ fn transaction(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> Tx
 /// The gas of `body`, a transfer signed by one key, where `record_exists` says which recipients
 /// have a record.
 fn gas_with(body: &TxBody, record_exists: impl FnMut(&Address) -> bool) -> u128 {
-    let Action::Transfer(_, transfers) = &body.action else {
+    let Action::Transfer { transfers, .. } = &body.action else {
         unreachable!("a test body is a transfer");
     };
     let one_key = num_required_signatures(&Signers::from_single_signers(Some(key(1)), None));

@@ -64,7 +64,7 @@ impl BlockBody {
         requested: impl FnOnce(BlockHash) -> bool,
     ) -> Self {
         let effect = canonical
-            .filter(|_| matches!(body.action, Action::Transfer(..)))
+            .filter(|_| matches!(body.action, Action::Transfer { .. }))
             .map(|hash| {
                 if requested(hash) {
                     TransferEffect::Delayed

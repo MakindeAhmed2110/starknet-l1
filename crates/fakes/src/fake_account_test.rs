@@ -103,7 +103,10 @@ fn test_co_signatures_and_recovery_keep_the_roles_separate() {
         owner.signing_key().public_key()
     );
     let change = TxBody {
-        action: Action::ChangePolicy(TripletIndex::new(0).unwrap(), owner.policy().clone()),
+        action: Action::ChangePolicy {
+            triplet_index: TripletIndex::new(0).unwrap(),
+            proposed_policy: owner.policy().clone(),
+        },
         ..body
     };
     let recovery = guardian.sign_as_guardian(change.clone()).unwrap();
@@ -149,10 +152,10 @@ fn tx_body(sender: Address, nonce: u64) -> TxBody {
         nonce: Nonce(nonce),
         price: GasPrice(1),
         priority: GasPrice(0),
-        action: Action::Transfer(
-            TripletIndex::new(0).unwrap(),
-            Transfers::new(Vec::new()).expect("empty"),
-        ),
+        action: Action::Transfer {
+            triplet_index: TripletIndex::new(0).unwrap(),
+            transfers: Transfers::new(Vec::new()).expect("empty"),
+        },
         metadata: None,
     }
 }

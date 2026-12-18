@@ -42,7 +42,10 @@ fn test_generated_transactions_are_authorized_and_funded_exactly() {
         );
     }
     let owner = generator.account();
-    let action = Action::ChangePolicy(TripletIndex::new(0).unwrap(), owner.policy().clone());
+    let action = Action::ChangePolicy {
+        triplet_index: TripletIndex::new(0).unwrap(),
+        proposed_policy: owner.policy().clone(),
+    };
     let body = generator.tx_body_with(&owner, Nonce(0), action);
     let tx = owner.sign_action(body).unwrap();
     let gas = action_max_gas(&tx.body, num_required_signatures(&tx.authorization));
@@ -101,18 +104,21 @@ fn test_generated_bodies_cover_the_documented_ranges() {
             body.price
         );
         match &body.action {
-            Action::Transfer(_, transfers) => {
+            Action::Transfer { transfers, .. } => {
                 transfer_counts.insert(transfers.len());
                 num_transfer_actions += 1;
                 for transfer in transfers.as_slice() {
                     assert!((1..=10_000).contains(&*transfer.amount), "{transfer:?}");
                 }
             }
-            Action::ChangePolicy(_, policy) => {
+            Action::ChangePolicy {
+                proposed_policy: policy,
+                ..
+            } => {
                 num_changes += 1;
                 assert_eq!(policy, account.policy());
             }
-            Action::Alert(level) => panic!("no alert is generated, found {level:?}"),
+            Action::Alert { level } => panic!("no alert is generated, found {level:?}"),
         }
     }
     assert_eq!(nonces, BTreeSet::from([0, 1, 2, 3]));
@@ -193,7 +199,10 @@ fn test_a_guarded_account_with_watchtowers_sends_a_co_signed_transfer_funded_exa
     let owner = owner.with_policy(policy.clone());
     assert_eq!(owner.policy(), &policy);
     assert_eq!(owner.address(), address);
-    let action = Action::Transfer(TripletIndex::new(0).unwrap(), generator.transfers());
+    let action = Action::Transfer {
+        triplet_index: TripletIndex::new(0).unwrap(),
+        transfers: generator.transfers(),
+    };
     let body = generator.tx_body_with(&owner, Nonce(0), action);
     let both = owner.co_sign_action(body.clone(), &guardian).unwrap();
     assert_eq!(
@@ -215,9 +224,17 @@ fn test_a_tx_body_with_a_chosen_action_keeps_it_and_draws_the_rest_in_range() {
     let mut generator = FakeTxGenerator::new(8);
     let watchtower = generator.account();
     let owner = generator.account();
-    let change = Action::ChangePolicy(TripletIndex::new(0).unwrap(), owner.policy().clone());
+    let change = Action::ChangePolicy {
+        triplet_index: TripletIndex::new(0).unwrap(),
+        proposed_policy: owner.policy().clone(),
+    };
     let actions = [
-        (&watchtower, Action::Alert(Delay::TwoHours)),
+        (
+            &watchtower,
+            Action::Alert {
+                level: Delay::TwoHours,
+            },
+        ),
         (&owner, change),
     ];
     let mut prices = BTreeSet::new();
@@ -237,7 +254,13 @@ fn test_a_tx_body_with_a_chosen_action_keeps_it_and_draws_the_rest_in_range() {
     assert_eq!(prices, (1..=10).collect());
     assert_eq!(priorities, (0..=9).collect());
     // Signed by its sender, the alert carries the signature of the watchtower's own key.
-    let alert = generator.tx_body_with(&watchtower, Nonce(1), Action::Alert(Delay::TwoHours));
+    let alert = generator.tx_body_with(
+        &watchtower,
+        Nonce(1),
+        Action::Alert {
+            level: Delay::TwoHours,
+        },
+    );
     let signed = watchtower.sign_action(alert).expect("signs");
     assert_eq!(
         signed.authorization.sender()[0].public_key().address(),

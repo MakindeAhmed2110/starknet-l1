@@ -200,14 +200,14 @@ pub(crate) mod test_support {
             nonce: Nonce(nonce),
             price: GasPrice(MAX_BASE_PRICE + priority),
             priority: GasPrice(priority),
-            action: Action::Transfer(
-                TripletIndex::new(0).unwrap(),
-                Transfers::new(vec![Transfer {
+            action: Action::Transfer {
+                triplet_index: TripletIndex::new(0).unwrap(),
+                transfers: Transfers::new(vec![Transfer {
                     recipient: address(to),
                     amount: Amount(amount),
                 }])
                 .unwrap(),
-            ),
+            },
             metadata: None,
         }
     }
@@ -249,7 +249,7 @@ pub(crate) mod test_support {
     /// The gas of `body`, a transfer of a single-key test account with no delay, where
     /// `num_created_records` of its recipients have no record yet.
     pub(crate) fn gas_of(body: &TxBody, num_created_records: usize) -> GasAmount {
-        let Action::Transfer(_, transfers) = &body.action else {
+        let Action::Transfer { transfers, .. } = &body.action else {
             panic!("a test transfer");
         };
         let mut num_to_create = num_created_records;

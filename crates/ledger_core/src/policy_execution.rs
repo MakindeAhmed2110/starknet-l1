@@ -118,7 +118,7 @@ pub fn prepare_action<'a, 'w>(
         .map_err(PreparationError::Signers)?;
 
     match &body.action {
-        Action::Transfer(_, transfers) => {
+        Action::Transfer { transfers, .. } => {
             if sender.is_some_and(|view| view.pending.is_some()) {
                 return Err(PreparationError::PendingChange);
             }
@@ -133,13 +133,14 @@ pub fn prepare_action<'a, 'w>(
                 cancel_count: current.map_or(CancelCount(0), AccountPolicyState::cancel_count),
             })
         }
-        Action::ChangePolicy(index, proposal) => {
-            AccountPolicyState::request(current, proposal.clone(), *index, timestamp, watcher)
-                .map(Box::new)
-                .map(PreparedAction::ChangePolicy)
-                .map_err(PreparationError::ChangePolicy)
-        }
-        Action::Alert(level) => {
+        Action::ChangePolicy {
+            triplet_index: index,
+            proposed_policy: proposal,
+        } => AccountPolicyState::request(current, proposal.clone(), *index, timestamp, watcher)
+            .map(Box::new)
+            .map(PreparedAction::ChangePolicy)
+            .map_err(PreparationError::ChangePolicy),
+        Action::Alert { level } => {
             let mut next = watcher(body.sender).clone();
             next.transition(*level, timestamp)
                 .map_err(PreparationError::Alert)?;

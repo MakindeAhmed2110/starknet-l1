@@ -1289,7 +1289,7 @@ fn check_tx_rules(header: &BlockHeader, body: &TxBody) -> Result<(), BlockRuleFa
     if body.price < header.base_price {
         return Err(BlockRuleFailure::PriceBelowBase);
     }
-    if let TxAction::Transfer(_, transfers) = &body.action
+    if let TxAction::Transfer { transfers, .. } = &body.action
         && !have_positive_amounts(transfers.as_slice())
     {
         return Err(BlockRuleFailure::NonPositiveAmount);

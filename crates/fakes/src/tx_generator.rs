@@ -97,9 +97,15 @@ impl FakeTxGenerator {
     pub fn tx_body(&mut self, account: &FakeAccount) -> TxBody {
         let index = TripletIndex::new(0).expect("the first triplet index");
         let action = if self.rng.below(8) == 0 {
-            Action::ChangePolicy(index, account.policy().clone())
+            Action::ChangePolicy {
+                triplet_index: index,
+                proposed_policy: account.policy().clone(),
+            }
         } else {
-            Action::Transfer(index, self.transfers())
+            Action::Transfer {
+                triplet_index: index,
+                transfers: self.transfers(),
+            }
         };
         let nonce = Nonce(self.rng.below(4));
         self.tx_body_with(account, nonce, action)

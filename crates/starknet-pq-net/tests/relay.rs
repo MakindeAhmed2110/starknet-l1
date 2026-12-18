@@ -175,14 +175,14 @@ fn payment_body(nonce: u64, priority: u128, to: Address, amount: u128) -> TxBody
         nonce: Nonce(nonce),
         price: GasPrice(2 + priority),
         priority: GasPrice(priority),
-        action: Action::Transfer(
-            TripletIndex::new(0).unwrap(),
-            Transfers::new(vec![Transfer {
+        action: Action::Transfer {
+            triplet_index: TripletIndex::new(0).unwrap(),
+            transfers: Transfers::new(vec![Transfer {
                 recipient: to,
                 amount: Amount(amount),
             }])
             .unwrap(),
-        ),
+        },
         metadata: None,
     }
 }
@@ -200,7 +200,7 @@ fn signed(body: TxBody) -> Transaction {
 /// record yet.
 fn gas_creating_a_record(transaction: &Transaction) -> GasAmount {
     let body = &transaction.body;
-    let Action::Transfer(_, transfers) = &body.action else {
+    let Action::Transfer { transfers, .. } = &body.action else {
         panic!("a payment");
     };
     action_gas(

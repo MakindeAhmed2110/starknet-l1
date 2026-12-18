@@ -73,7 +73,7 @@ fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cance
             cancel_count: CancelCount(1)
         }
     );
-    let Action::Transfer(_, transfers) = &payment.action else {
+    let Action::Transfer { transfers, .. } = &payment.action else {
         unreachable!()
     };
     let entry = DelayedTransfer::new(
@@ -95,7 +95,10 @@ fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cance
         ReleaseDecision::AttemptPayment
     );
 
-    let change = body(Action::ChangePolicy(index(), policy(Delay::Zero, vec![])));
+    let change = body(Action::ChangePolicy {
+        triplet_index: index(),
+        proposed_policy: policy(Delay::Zero, vec![]),
+    });
     let PreparedAction::ChangePolicy(next) =
         prepare(&change, Some(&sender), 701, &watcher).unwrap()
     else {
@@ -118,7 +121,9 @@ fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cance
 #[test]
 fn test_alerts_require_opt_in_and_apply_to_the_previous_watcher_row() {
     let idle = WatcherState::default();
-    let alert = body(Action::Alert(Delay::TwoHours));
+    let alert = body(Action::Alert {
+        level: Delay::TwoHours,
+    });
     assert_eq!(
         prepare(&alert, None, 10, &idle),
         Err(PreparationError::Signers(SignerError::WatcherDisabled))
@@ -134,7 +139,7 @@ fn test_alerts_require_opt_in_and_apply_to_the_previous_watcher_row() {
             level: Delay::TwoHours
         }))
     );
-    let clear = body(Action::Alert(Delay::Zero));
+    let clear = body(Action::Alert { level: Delay::Zero });
     assert_eq!(
         prepare(&clear, Some(&sender), 7209, &raised),
         Err(PreparationError::Alert(AlertTransitionError::TooEarly {
@@ -177,7 +182,10 @@ fn prepare(
 }
 
 fn configure(delay: Delay, watchers: Vec<Address>) -> AccountPolicyState {
-    let change = body(Action::ChangePolicy(index(), policy(delay, watchers)));
+    let change = body(Action::ChangePolicy {
+        triplet_index: index(),
+        proposed_policy: policy(delay, watchers),
+    });
     let PreparedAction::ChangePolicy(row) =
         prepare(&change, None, 1, &WatcherState::default()).unwrap()
     else {
@@ -208,10 +216,10 @@ fn transfer(amounts: &[u128]) -> TxBody {
             amount: Amount(amount),
         })
         .collect();
-    body(Action::Transfer(
-        index(),
-        Transfers::new(transfers).unwrap(),
-    ))
+    body(Action::Transfer {
+        triplet_index: index(),
+        transfers: Transfers::new(transfers).unwrap(),
+    })
 }
 
 fn body(action: Action) -> TxBody {

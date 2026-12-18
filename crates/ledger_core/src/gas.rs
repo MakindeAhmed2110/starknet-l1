@@ -273,9 +273,12 @@ fn base_gas(num_signatures: u16, num_body_bytes: u16) -> u64 {
 /// costs at least the gas of immediate credits to existing accounts.
 pub fn action_least_gas(body: &TxBody) -> GasAmount {
     let effect = match &body.action {
-        Action::Transfer(_, transfers) => GasEffect::pays(transfers, |_| true),
-        Action::ChangePolicy(_, policy) => GasEffect::writes(policy),
-        Action::Alert(_) => GasEffect::NOTHING,
+        Action::Transfer { transfers, .. } => GasEffect::pays(transfers, |_| true),
+        Action::ChangePolicy {
+            proposed_policy: policy,
+            ..
+        } => GasEffect::writes(policy),
+        Action::Alert { .. } => GasEffect::NOTHING,
     };
     action_gas(body, NumRequiredSignatures(1), effect)
 }
@@ -284,9 +287,12 @@ pub fn action_least_gas(body: &TxBody) -> GasAmount {
 /// queuing a payment to previously unknown recipients.
 pub fn action_max_gas(body: &TxBody, num_signatures: NumRequiredSignatures) -> GasAmount {
     let effect = match &body.action {
-        Action::Transfer(_, transfers) => GasEffect::delays_every_new_recipient(transfers),
-        Action::ChangePolicy(_, policy) => GasEffect::writes(policy),
-        Action::Alert(_) => GasEffect::NOTHING,
+        Action::Transfer { transfers, .. } => GasEffect::delays_every_new_recipient(transfers),
+        Action::ChangePolicy {
+            proposed_policy: policy,
+            ..
+        } => GasEffect::writes(policy),
+        Action::Alert { .. } => GasEffect::NOTHING,
     };
     action_gas(body, num_signatures, effect)
 }
@@ -297,8 +303,8 @@ pub fn action_max_gas(body: &TxBody, num_signatures: NumRequiredSignatures) -> G
 pub fn action_max_cost(body: &TxBody, gas: GasAmount) -> Option<Amount> {
     let fees = max_fee(gas, body.price)?;
     match &body.action {
-        Action::Transfer(_, transfers) => total_amount(transfers.as_slice())?.checked_add(fees),
-        Action::ChangePolicy(..) | Action::Alert(_) => Some(fees),
+        Action::Transfer { transfers, .. } => total_amount(transfers.as_slice())?.checked_add(fees),
+        Action::ChangePolicy { .. } | Action::Alert { .. } => Some(fees),
     }
 }
 

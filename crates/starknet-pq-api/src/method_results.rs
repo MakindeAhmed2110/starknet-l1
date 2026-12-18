@@ -361,15 +361,21 @@ impl From<&TxBody> for BodyResult {
             priority: body.priority,
             metadata: body.metadata,
             action: match &body.action {
-                Action::Transfer(index, transfers) => ActionResult::Transfer {
+                Action::Transfer {
+                    triplet_index: index,
+                    transfers,
+                } => ActionResult::Transfer {
                     triplet_index: index.get(),
                     transfers: transfers.as_slice().to_vec(),
                 },
-                Action::ChangePolicy(index, policy) => ActionResult::ChangePolicy {
+                Action::ChangePolicy {
+                    triplet_index: index,
+                    proposed_policy: policy,
+                } => ActionResult::ChangePolicy {
                     triplet_index: index.get(),
                     proposed_policy: PolicyRef::Stored(policy).into(),
                 },
-                Action::Alert(level) => ActionResult::Alert { level: level.tag() },
+                Action::Alert { level } => ActionResult::Alert { level: level.tag() },
             },
         }
     }

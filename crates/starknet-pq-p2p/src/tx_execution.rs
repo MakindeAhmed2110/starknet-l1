@@ -221,7 +221,7 @@ fn execute_action(
     if let Some(policy) = &row {
         load_watchers(state, policy, &mut watchers);
     }
-    if matches!(body.action, Action::Alert(_)) {
+    if matches!(body.action, Action::Alert { .. }) {
         watchers
             .entry(body.sender)
             .or_insert_with(|| state.watcher(body.sender));
@@ -261,9 +261,9 @@ fn execute_action(
     };
     let caps = params.delay_params.tip_caps();
     let cap = match body.action {
-        Action::ChangePolicy(..) => Some(caps.max_policy_change_tip),
-        Action::Alert(_) => Some(caps.max_alert_tip),
-        Action::Transfer(..) => None,
+        Action::ChangePolicy { .. } => Some(caps.max_policy_change_tip),
+        Action::Alert { .. } => Some(caps.max_alert_tip),
+        Action::Transfer { .. } => None,
     };
     if let Some(cap) = cap
         && body.priority > cap
@@ -276,11 +276,11 @@ fn execute_action(
 
     let mut delayed = None;
     let effect = match (&body.action, &prepared) {
-        (Action::Transfer(_, transfers), PreparedAction::Pay { .. }) => {
+        (Action::Transfer { transfers, .. }, PreparedAction::Pay { .. }) => {
             GasEffect::pays(transfers, |id| state.account_exists(*id))
         }
         (
-            Action::Transfer(_, transfers),
+            Action::Transfer { transfers, .. },
             PreparedAction::Queue {
                 release_time,
                 cancel_count,
@@ -301,10 +301,14 @@ fn execute_action(
             delayed = Some((*release_time, request));
             effect
         }
-        (Action::ChangePolicy(_, policy), PreparedAction::ChangePolicy(_)) => {
-            GasEffect::writes(policy)
-        }
-        (Action::Alert(_), PreparedAction::Alert(_)) => GasEffect::NOTHING,
+        (
+            Action::ChangePolicy {
+                proposed_policy: policy,
+                ..
+            },
+            PreparedAction::ChangePolicy(_),
+        ) => GasEffect::writes(policy),
+        (Action::Alert { .. }, PreparedAction::Alert(_)) => GasEffect::NOTHING,
         _ => unreachable!("the prepared action matches the body"),
     };
     let gas = action_gas(body, num_required_signatures(signers), effect);
@@ -315,7 +319,7 @@ fn execute_action(
     let release_time = delayed.as_ref().map(|(time, _)| *time);
     match prepared {
         PreparedAction::Pay { .. } => {
-            let Action::Transfer(_, transfers) = &body.action else {
+            let Action::Transfer { transfers, .. } = &body.action else {
                 unreachable!("only a transfer can prepare an immediate payment")
             };
             pay(state, transfers)?;

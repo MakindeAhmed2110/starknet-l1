@@ -249,19 +249,25 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .map_or(PolicyRef::Initial, PolicyRef::Stored);
         let bid = |body: &TxBody| {
             let action = match &body.action {
-                Action::Transfer(index, _) => PoolAction::Transfer(
+                Action::Transfer {
+                    triplet_index: index,
+                    ..
+                } => PoolAction::Transfer(
                     active
                         .transfer_triplets()
                         .get(usize::from(index.get()))?
                         .delay(),
                 ),
-                Action::ChangePolicy(index, _) => PoolAction::ChangePolicy(
+                Action::ChangePolicy {
+                    triplet_index: index,
+                    ..
+                } => PoolAction::ChangePolicy(
                     active
                         .change_policy_triplets()
                         .get(usize::from(index.get()))?
                         .delay(),
                 ),
-                Action::Alert(_) => PoolAction::Alert,
+                Action::Alert { .. } => PoolAction::Alert,
             };
             Some(ReplacementBid {
                 action,

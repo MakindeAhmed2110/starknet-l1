@@ -252,14 +252,14 @@ fn transfer_body(node: &DevnetProducer, nonce: u64, recipient: Address, amount: 
         nonce: Nonce(nonce),
         price: GasPrice(BASE_PRICE.0 + PRIORITY),
         priority: GasPrice(PRIORITY),
-        action: Action::Transfer(
-            TripletIndex::new(0).unwrap(),
-            Transfers::new(vec![Transfer {
+        action: Action::Transfer {
+            triplet_index: TripletIndex::new(0).unwrap(),
+            transfers: Transfers::new(vec![Transfer {
                 recipient,
                 amount: Amount(amount),
             }])
             .unwrap(),
-        ),
+        },
         metadata: None,
     }
 }
@@ -453,10 +453,10 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     );
     // An empty list is valid and competes for the same nonce like any other transfer.
     let no_recipient = TxBody {
-        action: Action::Transfer(
-            TripletIndex::new(0).unwrap(),
-            Transfers::new(Vec::new()).expect("no transfer is in bounds"),
-        ),
+        action: Action::Transfer {
+            triplet_index: TripletIndex::new(0).unwrap(),
+            transfers: Transfers::new(Vec::new()).expect("no transfer is in bounds"),
+        },
         ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
     };
     assert_eq!(
@@ -469,7 +469,9 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     );
     // The default policy disables alerts.
     let alert = TxBody {
-        action: Action::Alert(Delay::TwoHours),
+        action: Action::Alert {
+            level: Delay::TwoHours,
+        },
         ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
     };
     assert_eq!(
@@ -1048,7 +1050,10 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
     };
     let setup = make(
         0,
-        Action::ChangePolicy(TripletIndex::new(0).unwrap(), policy),
+        Action::ChangePolicy {
+            triplet_index: TripletIndex::new(0).unwrap(),
+            proposed_policy: policy,
+        },
     );
     let setup_hash = hex(setup.tx_hash(PARAMS.network).as_bytes());
     assert_eq!(submit(api, &setup).await["result"]["hash"], setup_hash);
@@ -1065,7 +1070,12 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
         (account["policy_state"]["in_force"]["threshold_as_watcher"] == 1).then_some(())
     })
     .await;
-    let alert = make(1, Action::Alert(Delay::TwoHours));
+    let alert = make(
+        1,
+        Action::Alert {
+            level: Delay::TwoHours,
+        },
+    );
     let alert_hash = hex(alert.tx_hash(PARAMS.network).as_bytes());
     assert_eq!(
         submit(api, &alert).await["result"],
@@ -1121,7 +1131,10 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
         DELAYED_PAYER,
         TxBody {
             sender: api_node.accounts.address(DELAYED_PAYER),
-            action: Action::ChangePolicy(TripletIndex::new(0).unwrap(), policy.clone()),
+            action: Action::ChangePolicy {
+                triplet_index: TripletIndex::new(0).unwrap(),
+                proposed_policy: policy.clone(),
+            },
             ..transfer_body(&api_node, 0, Address::default(), AMOUNT)
         },
     );

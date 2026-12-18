@@ -324,9 +324,9 @@ fn body_with(action: Action) -> TxBody {
 }
 
 fn body() -> TxBody {
-    body_with(Action::Transfer(
-        TripletIndex::new(0).unwrap(),
-        Transfers::new(vec![
+    body_with(Action::Transfer {
+        triplet_index: TripletIndex::new(0).unwrap(),
+        transfers: Transfers::new(vec![
             Transfer {
                 recipient: Address(Digest([8; 32])),
                 amount: Amount(u128::MAX),
@@ -337,15 +337,15 @@ fn body() -> TxBody {
             },
         ])
         .unwrap(),
-    ))
+    })
 }
 
 #[test]
 fn test_a_body_that_is_not_a_transfer_shows_what_its_action_carries() {
-    let change = body_with(Action::ChangePolicy(
-        TripletIndex::new(1).unwrap(),
-        AccountPolicy::single_key(block_key(0xc1)),
-    ));
+    let change = body_with(Action::ChangePolicy {
+        triplet_index: TripletIndex::new(1).unwrap(),
+        proposed_policy: AccountPolicy::single_key(block_key(0xc1)),
+    });
     let configured = serde_json::to_value(BodyResult::from(&change)).unwrap();
     assert_eq!(configured["action"], "change_policy");
     assert_eq!(configured["triplet_index"], 1);
@@ -353,7 +353,9 @@ fn test_a_body_that_is_not_a_transfer_shows_what_its_action_carries() {
         configured["proposed_policy"]["keys"][0]["slots"][0]["public_key"],
         hex_of(0xc1)
     );
-    let alert = body_with(Action::Alert(Delay::SixHours));
+    let alert = body_with(Action::Alert {
+        level: Delay::SixHours,
+    });
     assert_eq!(
         serde_json::to_value(BodyResult::from(&alert)).unwrap(),
         json!({
@@ -370,15 +372,13 @@ fn test_a_body_shows_its_metadata_as_hex_and_none_as_null() {
         metadata,
         ..body_with(action)
     };
-    let transfers = || {
-        Action::Transfer(
-            TripletIndex::new(0).unwrap(),
-            Transfers::new(vec![Transfer {
-                recipient: Address(Digest([8; 32])),
-                amount: Amount(1),
-            }])
-            .unwrap(),
-        )
+    let transfers = || Action::Transfer {
+        triplet_index: TripletIndex::new(0).unwrap(),
+        transfers: Transfers::new(vec![Transfer {
+            recipient: Address(Digest([8; 32])),
+            amount: Amount(1),
+        }])
+        .unwrap(),
     };
     // None is `null`.
     let none = BodyResult::from(&with(transfers(), None));
@@ -405,11 +405,13 @@ fn test_a_body_shows_its_metadata_as_hex_and_none_as_null() {
     );
     // Every action shows it the same way.
     for action in [
-        Action::Alert(Delay::TwoHours),
-        Action::ChangePolicy(
-            TripletIndex::new(0).unwrap(),
-            AccountPolicy::single_key(block_key(2)),
-        ),
+        Action::Alert {
+            level: Delay::TwoHours,
+        },
+        Action::ChangePolicy {
+            triplet_index: TripletIndex::new(0).unwrap(),
+            proposed_policy: AccountPolicy::single_key(block_key(2)),
+        },
     ] {
         let result = BodyResult::from(&with(action, Some(Metadata(metadata_bytes))));
         assert_eq!(
@@ -542,7 +544,9 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
 
 #[test]
 fn test_partial_bodies_keep_their_positions_in_both_forms() {
-    let alert = body_with(Action::Alert(Delay::TwoHours));
+    let alert = body_with(Action::Alert {
+        level: Delay::TwoHours,
+    });
     let mut block = block_of(header(), vec![body(), body(), body(), alert.clone()]);
     let slots = block.bodies.as_mut().unwrap();
     slots[0].as_mut().unwrap().effect = Some(TransferEffect::Paid);
@@ -708,11 +712,13 @@ fn the_raw_form_is_the_header_and_every_body_encoded_beside_the_decoded_fields()
             metadata: Some(Metadata([0x4d; METADATA_BYTES])),
             ..body()
         },
-        body_with(Action::Alert(Delay::TwoHours)),
-        body_with(Action::ChangePolicy(
-            TripletIndex::new(0).unwrap(),
-            AccountPolicy::single_key(block_key(2)),
-        )),
+        body_with(Action::Alert {
+            level: Delay::TwoHours,
+        }),
+        body_with(Action::ChangePolicy {
+            triplet_index: TripletIndex::new(0).unwrap(),
+            proposed_policy: AccountPolicy::single_key(block_key(2)),
+        }),
     ];
     let contents = block_of(header(), bodies.clone());
     let decoded = BlockResult::new(&contents, BODIES).unwrap();
@@ -1006,16 +1012,18 @@ fn any_header() -> impl Strategy<Value = BlockHeader> {
 fn any_body() -> impl Strategy<Value = TxBody> {
     let action = prop_oneof![
         (any::<[u8; 32]>(), 1..=u128::MAX).prop_map(|(recipient, amount)| {
-            Action::Transfer(
-                TripletIndex::new(0).unwrap(),
-                Transfers::new(vec![Transfer {
+            Action::Transfer {
+                triplet_index: TripletIndex::new(0).unwrap(),
+                transfers: Transfers::new(vec![Transfer {
                     recipient: Address(Digest(recipient)),
                     amount: Amount(amount),
                 }])
                 .unwrap(),
-            )
+            }
         }),
-        Just(Action::Alert(Delay::TwoHours)),
+        Just(Action::Alert {
+            level: Delay::TwoHours
+        }),
     ];
     (
         any::<[u8; 32]>(),

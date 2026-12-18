@@ -99,7 +99,10 @@ fn every_payment_has_the_fake_payment_gas() {
             nonce: Nonce(nonce),
             price: payment.price,
             priority: payment.priority,
-            action: Action::Transfer(TripletIndex::new(0).unwrap(), payment.transfers),
+            action: Action::Transfer {
+                triplet_index: TripletIndex::new(0).unwrap(),
+                transfers: payment.transfers,
+            },
             metadata: None,
         }
     };
@@ -268,7 +271,10 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
     assert_eq!(recovery.body.nonce, RECOVERY_NONCE);
     assert_eq!(
         recovery.body.action,
-        Action::ChangePolicy(TripletIndex::new(1).unwrap(), change.clone())
+        Action::ChangePolicy {
+            triplet_index: TripletIndex::new(1).unwrap(),
+            proposed_policy: change.clone()
+        }
     );
     recovery
         .authorization
@@ -285,10 +291,10 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
         .unwrap();
     assert_eq!(
         payment.body.action,
-        Action::Transfer(
-            TripletIndex::new(0).unwrap(),
-            payments.payment(5, Nonce(*RECOVERY_NONCE + 1)).transfers
-        )
+        Action::Transfer {
+            triplet_index: TripletIndex::new(0).unwrap(),
+            transfers: payments.payment(5, Nonce(*RECOVERY_NONCE + 1)).transfers
+        }
     );
     payment
         .authorization
@@ -339,7 +345,7 @@ fn test_the_overdrawn_amount_exceeds_fees_at_the_default_price() {
             1_000,
         )
         .unwrap();
-    let Action::Transfer(_, transfers) = &overdraft.body.action else {
+    let Action::Transfer { transfers, .. } = &overdraft.body.action else {
         panic!("an overdraft is a transfer");
     };
     let most_fees = *FUNDED_BALANCE - *transfers.as_slice()[0].amount;

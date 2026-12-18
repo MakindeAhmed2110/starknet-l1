@@ -158,7 +158,9 @@ fn test_shows_the_metadata_of_a_body_that_carries_some() {
 #[test]
 fn test_names_an_alert_and_its_level() {
     let (raw, _) = signed_body(TxBody {
-        action: Action::Alert(Delay::TwoHours),
+        action: Action::Alert {
+            level: Delay::TwoHours,
+        },
         ..payment_body(7)
     });
     let result = view_transaction(&raw, NETWORK).unwrap();
@@ -173,7 +175,10 @@ fn test_names_an_alert_and_its_level() {
 fn test_displays_a_policy_change_in_full() {
     let policy = WalletAccount::funded(45, 5, &[SCHEME]).policy().clone();
     let (raw, _) = signed_body(TxBody {
-        action: Action::ChangePolicy(TripletIndex::new(1).unwrap(), policy.clone()),
+        action: Action::ChangePolicy {
+            triplet_index: TripletIndex::new(1).unwrap(),
+            proposed_policy: policy.clone(),
+        },
         ..payment_body(7)
     });
     let result = view_transaction(&raw, NETWORK).unwrap();

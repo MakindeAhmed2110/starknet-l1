@@ -149,10 +149,10 @@ fn test_builds_the_action_the_request_names() {
             nonce: Nonce(LATER_NONCE),
             price: GasPrice(2),
             priority: GasPrice(1),
-            action: Action::Transfer(
-                TripletIndex::new(0).unwrap(),
-                transfers(&[(2, 250_000), (3, 5)])
-            ),
+            action: Action::Transfer {
+                triplet_index: TripletIndex::new(0).unwrap(),
+                transfers: transfers(&[(2, 250_000), (3, 5)])
+            },
             metadata: None,
         }
     );
@@ -582,7 +582,7 @@ fn test_builds_a_zero_amount_only_when_the_request_allows_it() {
     };
     *allow_zero_amounts = true;
     let body = tx_body(sender(), &zero).unwrap();
-    let Action::Transfer(_, transfers) = &body.action else {
+    let Action::Transfer { transfers, .. } = &body.action else {
         panic!("a payment's action is transfers");
     };
     assert_eq!(transfers.as_slice()[1].amount, Amount(0));
@@ -826,7 +826,11 @@ fn test_prices_a_change_by_the_policy_it_leaves() {
         )
     };
     let body = proposal(proposed_policy.clone()).unwrap();
-    let Action::ChangePolicy(_, changed) = &body.action else {
+    let Action::ChangePolicy {
+        proposed_policy: changed,
+        ..
+    } = &body.action
+    else {
         panic!("expected policy replacement");
     };
     let preview = preview_action(
@@ -861,7 +865,9 @@ fn test_an_alert_names_a_level_and_costs_what_every_action_costs() {
     };
     assert_eq!(
         alert(3).map(|body| body.action),
-        Ok(Action::Alert(Delay::TwoHours))
+        Ok(Action::Alert {
+            level: Delay::TwoHours
+        })
     );
     assert_eq!(alert(2), Err(ActionError::AlertLevel { level: 2 }));
     let body = alert(3).unwrap();

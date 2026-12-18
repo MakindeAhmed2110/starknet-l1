@@ -235,22 +235,25 @@ fn action(sender: Address, request: &ActionKindRequest) -> Result<Action, Action
                 Err(TxBodyError::SelfTransfer) if *allow_self_transfer => {}
                 Err(error) => return Err(ActionError::Recipients(error)),
             }
-            Action::Transfer(index, payments)
+            Action::Transfer {
+                triplet_index: index,
+                transfers: payments,
+            }
         }
         ActionKindRequest::ChangePolicy {
             triplet_index,
             proposed_policy,
-        } => Action::ChangePolicy(
-            row(*triplet_index)?,
-            policy_from_view(proposed_policy).map_err(ActionError::Policy)?,
-        ),
+        } => Action::ChangePolicy {
+            triplet_index: row(*triplet_index)?,
+            proposed_policy: policy_from_view(proposed_policy).map_err(ActionError::Policy)?,
+        },
         ActionKindRequest::Alert { level } => {
             let invalid = ActionError::AlertLevel { level: *level };
             let value = decode_exact::<Delay>(&[*level]).map_err(|_| invalid.clone())?;
             if !value.is_alert_level() {
                 return Err(invalid);
             }
-            Action::Alert(value)
+            Action::Alert { level: value }
         }
     })
 }
@@ -397,7 +400,10 @@ pub fn preview_action(
         .collect::<Result<Vec<_>, _>>()?;
     let record_exists = |recipient: &Address| !new_recipients.contains(recipient);
     let waits = match &body.action {
-        Action::Transfer(index, _) => context.waits.unwrap_or_else(|| {
+        Action::Transfer {
+            triplet_index: index,
+            ..
+        } => context.waits.unwrap_or_else(|| {
             active
                 .transfer_triplets()
                 .get(usize::from(index.get()))
@@ -406,7 +412,7 @@ pub fn preview_action(
         _ => false,
     };
     let effect = match &body.action {
-        Action::Transfer(_, transfers) if waits => {
+        Action::Transfer { transfers, .. } if waits => {
             let num_records_paid_for = num_new_recipients(transfers.as_slice(), record_exists);
             let delayed_transfer = DelayedTransfer::new(
                 TxHash::default(),
@@ -420,16 +426,19 @@ pub fn preview_action(
             .expect("the new recipients of a list of transfers are no more than its transfers");
             GasEffect::delays(&delayed_transfer)
         }
-        Action::Transfer(_, transfers) => GasEffect::pays(transfers, record_exists),
-        Action::ChangePolicy(_, policy) => GasEffect::writes(policy),
-        Action::Alert(_) => GasEffect::NOTHING,
+        Action::Transfer { transfers, .. } => GasEffect::pays(transfers, record_exists),
+        Action::ChangePolicy {
+            proposed_policy: policy,
+            ..
+        } => GasEffect::writes(policy),
+        Action::Alert { .. } => GasEffect::NOTHING,
     };
     let gas = action_gas(body, num_signatures, effect);
     let base_price = GasPrice(amount_field("base price", &context.base_price)?);
     let balance = amount_field("balance", &context.balance)?;
     let most_fee = max_fee(gas, body.price).ok_or(ActionError::Overflow)?;
     let amount = match &body.action {
-        Action::Transfer(_, transfers) => {
+        Action::Transfer { transfers, .. } => {
             total_amount(transfers.as_slice()).ok_or(ActionError::Overflow)?
         }
         _ => Amount(0),

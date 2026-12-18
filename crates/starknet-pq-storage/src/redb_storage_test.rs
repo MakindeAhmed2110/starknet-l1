@@ -69,14 +69,14 @@ fn transaction(sender: u8, nonce: u64) -> Transaction {
         nonce: Nonce(nonce),
         price: GasPrice(3),
         priority: GasPrice(1),
-        action: Action::Transfer(
-            TripletIndex::new(0).unwrap(),
-            Transfers::new(vec![Transfer {
+        action: Action::Transfer {
+            triplet_index: TripletIndex::new(0).unwrap(),
+            transfers: Transfers::new(vec![Transfer {
                 recipient: Address::from([9; 32]),
                 amount: Amount(5),
             }])
             .unwrap(),
-        ),
+        },
         metadata: None,
     };
     Transaction {
@@ -1426,14 +1426,14 @@ fn generated_txs(
                 nonce: Nonce(nonce),
                 price: GasPrice(4),
                 priority: GasPrice(1),
-                action: Action::Transfer(
-                    TripletIndex::new(0).unwrap(),
-                    Transfers::new(vec![Transfer {
+                action: Action::Transfer {
+                    triplet_index: TripletIndex::new(0).unwrap(),
+                    transfers: Transfers::new(vec![Transfer {
                         recipient: generated_address(*recipient),
                         amount: Amount(*amount),
                     }])
                     .unwrap(),
-                ),
+                },
                 metadata: None,
             };
             (

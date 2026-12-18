@@ -101,7 +101,10 @@ pub fn view_transaction(raw: &[u8], network: NetworkId) -> Result<TransactionVie
     let body = &tx.body;
     let auth = &tx.authorization;
     let (action, triplet_index, transfers, proposed_policy, alert_level) = match &body.action {
-        Action::Transfer(index, items) => (
+        Action::Transfer {
+            triplet_index: index,
+            transfers: items,
+        } => (
             "transfer",
             Some(index.get()),
             items
@@ -115,14 +118,17 @@ pub fn view_transaction(raw: &[u8], network: NetworkId) -> Result<TransactionVie
             None,
             None,
         ),
-        Action::ChangePolicy(index, proposal) => (
+        Action::ChangePolicy {
+            triplet_index: index,
+            proposed_policy: proposal,
+        } => (
             "change_policy",
             Some(index.get()),
             Vec::new(),
             Some(policy_view(proposal)),
             None,
         ),
-        Action::Alert(level) => ("alert", None, Vec::new(), None, Some(level.tag())),
+        Action::Alert { level } => ("alert", None, Vec::new(), None, Some(level.tag())),
     };
     Ok(TransactionView {
         hash: to_hex(hash.as_bytes()),

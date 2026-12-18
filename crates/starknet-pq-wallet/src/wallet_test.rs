@@ -105,10 +105,10 @@ fn test_the_wallet_combines_and_sorts_before_signing_and_rejects_self_payment() 
     let signed = wallet.send(0, batch, 1_000).unwrap();
     assert_eq!(
         signed.body.action,
-        Action::Transfer(
-            first(),
-            Transfers::new(vec![transfer(2, 2), transfer(3, 15)]).unwrap()
-        )
+        Action::Transfer {
+            triplet_index: first(),
+            transfers: Transfers::new(vec![transfer(2, 2), transfer(3, 15)]).unwrap()
+        }
     );
 }
 
@@ -123,7 +123,10 @@ fn test_wallet_signs_a_transfer_without_recipients() {
     let signed_payment = wallet.send(0, empty_payment, 1_000).unwrap();
     assert_eq!(
         signed_payment.body.action,
-        Action::Transfer(first(), Transfers::new(vec![]).unwrap())
+        Action::Transfer {
+            triplet_index: first(),
+            transfers: Transfers::new(vec![]).unwrap()
+        }
     );
 }
 
@@ -370,7 +373,13 @@ fn test_setup_uses_the_initial_key_and_the_guardian_can_cosign_at_nonce_zero() {
     assert_eq!(body.sender, key(3).address());
     assert_eq!(body.nonce, Nonce(0));
     assert_roles(&tx, Some(3), None);
-    assert_eq!(body.action, Action::ChangePolicy(first(), target.clone()));
+    assert_eq!(
+        body.action,
+        Action::ChangePolicy {
+            triplet_index: first(),
+            proposed_policy: target.clone()
+        }
+    );
     wallet.observe(1, record(FUNDS, 1), 1_001);
     wallet.observe_policy_state(1, after_one_change(target, None));
     assert_eq!(
@@ -405,7 +414,10 @@ fn a_payment_is_signed_by_the_account_at_its_nonce() {
             nonce: Nonce(7),
             price: GasPrice(3),
             priority: GasPrice(1),
-            action: Action::Transfer(first(), payment(100).transfers),
+            action: Action::Transfer {
+                triplet_index: first(),
+                transfers: payment(100).transfers
+            },
             metadata: None,
         }
     );
@@ -454,7 +466,10 @@ fn the_balance_must_cover_the_most_the_payment_can_cost() {
         nonce: Nonce(0),
         price: GasPrice(3),
         priority: GasPrice(1),
-        action: Action::Transfer(first(), payment(100).transfers),
+        action: Action::Transfer {
+            triplet_index: first(),
+            transfers: payment(100).transfers,
+        },
         metadata: None,
     };
     // The wallet budgets for the recipient being a new record, under its one signature.
@@ -1034,7 +1049,13 @@ fn test_a_cancel_is_a_change_that_changes_nothing_signed_by_the_owner_alone() {
     wallet.observe(1, record(FUNDS, 4), 1_000);
     let tx = wallet.send(1, CANCEL, 1_000).unwrap();
     let body = body_of(&tx);
-    assert_eq!(body.action, Action::ChangePolicy(first(), guarded));
+    assert_eq!(
+        body.action,
+        Action::ChangePolicy {
+            triplet_index: first(),
+            proposed_policy: guarded
+        }
+    );
     // The guardian does not sign it, though it co-signs the account's transfers.
     assert_eq!(
         (body.sender, body.nonce, body.price, body.priority),
@@ -1077,7 +1098,10 @@ fn test_cancel_never_uses_a_guardian_row() {
     let tx = signed(&wallet, 1, CANCEL);
     assert_eq!(
         body_of(&tx).action,
-        Action::ChangePolicy(TripletIndex::new(1).unwrap(), owner_second)
+        Action::ChangePolicy {
+            triplet_index: TripletIndex::new(1).unwrap(),
+            proposed_policy: owner_second
+        }
     );
     assert_roles(&tx, Some(3), None);
 
@@ -1319,10 +1343,10 @@ fn test_an_overdraft_sends_the_recipient_the_balance_less_maximum_fees() {
     let most_fees = most_fees(&unsigned.body);
     assert_eq!(
         unsigned.body.action,
-        Action::Transfer(
-            first(),
-            one_transfer([9; 32].into(), Amount(balance - most_fees))
-        )
+        Action::Transfer {
+            triplet_index: first(),
+            transfers: one_transfer([9; 32].into(), Amount(balance - most_fees))
+        }
     );
     assert_eq!(unsigned.amounts, Amount(balance - most_fees));
     assert_eq!(
@@ -1357,7 +1381,7 @@ fn test_an_overdrawn_account_pays_again_once_its_promised_amounts_are_within_its
     // nonce 1: together they promise more than the balance.
     let (mut wallet, _) = wallet_with_a_delayed_transfer();
     let overdraft = wallet.send(0, OVERDRAW, 1_002).unwrap();
-    let Action::Transfer(_, transfers) = &body_of(&overdraft).action else {
+    let Action::Transfer { transfers, .. } = &body_of(&overdraft).action else {
         panic!("an overdraft is a transfer");
     };
     let overdrawn_amount = *transfers.as_slice()[0].amount;
@@ -1499,7 +1523,10 @@ fn test_a_recovery_is_signed_by_the_guardian_alone_and_paid_at_its_threshold_alo
             nonce: Nonce(4),
             price: GasPrice(3),
             priority: GasPrice(1),
-            action: Action::ChangePolicy(TripletIndex::new(1).unwrap(), recovered_policy()),
+            action: Action::ChangePolicy {
+                triplet_index: TripletIndex::new(1).unwrap(),
+                proposed_policy: recovered_policy()
+            },
             metadata: None,
         }
     );
@@ -1670,7 +1697,11 @@ fn test_the_node_takes_the_recovery_and_once_it_is_due_the_recovery_key_s_paymen
     storage.write(account_rows(owner, 4, active.clone()));
     let recovery = signed(&wallet, 1, RECOVER);
     assert_eq!(node_check(&storage, 1000, &recovery), Ok(()));
-    let Action::ChangePolicy(index, next) = recovery.body.action else {
+    let Action::ChangePolicy {
+        triplet_index: index,
+        proposed_policy: next,
+    } = recovery.body.action
+    else {
         panic!("expected recovery")
     };
     let row =

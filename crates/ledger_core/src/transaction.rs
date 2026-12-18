@@ -113,11 +113,19 @@ pub const MAX_TX_BODY_BYTES: usize = 1
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Pay the listed recipients as one batch. The list may be empty.
-    Transfer(TripletIndex, Transfers),
+    Transfer {
+        /// The transfer row of the policy in force that authorizes it.
+        triplet_index: TripletIndex,
+        transfers: Transfers,
+    },
     /// Propose a complete replacement policy.
-    ChangePolicy(TripletIndex, AccountPolicy),
+    ChangePolicy {
+        /// The change row of the policy in force that authorizes it.
+        triplet_index: TripletIndex,
+        proposed_policy: AccountPolicy,
+    },
     /// Change the alert immediately. Zero clears it.
-    Alert(Delay),
+    Alert { level: Delay },
 }
 
 impl Action {
@@ -128,9 +136,9 @@ impl Action {
     /// The action to authorize and its policy row, if applicable.
     pub const fn policy_action(&self) -> PolicyAction {
         match self {
-            Self::Transfer(index, _) => PolicyAction::Transfer(*index),
-            Self::ChangePolicy(index, _) => PolicyAction::ChangePolicy(*index),
-            Self::Alert(_) => PolicyAction::Alert,
+            Self::Transfer { triplet_index, .. } => PolicyAction::Transfer(*triplet_index),
+            Self::ChangePolicy { triplet_index, .. } => PolicyAction::ChangePolicy(*triplet_index),
+            Self::Alert { .. } => PolicyAction::Alert,
         }
     }
 }
@@ -138,17 +146,23 @@ impl Action {
 impl Encode for Action {
     fn encode_to(&self, out: &mut Vec<u8>) {
         match self {
-            Self::Transfer(index, transfers) => {
+            Self::Transfer {
+                triplet_index,
+                transfers,
+            } => {
                 out.push(Self::TRANSFER_TAG);
-                index.encode_to(out);
+                triplet_index.encode_to(out);
                 transfers.encode_to(out);
             }
-            Self::ChangePolicy(index, policy) => {
+            Self::ChangePolicy {
+                triplet_index,
+                proposed_policy,
+            } => {
                 out.push(Self::CHANGE_POLICY_TAG);
-                index.encode_to(out);
-                policy.encode_to(out);
+                triplet_index.encode_to(out);
+                proposed_policy.encode_to(out);
             }
-            Self::Alert(level) => {
+            Self::Alert { level } => {
                 out.push(Self::ALERT_TAG);
                 level.encode_to(out);
             }
@@ -159,16 +173,18 @@ impl Encode for Action {
 impl Decode for Action {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read_u8()? {
-            Self::TRANSFER_TAG => Ok(Self::Transfer(
-                TripletIndex::decode_from(reader)?,
-                Transfers::decode_named(reader, "Action.transfers")?,
-            )),
-            Self::CHANGE_POLICY_TAG => Ok(Self::ChangePolicy(
-                TripletIndex::decode_from(reader)?,
-                AccountPolicy::decode_from(reader)?,
-            )),
+            Self::TRANSFER_TAG => Ok(Self::Transfer {
+                triplet_index: TripletIndex::decode_from(reader)?,
+                transfers: Transfers::decode_named(reader, "Action.transfers")?,
+            }),
+            Self::CHANGE_POLICY_TAG => Ok(Self::ChangePolicy {
+                triplet_index: TripletIndex::decode_from(reader)?,
+                proposed_policy: AccountPolicy::decode_from(reader)?,
+            }),
             // Known durations outside the watcher range fail validation, not decoding.
-            Self::ALERT_TAG => Ok(Self::Alert(Delay::decode_from(reader)?)),
+            Self::ALERT_TAG => Ok(Self::Alert {
+                level: Delay::decode_from(reader)?,
+            }),
             tag => Err(DecodeError::UnknownTag {
                 type_name: "Action",
                 tag,
@@ -203,9 +219,12 @@ impl TxBody {
     /// The encoded size used for gas and peer limits.
     pub fn encoded_len(&self) -> usize {
         let action_bytes = match &self.action {
-            Action::Transfer(_, transfers) => 1 + 1 + transfers.len() * TRANSFER_BYTES,
-            Action::ChangePolicy(_, policy) => 1 + policy.encoded_len(),
-            Action::Alert(_) => 1,
+            Action::Transfer { transfers, .. } => 1 + 1 + transfers.len() * TRANSFER_BYTES,
+            Action::ChangePolicy {
+                proposed_policy: policy,
+                ..
+            } => 1 + policy.encoded_len(),
+            Action::Alert { .. } => 1,
         };
         1 + DIGEST_BYTES
             + NONCE_BYTES
@@ -227,17 +246,22 @@ impl TxBody {
             return Err(TxBodyError::PriorityAbovePrice);
         }
         match &self.action {
-            Action::Transfer(_, transfers) => {
+            Action::Transfer { transfers, .. } => {
                 if !have_positive_amounts(transfers.as_slice()) {
                     return Err(TxBodyError::ZeroTransferAmount);
                 }
                 check_recipients(self.sender, transfers)
             }
-            Action::Alert(level) if !level.is_alert_level() => Err(TxBodyError::InvalidAlertLevel),
-            Action::ChangePolicy(_, policy) => policy
+            Action::Alert { level } if !level.is_alert_level() => {
+                Err(TxBodyError::InvalidAlertLevel)
+            }
+            Action::ChangePolicy {
+                proposed_policy: policy,
+                ..
+            } => policy
                 .check_for_account(self.sender, enabled)
                 .map_err(TxBodyError::InvalidPolicy),
-            Action::Alert(_) => Ok(()),
+            Action::Alert { .. } => Ok(()),
         }
     }
 

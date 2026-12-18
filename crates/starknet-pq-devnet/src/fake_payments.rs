@@ -63,14 +63,14 @@ fn sample_payment(price: GasPrice) -> TxBody {
         nonce: Nonce(1),
         price,
         priority: MAX_PAYMENT_PRIORITY,
-        action: Action::Transfer(
-            TripletIndex::new(0).expect("the initial transfer row"),
-            Transfers::new(vec![Transfer {
+        action: Action::Transfer {
+            triplet_index: TripletIndex::new(0).expect("the initial transfer row"),
+            transfers: Transfers::new(vec![Transfer {
                 recipient: Address::from([1; 32]),
                 amount: OVERDRAWN_AMOUNT,
             }])
             .expect("one transfer is within the limit"),
-        ),
+        },
         metadata: None,
     }
 }
