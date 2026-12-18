@@ -1328,10 +1328,9 @@ The executor is a component of the node, not a separate role. It owns the accoun
   the transaction kinds write a row when a transfer comes to wait, and the release phase of a block reads,
   deletes and rewrites rows (item 30); the node runs both for every block it connects
   (`Executor::apply_kinds`, item 34).
-- A **cache** of account records in memory, in front of the table. Reads go through it. A block's changes are made in
-  it and written to the table when the block is connected or disconnected, in the same write batch that moves the head
-  (E4, E5). So the table always matches `chain_meta.head`, and a restart loads the state instead of rebuilding it
-  (E9).
+- A **cache** holds recently written account records. Connecting or disconnecting a block updates
+  the cache and writes the changed rows to `accounts` in the same database batch as the head move
+  (E4, E5). A read miss goes to `accounts`. Reads leave the cache and its eviction order unchanged.
 - Table `watcher_history` (5.1) stores the optional current alert and bounded raises together,
   keyed by watcher address. Applying an alert updates this row. Disconnecting
   its block restores or removes the row in the same batch as the head change.
@@ -1849,7 +1848,7 @@ retention is *open*: when side-chain blocks are deleted, transactions only they 
 
 | Map | Key → value | Rebuilt from | Bound |
 |---|---|---|---|
-| account cache | address → the account's record at the current head | table `accounts`, on demand | *policy:* the whole state while it fits, else an LRU |
+| account cache | address → the account's record at the current head | account writes on block connection and disconnection | *policy:* up to `account_cache_size` records, oldest write evicted first |
 
 **Managing the data** (transactions, blocks, peers):
 
@@ -2024,7 +2023,7 @@ newest first).
 1. Read `chain_meta.head`.
 2. **State:** nothing to rebuild. Table `accounts` is the state after the head, since E4 and E5 write both in one
    batch; a crash in the middle of a fork switch leaves the head and the state at the same intermediate block, and
-   fork choice continues from there. The account cache starts empty and fills on demand.
+   fork choice continues from there. The account cache starts empty and fills as blocks are connected or disconnected.
 3. Recheck stored pool entries against the admission rules and current state
    without repeating signature verification. Retain an unpooled transaction on disk
    only if a stored block references it.

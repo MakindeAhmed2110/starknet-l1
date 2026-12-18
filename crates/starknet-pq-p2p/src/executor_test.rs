@@ -4,6 +4,7 @@ use ledger_core::{
     TxBody, TxBodyError, action_gas, num_required_signatures,
 };
 use proptest::prelude::*;
+use std::collections::HashMap;
 
 use super::*;
 use crate::authorization_record::{KeyBits, SignerKeys};
@@ -787,7 +788,7 @@ fn check_kind_at_head_names_each_outcome() {
 }
 
 #[test]
-fn a_full_cache_is_dropped_and_the_table_still_answers() {
+fn a_block_larger_than_the_cache_keeps_the_bound_and_the_table_still_answers() {
     let mut storage = funded(&[(1, FUNDS)]);
     let mut executor = Executor::new(2);
     let first = block(9, gas_creating(0));
@@ -814,6 +815,7 @@ fn a_full_cache_is_dropped_and_the_table_still_answers() {
         )
         .unwrap(),
     );
+    assert_eq!(executor.cache.len(), 2);
     assert_eq!(balance(&executor, &storage, 2), 100);
     assert_eq!(balance(&executor, &storage, 3), 100);
     let gas_sum = gas_creating(0) + gas_creating(1);
@@ -822,54 +824,51 @@ fn a_full_cache_is_dropped_and_the_table_still_answers() {
 }
 
 #[test]
-fn rows_the_cache_does_not_hold_take_no_room_in_it() {
-    // A cache of two records that holds one. A block's rows are then one account and two rows
-    // of the delayed tables, which the cache does not take: the two records fit, so the first
-    // is kept. Nothing is written to the storage, so a kept record shows as itself and a
-    // dropped one as the empty record.
+fn only_account_writes_refresh_eviction_order() {
+    // Leave storage empty so a cache miss returns the empty record.
     let storage = MemoryStorage::new();
     let mut executor = Executor::new(2);
     let header = block(9, 0);
-    executor.revert(
-        &header,
-        BlockUndo {
-            rows_before: vec![StateRow::Account(address(1), record(700, 3))],
-        },
-        &[],
+    let restore = |executor: &mut Executor, rows_before| {
+        executor.revert(&header, BlockUndo { rows_before }, &[]);
+    };
+    restore(
+        &mut executor,
+        vec![StateRow::Account(address(1), record(700, 3))],
     );
-    assert_eq!(executor.view(&storage, address(1)), record(700, 3));
-    executor.revert(
-        &header,
-        BlockUndo {
-            rows_before: vec![
-                StateRow::Account(address(2), record(500, 1)),
-                StateRow::AccountPolicyState(address(2), None),
-                StateRow::DelayedTransfer(
-                    DelayedTransferKey {
-                        release_time: 4,
-                        sequence_number: 0,
-                    },
-                    None,
-                ),
-                StateRow::DelayedSequence(0),
-            ],
-        },
-        &[],
+    restore(
+        &mut executor,
+        vec![
+            StateRow::Account(address(2), record(500, 1)),
+            StateRow::AccountPolicyState(address(2), None),
+            StateRow::DelayedTransfer(
+                DelayedTransferKey {
+                    release_time: 4,
+                    sequence_number: 0,
+                },
+                None,
+            ),
+            StateRow::DelayedSequence(0),
+        ],
     );
     assert_eq!(executor.view(&storage, address(1)), record(700, 3));
     assert_eq!(executor.view(&storage, address(2)), record(500, 1));
-    // A third record does not fit, and the cache is dropped before it takes it.
-    executor.revert(
-        &header,
-        BlockUndo {
-            rows_before: vec![StateRow::Account(address(3), record(100, 0))],
-        },
-        &[],
+
+    // Rewrite 1, then read 2. Adding 3 must evict 2.
+    restore(
+        &mut executor,
+        vec![StateRow::Account(address(1), record(800, 2))],
+    );
+    assert_eq!(executor.view(&storage, address(2)), record(500, 1));
+    restore(
+        &mut executor,
+        vec![StateRow::Account(address(3), record(100, 0))],
     );
     assert_eq!(
-        executor.view(&storage, address(1)),
+        executor.view(&storage, address(2)),
         AccountRecord::default()
     );
+    assert_eq!(executor.view(&storage, address(1)), record(800, 2));
     assert_eq!(executor.view(&storage, address(3)), record(100, 0));
 }
 

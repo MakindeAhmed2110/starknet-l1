@@ -20,8 +20,9 @@
 //! What a transaction pays (design §4.2, §6.4): its gas at the block's base price, which is
 //! burned, and its gas at its priority fee, which goes to the block's producer.
 
+use hashlink::LruCache;
 use ledger_core::{GasAmount, GasPrice};
-use std::collections::HashMap;
+use std::hash::RandomState;
 
 use crate::block::BlockHeader;
 use crate::block_state::BlockState;
@@ -112,23 +113,21 @@ impl<'a> SignedBody<'a> {
 /// The account state after the head, as a cache over the `accounts` table.
 #[derive(Debug)]
 pub struct Executor {
-    cache: HashMap<Address, AccountRecord>,
-    cache_capacity: usize,
+    cache: LruCache<Address, AccountRecord, RandomState>,
 }
 
 impl Executor {
     /// An executor whose cache holds at most `cache_capacity` records.
     pub fn new(cache_capacity: usize) -> Self {
         Self {
-            cache: HashMap::new(),
-            cache_capacity,
+            cache: LruCache::with_hasher(cache_capacity, RandomState::new()),
         }
     }
 
     /// The account's record at the head.
     pub fn view(&self, storage: &impl StateStorage, address: Address) -> AccountRecord {
         self.cache
-            .get(&address)
+            .peek(&address)
             .cloned()
             .unwrap_or_else(|| storage.account(address))
     }
@@ -315,8 +314,7 @@ impl Executor {
         execute_tx(&mut state, params, Pricing::AtMost, now, body, signers)
     }
 
-    /// The writes of a block that passed: the rows it wrote, which also go to the cache, and
-    /// then its undo record, the same rows as they were before the block.
+    /// The state writes of a valid block followed by its undo record.
     fn write_block(
         &mut self,
         header: &BlockHeader,
@@ -361,31 +359,15 @@ impl Executor {
         ops
     }
 
-    /// Returns `rows` as writes, in key order, and moves the account rows among them into the
-    /// cache. A row of another state table is written and not cached.
+    /// Returns the state writes in key order and updates the account cache.
     fn commit(&mut self, mut rows: Vec<StateRow>) -> Vec<WriteOp> {
-        let num_account_rows = rows
-            .iter()
-            .filter(|row| matches!(row, StateRow::Account(..)))
-            .count();
-        if self.cache.len().saturating_add(num_account_rows) > self.cache_capacity {
-            self.cache.clear();
-        }
         rows.sort_by_key(StateRow::key);
         rows.into_iter()
             .map(|row| {
-                if self.cache_capacity > 0 {
-                    match &row {
-                        StateRow::Account(address, record) => {
-                            self.cache.insert(*address, record.clone());
-                        }
-                        // The cache holds account records alone: a row of another state
-                        // table is read from the storage each time.
-                        StateRow::AccountPolicyState(..)
-                        | StateRow::Watcher(..)
-                        | StateRow::DelayedTransfer(..)
-                        | StateRow::DelayedSequence(_) => {}
-                    }
+                if let StateRow::Account(address, record) = &row
+                    && self.cache.capacity() > 0
+                {
+                    self.cache.insert(*address, record.clone());
                 }
                 WriteOp::PutStateRow(row)
             })
