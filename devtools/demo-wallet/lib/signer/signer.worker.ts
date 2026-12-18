@@ -11,6 +11,7 @@
 import init, {
   WalletKey,
   blockGasLimit,
+  checkPolicy,
   decodeTransaction,
   seedLength,
 } from "../../signer-pkg/demo_wallet_signer.js";
@@ -53,14 +54,20 @@ function handle(request: SignerRequest): unknown {
       };
       return info;
     }
+    case "unsignedAction":
+      return JSON.parse(loadKey(request.key).key.unsignedAction(JSON.stringify(request.request)));
     case "signAction": {
       const { key } = loadKey(request.key);
       const guardian = request.guardian === undefined ? undefined : loadKey(request.guardian).key;
       const json = JSON.stringify(request.request);
       const started = performance.now();
-      const signed = JSON.parse(guardian === undefined ? key.signAction(json) : key.coSignAction(json, guardian));
+      const signed = JSON.parse(request.approval !== undefined
+        ? key.signApproved(json, request.approval)
+        : guardian === undefined ? key.signAction(json) : key.coSignAction(json, guardian));
       return { ...signed, signingMs: performance.now() - started };
     }
+    case "checkPolicy":
+      return checkPolicy(JSON.stringify(request.policy)) ?? null;
     case "previewAction": {
       const { key } = loadKey(request.key);
       return JSON.parse(key.previewAction(JSON.stringify(request.request), JSON.stringify(request.context)));

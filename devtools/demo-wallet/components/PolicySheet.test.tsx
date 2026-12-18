@@ -144,6 +144,7 @@ const pending = {
 
 function signerMock() {
   return {
+    checkPolicy: vi.fn<SignerClient["checkPolicy"]>().mockResolvedValue(null),
     previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview),
     signAction: vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed),
   };
@@ -151,6 +152,10 @@ function signerMock() {
 
 function click(name: string | RegExp) {
   fireEvent.click(screen.getByRole("button", { name }));
+}
+
+function select(label: string, value: string) {
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
 
 function cancelAndReview() {
@@ -189,6 +194,49 @@ describe("PolicySheet", () => {
     expect(screen.getByLabelText("Send alerts")).toHaveProperty("checked", false);
     click("Current policy");
     expect(screen.getAllByText("1 owner · immediate")).toHaveLength(2);
+  });
+
+  it("configures an address, keeps the switches independent and signs with the current policy", async () => {
+    const signer = signerMock();
+    renderSheet(signer, alone, accountJson(null, 0));
+    click("Security");
+    const input = screen.getByLabelText("Guardian account or address");
+    fireEvent.change(input, { target: { value: ME } });
+    click("Use");
+    expect(await screen.findByText(/cannot be its own guardian/)).toBeTruthy();
+    fireEvent.change(input, { target: { value: TOWER } });
+    click("Use");
+    fireEvent.click(await screen.findByLabelText("Co-sign transfers"));
+    expect(screen.getByLabelText("Co-sign policy changes")).toHaveProperty("checked", false);
+    expect(screen.getByLabelText("Guardian recovery")).toHaveProperty("checked", false);
+    click("Change");
+    expect(screen.queryByText("Remove guardian")).toBeNull();
+    click("edit the rules that require it");
+    expect(screen.getByText(/Guardian Account 252/)).toBeTruthy();
+    click("Review changes");
+    await screen.findByRole("button", { name: "Confirm" });
+    expect(signer.previewAction.mock.calls[0]?.[1]).toMatchObject({
+      signingMode: "owner",
+      action: { proposedPolicy: {
+        guardian: TOWER,
+        transferTriplets: [{ guardianRequired: true, ownerThreshold: 1 }],
+        changePolicyTriplets: [{ guardianRequired: false, ownerThreshold: 1 }],
+      } },
+    });
+  });
+
+  it("changes a guardian with the previous guardian's signature", async () => {
+    const signer = signerMock();
+    renderSheet(signer, guarded, accountJson(GUARDIAN, 1));
+    click("Security");
+    click("Change");
+    fireEvent.change(screen.getByLabelText("Guardian account or address"), { target: { value: TOWER } });
+    click("Use");
+    click("Review changes");
+    fireEvent.click(await screen.findByRole("button", { name: "Sign with both keys" }));
+    await waitFor(() => expect(signer.signAction).toHaveBeenCalledTimes(1));
+    expect(signer.signAction.mock.calls[0]?.[2]).toEqual(guardianKey);
+    expect(signer.signAction.mock.calls[0]?.[1].action).toMatchObject({ proposedPolicy: { guardian: TOWER } });
   });
 
   it("adds a recovery rule for an account with a guardian, and offers none without one", async () => {
@@ -586,6 +634,113 @@ describe("PolicySheet", () => {
     expect(await screen.findByText(/Wait five minutes/)).toBeTruthy();
   });
 
+  it("checks zero owners without adding a guardian and shows the local refusal before signing", async () => {
+    const signer = signerMock();
+    signer.checkPolicy.mockResolvedValueOnce("a triplet must require at least one signer");
+    const props = sheetProps(signer, alone, accountJson(null, 0), { checksOff: true });
+    const { rerender } = render(<PolicySheet {...props} />);
+    click(/Edit Transfers rule 1/);
+    expect(screen.getByRole("option", { name: "0" })).toHaveProperty("disabled", false);
+    select("Owner signatures", "0");
+    expect(screen.getByLabelText("Guardian")).toHaveProperty("value", "0");
+    click("Save rule");
+    expect(screen.getByRole("button", { name: /Edit Transfers rule 1, 0 owners/ })).toBeTruthy();
+    click("Review changes");
+    await screen.findByText("a triplet must require at least one signer");
+    expect(signer.checkPolicy.mock.calls[0]![0].transferTriplets).toEqual([
+      { ownerThreshold: 0, guardianRequired: false, delay: 0 },
+    ]);
+    expect(screen.getByText("0 owners")).toBeTruthy();
+    expect(screen.queryByText(/cancels all waiting/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send unchecked" })).toBeNull();
+    expect(signer.previewAction).not.toHaveBeenCalled();
+    expect(signer.signAction).not.toHaveBeenCalled();
+    click("Edit policy");
+    click(/Edit Transfers rule 1/);
+    expect(screen.getByLabelText("Owner signatures")).toHaveProperty("value", "0");
+
+    rerender(<PolicySheet {...props} checksOff={false} />);
+    click(/Edit Transfers rule 1/);
+    expect(screen.getByLabelText("Owner signatures")).toHaveProperty("value", "1");
+    expect(screen.getByRole("option", { name: "0" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("option", { name: "Required" })).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("option", { name: "2" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "14 days" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+  });
+
+  it("keeps an explicit zero distinct from disabling a role, then submits a corrected policy", async () => {
+    const signer = signerMock();
+    signer.checkPolicy.mockResolvedValueOnce("role threshold 0 is outside 1..=1");
+    renderSheet(signer, alone, accountJson(null, 0), { checksOff: true });
+    click("Security");
+    select("Watcher threshold", "0");
+    select("Guardian threshold", "0");
+    click("Review changes");
+    await screen.findByText("role threshold 0 is outside 1..=1");
+    expect(screen.getAllByText("0 owners")).toHaveLength(2);
+    expect(signer.checkPolicy.mock.calls[0]![0]).toMatchObject({ thresholdAsWatcher: 0, thresholdAsGuardian: 0 });
+    click("Edit policy");
+    select("Watcher threshold", "1");
+    select("Guardian threshold", "");
+    click("Review changes");
+    fireEvent.click(await screen.findByRole("button", { name: "Send unchecked" }));
+    await screen.findByText("Sent");
+    const proposedPolicy = signer.checkPolicy.mock.calls[1]![0];
+    expect(proposedPolicy).toMatchObject({ thresholdAsWatcher: 1, thresholdAsGuardian: null });
+    expect(signer.signAction.mock.calls[0]![1].action).toMatchObject({ proposedPolicy });
+  });
+
+  it("checks a role that needs more keys than a rotation leaves, without keeping the new key", async () => {
+    const signer = rotatingSignerMock();
+    signer.checkPolicy.mockResolvedValueOnce("role threshold 2 is outside 1..=1");
+    const props = sheetProps(signer, alone, accountJson(null, 0), { checksOff: true });
+    render(<PolicySheet {...props} />);
+    click("Security");
+    select("Guardian threshold", "2");
+    fireEvent.click(screen.getByLabelText("Replace signing key"));
+    click("Review changes");
+    await screen.findByText("role threshold 2 is outside 1..=1");
+    expect(screen.getByText(NEW_PUBLIC_KEY)).toBeTruthy();
+    expect(signer.checkPolicy.mock.calls[0]![0].thresholdAsGuardian).toBe(2);
+    expect(props.onKeepReplacementKey).not.toHaveBeenCalled();
+  });
+
+  it("keeps duplicate rules, unavailable guardians, excessive owner counts and long transfer delays in the draft", async () => {
+    const signer = signerMock();
+    signer.checkPolicy.mockResolvedValue("owner threshold 13 exceeds the logical key limit of 12");
+    renderSheet(signer, alone, accountJson(null, 0), { checksOff: true });
+    click("Add rule");
+    select("Delay", "0");
+    click("Add rule");
+    click("Add rule");
+    select("Owner signatures", "13");
+    select("Guardian", "1");
+    select("Delay", "9");
+    click("Add rule");
+    click("Review changes");
+    await screen.findByText("Rejected by the protocol");
+    const original = { ownerThreshold: 1, guardianRequired: false, delay: 0 };
+    expect(signer.checkPolicy.mock.calls[0]![0].transferTriplets).toEqual([
+      original, original, { ownerThreshold: 13, guardianRequired: true, delay: 9 },
+    ]);
+  });
+
+  it("allows an empty proposed policy rule list while keeping recovery from reading a missing rule", async () => {
+    const signer = signerMock();
+    signer.checkPolicy.mockResolvedValue("each action needs a triplet");
+    renderSheet(signer, guarded, accountJson(GUARDIAN, 1), { checksOff: true });
+    click(/Policy changes/);
+    click(/Edit Policy changes rule 1/);
+    click("Remove");
+    click("Security");
+    expect(screen.getByLabelText("Guardian recovery")).toHaveProperty("disabled", true);
+    click("Review changes");
+    await screen.findByText("each action needs a triplet");
+    expect(signer.checkPolicy.mock.calls[0]![0].changePolicyTriplets).toEqual([]);
+    expect(screen.getByText("− 1 owner and guardian · 10 min")).toBeTruthy();
+  });
+
   it("shows the expected refusal when sending a self guardian fault", async () => {
     const signer = signerMock();
     renderSheet(signer, alone, accountJson(null, 0), {
@@ -594,8 +749,9 @@ describe("PolicySheet", () => {
     fireEvent.click(screen.getByLabelText(/Names itself/));
     cancelAndReview();
     await screen.findByText("Guardian");
+    expect(signer.checkPolicy.mock.calls[0]![0].guardian).toBe(ME);
     expect(screen.queryByText("Your policy stays the same.")).toBeNull();
-    expect(screen.getByText(ME)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy proposed guardian address", hidden: true }).parentElement?.textContent).toBe(ME);
     fireEvent.click(await screen.findByRole("button", { name: "Send unchecked" }));
     expect(await screen.findByText("As expected")).toBeTruthy();
     expect(signer.signAction.mock.calls[0]?.[1].action).toMatchObject({ proposedPolicy: { guardian: ME } });
@@ -610,10 +766,10 @@ describe("PolicySheet", () => {
     expect(signer.previewAction.mock.calls[0]?.[1]).toMatchObject({ signingMode: "both", action: { tripletIndex: 0 } });
   });
 
-  it("stops a co-signature when the guardian key is missing", async () => {
+  it("stops when the active account and the reviewed guardian disagree", async () => {
     renderSheet({}, alone, accountJson(GUARDIAN, 1));
     cancelAndReview();
-    expect(await screen.findByText(/cannot co-sign/)).toBeTruthy();
+    expect(await screen.findByText(/The guardian changed/)).toBeTruthy();
   });
 
   it("distinguishes accidental no-op edits from deliberate cancellation", async () => {

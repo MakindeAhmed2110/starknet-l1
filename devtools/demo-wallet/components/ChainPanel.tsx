@@ -149,6 +149,7 @@ const modes = ["Block", "Transaction", "Account"] as const;
 export type ExplorerMode = (typeof modes)[number];
 
 interface PanelProps {
+  initialTransaction?: string | undefined;
   mode: ExplorerMode;
   onMode: (mode: ExplorerMode) => void;
   resolveAccount: (input: string) => Promise<WatchedEntry>;
@@ -196,7 +197,9 @@ function hashStatus(
 /** The chain panel under the header: network figures, recent blocks and the selected result. */
 export function ChainPanel(props: PanelProps) {
   const { head, mode, onMode } = props;
-  const [transaction, setTransaction] = useState<TransactionTarget>();
+  const [transaction, setTransaction] = useState<TransactionTarget | undefined>(() =>
+    props.initialTransaction ? { kind: "Transaction", hash: props.initialTransaction } : undefined,
+  );
   const [account, setAccount] = useState<AccountTarget>();
   const target = mode === "Transaction" ? transaction : mode === "Account" ? account : undefined;
   const result = useExplorerResult(props.api, target, head?.hash);

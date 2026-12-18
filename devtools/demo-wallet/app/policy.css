@@ -201,6 +201,10 @@
   line-height: 18px;
   margin-top: 3px;
 }
+.security-row .field {
+  flex: 0 0 82px;
+  margin: 0;
+}
 .security-row input {
   appearance: none;
   flex-shrink: 0;
@@ -978,5 +982,288 @@
   }
   .policy-review .seg button {
     min-height: 44px;
+  }
+}
+
+/* Guardian selection and signature review. */
+.who,
+.identity,
+.summary-line,
+.pending-line,
+.options button,
+.sign-line,
+.tag,
+.preset,
+.more summary,
+.address-toggle summary {
+  display: flex;
+  align-items: center;
+}
+.policy-content > .around h3 {
+  margin: 0;
+}
+.policy-content > .around .link,
+.choose .link,
+.summary-line .btn {
+  font-size: 13px;
+  min-height: 30px;
+}
+.identity {
+  margin-top: 12px;
+  padding: 13px 15px;
+  gap: 10px 15px;
+  background: var(--muted);
+  justify-content: space-between;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  flex-wrap: wrap;
+}
+.identity .portrait {
+  width: 36px;
+  height: 36px;
+}
+.who,
+.options button {
+  text-align: left;
+  gap: 11px;
+}
+.who strong,
+.who .mono,
+.sign-line strong,
+.sign-line .small,
+.options .mono,
+.pending-line strong,
+.pending-line span span {
+  display: block;
+}
+.who .mono,
+.options .mono {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  color: var(--fg3);
+  margin-top: 2px;
+  font-size: 12px;
+}
+.who:hover strong,
+.more summary:hover,
+.address-toggle summary:hover,
+.preset:hover {
+  color: var(--accent);
+}
+.tag {
+  flex: none;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--fg2);
+  font-weight: 500;
+}
+.tag.ready {
+  color: var(--now);
+}
+.tag.remote {
+  color: var(--accent);
+}
+.summary-line {
+  padding: 6px 0 8px;
+  font-size: 13px;
+  gap: 6px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  color: var(--fg2);
+  border-bottom: 1px solid var(--line);
+}
+.summary-line .btn {
+  gap: 2px;
+}
+.policy-content .security {
+  margin: 0;
+}
+.policy-content .security-row {
+  padding: 13px 0;
+}
+.policy-editor .policy-content {
+  padding-block: 20px 14px;
+}
+.more {
+  border-top: 1px solid var(--line);
+  margin-top: 2px;
+}
+.more summary,
+.address-toggle summary {
+  font-weight: 500;
+  justify-content: space-between;
+  font-size: 13px;
+  cursor: pointer;
+  color: var(--fg2);
+  padding: 13px 0 6px;
+  list-style: none;
+}
+.more summary::-webkit-details-marker,
+.address-toggle summary::-webkit-details-marker {
+  display: none;
+}
+.more[open] summary svg,
+.address-toggle[open] summary svg,
+.who[aria-expanded="true"] .mono svg {
+  transform: rotate(180deg);
+}
+.policy-editor .choose .inline {
+  padding-top: 10px;
+}
+.options {
+  padding-top: 7px;
+}
+.options button {
+  width: 100%;
+  gap: 11px;
+  border-radius: 8px;
+  min-height: 55px;
+  padding: 9px 7px;
+}
+.options button:hover {
+  background: var(--muted);
+}
+.options button strong {
+  font-size: 13px;
+}
+.options button .small {
+  margin-left: auto;
+}
+.options button > svg:last-child {
+  color: var(--fg3);
+}
+.btn.link.danger {
+  color: var(--bad);
+}
+.preset {
+  gap: 8px;
+  color: var(--fg2);
+  margin-top: 5px;
+  border-top: 1px solid var(--row-line);
+  font-size: 13px;
+  padding-block: 10px;
+  width: 100%;
+  text-align: left;
+}
+.choose > .hint {
+  font-size: 12px;
+}
+.choose > .hint button.link {
+  font-size: 12px;
+}
+.show-address .mono {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.signers {
+  margin-top: 17px;
+}
+.signers h3 {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0 0 5px;
+}
+.sign-line {
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  line-height: 19px;
+  padding: 9px 0;
+}
+.sign-line + .sign-line {
+  border-top: 1px solid var(--row-line);
+}
+.sign-line strong,
+.pending-line strong {
+  font-weight: 600;
+}
+.sign-line .tag {
+  margin-left: auto;
+}
+.transcript,
+.pending-line {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--panel2);
+  color: var(--fg2);
+  margin-top: 13px;
+  font-size: 13px;
+}
+.transcript .around {
+  flex-wrap: wrap;
+}
+.transcript p {
+  margin: 8px 0 0;
+}
+.pending-line {
+  margin: 17px 0;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pending-line span span {
+  font-size: 12px;
+  color: var(--fg3);
+  margin-top: 2px;
+}
+.pending-line .btn {
+  font-size: 13px;
+  gap: 3px;
+  margin-left: auto;
+}
+.transcript .around + .around {
+  margin-top: 6px;
+}
+.guardian-approval,
+.address-toggle,
+.identity {
+  overflow-wrap: anywhere;
+}
+.guardian-approval .copy-full,
+.address-toggle .copy-full {
+  font-size: 12px;
+}
+.sheet-actions.signing-actions {
+  flex-wrap: wrap;
+}
+.guardian-approval .policy-review {
+  margin-top: 18px;
+}
+.guardian-approval .title-line {
+  margin-bottom: 12px;
+}
+@media (max-width: 480px) {
+  .identity {
+    padding: 12px;
+  }
+  .tag {
+    font-size: 11.5px;
+  }
+  .pending-line .btn {
+    margin-left: 28px;
+  }
+  .signing-actions .btn {
+    font-size: 13px;
+    padding-inline: 12px;
+  }
+  .options button {
+    gap: 6px;
+    padding-inline: 3px;
+  }
+  .summary-line,
+  .summary-line .btn {
+    font-size: 12px;
+  }
+}
+@media (pointer: coarse) {
+  .address-toggle summary,
+  .more summary,
+  .preset,
+  .choose .btn.link {
+    min-height: 44px;
+  }
+  .choose input {
+    font-size: 16px;
   }
 }

@@ -40,6 +40,23 @@ function previewPayment(key: Key, request: TransferRequest, newRecipients: strin
 const FUNDED_450 = "0x9e9e145e840ca3d8bbade52673dad2a9d3c94d7fa82aa5f914acdc8fe35f29dc";
 
 describe("the signer in WebAssembly", () => {
+  it("checks draft rules and role counts without loading a key or signing", () => {
+    const row = { ownerThreshold: 1, guardianRequired: false, delay: 0 };
+    const policy = {
+      keys: [{ slots: [{ schemeType: 2, publicKey: FUNDED_450 }] }],
+      transferTriplets: [row], changePolicyTriplets: [row], guardian: null,
+      watchers: [], thresholdAsWatcher: null, thresholdAsGuardian: null,
+    };
+    const check = (fields: object) => signer.checkPolicy(JSON.stringify({ ...policy, ...fields }));
+    expect(check({})).toBeUndefined();
+    expect(check({ thresholdAsWatcher: 0 })).toBe("role threshold 0 is outside 1..=1");
+    expect(check({ thresholdAsGuardian: 7 })).toBe("a guardian may require at most six signatures");
+    expect(check({ transferTriplets: [{ ...row, ownerThreshold: 0 }] })).toBe("a triplet must require at least one signer");
+    expect(check({ changePolicyTriplets: [row, row] })).toBe("a triplet occurs twice for the same action");
+    expect(check({ transferTriplets: [] })).toBe("each action needs a triplet");
+    expect(() => signer.checkPolicy("{")).toThrow();
+  });
+
   it("derives funded account 450 at its key hash", () => {
     // The Rust test funded_account_test checks the derivation against addresses the devnet's
     // tests also pin; this pins the address the browser build derives (network 1,
@@ -243,6 +260,22 @@ describe("the signer in WebAssembly", () => {
     expect(view).toMatchObject({ sender: odd.address, tripletIndex: 0, signaturesVerify: true });
     expect(view.senderSigners[0]?.publicKey).toBe(odd.publicKey);
     expect(view.guardianSigners[0]?.publicKey).toBe(account0.publicKey);
+    const unsigned = JSON.parse(odd.unsignedAction(JSON.stringify(request)));
+    expect(unsigned.hash).toBe(signed.hash);
+    const guardianRequest = { ...request, sender: odd.address, signingMode: "guardian" };
+    const reply = JSON.parse(account0.signAction(JSON.stringify(guardianRequest)));
+    for (const tx of [unsigned, reply]) {
+      expect(() => signer.decodeTransaction(tx.raw.slice(0, -2), 1n)).toThrow();
+      expect(() => signer.decodeTransaction(tx.raw + "00", 1n)).toThrow();
+    }
+    expect(() => odd.signApproved(JSON.stringify(request), reply.raw.slice(0, -2))).toThrow("invalid guardian approval");
+    const combined = JSON.parse(odd.signApproved(JSON.stringify(request), reply.raw));
+    expect(JSON.parse(signer.decodeTransaction(combined.raw, 1n))).toEqual(view);
+    expect(() => odd.signApproved(JSON.stringify(request), signed.raw)).toThrow("invalid guardian approval");
+    expect(() => odd.signApproved(JSON.stringify(request), unsigned.raw)).toThrow("invalid guardian approval");
+    for (const fields of [{ network: 2 }, { nonce: 2 }, { signingMode: "owner" }]) {
+      expect(() => odd.signApproved(JSON.stringify({ ...request, ...fields }), reply.raw)).toThrow("invalid guardian approval");
+    }
     // The guardian's key stays usable: coSignAction borrows it.
     expect(account0.address).toMatch(/^0x[0-9a-f]{64}$/);
     for (const key of [even, odd, account0]) key.free();

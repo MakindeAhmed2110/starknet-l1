@@ -1,5 +1,8 @@
 "use client";
 
+import { type GuardianWallet, type SigningPlan, prepareSigning } from "@/lib/guardian";
+import { SigningActions } from "./GuardianSigning";
+
 import { useState } from "react";
 
 import { type ActiveAccount, type ReplacementKey, randomSeedHex, submitKeepingKey } from "@/lib/accounts";
@@ -26,6 +29,7 @@ import { NodeAnswer } from "./NodeAnswer";
 import { SchemeSelect } from "./SchemeSelect";
 
 interface RecoverSheetProps {
+  guardians?: GuardianWallet | undefined;
   api: NodeApi;
   signer: SignerClient;
   networkId: number;
@@ -46,18 +50,19 @@ interface RecoverSheetProps {
   onClose: () => void;
   onSent: (sent: SentTransaction) => void;
   /**
-   * Keeps the new key in storage at once: called before the recovery is submitted, so that a tab
-   * closed while the node answers loses no key the recovery may still install.
+   * Keep the key before sharing an external request or submitting a local recovery.
+   * Either can install the key after the user closes this tab.
    */
   onKeepReplacementKey: (key: ReplacementKey) => void;
   /**
-   * Marks a key `onKeepReplacementKey` kept as refused, so the wallet never signs with it: called
-   * when the node refused its recovery, or the network refused the submission before any node saw it.
+   * Mark the key refused only when this wallet is the sole submitter. A guardian can
+   * independently submit a shared recovery, even after this wallet's attempt failed.
    */
   onDropReplacementKey: (key: ReplacementKey) => void;
 }
 
 interface Review {
+  plan: SigningPlan;
   /** The request reviewed, which Confirm signs. */
   request: ActionRequest;
   /** The new key's scheme and seed, which the wallet keeps once the recovery is sent. */
@@ -78,7 +83,7 @@ type Step =
   | { kind: "form"; error: string | undefined; busy: boolean }
   | { kind: "review"; review: Review }
   | { kind: "signing"; review: Review }
-  | { kind: "done"; sent: SentTransaction; expectation: Expectation | undefined };
+  | { kind: "done"; sent: SentTransaction; external: boolean; expectation: Expectation | undefined };
 
 /** The guardian alone replaces the account's keys with a key made in this browser. */
 export function RecoverSheet(props: RecoverSheetProps) {
@@ -95,7 +100,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
     setStep({ kind: "form", error: undefined, busy: true });
     const warnings: string[] = [];
     try {
-      if (guardian?.key === undefined) return fail("This wallet cannot sign as this account's guardian.");
+      if (!guardian) return fail("This wallet cannot sign as this account's guardian.");
       // Read now, not at the last poll: the nonce and the policy may have moved.
       const [mine, { timestamp: now }] = await Promise.all([props.api.account(props.me.address), props.api.head()]);
       const current = withOwnerKey(mine.policyState.inForce, props.me.keySlot);
@@ -131,7 +136,17 @@ export function RecoverSheet(props: RecoverSheetProps) {
         sender: props.me.address,
         action: { kind: "changePolicy", tripletIndex, proposedPolicy: withOneKey(current, newKey.keySlot) },
       };
-      const preview = await props.signer.previewAction(guardian.key, request, {
+      const plan = await prepareSigning(props, mine, request);
+      // A guardian-only reply is itself executable. Keep its key before sharing the request,
+      // even if the requester later closes the review or another wallet submits the reply.
+      if (plan.external) {
+        const { download } = plan.external;
+        plan.external.download = () => {
+          props.onKeepReplacementKey({ address: props.me.address, scheme: newScheme, seed, createdAt: Date.now() });
+          return download();
+        };
+      }
+      const preview = await props.signer.previewAction(plan.guardian?.key ?? props.me.key, request, {
         policy: current,
         basePrice: props.nextBasePrice,
         balance: mine.balance,
@@ -140,6 +155,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
       setStep({
         kind: "review",
         review: {
+          plan,
           request,
           newKey: { scheme: newScheme, seed },
           rule: row === undefined ? "none" : describeRule(row),
@@ -158,19 +174,16 @@ export function RecoverSheet(props: RecoverSheetProps) {
     }
   }
 
-  async function confirm(review: Review) {
-    if (guardian?.key === undefined) return;
+  async function confirm(review: Review, approval?: string) {
     setStep({ kind: "signing", review });
     try {
-      const signed = await props.signer.signAction(guardian.key, review.request);
+      const signed = await review.plan.sign(approval);
       const sentAt = Date.now();
       const key = { address: props.me.address, ...review.newKey, createdAt: sentAt };
-      const answer = await submitKeepingKey(
-        () => props.api.submitSigned(signed.raw, signed.hash),
-        key,
-        props.onKeepReplacementKey,
-        props.onDropReplacementKey,
-      );
+      const submit = () => props.api.submitSigned(signed.raw, signed.hash);
+      const answer = review.plan.external
+        ? await submit()
+        : await submitKeepingKey(submit, key, props.onKeepReplacementKey, props.onDropReplacementKey);
       const sent: SentTransaction = {
         kind: "change",
         hash: signed.hash,
@@ -185,10 +198,10 @@ export function RecoverSheet(props: RecoverSheetProps) {
         signingMs: Math.round(signed.signingMs),
         answer,
         status: undefined,
-        change: [`Recovery · signed by the guardian alone, ${guardian.label}`, newKeyLine(review.newKey.scheme)],
+        change: [`Recovery · signed by the guardian alone, ${review.plan.guardian?.label}`, newKeyLine(review.newKey.scheme)],
       };
       props.onSent(sent);
-      setStep({ kind: "done", sent, expectation: review.expectation });
+      setStep({ kind: "done", sent, external: !!review.plan.external, expectation: review.expectation });
     } catch (error) {
       setStep({ kind: "form", error: errorText(error), busy: false });
     }
@@ -243,10 +256,9 @@ export function RecoverSheet(props: RecoverSheetProps) {
           <RecoverReview
             review={step.review}
             signing={step.kind === "signing"}
-            guardianLabel={guardian?.label}
-            canSign={guardian?.key !== undefined}
+            canSign={guardian !== undefined && guardian.address === step.review.plan.guardian?.address}
             onBack={() => setStep({ kind: "form", error: undefined, busy: false })}
-            onConfirm={() => confirm(step.review)}
+            onConfirm={(approval) => confirm(step.review, approval)}
           />
         )}
 
@@ -265,7 +277,12 @@ export function RecoverSheet(props: RecoverSheetProps) {
               </p>
             )}
             {step.sent.answer.kind === "refused" && (
-              <p className="error">The node refused it: {step.sent.answer.reason}. The wallet will not sign with the new key.</p>
+              <p className="error">
+                The node refused it: {step.sent.answer.reason}.{" "}
+                {step.external
+                  ? "The wallet keeps the new key in case another wallet submits the signed recovery."
+                  : "The wallet will not sign with the new key."}
+              </p>
             )}
             {step.expectation !== undefined && <NodeAnswer expectation={step.expectation} answer={step.sent.answer} fault={undefined} />}
             <p className="small mono">{step.sent.hash}</p>
@@ -284,11 +301,10 @@ export function RecoverSheet(props: RecoverSheetProps) {
 function RecoverReview(props: {
   review: Review;
   signing: boolean;
-  guardianLabel: string | undefined;
   /** Whether the wallet still holds the guardian's key: the guardian in force may change after Review. */
   canSign: boolean;
   onBack: () => void;
-  onConfirm: () => void;
+  onConfirm: (approval?: string) => void;
 }) {
   const { review } = props;
   const preview = review.preview;
@@ -308,10 +324,6 @@ function RecoverReview(props: {
           : `It waits ${formatDuration(review.delaySeconds)} from the block that includes it: due at ${utcTime(review.now + review.delaySeconds)} at the earliest. Until then the node refuses this account's transfers. A change the owner signs replaces it, unless its delay is longer, or equal and sent within five minutes of this one.`}{" "}
         It cancels the transfers of this account that wait for their release.
         {review.replaces && " It replaces the change that waits."}
-      </p>
-      <p className="note">
-        Signed by the guardian alone, {props.guardianLabel}, whose key this wallet derives: anyone can, on a devnet. The
-        account pays the fee.
       </p>
       <dl className="facts">
         <dt>Fee, at most</dt>
@@ -342,18 +354,8 @@ function RecoverReview(props: {
       {!props.canSign && (
         <p className="error">The guardian in force changed: this wallet cannot sign as it. Go back and review again.</p>
       )}
-      <div className="sheet-actions">
-        <button className="btn" onClick={props.onBack} disabled={props.signing}>
-          Back
-        </button>
-        <button
-          className={unchecked ? "btn warn big" : "btn primary big"}
-          onClick={props.onConfirm}
-          disabled={props.signing || !props.canSign || (!covered && !unchecked)}
-        >
-          {props.signing ? "Signing as the guardian…" : unchecked ? "Send unchecked" : "Sign as the guardian"}
-        </button>
-      </div>
+      <SigningActions plan={review.plan} signing={props.signing} unchecked={unchecked}
+        disabled={!props.canSign || (!covered && !unchecked)} onBack={props.onBack} onConfirm={props.onConfirm} />
     </>
   );
 }

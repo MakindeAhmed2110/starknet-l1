@@ -1,7 +1,7 @@
 /** A watcher changes its level explicitly. Lowering waits for the current level's duration. */
 import { DELAY_SECONDS, formatDuration } from "./duration";
 import { type Expectation, expectActionAnswer, refused } from "./faults";
-import type { AccountAlert, DelayParams } from "./nodeApi";
+import { type AccountAlert, type DelayParams, type NodeApi, type AccountState, accountIn } from "./nodeApi";
 
 export const ALERT_LEVELS = [0, 3, 4, 5, 6, 7, 8, 9];
 
@@ -153,4 +153,19 @@ export function expectAlertAnswer(
 
 export function levelText(level: number): string {
   return level === 0 ? "Clear alert" : `Level ${level} · ${formatDuration(DELAY_SECONDS[level]!)}`;
+}
+
+/**
+ * The longest step among the alerts, active at the head `account` was read at, of the watchtowers
+ * it follows; `undefined` when none is active.
+ */
+export async function followedAlertStep(
+  api: NodeApi,
+  account: AccountState,
+): Promise<number | undefined> {
+  const policyState = account.policyState;
+  if (policyState.inForce.watchers.length === 0) return undefined;
+  const towers = await api.accounts(policyState.inForce.watchers);
+  const alerts = policyState.inForce.watchers.map((address) => accountIn(towers, address).alert);
+  return longestActiveStep(alerts);
 }

@@ -1,13 +1,13 @@
 use ledger_core::transaction::Transaction;
 use ledger_core::{
-    Action, Address, Amount, Delay, Digest, Encode, GasPrice, Metadata, NetworkId, Nonce,
-    RoleListError, RoleLists, SchemeSet, SignaturePosition, SignatureScheme, SigningKey,
+    Action, Address, Amount, BoundedVec, Delay, Digest, Encode, GasPrice, Metadata, NetworkId,
+    Nonce, RoleListError, RoleLists, SchemeSet, SignaturePosition, SignatureScheme, SigningKey,
     TransactionVersion, Transfer, Transfers, TripletIndex, TxBody, TxBodyError, decode_exact,
 };
 
 use super::{
     ActionError, ActionKindRequest, ActionRequest, PreviewContext, SigningMode, TransferLine,
-    preview_action, sign_action, tx_body,
+    preview_action, sign_action, sign_approved, tx_body,
 };
 use crate::decimal_amount::AmountError;
 use crate::hex_bytes::{HexError, from_hex, to_hex};
@@ -721,6 +721,56 @@ fn test_signs_both_only_with_both_keys() {
         Some(owner.signing_key()),
         Some(&guardian_key),
     );
+}
+
+#[test]
+fn test_approval_requires_exactly_one_valid_guardian_signature() {
+    let owner = slh_sha2_account();
+    let body = body(LATER_NONCE, &[(2, "1")]);
+    let network = NetworkId(NETWORK);
+    let hash = body.tx_hash(network);
+    let approve = |byte| {
+        SigningKey::from_seed(SignatureScheme::SlhDsaSha2_128s, &[byte; 48])
+            .unwrap()
+            .authorize_tx(&hash)
+            .unwrap()
+    };
+    let first = approve(8);
+    let combine = |raw: &[u8]| {
+        sign_approved(
+            body.clone(),
+            network,
+            SigningMode::Both,
+            owner.signing_key(),
+            raw,
+        )
+    };
+    let mut raw = Transaction {
+        body: body.clone(),
+        authorization: RoleLists::from_single_signers(None, Some(first.clone())),
+    }
+    .encode();
+    assert!(combine(&raw).is_ok());
+    *raw.last_mut().unwrap() ^= 1;
+    // The encoding still parses, so it is signature verification that rejects the reply.
+    assert!(decode_exact::<Transaction>(&raw).is_ok());
+    assert_eq!(combine(&raw), Err(ActionError::InvalidApproval));
+
+    let mut entries = vec![first, approve(9)];
+    entries.sort_by(|left, right| left.public_key().cmp(right.public_key()));
+    let two = Transaction {
+        body: body.clone(),
+        authorization: RoleLists::new(
+            BoundedVec::new(vec![]).unwrap(),
+            BoundedVec::new(entries).unwrap(),
+        )
+        .unwrap(),
+    };
+    assert_eq!(
+        two.authorization.verify_signatures(&hash, schemes()),
+        Ok(())
+    );
+    assert_eq!(combine(&two.encode()), Err(ActionError::InvalidApproval));
 }
 
 #[test]

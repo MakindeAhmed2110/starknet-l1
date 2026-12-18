@@ -8,6 +8,7 @@ import {
   type ActionPreview,
   type ActionRequest,
   type KeyInfo,
+  type PolicyView,
   type PreviewContext,
   type SignedAction,
   type SignedTransfer,
@@ -83,6 +84,19 @@ export class SignerClient {
       request,
       ...(guardian === undefined ? {} : { guardian }),
     }) as Promise<SignedAction>;
+  }
+
+  unsignedAction(key: KeyRef, request: ActionRequest): Promise<Pick<SignedAction, "raw" | "hash">> {
+    return this.send({ op: "unsignedAction", key, request }) as Promise<Pick<SignedAction, "raw" | "hash">>;
+  }
+
+  signApproved(key: KeyRef, request: ActionRequest, approval: string): Promise<SignedAction> {
+    return this.send({ op: "signAction", key, request, approval }) as Promise<SignedAction>;
+  }
+
+  /** The ledger's reason for refusing to construct this policy, or null if it can be encoded. */
+  checkPolicy(policy: PolicyView): Promise<string | null> {
+    return this.send({ op: "checkPolicy", policy }) as Promise<string | null>;
   }
 
   /** What `request` costs from the account of `key` in the state `context` describes. */

@@ -3,7 +3,7 @@ use std::fmt;
 
 use ledger_core::{
     AccountPolicy, BoundedVec, Delay, LogicalKey, MAX_TRIPLETS, PolicyError, PublicKey,
-    SignatureScheme, Triplet, decode_exact,
+    SignatureScheme, Triplet, TripletError, decode_exact,
 };
 
 use crate::hex_bytes::{HexError, parse_address, parse_digest};
@@ -18,8 +18,10 @@ pub enum PolicyFieldError {
     InvalidScheme(u8),
     /// The slot count or combination of schemes is invalid for one logical key.
     InvalidSlots,
-    /// A row has an unknown delay tag or invalid signing requirements.
-    InvalidTriplet,
+    /// A row has an unknown delay tag.
+    InvalidDelay(u8),
+    /// A row requires no signer or too many owners.
+    InvalidTriplet(TripletError),
     /// The named list exceeds its protocol bound.
     TooMany(&'static str),
     /// The assembled policy failed a ledger policy rule.
@@ -34,7 +36,8 @@ impl fmt::Display for PolicyFieldError {
             Self::InvalidSlots => {
                 f.write_str("each logical key needs one or two distinct public keys")
             }
-            Self::InvalidTriplet => f.write_str("invalid delay or signer requirement"),
+            Self::InvalidDelay(tag) => write!(f, "unknown delay tag {tag}"),
+            Self::InvalidTriplet(error) => error.fmt(f),
             Self::TooMany(field) => write!(f, "too many {field}"),
             Self::Policy(error) => error.fmt(f),
         }
@@ -104,9 +107,9 @@ fn triplets(rows: &[TripletView]) -> Result<BoundedVec<Triplet, MAX_TRIPLETS>, P
         .iter()
         .map(|row| {
             let delay = decode_exact::<Delay>(&[row.delay])
-                .map_err(|_| PolicyFieldError::InvalidTriplet)?;
+                .map_err(|_| PolicyFieldError::InvalidDelay(row.delay))?;
             Triplet::new(row.guardian_required, row.owner_threshold, delay)
-                .map_err(|_| PolicyFieldError::InvalidTriplet)
+                .map_err(PolicyFieldError::InvalidTriplet)
         })
         .collect::<Result<Vec<_>, _>>()?;
     BoundedVec::new(rows).map_err(|_| PolicyFieldError::TooMany("triplets"))

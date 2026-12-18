@@ -5,10 +5,12 @@ use ledger_core::{NetworkId, SignatureScheme, Transaction};
 use wasm_bindgen::prelude::*;
 
 use crate::action::{
-    ActionRequest, PreviewContext, SigningMode, preview_action, sign_action, tx_body,
+    ActionRequest, PreviewContext, SigningMode, preview_action, sign_action, sign_approved,
+    tx_body, unsigned_action,
 };
 use crate::hex_bytes::{from_hex_capped, to_hex};
-use crate::transaction_view::{policy_view, view_transaction};
+use crate::policy_fields::policy_from_view;
+use crate::transaction_view::{PolicyView, policy_view, view_transaction};
 use crate::wallet_account::WalletAccount;
 
 /// A devnet account's signing key with the account it signs for, held in the browser's memory.
@@ -112,6 +114,32 @@ impl WalletKey {
         self.signed(request_json, Some(guardian))
     }
 
+    /// Encode an unsigned transaction to request guardian approval.
+    #[wasm_bindgen(js_name = unsignedAction)]
+    pub fn unsigned_action(&self, request_json: &str) -> Result<String, JsError> {
+        let request = parse_json::<ActionRequest>(request_json)?;
+        let body = tx_body(self.account.address(), &request).map_err(to_js_error)?;
+        to_json(&unsigned_action(body, NetworkId(request.network)))
+    }
+
+    /// Verify the guardian's reply against the reviewed request and add any owner signature.
+    #[wasm_bindgen(js_name = signApproved)]
+    pub fn sign_approved(&self, request_json: &str, approval_hex: &str) -> Result<String, JsError> {
+        let request = parse_json::<ActionRequest>(request_json)?;
+        let body = tx_body(self.account.address(), &request).map_err(to_js_error)?;
+        let approval =
+            from_hex_capped(approval_hex, Transaction::MAX_ENCODED_BYTES).map_err(to_js_error)?;
+        let signed = sign_approved(
+            body,
+            NetworkId(request.network),
+            request.signing_mode,
+            self.account.signing_key(),
+            &approval,
+        )
+        .map_err(to_js_error)?;
+        to_json(&signed)
+    }
+
     /// The cost of the action `request_json` (an `ActionRequest`) asks for, in the state
     /// `context_json` (a `PreviewContext`) describes: an `ActionPreview` as JSON. Amounts are
     /// decimal strings.
@@ -154,6 +182,21 @@ impl WalletKey {
         .map_err(to_js_error)?;
         to_json(&signed)
     }
+}
+
+/// Check a draft with the ledger constructors before building a transaction. Return the reason
+/// a policy cannot be constructed, or `None` for a well-formed policy. Account and network checks
+/// still belong to the node.
+///
+/// # Errors
+///
+/// Returns an error if `policy_json` cannot be read as a wallet policy.
+#[wasm_bindgen(js_name = checkPolicy)]
+pub fn check_policy(policy_json: &str) -> Result<Option<String>, JsError> {
+    let proposal = parse_json::<PolicyView>(policy_json)?;
+    Ok(policy_from_view(&proposal)
+        .err()
+        .map(|error| error.to_string()))
 }
 
 /// The transaction `raw_hex` encodes, as a `TransactionView` in JSON.

@@ -1,19 +1,25 @@
 /** Build a complete replacement without changing unedited keys, roles, or rule order. */
 import { DELAY_SECONDS, formatDuration } from "./duration";
 import { type Expectation, expectActionAnswer, refused } from "./faults";
-import type { ActivePolicy, DelayParams, PendingChange } from "./nodeApi";
+import { MAX_KEYS, type ActivePolicy, type DelayParams, type PendingChange } from "./nodeApi";
 import type { PolicyView, SigningMode, Triplet } from "./signer/protocol";
 
-export interface PolicyForm extends Pick<PolicyView, "transferTriplets" | "changePolicyTriplets" | "watchers"> {
-  alerts: boolean;
-}
+/** Include the first count beyond the protocol limit when testing a policy with checks off. */
+export const MAX_TEST_THRESHOLD = MAX_KEYS + 1;
+
+export type PolicyForm = Pick<
+  PolicyView,
+  "guardian" | "transferTriplets" | "changePolicyTriplets" | "watchers" | "thresholdAsGuardian" | "thresholdAsWatcher"
+>;
 
 export function formOf(policy: PolicyView): PolicyForm {
   return {
+    guardian: policy.guardian,
     transferTriplets: policy.transferTriplets,
     changePolicyTriplets: policy.changePolicyTriplets,
     watchers: policy.watchers,
-    alerts: policy.thresholdAsWatcher !== null,
+    thresholdAsGuardian: policy.thresholdAsGuardian,
+    thresholdAsWatcher: policy.thresholdAsWatcher,
   };
 }
 
@@ -21,10 +27,8 @@ export function formOf(policy: PolicyView): PolicyForm {
 export function changeFrom(policy: PolicyView, form: PolicyForm): PolicyView {
   return {
     ...policy,
-    transferTriplets: form.transferTriplets,
-    changePolicyTriplets: form.changePolicyTriplets,
+    ...form,
     watchers: form.watchers.map((id) => id.toLowerCase()).sort(),
-    thresholdAsWatcher: form.alerts ? (policy.thresholdAsWatcher ?? 1) : null,
   };
 }
 
@@ -85,7 +89,7 @@ export function ownersText(count: number | null): string {
 }
 
 export function ruleSigners(rule: Triplet): string {
-  if (rule.ownerThreshold === 0) return "Guardian";
+  if (rule.ownerThreshold === 0 && rule.guardianRequired) return "Guardian";
   return ownersText(rule.ownerThreshold) + (rule.guardianRequired ? " and guardian" : "");
 }
 
@@ -103,6 +107,7 @@ export function describeChange(change: PolicyView, labelOf: (address: string) =>
     ...change.changePolicyTriplets.map((row, i) => "Policy " + (i + 1) + " · " + describeRule(row)),
     "Guardian · " + (change.guardian ? labelOf(change.guardian) : "none"),
     "Watchers · " + (change.watchers.map(labelOf).join(", ") || "none"),
+    "Guardian signing · " + (change.thresholdAsGuardian ?? "disabled"),
     "Alert signing · " + (change.thresholdAsWatcher ?? "disabled"),
   ];
 }

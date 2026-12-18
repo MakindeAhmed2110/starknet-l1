@@ -207,7 +207,10 @@ export type SignerRequest =
       request: ActionRequest;
       /** The guardian key when the selected row requires a co-signature. */
       guardian?: KeyRef;
+      approval?: string;
     }
+  | { id: number; op: "unsignedAction"; key: KeyRef; request: ActionRequest }
+  | { id: number; op: "checkPolicy"; policy: PolicyView }
   | { id: number; op: "previewAction"; key: KeyRef; request: ActionRequest; context: PreviewContext }
   | { id: number; op: "decodeTransaction"; raw: string; network: number }
   | { id: number; op: "seedLength"; scheme: string }

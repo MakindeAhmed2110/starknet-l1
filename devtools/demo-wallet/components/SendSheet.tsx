@@ -1,9 +1,12 @@
 "use client";
 
+import { type GuardianWallet, type SigningPlan, prepareSigning } from "@/lib/guardian";
+import { SigningActions } from "./GuardianSigning";
+
 import { errorText } from "@/lib/errorText";
 import { useState } from "react";
 
-import { type ActiveAccount, type KeyRef, fundedKeyRef, withSender } from "@/lib/accounts";
+import { type ActiveAccount, fundedKeyRef, withSender } from "@/lib/accounts";
 import { MAX_AMOUNT, describeAmountInputError, formatAmount, offeredPrice, parseAmountInput } from "@/lib/amounts";
 import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
 import {
@@ -19,7 +22,7 @@ import {
   pendingStop,
   tamperRaw,
 } from "@/lib/faults";
-import { longestActiveStep } from "@/lib/alerts";
+import { followedAlertStep } from "@/lib/alerts";
 import {
   type AccountState,
   type NodeApi,
@@ -32,7 +35,6 @@ import { parseMetadataInput } from "@/lib/metadataInput";
 import { parseRecipient, shortAddress } from "@/lib/recipient";
 import { type SentTransaction, describeSent } from "@/lib/sentLog";
 import {
-  type ActionRequest,
   type SigningMode,
   type TransferPreview,
   type TransferRequest,
@@ -47,6 +49,7 @@ import { Icon } from "./Icons";
 import { NodeAnswer } from "./NodeAnswer";
 
 interface SendSheetProps {
+  guardians?: GuardianWallet | undefined;
   api: NodeApi;
   signer: SignerClient;
   networkId: number;
@@ -78,16 +81,13 @@ interface ReviewedTransfer {
 }
 
 interface Review {
+  plan: SigningPlan;
   transfers: ReviewedTransfer[];
   total: string;
   /** How many of the distinct recipients have no account record yet: each costs gas to create. */
   createdRecords: number;
   combined: boolean;
   request: TransferRequest;
-  /** Keep the exact action and signing keys used at review, even across a poll. */
-  action: ActionRequest;
-  key: KeyRef;
-  coSigner: KeyRef | undefined;
   rule: string | undefined;
   signingMode: SigningMode;
   /** The transfer delay in force, in seconds. */
@@ -231,8 +231,6 @@ export function SendSheet(props: SendSheetProps) {
       if (row.ownerThreshold > 1) return fail("This wallet can sign with only one owner key.");
       const signingMode: SigningMode = !row.guardianRequired || fault === "withoutGuardian"
         ? "owner" : row.ownerThreshold === 0 ? "guardian" : "both";
-      const key = signingMode === "guardian" ? guardian?.key : props.me.key;
-      if (!key || (signingMode === "both" && !guardian?.key)) return fail("This wallet cannot sign with the required guardian.");
       const newRecipients = recipients.filter((address) => !read(address).exists);
       const createdRecords = newRecipients.length;
       const built: TransferRequest = {
@@ -262,6 +260,8 @@ export function SendSheet(props: SendSheetProps) {
       const alertStepSeconds = await followedAlertStep(props.api, mine);
       const payment = paymentAction(request, signingMode, index);
       const action = signingMode === "guardian" ? { ...payment, sender: props.me.address } : withSender(props.me, payment);
+      const plan = await prepareSigning(props, mine, action);
+      const key = signingMode === "guardian" ? plan.guardian?.key ?? props.me.key : props.me.key;
       const preview = await props.signer.previewAction(key, action, {
         policy: withOwnerKey(mine.policyState.inForce, props.me.keySlot),
         newRecipients,
@@ -284,7 +284,7 @@ export function SendSheet(props: SendSheetProps) {
           combined: transfers.length < checked.length,
           request,
           signingMode,
-          action, key, coSigner: signingMode === "both" ? guardian?.key : undefined,
+          plan,
           rule: rules.length > 1 ? describeRule(row) : undefined,
           transferDelaySeconds: DELAY_SECONDS[row.delay],
           alertStepSeconds,
@@ -301,10 +301,10 @@ export function SendSheet(props: SendSheetProps) {
     }
   }
 
-  async function confirm(review: Review) {
+  async function confirm(review: Review, approval?: string) {
     setStep({ kind: "signing", review });
     try {
-      const signed = await props.signer.signAction(review.key, review.action, review.coSigner);
+      const signed = await review.plan.sign(approval);
       const expectation = await heldExpectation(props.api, review, signed.hash);
       // Internal errors and missing replies both leave the submission unconfirmed.
       // Stamped before the request: a block can land, and the poll see it, while it is under way.
@@ -326,7 +326,7 @@ export function SendSheet(props: SendSheetProps) {
         status: undefined,
         fault: review.fault === "none" ? undefined : FAULTS.find((each) => each.id === review.fault)?.label,
         ...(review.preview.waits ? { waits: true } : {}),
-        ...(review.signingMode === "both" ? { coSignedBy: props.me.guardian?.label } : {}),
+        ...(review.signingMode === "both" ? { coSignedBy: review.plan.guardian?.label } : {}),
       };
       props.onSent(sent);
       setStep({ kind: "done", sent, guardianOnly: review.signingMode === "guardian", expectation });
@@ -501,9 +501,8 @@ export function SendSheet(props: SendSheetProps) {
             nextBasePrice={props.nextBasePrice}
             signing={step.kind === "signing"}
             scheme={step.review.signingMode === "guardian" ? "guardian key" : props.scheme}
-            guardianLabel={props.me.guardian?.label}
             onBack={() => setStep({ kind: "form", error: undefined, busy: false })}
-            onConfirm={() => confirm(step.review)}
+            onConfirm={(approval) => confirm(step.review, approval)}
           />
         )}
 
@@ -559,9 +558,8 @@ function ReviewStep(props: {
   nextBasePrice: string;
   signing: boolean;
   scheme: string;
-  guardianLabel: string | undefined;
   onBack: () => void;
-  onConfirm: () => void;
+  onConfirm: (approval?: string) => void;
 }) {
   const { review } = props;
   const preview = review.preview;
@@ -594,14 +592,7 @@ function ReviewStep(props: {
       )}
       {review.combined && <p className="note">Amounts for repeated recipients have been combined.</p>}
       {review.rule && <p>Transfer rule · {review.rule}</p>}
-      {review.signingMode === "guardian" && <p className="note">Only the guardian, {props.guardianLabel}, signs this payment.</p>}
       <p className="note">{timingText(review, many)}</p>
-      {review.signingMode === "both" && (
-        <p className="note">
-          Signed by this account&apos;s key and co-signed by its guardian, {props.guardianLabel}, whose key this wallet
-          derives: anyone can, on a devnet.
-        </p>
-      )}
       <dl className="facts">
         <dt>Fee, at most</dt>
         <dd>{formatAmount(preview.maxFee)}</dd>
@@ -658,24 +649,11 @@ function ReviewStep(props: {
           <dd>{review.expectation.text}</dd>
         </dl>
       )}
-      <div className="sheet-actions">
-        <button className="btn" onClick={props.onBack} disabled={props.signing}>
-          Back
-        </button>
-        <button
-          className={unchecked ? "btn warn big" : "btn primary big"}
-          onClick={props.onConfirm}
-          disabled={props.signing || (!covered && !unchecked)}
-        >
-          {props.signing
-            ? `Signing with ${props.scheme}…`
-            : unchecked
-              ? "Send unchecked"
-              : review.signingMode === "both"
-                ? "Sign with both keys"
-                : "Confirm"}
-        </button>
-      </div>
+      <SigningActions
+        plan={review.plan} signing={props.signing} unchecked={unchecked}
+        disabled={(!covered && !unchecked)}
+        scheme={props.scheme} onBack={props.onBack} onConfirm={props.onConfirm}
+      />
     </>
   );
 }
@@ -697,19 +675,3 @@ function timingText(review: Review, many: boolean): string {
   if (review.transfers.length === 0) return `The transfer still waits out ${delay}. Release costs nothing extra.`;
   return `${subject} wait${many ? "" : "s"} out ${delay}. You pay the fee now. The account must cover the payment at release. A policy change before then cancels ${many ? "them" : "it"}.`;
 }
-
-/**
- * The longest step among the alerts, active at the head `account` was read at, of the watchtowers
- * it follows; `undefined` when none is active.
- */
-async function followedAlertStep(
-  api: NodeApi,
-  account: AccountState,
-): Promise<number | undefined> {
-  const policyState = account.policyState;
-  if (policyState.inForce.watchers.length === 0) return undefined;
-  const towers = await api.accounts(policyState.inForce.watchers);
-  const alerts = policyState.inForce.watchers.map((address) => accountIn(towers, address).alert);
-  return longestActiveStep(alerts);
-}
-

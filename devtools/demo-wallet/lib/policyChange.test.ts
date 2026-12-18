@@ -55,9 +55,19 @@ describe("complete policy changes", () => {
   });
 
   it("opts in to alerts with one key and disables them with null", () => {
-    const enabled = changeFrom(policy, { ...formOf(policy), alerts: true });
+    const enabled = changeFrom(policy, { ...formOf(policy), thresholdAsWatcher: 1 });
     expect(enabled.thresholdAsWatcher).toBe(1);
     expect(changeFrom(enabled, formOf(policy))).toEqual(policy);
+  });
+
+  it("keeps zero distinct from a disabled role and an unsigned rule distinct from guardian alone", () => {
+    const proposal = changeFrom(policy, { ...formOf(policy), thresholdAsGuardian: 0, thresholdAsWatcher: 0 });
+    expect(proposal).toEqual({ ...policy, thresholdAsGuardian: 0, thresholdAsWatcher: 0 });
+    expect(comparePolicies(policy, proposal).count).toBe(2);
+    expect(describeRule({ ...row, ownerThreshold: 0 })).toBe("0 owners · 10 min");
+    expect(describeRule({ ...row, ownerThreshold: 0, guardianRequired: true })).toBe("Guardian · 10 min");
+    expect(describeChange(proposal, String)).toContain("Guardian signing · 0");
+    expect(describeChange(proposal, String)).toContain("Alert signing · 0");
   });
 
   it("adds a recovery rule that waits as the first change rule does, and removes it", () => {

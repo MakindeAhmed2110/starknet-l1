@@ -137,6 +137,8 @@ pub enum ActionError {
     NoOwnerKey,
     /// The signing mode needs the guardian's key, and none was given.
     NoGuardianKey,
+    /// The supplied approval must sign exactly this body on this network, as guardian alone.
+    InvalidApproval,
     /// The key could not sign.
     Signing,
 }
@@ -174,6 +176,9 @@ impl fmt::Display for ActionError {
             Self::Policy(error) => write!(formatter, "{error}"),
             Self::Overflow => write!(formatter, "an amount or a fee does not fit 128 bits"),
             Self::NoOwnerKey => write!(formatter, "the signing mode needs the owner's key"),
+            Self::InvalidApproval => {
+                write!(formatter, "invalid guardian approval for this transaction")
+            }
             Self::NoGuardianKey => write!(formatter, "the signing mode needs the guardian's key"),
             Self::Signing => write!(formatter, "the key could not sign"),
         }
@@ -519,18 +524,69 @@ pub fn sign_action(
                 .authorize_tx(&tx_hash)?,
         ),
     };
-    let body_bytes = body.encoded_len();
-    let transaction = Transaction {
-        body,
-        authorization: RoleLists::from_single_signers(sender, guardian),
+    Ok(encode_action(
+        Transaction {
+            body,
+            authorization: RoleLists::from_single_signers(sender, guardian),
+        },
+        network,
+    ))
+}
+
+/// Encode the body without either signature for the guardian to review.
+pub(crate) fn unsigned_action(body: TxBody, network: NetworkId) -> SignedAction {
+    encode_action(
+        Transaction {
+            body,
+            authorization: RoleLists::from_single_signers(None, None),
+        },
+        network,
+    )
+}
+
+/// Check the returned signature before using the owner's key. The wallet separately checks
+/// that the guardian's current policy authorizes this public key.
+pub(crate) fn sign_approved(
+    body: TxBody,
+    network: NetworkId,
+    mode: SigningMode,
+    owner: &SigningKey,
+    approval: &[u8],
+) -> Result<SignedAction, ActionError> {
+    let transaction: Transaction =
+        decode_exact(approval).map_err(|_| ActionError::InvalidApproval)?;
+    let [guardian] = transaction.authorization.guardian() else {
+        return Err(ActionError::InvalidApproval);
     };
+    let hash = body.tx_hash(network);
+    if transaction.body != body
+        || !transaction.authorization.sender().is_empty()
+        || !guardian.is_valid_signature(&hash)
+    {
+        return Err(ActionError::InvalidApproval);
+    }
+    let sender = match mode {
+        SigningMode::Both => Some(owner.authorize_tx(&hash)?),
+        SigningMode::Guardian => None,
+        SigningMode::Owner => return Err(ActionError::InvalidApproval),
+    };
+    Ok(encode_action(
+        Transaction {
+            body,
+            authorization: RoleLists::from_single_signers(sender, Some(guardian.clone())),
+        },
+        network,
+    ))
+}
+
+fn encode_action(transaction: Transaction, network: NetworkId) -> SignedAction {
     let raw = transaction.encode();
-    Ok(SignedAction {
-        hash: to_hex(tx_hash.as_bytes()),
+    SignedAction {
+        hash: to_hex(transaction.body.tx_hash(network).as_bytes()),
         raw: to_hex(&raw),
-        body_bytes,
+        body_bytes: transaction.body.encoded_len(),
         transaction_bytes: raw.len(),
-    })
+    }
 }
 
 #[cfg(test)]

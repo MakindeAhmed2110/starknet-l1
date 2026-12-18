@@ -462,7 +462,7 @@ describe("WalletApp", () => {
     expect(screen.queryByLabelText("Switch account")).toBeNull();
   });
 
-  it.each(["accepted", "unconfirmed"] as const)("holds an %s setup across reload until a successful status read allows retry", async (kind) => {
+  it.each(["accepted", "unconfirmed"] as const)("holds an %s policy change across reload until a successful status read allows retry", async (kind) => {
     const prefix = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
     window.localStorage.setItem(`${prefix}:choice`, JSON.stringify({ kind: "funded", index: 503 }));
     vi.stubGlobal("Worker", FundedKeysWorker);
@@ -475,27 +475,36 @@ describe("WalletApp", () => {
     // An unavailable read leaves setup in flight even if the account still has nonce zero.
     delayedStatus = "fails";
     const app = render(<WalletApp />);
-    fireEvent.click(await screen.findByRole("button", { name: "Set up guardian" }));
-    await screen.findByText("Guardian setup");
+    const policy = await screen.findByRole("button", { name: "Policy" });
+    await waitFor(() => expect(policy).toHaveProperty("disabled", false));
+    fireEvent.click(policy);
+    fireEvent.click(screen.getByRole("button", { name: "Security" }));
+    fireEvent.click(screen.getByRole("button", { name: /Use Account 0 preset/ }));
+    await screen.findByLabelText("Co-sign transfers");
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Done" }));
+    await screen.findByText("Policy change pending");
     await waitFor(() => expect(window.localStorage.getItem(`${prefix}:sent`)).toContain(delayedHash));
     app.unmount();
     const readsBeforeReload = node.statusReads;
     render(<WalletApp />);
     await waitFor(() => expect(node.statusReads).toBeGreaterThan(readsBeforeReload));
-    const pending = await screen.findByRole("button", { name: "Setting up…" });
+    const pending = await screen.findByRole("button", { name: "Policy" });
     expect(pending).toHaveProperty("disabled", true);
     fireEvent.click(pending);
     expect(submit).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("Guardian setup")).toBeDefined();
+    expect(screen.getByText("Policy change pending")).toBeDefined();
+    expect(screen.queryByText(/Submitting again may replace/)).toBeNull();
 
     // Once a poll confirms no inclusion, an evicted setup can be submitted again.
     delayedStatus = "absent";
     chainHead = 11;
     headHash = "0x" + "23".repeat(32);
     await act(() => vi.advanceTimersByTimeAsync(5_000));
-    const retry = await screen.findByRole("button", { name: "Set up guardian" });
+    const retry = await screen.findByRole("button", { name: "Policy" });
     expect(retry).toHaveProperty("disabled", false);
-    expect(screen.getByText(/Submitting again may replace the earlier transaction/)).toBeDefined();
+    expect(screen.queryByText(/Submitting again may replace/)).toBeNull();
     expect(submit).toHaveBeenCalledTimes(1);
   });
 
@@ -688,7 +697,7 @@ describe("WalletApp", () => {
     expect(node.statusReads).toBe(failedReads + 2);
   });
 
-  it("warns before guardian setup can replace a pooled transfer after an absent status", async () => {
+  it("links a pending transfer to the explorer without duplicating the review warning", async () => {
     const prefix = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
     window.localStorage.setItem(`${prefix}:choice`, JSON.stringify({ kind: "funded", index: 503 }));
     const transfer = {
@@ -705,12 +714,15 @@ describe("WalletApp", () => {
     vi.stubGlobal("fetch", fetchImpl);
     render(<WalletApp />);
 
-    const warning = await screen.findByText(/Submitting again may replace the earlier transaction/);
-    expect(warning.classList.contains("warn")).toBe(true);
-    expect(screen.getByRole("button", { name: "Set up guardian" })).toHaveProperty("disabled", false);
+    await screen.findByText("Transfer pending");
+    expect(screen.queryByText(/Submitting again may replace/)).toBeNull();
+    vi.stubGlobal("scrollTo", vi.fn());
+    fireEvent.click(screen.getByRole("button", { name: "View transaction" }));
+    await screen.findByText("Block explorer");
+    expect(screen.getByRole("button", { name: "Transaction" })).toHaveProperty("ariaPressed", "true");
   });
 
-  it("keeps Policy closed while an account's guardian setup waits", async () => {
+  it("offers Send and Policy immediately to a fresh odd account", async () => {
     window.localStorage.setItem(
       `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
       JSON.stringify({ kind: "funded", index: 503 }),
@@ -720,9 +732,10 @@ describe("WalletApp", () => {
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
     render(<WalletApp />);
-    const setupButton = (await screen.findByRole("button", { name: "Set up guardian" })) as HTMLButtonElement;
-    await waitFor(() => expect(setupButton.disabled).toBe(false));
-    expect((screen.getByRole("button", { name: "Policy" }) as HTMLButtonElement).disabled).toBe(true);
+    const send = await screen.findByRole("button", { name: "Send" });
+    await waitFor(() => expect(send).toHaveProperty("disabled", false));
+    expect(screen.getByRole("button", { name: "Policy" })).toHaveProperty("disabled", false);
+    expect(screen.queryByText("Set up guardian")).toBeNull();
   });
 
   it("names a funded watchtower in the change that waits before Policy opens", async () => {
@@ -862,7 +875,7 @@ describe("WalletApp", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull());
   });
 
-  it("acts as a stored account of odd index, with account 0 as the guardian it co-signs with", async () => {
+  it("does not show a guardian based on the stored account index", async () => {
     window.localStorage.setItem(
       `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
       JSON.stringify({ kind: "funded", index: 503 }),
@@ -871,7 +884,8 @@ describe("WalletApp", () => {
     vi.stubGlobal("fetch", fakeNode().fetchImpl);
     render(<WalletApp />);
 
-    await screen.findByText("Guardian: Account 0, which co-signs its transfers");
+    await screen.findByLabelText("Switch account");
+    expect(screen.queryByText(/Guardian: Account 0/)).toBeNull();
     expect(screen.getByLabelText("Switch account")).toHaveProperty("value", "funded:503");
   });
 
@@ -888,7 +902,8 @@ describe("WalletApp", () => {
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
     render(<WalletApp />);
-    await screen.findByText("Guardian: Account 0, which co-signs its transfers");
+    await screen.findByLabelText("Switch account");
+    expect(screen.queryByText(/Guardian: Account 0/)).toBeNull();
     // The recovery has not come into force: the account's policy names neither key the wallet holds.
     await waitFor(() => expect(node.accountReads).toBeGreaterThan(0));
     expect(screen.queryByText("A replacement, made in this browser")).toBeNull();

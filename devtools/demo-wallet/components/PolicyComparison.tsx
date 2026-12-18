@@ -16,10 +16,11 @@ interface ComparisonProps {
   before: PolicyView;
   after: PolicyView;
   labelOf: LabelOf;
+  guardianReview?: boolean;
 }
 
 /** Both views use the snapshot priced at Review, even if the account changes before Confirm. */
-export function PolicyComparison({ account, cancelOnly, before, after, labelOf }: ComparisonProps) {
+export function PolicyComparison({ account, cancelOnly, before, after, labelOf, guardianReview }: ComparisonProps) {
   const [full, setFull] = useState(false);
   const { ruleRows, removed, added, keysChanged, count } = comparePolicies(before, after);
   const multipleKeys = after.keys.length > 1 || (!full && before.keys.length > 1);
@@ -32,7 +33,7 @@ export function PolicyComparison({ account, cancelOnly, before, after, labelOf }
           </span>
           <div>
             <h2 id="policy-title">{cancelOnly && !count ? "Review cancellation" : "Review changes"}</h2>
-            <div className="byline">{account} · Step 2 of 2</div>
+            <div className="byline">{account}{!guardianReview && " · Step 2 of 2"}</div>
           </div>
         </div>
         <div className="seg" role="group" aria-label="Review view">
@@ -45,7 +46,7 @@ export function PolicyComparison({ account, cancelOnly, before, after, labelOf }
         </div>
       </header>
       <div className="policy-values" aria-live="polite">
-        {!full && !count && <p>Your policy stays the same.</p>}
+        {!full && !count && <p>{guardianReview ? "The policy stays the same." : "Your policy stays the same."}</p>}
         {(keysChanged || full) && (
           <section className="key-group">
             <h3>
@@ -55,7 +56,7 @@ export function PolicyComparison({ account, cancelOnly, before, after, labelOf }
             {!full && <PublicKeys keys={before.keys} side="Current" />}
             <PublicKeys keys={after.keys} side="Proposed" highlight={!full} />
             {keysChanged && (
-              <p className="small">Your address stays the same. The new key takes over when the policy activates.</p>
+              <p className="small">The account address stays the same. The new key takes over when the policy activates.</p>
             )}
           </section>
         )}
@@ -82,6 +83,13 @@ export function PolicyComparison({ account, cancelOnly, before, after, labelOf }
                 previous={before.guardian ? labelOf(before.guardian) : "None"}
                 next={after.guardian ? labelOf(after.guardian) : "None"}
               />
+            )}
+            {(after.guardian || (!full && before.guardian)) && (
+              <details className="address-toggle">
+                <summary>Full guardian address <Icon name="down" size={14} /></summary>
+                {!full && before.guardian && <div>Previous <CopyFull value={before.guardian} what="previous guardian address" /></div>}
+                {after.guardian && <div>Proposed <CopyFull value={after.guardian} what="proposed guardian address" /></div>}
+              </details>
             )}
           </div>
         )}

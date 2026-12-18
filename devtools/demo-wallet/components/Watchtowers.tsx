@@ -5,7 +5,7 @@ import { parseRecipient, shortAddress } from "@/lib/recipient";
 import { CopyChip, CopyFull } from "./Copy";
 import { Icon } from "./Icons";
 
-function Portrait({ address, known = true, small = false }: { address: string; known?: boolean; small?: boolean }) {
+export function Portrait({ address, known = true, small = false }: { address: string; known?: boolean; small?: boolean }) {
   // An address has the same symmetric identicon in search and selection.
   const bits = address
     .slice(2, 17)

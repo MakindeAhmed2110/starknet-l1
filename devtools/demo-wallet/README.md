@@ -29,7 +29,7 @@ encoding, hashes, signatures and gas are the node's.
 
 The wallet signs version 1 transactions. It warns that it needs an update if the node's
 `spq_getNetwork.tx_versions` list omits 1. When several transfer rules are active, choose one in Send.
-The wallet signs with at most one key per role. If the row requires a guardian, the wallet needs its key too.
+The wallet signs with at most one key per role. A required guardian can sign here or in a second wallet.
 It cannot send when the owner or guardian threshold exceeds one.
 
 ## Accounts and Mint
@@ -45,12 +45,19 @@ It cannot send when the owner or guardian threshold exceeds one.
   rotations to a JSON file, seeds included; **Import accounts** adds a file's accounts to
   those the browser holds, and refuses the file if an account's seed gives another address
   or a replacement key's seed does not load. What the browser holds wins over the file.
-- **Even and odd funded accounts.** A funded account of even index is its key alone, with no
-  delay. For a fresh odd account, choose **Set up guardian** to sign an owner-only policy
-  change at nonce zero. Once it lands, account 0 co-signs transfers and
-  they wait ten minutes for an index of 1 modulo 4 and thirty minutes for an
-  index of 3 modulo 4. The wallet derives account 0's key as well as the owner's.
-  Account 0 can co-sign before sending its own first transaction. Inclusion
+- **Guardians.** Every account can send immediately under its initial policy. In **Policy → Security**,
+  enter a funded account number or a full address. Choose which actions require co-signing.
+  Use **Rules** to configure individual triplets. Odd funded accounts also offer an optional
+  Account 0 preset with the original ten or thirty minute delays. It replaces both lists of rules.
+  The current policy determines who signs a change, even when replacing the guardian.
+- **Co-signing.** One confirmation uses both keys if this browser has them. Funded devnet keys
+  are public. Otherwise choose **Request approval**, keep the review open and share the JSON file.
+  In the other wallet, select the guardian account and choose **Approve as guardian → Open request**.
+  Verify the sender, action, fee and rule before choosing **Sign & return**. Import the signed reply
+  in the original review and confirm. These files contain transaction data, never seeds.
+  A guardian-only approval can be submitted by anyone with the file. For external recovery,
+  the wallet keeps the replacement key before sharing the request for that reason.
+- **Delayed transfers.** Inclusion
   charges the fee. Release attempts the payment from the then-current balance.
   The wallet reads `effect` beside the block entry's body to identify immediate
   payments without a separate status lookup for each incoming transfer.
@@ -88,15 +95,14 @@ It cannot send when the owner or guardian threshold exceeds one.
   can replace it immediately and an equal one after five minutes.
 - **Recovery.** Turning recovery on adds a change rule that the guardian signs
   alone. It starts with the first change rule’s delay and can be edited independently. **Recover** makes a new key, of any scheme
-  the network accepts, in this browser and has account 0, the guardian, sign a change alone that makes it
+  the network accepts, in this browser and has the guardian sign a change alone that makes it
   the account's one key. The account pays the fee. The wallet keeps the new key's
-  seed before it sends the recovery, and stops using it if the node refuses the
-  recovery or the network refuses it before any node sees it. Once the account's policy in force
+  seed before sharing or submitting a recovery. For a locally signed recovery,
+  it marks the key refused if submission fails definitively. Once the account's policy in force
   names that key, the wallet signs for the account with it. Each action then
   names the account as its sender, since the key's own address is another. Until
-  then, or if an owner's change replaces the recovery, the funded key keeps
-  signing. Only odd funded accounts have a guardian in the wallet, so only they
-  can be recovered. With the checks off, Recover on an account without a recovery
+  then, or if an owner's change replaces the recovery, the current key keeps
+  signing. With the checks off, Recover on an account without a recovery
   rule signs for its owner rule, and the node refuses it.
 - **Alerts.** Enable the account's watcher threshold to issue alerts. A strict
   increase applies immediately. A decrease or clear requires the current
@@ -125,6 +131,17 @@ refuses it when it is submitted, so the refusal is what there is to see.
   outbid the pool transaction, a transfer of an account with a guardian signed by the owner
   alone, a broken signature or malformed bytes (`lib/faults.ts`).
   Policy and Alert offer their own policy, level, nonce and fee faults.
+- **Testing policy limits.** In **Rules**, set the owner count independently of the guardian
+  requirement, try a transfer delay over a week, repeat a rule or remove the last one. Zero
+  owners and a required guardian means the guardian signs alone. Zero owners without a guardian
+  leaves no signer. In **Security**, **Off** disables the watcher or guardian role while **0**
+  tests an explicit zero threshold. The owner and role selectors go up to 13, one above the
+  logical key limit.
+- **Where the test runs.** Review checks the proposed fields with the same ledger constructors
+  the node uses. When they reject a policy, the wallet shows the diff and the reason locally.
+  Nothing is signed or sent. Choose **Edit policy** to keep working on the draft. Policies
+  that can be encoded go through the usual review and submission path, including tests of
+  rules the node checks against live account state.
 - **What it expects.** The RPC checks the body and signatures before admission.
   The node checks the nonce, selected row, required roles, pending changes,
   balance and any competing submission. Account reads

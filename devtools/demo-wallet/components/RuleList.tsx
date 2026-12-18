@@ -2,19 +2,20 @@ import type { Dispatch, SetStateAction } from "react";
 import { Icon } from "./Icons";
 import { MAX_TRIPLETS } from "@/lib/nodeApi";
 import { DELAY_SECONDS } from "@/lib/duration";
-import { delayText, describeRule, sameRule, type PolicyForm } from "@/lib/policyChange";
+import { delayText, describeRule, MAX_TEST_THRESHOLD, ownersText, sameRule, type PolicyForm } from "@/lib/policyChange";
 import type { Triplet } from "@/lib/signer/protocol";
 
 const delay = (tag: number) => (tag === 0 ? "Immediate" : delayText(tag));
 const signature = (item: Triplet) =>
-  item.ownerThreshold === 0
+  item.ownerThreshold === 0 && item.guardianRequired
     ? "Guardian alone"
-    : `${item.ownerThreshold} ${item.ownerThreshold === 1 ? "owner" : "owners"}${item.guardianRequired ? " + guardian" : ""}`;
+    : ownersText(item.ownerThreshold) + (item.guardianRequired ? " + guardian" : "");
 const labels = { transferTriplets: "Transfers", changePolicyTriplets: "Policy changes" };
 export type RuleKind = keyof typeof labels;
 export type RuleEdit = { index: number; item: Triplet };
 
 export function RuleList({
+  checksOff,
   ownerCount,
   guardian,
   groups,
@@ -24,6 +25,7 @@ export function RuleList({
   setEditing,
   onChange,
 }: {
+  checksOff: boolean;
   ownerCount: number;
   guardian: string | null;
   groups: PolicyForm;
@@ -35,8 +37,11 @@ export function RuleList({
 }) {
   const list = groups[kind];
   const adding = editing?.index === list.length;
-  const times = DELAY_SECONDS.slice(0, kind === "transferTriplets" ? 9 : undefined).map((_, index) => delay(index));
-  const duplicate = editing && list.some((item, index) => index !== editing.index && sameRule(item, editing.item));
+  const maxOwners = checksOff ? MAX_TEST_THRESHOLD : ownerCount;
+  const times = DELAY_SECONDS.slice(0, !checksOff && kind === "transferTriplets" ? 9 : undefined)
+    .map((_, index) => delay(index));
+  const duplicate =
+    !checksOff && editing && list.some((item, index) => index !== editing.index && sameRule(item, editing.item));
   function commit(next: Triplet[]) {
     onChange({ ...groups, [kind]: next });
     setEditing(undefined);
@@ -61,7 +66,7 @@ export function RuleList({
             }
           >
             {options.map((name, index) => (
-              <option key={name} disabled={index === disabledIndex} value={index}>
+              <option key={name} disabled={!checksOff && index === disabledIndex} value={index}>
                 {name}
               </option>
             ))}
@@ -96,9 +101,9 @@ export function RuleList({
           <div className="triplet">
             {field(
               "Owner signatures",
-              Array.from({ length: ownerCount + 1 }, (_, i) => String(i)),
+              Array.from({ length: maxOwners + 1 }, (_, i) => String(i)),
               editing.item.ownerThreshold,
-              (n) => (n === 0 ? { ownerThreshold: 0, guardianRequired: true } : { ownerThreshold: n }),
+              (n) => (n === 0 && !checksOff ? { ownerThreshold: 0, guardianRequired: true } : { ownerThreshold: n }),
               guardian === null ? 0 : -1,
             )}
             {field(
@@ -116,11 +121,12 @@ export function RuleList({
             </p>
           ) : (
             <p className="hint" aria-live="polite">
+              {checksOff && "Checks off · "}
               {signature(editing.item)} · {delay(editing.item.delay)}
             </p>
           )}
           <div className="around">
-            {!adding && list.length > 1 && (
+            {!adding && (checksOff || list.length > 1) && (
               <button className="btn link" onClick={() => commit(list.filter((_, index) => index !== editing.index))}>
                 Remove
               </button>

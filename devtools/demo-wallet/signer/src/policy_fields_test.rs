@@ -1,5 +1,6 @@
 use ledger_core::{
     AccountPolicy, Delay, MAX_LOGICAL_KEYS, MAX_WATCHERS, PolicyError, PublicKey, SignatureScheme,
+    TripletError,
 };
 use proptest::prelude::*;
 
@@ -87,12 +88,32 @@ fn test_a_policy_view_that_gives_no_policy_names_why() {
     invalid.transfer_triplets[0].delay = 255;
     assert_eq!(
         policy_from_view(&invalid),
-        Err(PolicyFieldError::InvalidTriplet)
+        Err(PolicyFieldError::InvalidDelay(255))
     );
     invalid.transfer_triplets[0].delay = Delay::TwoWeeks.tag();
     assert_eq!(
         policy_from_view(&invalid),
         Err(PolicyFieldError::Policy(PolicyError::TransferDelay))
+    );
+}
+
+#[test]
+fn test_zero_owners_needs_a_guardian_and_zero_is_not_a_disabled_role() {
+    let mut proposal = view();
+    proposal.transfer_triplets[0].owner_threshold = 0;
+    assert_eq!(
+        policy_from_view(&proposal),
+        Err(PolicyFieldError::InvalidTriplet(TripletError::NoSigner))
+    );
+    proposal.transfer_triplets[0].guardian_required = true;
+    assert_eq!(policy_view(&policy_from_view(&proposal).unwrap()), proposal);
+    proposal.threshold_as_guardian = Some(0);
+    assert_eq!(
+        policy_from_view(&proposal),
+        Err(PolicyFieldError::Policy(PolicyError::RoleThreshold {
+            threshold: 0,
+            num_keys: 1,
+        }))
     );
 }
 

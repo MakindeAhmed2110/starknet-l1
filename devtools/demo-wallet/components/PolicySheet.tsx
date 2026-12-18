@@ -1,11 +1,14 @@
 "use client";
 
+import { type GuardianWallet, type SigningPlan, prepareSigning } from "@/lib/guardian";
+import { GuardianSettings } from "./GuardianSettings";
+import { SigningActions } from "./GuardianSigning";
+
 import { errorText } from "@/lib/errorText";
 import { useEffect, useRef, useState } from "react";
 
 import {
   type ActiveAccount,
-  type KeyRef,
   type ReplacementKey,
   fundedKeyRef,
   randomSeedHex,
@@ -17,6 +20,7 @@ import { SchemeSelect } from "./SchemeSelect";
 import { formatAmount, offeredPriceAtLeast } from "@/lib/amounts";
 import {
   CHANGE_FAULTS,
+  MAX_TEST_THRESHOLD,
   type ChangeContext,
   type ChangeDraft,
   type ChangeFaultId,
@@ -46,6 +50,7 @@ import { FaultPicker } from "./FaultPicker";
 import { NodeAnswer } from "./NodeAnswer";
 
 interface PolicySheetProps {
+  guardians?: GuardianWallet | undefined;
   api: NodeApi;
   signer: SignerClient;
   networkId: number;
@@ -54,6 +59,7 @@ interface PolicySheetProps {
   /** The schemes the network accepts, which a new key may be of. */
   schemes: string[];
   timestamp: number;
+  guardianChoices?: string[];
   watcherChoices: string[];
   numFundedAccounts: number;
   delayParams: DelayParams;
@@ -85,6 +91,7 @@ const sections: [Section, IconName][] = [
 ];
 
 interface Review {
+  plan: SigningPlan;
   draft: ChangeDraft;
   before: PolicyView;
   cancelOnly: boolean;
@@ -99,13 +106,6 @@ interface Review {
   fault: ChangeFaultId;
   expectation: Expectation | undefined;
   warnings: string[];
-  /** The request reviewed, which Confirm signs: its price is the one the preview shows. */
-  request: ActionRequest;
-  /**
-   * The key the request was built for, which Confirm signs with: the account's key may change
-   * before Confirm, as when a recovery comes into force, and the request names its sender for it.
-   */
-  key: KeyRef;
   /** The scheme of `key`, which the review and the sent line name. */
   signingScheme: string;
   /** The key the change makes the account's one key, for a key rotation. */
@@ -114,6 +114,7 @@ interface Review {
 
 type Step =
   | { kind: "form"; error: string | undefined; busy: boolean }
+  | { kind: "rejected"; before: PolicyView; after: PolicyView; reason: string }
   | { kind: "review"; review: Review }
   | { kind: "signing"; review: Review }
   | {
@@ -124,14 +125,21 @@ type Step =
       signingScheme: string;
     };
 
-/** Re-submit the active policy to cancel transfers without editing any rule. */
 export function PolicySheet(props: PolicySheetProps) {
+  // A test draft (including a review already in progress) must not survive turning checks back on.
+  return <PolicyEditor key={String(props.checksOff)} {...props} />;
+}
+
+function PolicyEditor(props: PolicySheetProps) {
   const policyState = props.myAccount.policyState;
   const inForce = withOwnerKey(policyState.inForce, props.me.keySlot);
   const [section, setSection] = useState<Section>("Rules");
   const [kind, setKind] = useState<RuleKind>("transferTriplets");
   const [editing, setEditing] = useState<RuleEdit>();
   const [info, setInfo] = useState(false);
+  const [guardianQuery, setGuardianQuery] = useState("");
+  const [picking, setPicking] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const [query, setQuery] = useState("");
   const [labels, setLabels] = useState<Record<string, string>>({});
   const labelOf = (address: string) => labels[address] ?? props.labelOf(address);
@@ -162,6 +170,8 @@ export function PolicySheet(props: PolicySheetProps) {
     setEditing(undefined);
     setRotate(false);
     setQuery("");
+    setGuardianQuery("");
+    setPicking(false);
   }, [inForce, defaultIndex]);
   const policy = inForce;
   const edited = mode === "cancel" ? policy : changeFrom(policy, form);
@@ -174,29 +184,35 @@ export function PolicySheet(props: PolicySheetProps) {
     params: props.delayParams,
   };
   const recovery = form.changePolicyTriplets.some(isRecoveryRow);
-  const locked = recovery
-    ? form.changePolicyTriplets.every(isRecoveryRow)
-    : policy.guardian === null || form.changePolicyTriplets.length >= MAX_TRIPLETS;
-  const guardian = policy.guardian === null ? null : props.labelOf(policy.guardian);
-  const recoveryHint =
-    guardian === null
-      ? "Needs a guardian, which this account does not have."
-      : locked
-        ? recovery
-          ? "Add an owner rule before removing guardian recovery."
-          : "Free a policy rule slot to enable recovery."
-        : recovery
-          ? `${guardian} can replace keys alone. Recovery delay is ${form.changePolicyTriplets
-              .filter(isRecoveryRow)
-              .map((row) => delayText(row.delay))
-              .join(", ")}. Turning this off removes all guardian-only policy rules.`
-          : policy.changePolicyTriplets.some(isRecoveryRow)
-            ? "This change removes the recovery rule."
-            : `Let ${guardian} replace keys alone. Adds a policy rule with the first rule’s delay.`;
+  const firstChange = form.changePolicyTriplets[0];
+  const locked =
+    !firstChange ||
+    (recovery
+      ? !props.checksOff && form.changePolicyTriplets.every(isRecoveryRow)
+      : (!props.checksOff && form.guardian === null) || form.changePolicyTriplets.length >= MAX_TRIPLETS);
+  const guardian = form.guardian === null ? null : labelOf(form.guardian);
+  function recoveryHint() {
+    if (!firstChange) return "Add a policy rule first. Recovery uses its delay.";
+    if (guardian === null) return "Needs a guardian, which this account does not have.";
+    if (locked) {
+      return recovery
+        ? "Add an owner rule before removing guardian recovery."
+        : "Free a policy rule slot to enable recovery.";
+    }
+    if (recovery) {
+      const delays = form.changePolicyTriplets.filter(isRecoveryRow).map((row) => delayText(row.delay));
+      return `${guardian} can change the policy alone, including replacing keys. Recovery delay is ${delays.join(", ")}. Turning this off removes all guardian-only policy rules.`;
+    }
+    return policy.changePolicyTriplets.some(isRecoveryRow)
+      ? "This change removes the recovery rule."
+      : `Let ${guardian} change the policy alone, including replacing keys. Adds a policy rule with the first rule’s delay.`;
+  }
   // The new public key is generated only when the user reviews the draft.
   const changes = comparePolicies(policy, edited).count + Number(mode === "change" && rotate);
   const incomplete = mode === "change" && !!query.trim();
+  const unfinishedGuardian = mode === "change" && (picking || !!guardianQuery.trim());
   const rotationConflict =
+    !props.checksOff &&
     mode === "change" &&
     rotate &&
     ([...form.transferTriplets, ...form.changePolicyTriplets].some((row) => row.ownerThreshold > 1) ||
@@ -251,15 +267,25 @@ export function PolicySheet(props: PolicySheetProps) {
         },
         context,
       );
+      if (props.checksOff) {
+        const reason = await props.signer.checkPolicy(draft.proposedPolicy);
+        if (reason !== null) {
+          return setStep({ kind: "rejected", before: policy, after: draft.proposedPolicy, reason });
+        }
+      }
       const broken = brokenChangeRule(draft, context);
       if (broken) {
         if (!props.checksOff) return fail(broken.text);
         warnings.push(broken.text);
       }
-      if (draft.signingMode === "both" && (!props.me.guardian?.key || props.me.guardian.address !== policy.guardian)) {
-        return fail("This wallet cannot co-sign with the configured guardian.");
+      if (props.guardians && mode === "change" && !props.checksOff && proposedPolicy.guardian &&
+          (proposedPolicy.guardian !== policy.guardian ||
+           proposedPolicy.transferTriplets.some((row) => row.guardianRequired) ||
+           proposedPolicy.changePolicyTriplets.some((row) => row.guardianRequired))) {
+        await props.guardians.resolve(proposedPolicy.guardian);
       }
       const request = withSender(props.me, actionOf(draft, props.networkId, props.nextBasePrice));
+      const plan = await prepareSigning(props, mine, request);
       const preview = await props.signer.previewAction(props.me.key, request, {
         policy,
         basePrice: props.nextBasePrice,
@@ -284,8 +310,7 @@ export function PolicySheet(props: PolicySheetProps) {
             ? expectChangeAnswer(fault, draft, context, preview.balanceAfter !== null, hasPending)
             : undefined,
           warnings,
-          request,
-          key: props.me.key,
+          plan,
           signingScheme: props.scheme,
           newKey,
         },
@@ -295,14 +320,10 @@ export function PolicySheet(props: PolicySheetProps) {
     }
   }
 
-  async function confirm(review: Review) {
+  async function confirm(review: Review, approval?: string) {
     setStep({ kind: "signing", review });
     try {
-      const signed = await props.signer.signAction(
-        review.key,
-        review.request,
-        review.draft.signingMode === "both" ? props.me.guardian?.key : undefined,
-      );
+      const signed = await review.plan.sign(approval);
       const sentAt = Date.now();
       const submit = () => props.api.submitSigned(tamperRaw(review.fault, signed.raw), signed.hash);
       const answer =
@@ -330,7 +351,7 @@ export function PolicySheet(props: PolicySheetProps) {
         status: undefined,
         change: review.lines,
         fault: review.fault === "none" ? undefined : CHANGE_FAULTS.find((each) => each.id === review.fault)?.label,
-        ...(review.draft.signingMode === "both" ? { coSignedBy: props.me.guardian?.label } : {}),
+        ...(review.draft.signingMode === "both" ? { coSignedBy: review.plan.guardian?.label } : {}),
       };
       props.onSent(sent);
       setStep({
@@ -380,7 +401,7 @@ export function PolicySheet(props: PolicySheetProps) {
                 </div>
                 <div>
                   <dt>Guardian</dt>
-                  <dd>{guardian ?? "None"}</dd>
+                  <dd>{policy.guardian ? labelOf(policy.guardian) : "None"}</dd>
                 </div>
                 <div>
                   <dt>Watchtowers</dt>
@@ -402,7 +423,7 @@ export function PolicySheet(props: PolicySheetProps) {
                 <button
                   type="button"
                   key={label}
-                  disabled={!!editing}
+                  disabled={!!editing || choosing}
                   className={label === "Cancel transfers" ? "cancel-nav" : undefined}
                   title={label}
                   aria-label={label}
@@ -417,6 +438,7 @@ export function PolicySheet(props: PolicySheetProps) {
             <div className="policy-content">
               {section === "Rules" && (
                 <RuleList
+                  checksOff={props.checksOff}
                   groups={form}
                   kind={kind}
                   setKind={setKind}
@@ -442,50 +464,20 @@ export function PolicySheet(props: PolicySheetProps) {
               )}
               {section === "Security" && (
                 <>
-                  <h3>Security</h3>
+                  <GuardianSettings
+                    wallet={props.guardians} me={props.me} form={form} checksOff={props.checksOff}
+                    choices={props.guardianChoices ?? props.watcherChoices} numFunded={props.numFundedAccounts}
+                    resolveIndex={resolveIndex} labelOf={labelOf}
+                    onChange={(patch) => setForm((previous) => ({ ...previous, ...patch }))}
+                    onRules={(kind) => { setKind(kind); navigate("Rules"); }}
+                    query={guardianQuery} setQuery={setGuardianQuery} picking={picking} setPicking={setPicking}
+                    busy={choosing} setBusy={setChoosing}
+                  />
                   <div className="security">
                     <label className="security-row">
                       <span>
-                        <strong>Send alerts</strong>
-                        <span className="hint">Let this account send watchtower alerts.</span>
-                      </span>
-                      <input
-                        type="checkbox"
-                        role="switch"
-                        aria-label="Send alerts"
-                        checked={form.alerts}
-                        onChange={(e) => setForm({ ...form, alerts: e.target.checked })}
-                      />
-                    </label>
-                    <label className="security-row">
-                      <span>
-                        <strong>Replace signing key</strong>
-                        <span className="hint">
-                          Create a key in this browser. The address stays the same. The wallet switches keys when the
-                          change takes effect.
-                        </span>
-                      </span>
-                      <input
-                        type="checkbox"
-                        role="switch"
-                        aria-label="Replace signing key"
-                        checked={rotate}
-                        onChange={(e) => setRotate(e.target.checked)}
-                      />
-                    </label>
-                    {rotate && props.schemes.length > 1 && (
-                      <SchemeSelect
-                        id="policy-new-scheme"
-                        label="Scheme of the new key"
-                        schemes={props.schemes}
-                        value={newScheme}
-                        onChange={setNewScheme}
-                      />
-                    )}
-                    <label className="security-row">
-                      <span>
                         <strong>Guardian recovery</strong>
-                        <span className="hint">{recoveryHint}</span>
+                        <span className="hint">{recoveryHint()}</span>
                       </span>
                       <input
                         type="checkbox"
@@ -493,19 +485,79 @@ export function PolicySheet(props: PolicySheetProps) {
                         aria-label="Guardian recovery"
                         disabled={locked}
                         checked={recovery}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          if (!firstChange) return;
                           setForm({
                             ...form,
-                            changePolicyTriplets: withRecoveryRow(
-                              edited,
-                              e.target.checked,
-                              form.changePolicyTriplets[0]!.delay,
-                            ).changePolicyTriplets,
-                          })
-                        }
+                            changePolicyTriplets: withRecoveryRow(edited, e.target.checked, firstChange.delay).changePolicyTriplets,
+                          });
+                        }}
                       />
                     </label>
                   </div>
+                  <details className="more" open={props.checksOff || rotate || !form.guardian}>
+                    <summary>Alerts &amp; signing key <Icon name="down" size={14} /></summary>
+                    <div className="security">
+                      {props.checksOff ? (
+                        <>
+                          <p className="hint">Off disables a role. Choose 0 to test a zero threshold.</p>
+                          <RoleThreshold
+                            label="Watcher threshold"
+                            hint="Signatures to send a watchtower alert."
+                            value={form.thresholdAsWatcher}
+                            onChange={(thresholdAsWatcher) => setForm({ ...form, thresholdAsWatcher })}
+                          />
+                          <RoleThreshold
+                            label="Guardian threshold"
+                            hint="Signatures when this account guards another account."
+                            value={form.thresholdAsGuardian}
+                            onChange={(thresholdAsGuardian) => setForm({ ...form, thresholdAsGuardian })}
+                          />
+                        </>
+                      ) : (
+                        <label className="security-row">
+                          <span>
+                            <strong>Send alerts</strong>
+                            <span className="hint">Let this account send watchtower alerts.</span>
+                          </span>
+                          <input
+                            type="checkbox"
+                            role="switch"
+                            aria-label="Send alerts"
+                            checked={form.thresholdAsWatcher !== null}
+                            onChange={(e) =>
+                              setForm({ ...form, thresholdAsWatcher: e.target.checked ? (policy.thresholdAsWatcher ?? 1) : null })
+                            }
+                          />
+                        </label>
+                      )}
+                      <label className="security-row">
+                        <span>
+                          <strong>Replace signing key</strong>
+                          <span className="hint">
+                            Create a key in this browser. The address stays the same. The wallet switches keys when the
+                            change takes effect.
+                          </span>
+                        </span>
+                        <input
+                          type="checkbox"
+                          role="switch"
+                          aria-label="Replace signing key"
+                          checked={rotate}
+                          onChange={(e) => setRotate(e.target.checked)}
+                        />
+                      </label>
+                      {rotate && props.schemes.length > 1 && (
+                        <SchemeSelect
+                          id="policy-new-scheme"
+                          label="Scheme of the new key"
+                          schemes={props.schemes}
+                          value={newScheme}
+                          onChange={setNewScheme}
+                        />
+                      )}
+                    </div>
+                  </details>
                 </>
               )}
               {mode === "cancel" && (
@@ -542,6 +594,9 @@ export function PolicySheet(props: PolicySheetProps) {
                         onChange={setFault}
                       />
                     </details>
+                  )}
+                  {unfinishedGuardian && section !== "Security" && (
+                    <button className="btn link" onClick={() => navigate("Security")}>Finish choosing a guardian</button>
                   )}
                   {incomplete && (
                     <p className="hint pending-address">
@@ -585,7 +640,7 @@ export function PolicySheet(props: PolicySheetProps) {
                 className="btn primary"
                 onClick={review}
                 disabled={
-                  step.busy || incomplete || rotationConflict || (mode === "change" && !changes && !props.checksOff)
+                  step.busy || choosing || unfinishedGuardian || incomplete || rotationConflict || (mode === "change" && !changes && !props.checksOff)
                 }
               >
                 {step.busy ? "Checking…" : mode === "cancel" ? "Review cancellation" : "Review changes"}
@@ -595,6 +650,30 @@ export function PolicySheet(props: PolicySheetProps) {
         </div>
       )}
 
+      {step.kind === "rejected" && (
+        <>
+          <PolicyComparison
+            account={props.me.label}
+            cancelOnly={false}
+            before={step.before}
+            after={step.after}
+            labelOf={labelOf}
+          />
+          <div className="note warn policy-warning" role="alert">
+            <Icon name="alert" size={17} />
+            <div>
+              <strong>Rejected by the protocol</strong>
+              <p>{step.reason}</p>
+              <p>Checked locally with the node’s policy rules. Nothing was signed or sent.</p>
+            </div>
+          </div>
+          <div className="sheet-actions">
+            <button className="btn" onClick={props.onClose}>Close</button>
+            <button className="btn primary" onClick={() => navigate(section)}>Edit policy</button>
+          </div>
+        </>
+      )}
+
       {(step.kind === "review" || step.kind === "signing") && (
         <ReviewStep
           review={step.review}
@@ -602,9 +681,8 @@ export function PolicySheet(props: PolicySheetProps) {
           labelOf={labelOf}
           signing={step.kind === "signing"}
           scheme={step.review.signingScheme}
-          guardianLabel={props.me.guardian?.label}
           onBack={() => setStep({ kind: "form", error: undefined, busy: false })}
-          onConfirm={() => confirm(step.review)}
+          onConfirm={(approval) => confirm(step.review, approval)}
         />
       )}
 
@@ -642,6 +720,37 @@ export function PolicySheet(props: PolicySheetProps) {
   );
 }
 
+function RoleThreshold(props: {
+  label: string;
+  hint: string;
+  value: number | null;
+  onChange: (value: number | null) => void;
+}) {
+  return (
+    <label className="security-row">
+      <span>
+        <strong>{props.label}</strong>
+        <span className="hint">{props.hint}</span>
+      </span>
+      <span className="field">
+        <span className="select-wrap">
+          <select
+            aria-label={props.label}
+            value={props.value ?? ""}
+            onChange={(event) => props.onChange(event.target.value === "" ? null : Number(event.target.value))}
+          >
+            <option value="">Off</option>
+            {Array.from({ length: MAX_TEST_THRESHOLD + 1 }, (_, index) => (
+              <option key={index} value={index}>{index}</option>
+            ))}
+          </select>
+          <Icon name="down" size={15} />
+        </span>
+      </span>
+    </label>
+  );
+}
+
 function Frame(props: { editing: boolean; children: React.ReactNode }) {
   return (
     <div className="overlay" role="dialog" aria-modal="true" aria-labelledby="policy-title">
@@ -674,9 +783,8 @@ function ReviewStep(props: {
   review: Review;
   signing: boolean;
   scheme: string;
-  guardianLabel: string | undefined;
   onBack: () => void;
-  onConfirm: () => void;
+  onConfirm: (approval?: string) => void;
 }) {
   const { review } = props;
   const preview = review.preview;
@@ -706,12 +814,6 @@ function ReviewStep(props: {
           </p>
         </div>
       </div>
-      {review.draft.signingMode === "both" && (
-        <p className="note">
-          Signed by this account&apos;s key and co-signed by its guardian, {props.guardianLabel}, whose key this wallet
-          derives: anyone can, on a devnet.
-        </p>
-      )}
       <details className="policy-cost" open={!covered}>
         <summary>
           Maximum fee
@@ -749,24 +851,11 @@ function ReviewStep(props: {
           <dd>{review.expectation.text}</dd>
         </dl>
       )}
-      <div className="sheet-actions">
-        <button className="btn" onClick={props.onBack} disabled={props.signing}>
-          Back
-        </button>
-        <button
-          className={unchecked ? "btn warn big" : "btn primary big"}
-          onClick={props.onConfirm}
-          disabled={props.signing || (!covered && !unchecked)}
-        >
-          {props.signing
-            ? `Signing with ${props.scheme}…`
-            : unchecked
-              ? "Send unchecked"
-              : review.draft.signingMode === "both"
-                ? "Sign with both keys"
-                : "Confirm"}
-        </button>
-      </div>
+      <SigningActions
+        plan={review.plan} signing={props.signing} unchecked={unchecked}
+        disabled={(!covered && !unchecked)}
+        scheme={props.scheme} onBack={props.onBack} onConfirm={props.onConfirm}
+      />
     </>
   );
 }

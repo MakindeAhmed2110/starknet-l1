@@ -10,7 +10,11 @@ import type { SignerClient } from "@/lib/signer/signerClient";
 
 import { RecoverSheet } from "./RecoverSheet";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 const scheme = "SLH-BLAKE2s-128s";
 const ME = "0x" + "aa".repeat(32);
@@ -95,7 +99,7 @@ function node(account: unknown, error?: { code: number; message: string }, edgeR
 function renderSheet(
   recovery: boolean,
   options: {
-    checksOff?: boolean; error?: { code: number; message: string }; edgeRefusesSubmit?: boolean; schemes?: string[]; secondRule?: boolean;
+    checksOff?: boolean; error?: { code: number; message: string }; edgeRefusesSubmit?: boolean; schemes?: string[]; secondRule?: boolean; external?: boolean;
   } = {},
 ) {
   const nodeAccount = accountJson(recovery);
@@ -106,7 +110,14 @@ function renderSheet(
   const signAction = vi.fn<SignerClient["signAction"]>(async () => signed);
   const seedLength = vi.fn<SignerClient["seedLength"]>(async () => 48);
   const loadKey = vi.fn<SignerClient["loadKey"]>(async () => newKey);
+  const api = new NodeApi("https://node.test/v0", node(nodeAccount, options.error, options.edgeRefusesSubmit));
   const signer = {
+    unsignedAction: async () => ({ hash: signed.hash, raw: "0x01" }),
+    signApproved: async () => signed,
+    decodeTransaction: async () => ({
+      version: 1, hash: signed.hash, signaturesVerify: true, senderSigners: [],
+      guardianSigners: [{ scheme, publicKey: ME, keyHash: GUARDIAN }],
+    }),
     seedLength,
     loadKey,
     previewAction,
@@ -119,7 +130,16 @@ function renderSheet(
   keptAtSubmit = undefined;
   const sheet = (me: ActiveAccount) => (
     <RecoverSheet
-      api={new NodeApi("https://node.test/v0", node(nodeAccount, options.error, options.edgeRefusesSubmit))}
+      api={api}
+      guardians={options.external ? {
+        api, signer,
+        network: {
+          apiVersion: "1", networkId: 1, genesisHash: ME, schemes: [scheme], txVersions: [1],
+          blockIntervalSeconds: 2, maxFutureTimestampSeconds: 60, fundedAccounts: 512,
+          delayParams: PARAMS, nodeCommit: undefined,
+        },
+        resolve: async () => ({ address: GUARDIAN, label: "External", key: undefined }),
+      } : undefined}
       signer={signer}
       networkId={1}
       scheme={scheme}
@@ -235,6 +255,33 @@ describe("RecoverSheet", () => {
     expect(onSent).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])("retains a shared recovery key if our submit fails (edge refusal %s)", async (edgeRefusesSubmit) => {
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL() { return "blob:request"; }
+      static revokeObjectURL() {}
+    });
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const { onSent, onKeepReplacementKey, onDropReplacementKey } = renderSheet(true, {
+      external: true, edgeRefusesSubmit, error: { code: 5, message: "NONCE_TOO_LOW" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Request approval" }));
+    const input = await screen.findByLabelText("Import approval file");
+    expect(onKeepReplacementKey).toHaveBeenCalledTimes(1);
+    expect(onKeepReplacementKey.mock.invocationCallOrder[0]).toBeLessThan(download.mock.invocationCallOrder[0]!);
+    const reply = { size: 120, text: async () => JSON.stringify({ network: 1, genesis: ME, raw: "0x02" }) };
+    fireEvent.change(input, { target: { files: [reply] } });
+    fireEvent.click(await screen.findByRole("button", { name: "Submit approval" }));
+    if (edgeRefusesSubmit) {
+      await screen.findByText(/403/);
+      expect(onSent).not.toHaveBeenCalled();
+    } else {
+      await screen.findByText(/keeps the new key in case another wallet submits/);
+      expect(onSent.mock.calls[0]?.[0].answer.kind).toBe("refused");
+    }
+    expect(onDropReplacementKey).not.toHaveBeenCalled();
+  });
+
   it("stops a recovery of an account with no recovery rule", async () => {
     const { previewAction } = renderSheet(false);
     expect(screen.getByText(/No change rule of this account lets the guardian sign alone/)).toBeTruthy();
@@ -257,6 +304,7 @@ describe("RecoverSheet", () => {
     expect(onSent.mock.calls[0]![0].answer).toMatchObject({ kind: "refused", code: "SIGNATURE_COUNT_MISMATCH" });
     // The node answered as the wallet predicted.
     expect(screen.getByText("As expected")).toBeTruthy();
+    expect(screen.getByText(/The wallet will not sign with the new key/)).toBeTruthy();
     // Kept while the node answered, then dropped on its refusal.
     expect(onDropReplacementKey).toHaveBeenCalledWith(onKeepReplacementKey.mock.calls[0]![0]);
   });

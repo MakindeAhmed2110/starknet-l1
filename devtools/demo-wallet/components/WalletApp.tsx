@@ -19,7 +19,7 @@ import {
   withWatched,
 } from "@/lib/accounts";
 import { activityOf, ownRowHashes } from "@/lib/activity";
-import { formatAmount, formatDelta, offeredPrice } from "@/lib/amounts";
+import { formatAmount, formatDelta } from "@/lib/amounts";
 import { type BalanceChange, type BalanceSnapshot, type TrackedBalance, recoverBalance, rewindBalance, withSnapshot } from "@/lib/balanceHistory";
 import {
   RECEIVED_LOOKUPS,
@@ -53,8 +53,9 @@ import {
 } from "@/lib/nodeApi";
 import { keyInForce, namesKey } from "@/lib/recovery";
 import { levelText, longestActiveStep } from "@/lib/alerts";
-import { PENDING_WARNING } from "@/lib/faults";
-import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
+import { guardianWallet } from "@/lib/guardian";
+import { GuardianApproval } from "./GuardianSigning";
+import { formatDuration } from "@/lib/duration";
 import { parseRecipient, shortAddress } from "@/lib/recipient";
 import {
   type SentTransaction,
@@ -158,13 +159,13 @@ export function WalletApp() {
     [replacedPoliciesText],
   );
   const [sent, setSent] = useState<SentTransaction[]>([]);
-  const [sheet, setSheet] = useState<"send" | "receive" | "mint" | "policy" | "alert" | "recover">();
+  const [sheet, setSheet] = useState<"send" | "receive" | "mint" | "policy" | "alert" | "recover" | "approve">();
   // The alerts of the watchtowers the active account follows, by address, as last read.
   const [followedAlerts, setFollowedAlerts] = useState<ReadonlyMap<string, AccountAlert | undefined>>(new Map());
   // The funded accounts of the people's range that the policy sheet and the dashboard's pending
   // change name, the watchtowers among them, by address; derived once the signer, the network
   // and the people's range are known, whether or not the sheet is open.
-  const [fundedLabels, setFundedLabels] = useState<ReadonlyMap<string, string>>(new Map());
+  const [fundedLabels, setFundedLabels] = useState<ReadonlyMap<string, number>>(new Map());
   const [theme, setTheme] = useState<Theme>("auto");
   // Off only until the page reloads: nobody keeps sending broken transactions by forgetting it.
   const [checksOff, setChecksOff] = useState(false);
@@ -204,13 +205,13 @@ export function WalletApp() {
     if (signer === undefined || network === undefined || people === undefined) return;
     let live = true;
     void (async () => {
-      const labels = new Map<string, string>();
-      for (const index of people.pickable) {
+      const labels = new Map<string, number>();
+      for (const index of new Set([...people.pickable, 0])) {
         try {
           const info = await signer.loadKey(
             fundedKeyRef(network.networkId, network.schemes, index),
           );
-          labels.set(info.address, `Account ${index}`);
+          labels.set(info.address, index);
         } catch {
           // A key that does not load leaves its address unnamed.
         }
@@ -223,10 +224,9 @@ export function WalletApp() {
   }, [signer, network, people]);
   const labelOf = useCallback(
     (address: string) =>
-      fundedLabels.get(address) ??
-      (active?.guardian?.address === address ? active.guardian.label : undefined) ??
-      shortAddress(address),
-    [fundedLabels, active],
+      fundedLabels.has(address) ? "Account " + fundedLabels.get(address)
+        : ownAccounts.find((a) => a.address === address)?.label ?? shortAddress(address),
+    [fundedLabels, ownAccounts],
   );
   const storeKey = useCallback(
     (name: string) =>
@@ -361,15 +361,6 @@ export function WalletApp() {
           const info = await signer.loadKey(key);
           next = { label: `Account ${choice.index}`, badge: String(choice.index), address: info.address, scheme: info.scheme, key, keySlot: info.keySlot };
           if (info.setup) next.setup = info.setup;
-          if (typeof info.guardian === "string") {
-            // A devnet's funded account names funded account 0, whose key anyone can derive.
-            const guardianKey = keyOf(0);
-            const guardianInfo = await signer.loadKey(guardianKey);
-            next.guardian =
-              guardianInfo.address === info.guardian
-                ? { address: info.guardian, label: "Account 0", key: guardianKey }
-                : { address: info.guardian, label: shortAddress(info.guardian), key: undefined };
-          }
         }
         // After a recovery or a key rotation in force, the key the account's policy names signs for
         // it in place of the key its address comes from; until then, and when none of these keys is
@@ -863,67 +854,20 @@ export function WalletApp() {
 
   const myTracked = active === undefined ? undefined : tracked[active.address];
   const myAccount = myTracked?.account;
-  const [settingUp, setSettingUp] = useState(false);
-  const setup = myAccount?.nonce === 0 && myAccount.policyState.inForce.guardian === null ? active?.setup : undefined;
-  const current = active && myAccount?.policyState.inForce.guardian === null ? { ...active, guardian: undefined } : active;
-
+  const [lookup, setLookup] = useState<{ hash: string; sequence: number }>();
+  const address = myAccount?.policyState.inForce.guardian;
+  const current = active && address ? {
+    ...active, guardian: { address, label: labelOf(address), key: undefined },
+  } : active;
+  const guardians = useMemo(() => network && signer
+    ? guardianWallet(api, signer, network, numFunded, fundedLabels, ownAccounts, replacementKeys)
+    : undefined, [api, signer, network, numFunded, fundedLabels, ownAccounts, replacementKeys]);
   const myWatchtower = myAccount?.policyState.inForce.thresholdAsWatcher != null;
   const submitted = sent.find(
     (entry) => entry.kind !== "mint" && entry.from === active?.address && isOpen(entry) && entry.status?.kind !== "included" &&
       (myAccount === undefined || entry.nonce === myAccount.nonce),
   );
-  const setupBusy = settingUp || (submitted !== undefined && holdsNonce(submitted));
-
-  async function installGuardian() {
-    if (!active || !signer || !network || !setup || setupBusy) return;
-    setSettingUp(true);
-    setAppError(undefined);
-    try {
-      const [account, head] = await Promise.all([api.account(active.address), api.head()]);
-      if (account.nonce !== 0 || account.policyState.inForce.guardian !== null) {
-        throw new Error("The account changed. Check its current policy.");
-      }
-      const request = {
-        network: network.networkId,
-        nonce: 0,
-        price: offeredPrice(head.nextBasePrice),
-        priority: "1",
-        signingMode: "owner",
-        action: { kind: "changePolicy", tripletIndex: 0, proposedPolicy: setup },
-      } as const;
-      const preview = await signer.previewAction(active.key, request, {
-        balance: account.balance,
-        basePrice: head.nextBasePrice,
-      });
-      if (preview.balanceAfter === null) throw new Error("Mint enough tokens to cover the setup fee first.");
-      const signed = await signer.signAction(active.key, request);
-      const sentAt = Date.now();
-      const answer = await api.submitSigned(signed.raw, signed.hash);
-      const entry: SentTransaction = {
-        kind: "setup",
-        hash: signed.hash,
-        from: active.address,
-        fromLabel: active.label,
-        nonce: request.nonce,
-        transfers: [],
-        amount: "0",
-        gas: preview.gas,
-        maxFee: preview.maxFee,
-        sentAt,
-        signingMs: Math.round(signed.signingMs),
-        answer,
-        status: undefined,
-      };
-      setSent((previous) => withSent(previous, entry));
-      if (answer.kind === "refused") throw new Error(answer.reason);
-      readRequests.current += 1;
-      await poll();
-    } catch (error) {
-      setAppError(`Guardian setup: ${errorText(error)}`);
-    } finally {
-      setSettingUp(false);
-    }
-  }
+  const waiting = !checksOff && submitted !== undefined && holdsNonce(submitted);
 
   async function createAccount() {
     if (signer === undefined) return;
@@ -1096,6 +1040,8 @@ export function WalletApp() {
         </div>
         {explorerMode && (
           <ChainPanel
+            key={lookup?.sequence}
+            initialTransaction={lookup?.hash}
             mode={explorerMode}
             onMode={setExplorerMode}
             resolveAccount={resolveAccount}
@@ -1184,7 +1130,6 @@ export function WalletApp() {
                             {` in block ${lastChange.height.toLocaleString("en-US")}`}
                           </>
                         )}
-                        {submitted !== undefined && " · awaiting inclusion"}
                       </>
                     )}
                   </span>
@@ -1207,32 +1152,26 @@ export function WalletApp() {
                     No tokens yet: mint some from the devnet&apos;s faucet.
                   </p>
                 )}
-                {setup && (
-                  <p className="note">
-                    Before sending, sign a one-time transaction to make Account 0 your guardian.
-                    Transfers and owner changes will wait {formatDuration(DELAY_SECONDS[setup.transferTriplets[0]!.delay]!)}.
-                  </p>
+                {submitted && (
+                  <div className="pending-line" role="status">
+                    <Icon name="clock" size={18} />
+                    <span>
+                      <strong>{submitted.kind === "transfer" ? "Transfer" : submitted.kind === "alert" ? "Alert" : "Policy change"} pending</strong>
+                      <span>{submitted.change?.find((line) => line.startsWith("Guardian · "))?.concat(" · ")}
+                        {submitted.answer.kind === "unconfirmed" ? "Submission unconfirmed" : "Waiting for inclusion"}</span>
+                    </span>
+                    <button className="btn link" onClick={() => {
+                      setLookup((last) => ({ hash: submitted.hash, sequence: (last?.sequence ?? 0) + 1 }));
+                      setExplorerMode("Transaction");
+                      globalThis.scrollTo?.({ top: 0, behavior: "smooth" });
+                    }}>View transaction <Icon name="right" size={15} /></button>
+                  </div>
                 )}
-                {setup && submitted && !setupBusy && <p className="note warn">{PENDING_WARNING}</p>}
                 <div className="actions">
-                  {setup ? (
-                    <button
-                      className="btn primary"
-                      disabled={!ready || setupBusy || myAccount?.balance === "0"}
-                      onClick={() => void installGuardian()}
-                    >
-                      {setupBusy ? "Setting up…" : "Set up guardian"}
-                    </button>
-                  ) : (
-                    <button
-                      className="btn primary"
-                      onClick={() => setSheet("send")}
-                      disabled={!ready || myAccount === undefined || myAccount.balance === "0"}
-                    >
-                      <Icon name="out" />
-                      Send
-                    </button>
-                  )}
+                  <button className="btn primary" onClick={() => setSheet("send")}
+                    disabled={!ready || waiting || myAccount === undefined || myAccount.balance === "0"}>
+                    <Icon name="out" /> Send
+                  </button>
                   <button className="btn" onClick={() => setSheet("receive")}>
                     <Icon name="in" />
                     Receive
@@ -1248,29 +1187,21 @@ export function WalletApp() {
                   <button
                     className="btn"
                     onClick={() => setSheet("policy")}
-                    // While the guardian setup waits, its change takes nonce 0: another change there would
-                    // spend it and leave the account without the guardian the wallet co-signs with.
-                    disabled={
-                      !ready ||
-                      setup !== undefined ||
-                      myAccount === undefined ||
-                      network === undefined
-                    }
+                    disabled={!ready || waiting || myAccount === undefined || network === undefined}
                   >
                     Policy
                   </button>
-                  {active?.guardian?.key !== undefined && (
+                  {current?.guardian !== undefined && (
                     <button
                       className="btn"
                       onClick={() => setSheet("recover")}
-                      // As Policy: a change while the guardian setup waits would spend its nonce.
-                      disabled={!ready || setup !== undefined || myAccount === undefined || network === undefined}
+                      disabled={!ready || waiting || myAccount === undefined || network === undefined}
                     >
                       Recover
                     </button>
                   )}
                   {myWatchtower && (
-                    <button className="btn" onClick={() => setSheet("alert")} disabled={!ready || myAccount === undefined}>
+                    <button className="btn" onClick={() => setSheet("alert")} disabled={!ready || waiting || myAccount === undefined}>
                       Alert
                     </button>
                   )}
@@ -1348,6 +1279,9 @@ export function WalletApp() {
             )}
           </section>
 
+          {current && guardians && (
+            <button className="btn link" onClick={() => setSheet("approve")}>Approve as guardian</button>
+          )}
           <p className="footnote">
             For testing Starknet L1 on a devnet. Signing runs in this browser on the node&apos;s own code, compiled to
             WebAssembly. New accounts keep their key in this browser: clearing site data loses them. Funded keys come
@@ -1379,8 +1313,14 @@ export function WalletApp() {
         </aside>
       </main>
 
-      {sheet === "send" && !setup && current !== undefined && myAccount !== undefined && head !== undefined && signer !== undefined && network !== undefined && (
+      {sheet === "approve" && current && guardians && (
+        <GuardianApproval key={current.address} wallet={guardians} me={current} labelOf={labelOf}
+          onClose={() => setSheet(undefined)} />
+      )}
+      {sheet === "send" && current !== undefined && myAccount !== undefined && head !== undefined && signer !== undefined && network !== undefined && (
         <SendSheet
+          key={current.address}
+          guardians={guardians}
           scheme={activeScheme}
           api={api}
           signer={signer}
@@ -1413,25 +1353,26 @@ export function WalletApp() {
       )}
 
       {sheet === "policy" &&
-        !setup &&
-        active !== undefined &&
+        current !== undefined &&
         myAccount !== undefined &&
         head !== undefined &&
         signer !== undefined &&
         network !== undefined && (
           <PolicySheet
+            guardians={guardians}
+            guardianChoices={[...ownAccounts.map((account) => account.address), ...fundedLabels.keys()]}
             watcherChoices={[...fundedLabels.keys()]}
             numFundedAccounts={numFunded}
             timestamp={head.timestamp}
             // Another account starts a sheet of its own, so a review never signs as an account it did not show.
-            key={active.address}
+            key={current.address}
             api={api}
             signer={signer}
             networkId={network.networkId}
             scheme={activeScheme}
             schemes={network.schemes}
             delayParams={network.delayParams}
-            me={active}
+            me={current}
             myAccount={myAccount}
             submission={submitted}
             nextBasePrice={head.nextBasePrice}
@@ -1445,22 +1386,22 @@ export function WalletApp() {
         )}
 
       {sheet === "recover" &&
-        !setup &&
-        active !== undefined &&
+        current !== undefined &&
         myAccount !== undefined &&
         head !== undefined &&
         signer !== undefined &&
         network !== undefined && (
           <RecoverSheet
+            guardians={guardians}
             // Another account starts a sheet of its own, so a review never signs for an account it did not show.
-            key={active.address}
+            key={current.address}
             api={api}
             signer={signer}
             networkId={network.networkId}
             scheme={activeScheme}
             schemes={network.schemes}
             delayParams={network.delayParams}
-            me={active}
+            me={current}
             myAccount={myAccount}
             submission={submitted}
             nextBasePrice={head.nextBasePrice}
@@ -1553,7 +1494,6 @@ function AccountChooser(props: {
           {props.people.pickable.map((index) => (
             <option key={index} value={`funded:${index}`}>
               Account {index}
-              {index % 2 === 1 ? " (guardian: account 0)" : ""}
             </option>
           ))}
         </optgroup>
@@ -1594,9 +1534,7 @@ function AccountChooser(props: {
             {options}
           </select>
           <span className="hint">
-            Pick one nobody else uses: two people on one account race each other&apos;s nonces. One of odd
-            index uses account 0 as its guardian after setup: the wallet co-signs its transfers with account 0&apos;s key,
-            and they wait out the account&apos;s transfer delay before they are paid.
+            Pick one nobody else uses: two people on one account race each other&apos;s nonces.
           </span>
         </div>
       </div>
@@ -1616,7 +1554,7 @@ function AccountChooser(props: {
           <CopyChip value={props.active.address} what="my address" />
         )}
         {props.active?.guardian !== undefined && (
-          <span className="label">Guardian: {props.active.guardian.label}, which co-signs its transfers</span>
+          <span className="label">Guardian: {props.active.guardian.label}</span>
         )}
       </div>
       <span className="spacer" />

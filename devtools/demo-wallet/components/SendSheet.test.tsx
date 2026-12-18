@@ -622,7 +622,8 @@ describe("SendSheet on an account with a guardian", () => {
 
     fillAndReview();
     await screen.findByText(/This transfer waits out its transfer delay, 10 min\. You pay the fee now/);
-    expect(screen.getByText(/co-signed by its guardian, Account 0/)).toBeDefined();
+    expect(screen.getByText("Devnet key")).toBeDefined();
+    expect(screen.getByText("Account 0")).toBeDefined();
     const [, request, context] = previewAction.mock.calls[0] ?? [];
     expect(request?.signingMode).toBe("both");
     expect(context?.policy?.transferTriplets[0]?.delay).toBe(1);
