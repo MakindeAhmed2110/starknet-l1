@@ -1530,7 +1530,7 @@ below.
 7. **Forward:** `TxAnnounce` to pool peers not known to have it (`known_inventory`). Only a transaction
    admitted to the pool (now, or later from `waiting`, E6): one held only for validation reaches peers through the
    block that lists it (2.5).
-8. **Producer:** the pool changed → template rebuild per 6.5.
+8. A producer picks up pool changes on its next eligible clock tick (6.5).
 
 A refusal in step 4 or by the pool in step 5 is never a violation: the peer may be on another head.
 
@@ -1977,8 +1977,7 @@ pending block, E10): it starts at step 3, with no signature verified again.
    keys a pending block lists stays). DB, one write batch:
    `txs[tx_hash] = (body, authorization)`, `pool_members[tx_hash] = first_seen`.
 5. `waiting`: insert into `waiting` (memory only; nothing is written).
-6. Pool only. Producing: recompute `template`; restart the search for an AuxPoW if it changed (6.5).
-7. Pool only. Network: `TxAnnounce` to pool peers not in `known_inventory` for it (2.2).
+6. Pool only. Network: `TxAnnounce` to pool peers not in `known_inventory` for it (2.2).
 
 **E2. A transaction arrives and its signature does not verify** (4.4).
 
@@ -2372,9 +2371,8 @@ The search is memoryless, so restarting costs nothing. Events refer to section 5
 |---|---|---|
 | New head: own or another's block (E6) | parent, base price, target, state, pool | always |
 | Switch to a fork (4.6) | same; transactions of abandoned blocks are in the pool again | always, after the switch completes |
-| A transaction enters the pool and is mature (E1, or its maturity time passes) | transaction list, gas | *policy:* if it fits; rebuild at most once per second |
-| A transaction in the template is evicted or replaced (E7, 4.4 step 5) | transaction list, gas | yes |
-| Clock tick | `timestamp`, releases, policy activation | Rebuild once the configured interval has elapsed if a template exists or a refresh is pending. Reuse execution only for the same parent, ordered selection and exact timestamp. |
+| Clock tick | mature pool transactions, timestamp, releases, policy activation | A synced producer refreshes the template once the configured interval has elapsed. Admission never starts a refresh. |
+| A miner requests a candidate after a transaction in the template left the pool | transaction list, gas | Rebuild before serving the request, even within the interval. |
 | A pending block arrives | nothing | no: never build on a pending block |
 | A competing block at the same height | nothing, unless fork choice switches | only on a switch |
 

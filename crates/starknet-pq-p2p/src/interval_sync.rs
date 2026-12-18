@@ -478,13 +478,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .map(|(peer, _)| *peer)
             .collect();
         waiting.sort();
-        let starts_a_sync = !waiting.is_empty();
         for peer in waiting {
             self.start_sync_with(peer, now);
-        }
-        if starts_a_sync {
-            // Block production stops while a sync is under way (design §3.7).
-            self.rebuild_template(now, false);
         }
     }
 

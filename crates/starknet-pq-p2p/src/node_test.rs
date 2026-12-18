@@ -5025,6 +5025,8 @@ fn a_silent_peer_after_a_block_with_an_unknown_parent_is_dropped_and_mining_resu
         })]
     );
     assert!(!node.is_synced());
+    assert!(node.template().is_none());
+    assert_eq!(templates(&actions), vec![None]);
 
     node.tick(NOW + timeout - 1);
     assert_eq!(disconnects(&node.drain_actions()), vec![]);
@@ -6197,6 +6199,7 @@ fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
         node.submit_transaction(spend.clone(), NOW + 2),
         SubmitOutcome::Placed(Placement::Pool)
     );
+    node.tick(NOW + 2);
     let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
     // Listed with the key of the copy the template executed.
     assert_eq!(
@@ -8349,28 +8352,6 @@ fn a_candidate_is_refused_while_its_block_would_be_stamped_too_far_ahead_of_the_
     assert_eq!(node.candidate_for(address(50), NOW - bound), Ok(accepted));
 }
 
-#[test]
-fn a_candidate_is_refused_from_the_moment_a_sync_starts() {
-    let mut node = node_with(with_producer(config()));
-    let peer = pool_peer(&mut node, 1);
-    let before = node.candidate_for(address(50), NOW).unwrap();
-    // A block on a parent the node does not hold starts a header sync with its announcer.
-    // The template is rebuilt only at the next tick, and the call is refused before it.
-    let orphan = block_on(BlockHash::from([9; 32]), &[], 1);
-    announce(&mut node, peer, &orphan);
-    assert!(!node.is_synced());
-    assert!(node.template().is_some());
-    assert_eq!(
-        node.candidate_for(address(50), NOW),
-        Err(CandidateRefusal::NoTemplate)
-    );
-    assert_eq!(
-        node.candidate_for(address(51), NOW),
-        Err(CandidateRefusal::NoTemplate)
-    );
-    assert!(node.address_candidate(before.block_hash).is_some());
-}
-
 // A proof of work for a candidate of a reward address (design §6.8).
 
 /// `aux_pow` in Namecoin's `CAuxPow` serialization, as pool software sends a proof: the parent
@@ -8765,17 +8746,24 @@ fn a_proof_for_a_candidate_whose_transaction_is_held_nowhere_stores_no_block() {
 }
 
 #[test]
-fn a_proof_is_refused_from_the_moment_a_sync_starts() {
+fn candidates_and_proofs_are_refused_from_the_moment_a_sync_starts() {
     let mut node = node_with(with_producer(config()));
     let peer = pool_peer(&mut node, 1);
     let genesis = node.head().hash;
     let candidate = node.candidate_for(address(50), NOW).unwrap();
     // A block on a parent the node does not hold starts a header sync with its announcer.
-    // The candidate is still held, since the template is rebuilt only at the next tick.
     let orphan = block_on(BlockHash::from([9; 32]), &[], 1);
     announce(&mut node, peer, &orphan);
     assert!(!node.is_synced());
-    assert!(node.address_candidate(candidate.block_hash).is_some());
+    assert_eq!(
+        node.candidate_for(address(50), NOW),
+        Err(CandidateRefusal::NoTemplate)
+    );
+    assert_eq!(
+        node.candidate_for(address(51), NOW),
+        Err(CandidateRefusal::NoTemplate)
+    );
+    assert!(node.address_candidate(candidate.block_hash).is_none());
     assert_eq!(
         node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), NOW),
         Err(AuxProofRefusal::Syncing)
@@ -9169,6 +9157,24 @@ fn next_transfer(first: &Transaction, priority: u128) -> Transaction {
             ..body(1, 1, priority, 9, WAITING_TRANSFER_AMOUNT)
         },
     )
+}
+
+#[test]
+fn admission_keeps_the_transaction_until_the_producer_checks_releases() {
+    let (mut node, _, first, due_time) = node_with_a_waiting_transfer();
+    let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
+    let hash = second.tx_hash(TEST_NETWORK);
+
+    assert_eq!(
+        node.submit_transaction(second, due_time),
+        SubmitOutcome::Placed(Placement::Pool)
+    );
+    assert_eq!(node.pool().of_sender(first.body.sender), Some(hash));
+    assert_eq!(templates(&node.drain_actions()), vec![]);
+
+    node.tick(due_time);
+    assert!(!node.pool().contains(hash));
+    assert_eq!(node.metrics().txs_dropped_in_template, 1);
 }
 
 #[test]

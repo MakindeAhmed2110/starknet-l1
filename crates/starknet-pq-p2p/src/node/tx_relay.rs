@@ -219,7 +219,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                             announce: true,
                             seen: now,
                         };
-                        self.offer_held_copy(held_transaction, offer, now);
+                        self.offer_held_copy(held_transaction, offer);
                     }
                 }
                 continue;
@@ -267,7 +267,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 // 3). A refusal of the body alone would refuse that copy too, before its
                 // signatures are verified.
                 if let Placement::Refused(Refusal::RuleNotMet(_)) =
-                    self.offer_held_copy(held_transaction, offer, now)
+                    self.offer_held_copy(held_transaction, offer)
                 {
                     not_held_tx_hashes.push(tx_hash);
                 }

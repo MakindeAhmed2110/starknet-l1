@@ -440,7 +440,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 announce: true,
                 seen: now,
             };
-            self.place(transaction, offer, now);
+            self.place(transaction, offer);
         }
         // Their places in the sync windows are freed only now: none goes to a block about to
         // be removed with them, nor asks for a released transaction the pool took meanwhile.

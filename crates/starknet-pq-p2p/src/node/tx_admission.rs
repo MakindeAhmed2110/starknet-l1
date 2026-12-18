@@ -118,7 +118,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if let Some(held) = self.held_only(tx_hash) {
                 let is_other_copy = TxListEntry::of_transaction(&held, self.config.network)
                     != TxListEntry::of_transaction(&transaction, self.config.network);
-                let placement = self.offer_held_copy(held, offer, now);
+                let placement = self.offer_held_copy(held, offer);
                 if let Placement::Refused(Refusal::RuleNotMet(_)) = placement {
                     if is_other_copy {
                         // This copy is judged, and counted, in the held one's place.
@@ -375,13 +375,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if self.check_state(&held).is_ok() {
                 return SubmitOutcome::Placed(placement);
             }
-            let result = self.place_copy(transaction, offer, now, CopySource::Reauthorized);
+            let result = self.place_copy(transaction, offer, CopySource::Reauthorized);
             if !matches!(result, Placement::Refused(_)) {
                 self.pending.hold(held, self.config.network);
             }
             return SubmitOutcome::Placed(result);
         }
-        SubmitOutcome::Placed(self.place(transaction, offer, now))
+        SubmitOutcome::Placed(self.place(transaction, offer))
     }
 
     /// Design §4.4 steps 4 and 5: where a verified transaction goes, judged against the state
@@ -393,8 +393,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// its body, in place of a row signed by other keys: that row is the copy of a block off
     /// the current chain or of a body alone, which execution does not read, since a block runs
     /// under the keys its list names (design item 35, E1 step 3).
-    pub(super) fn place(&mut self, transaction: Transaction, offer: Offer, now: u64) -> Placement {
-        self.place_copy(transaction, offer, now, CopySource::Offered)
+    pub(super) fn place(&mut self, transaction: Transaction, offer: Offer) -> Placement {
+        self.place_copy(transaction, offer, CopySource::Offered)
     }
 
     /// Offers a verified copy the node holds out of the pool to the pool again
@@ -402,13 +402,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// refusal for a rule then gives way to another copy of the transaction, announced or
     /// submitted, which is judged and counted in its place (E1 step 3). So that refusal is not
     /// counted in `metrics.txs_refused`; a caller that reports it as its outcome counts it.
-    pub(super) fn offer_held_copy(
-        &mut self,
-        held: Transaction,
-        offer: Offer,
-        now: u64,
-    ) -> Placement {
-        self.place_copy(held, offer, now, CopySource::Held)
+    pub(super) fn offer_held_copy(&mut self, held: Transaction, offer: Offer) -> Placement {
+        self.place_copy(held, offer, CopySource::Held)
     }
 
     /// Place a verified copy, preserving the original until the new copy fits.
@@ -416,7 +411,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         &mut self,
         transaction: Transaction,
         offer: Offer,
-        now: u64,
         source: CopySource,
     ) -> Placement {
         let tx_hash = transaction.tx_hash(self.config.network);
@@ -440,7 +434,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     checked_bid: None,
                 };
                 if self.pool.of_sender(sender).is_some() || source == CopySource::Reauthorized {
-                    self.place_replacement(tx_hash, transaction, entry, offer, now, source)
+                    self.place_replacement(tx_hash, transaction, entry, offer, source)
                 } else {
                     let fee = self.pool.priority_fee(entry.price, entry.priority);
                     match self.pool.room_for(entry.size_bytes, fee) {
@@ -453,7 +447,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                                     self.push_pool_deletion_ops(evicted_tx, &mut ops);
                                 }
                             }
-                            self.enter_pool(transaction, entry, offer, now, ops)
+                            self.enter_pool(transaction, entry, offer, ops)
                         }
                     }
                 }
@@ -476,7 +470,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         transaction: Transaction,
         entry: PoolEntry,
         offer: Offer,
-        now: u64,
         source: CopySource,
     ) -> Placement {
         let incumbent = self.pool.of_sender(entry.sender);
@@ -512,7 +505,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 }
             }
         }
-        self.enter_pool(transaction, entry, offer, now, ops)
+        self.enter_pool(transaction, entry, offer, ops)
     }
 
     /// Commits the new pool entry and the removals in `ops` atomically.
@@ -521,7 +514,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         transaction: Transaction,
         entry: PoolEntry,
         offer: Offer,
-        now: u64,
         mut ops: Vec<WriteOp>,
     ) -> Placement {
         let tx_hash = transaction.tx_hash(self.config.network);
@@ -547,7 +539,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 self.send(peer, Message::TxAnnounce(vec![tx_hash]));
             }
         }
-        self.template_may_change(now);
         Placement::Pool
     }
 
@@ -667,18 +658,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// The time limits (design §5.3 E6, Age): `waiting_ttl` and `pool_tx_ttl`. Housekeeping,
     /// not expiry: a dropped transaction is still valid if another producer includes it.
-    /// Returns whether the pool changed.
-    pub(super) fn age_out(&mut self, now: u64) -> bool {
+    pub(super) fn age_out(&mut self, now: u64) {
         self.waiting
             .drop_received_before(now.saturating_sub(self.waiting.limits().ttl_secs));
         let old = self
             .pool
             .first_seen_before(now.saturating_sub(self.config.pool_tx_ttl_secs));
-        for tx_hash in &old {
-            self.remove_from_pool(*tx_hash);
+        for tx_hash in old {
+            self.remove_from_pool(tx_hash);
         }
         self.pool.release_eviction_fee_if_room();
-        !old.is_empty()
     }
 }
 

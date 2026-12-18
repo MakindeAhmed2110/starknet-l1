@@ -409,7 +409,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 announce: source == CopySource::Waiting,
                 seen,
             };
-            self.place_copy(transaction, offer, now, source);
+            self.place_copy(transaction, offer, source);
         }
     }
 }

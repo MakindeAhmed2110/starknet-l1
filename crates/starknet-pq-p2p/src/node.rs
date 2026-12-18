@@ -495,8 +495,6 @@ struct ProducerState {
     built_block: Option<BuiltBlock>,
     /// When the last template was emitted.
     last_rebuild: u64,
-    /// The pool changed; rebuild at the next allowed time.
-    dirty: bool,
     /// The candidates made for reward addresses on the current head ([`Node::candidate_for`]),
     /// each a header of a shared template this producer emitted on it.
     candidates: CandidateBook,
@@ -670,7 +668,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             last_shared: None,
             built_block: None,
             last_rebuild: 0,
-            dirty: false,
             candidates: CandidateBook::new(producer_config.candidate_cap),
             candidate_txs: HashMap::new(),
         });
@@ -743,7 +740,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 seen: first_seen,
             };
             if node.check_includable(&transaction).is_ok()
-                && node.place(transaction, offer, now) == Placement::Pool
+                && node.place(transaction, offer) == Placement::Pool
             {
                 continue;
             }
@@ -1054,9 +1051,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             self.schedule_sync(peer, now);
         }
 
-        if self.age_out(now) {
-            self.template_may_change(now);
-        }
+        self.age_out(now);
         self.interval_sync_tick(now);
         self.proven_ranges_tick(now);
         self.replace_signatures_tick();
@@ -1064,9 +1059,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if let Some(producer) = &self.producer
             && let Some(producer_config) = self.config.producer
             && now.saturating_sub(producer.last_rebuild) >= producer_config.rebuild_interval_secs
-            && (producer.dirty || producer.template.is_some())
+            && self.is_synced()
         {
-            self.rebuild_template(now, true);
+            self.rebuild_template(now, producer.template.is_some());
         }
         // Last: aging the pool can move transactions a pending block lists into `held`.
         self.forget_past_held_cap(now);
@@ -1107,8 +1102,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         state.claimed_work = handshake.work;
         if handshake.work > self.chain.head().total_work {
             self.start_sync_with(peer, now);
-            // Mining stops while a sync is under way (design §3.7).
-            self.rebuild_template(now, false);
         }
     }
 

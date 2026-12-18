@@ -45,7 +45,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         reward_address: Address,
         now: u64,
     ) -> Result<AddressCandidate, CandidateRefusal> {
-        // A sync may have started since the template was last rebuilt (design §3.7).
         if !self.is_synced() {
             return Err(CandidateRefusal::NoTemplate);
         }
@@ -126,8 +125,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         aux_pow_bytes: &[u8],
         now: u64,
     ) -> Result<BlockHash, AuxProofRefusal> {
-        // As for a candidate: a sync may have started since the template was last rebuilt
-        // (design §3.7).
         if !self.is_synced() {
             return Err(AuxProofRefusal::Syncing);
         }
@@ -242,22 +239,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             Ok(block_hash)
         } else {
             Err(NotStored::NotConnected)
-        }
-    }
-
-    /// The pool changed: rebuild now if allowed, else at the next tick (design §6.5, at most
-    /// once per rebuild interval).
-    pub(super) fn template_may_change(&mut self, now: u64) {
-        let Some(producer_config) = self.config.producer else {
-            return;
-        };
-        let Some(producer) = &mut self.producer else {
-            return;
-        };
-        if now.saturating_sub(producer.last_rebuild) >= producer_config.rebuild_interval_secs {
-            self.rebuild_template(now, false);
-        } else {
-            producer.dirty = true;
         }
     }
 
@@ -433,9 +414,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if let Some(built_block) = built_block {
             producer.built_block = Some(built_block);
         }
-        // A block held back for the clock is tried again at the next tick: nothing else
-        // would rebuild a template that is not there.
-        producer.dirty = !stamped_in_bound;
         if changed || force {
             // The candidates made for reward addresses are of the head they were made on, and
             // of a producer that produces (design §6.5, §6.8).

@@ -113,9 +113,9 @@ const ACCOUNT_CACHE_SIZE: usize = 100_000;
 /// An inbound peer is asked for a transaction this long after it announced it (design §2.2
 /// step 3). A placeholder: Bitcoin waits 2 seconds.
 const INBOUND_TX_REQUEST_DELAY_MS: u64 = 300;
-/// Transactions enter a template as soon as they arrive.
+/// Transactions are eligible for the first template built after admission.
 const MATURITY_SECS: u64 = 0;
-/// A producer rebuilds its template for new transactions at most once a second.
+/// Minimum interval between clock-driven template refreshes, in seconds.
 const REBUILD_INTERVAL_SECS: u64 = 1;
 
 /// A development network's id, initial difficulty, minimum gas price, signature schemes,

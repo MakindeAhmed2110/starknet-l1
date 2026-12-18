@@ -49,6 +49,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 stop_hash: None,
             }),
         );
+        // Pause mining as soon as header sync begins (design §3.7).
+        if self.template().is_some() {
+            self.rebuild_template(now, false);
+        }
     }
 
     /// Design §3.3.
