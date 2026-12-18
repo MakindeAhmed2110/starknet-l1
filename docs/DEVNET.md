@@ -198,9 +198,9 @@ Hashes and addresses are `0x` and 64 lowercase hex digits, and byte strings are 
 lowercase hex. An integer wider than 32 bits is a decimal string with no sign and no leading
 zero, since a JSON number is exact only up to 2^53 in most clients: amounts and prices, which
 are 128 bits, and heights, times, counts of seconds, nonces, gas and the network ID, which are
-64 bits. An integer of 32 bits or fewer is a JSON number: a version, a level, a threshold, a
-delay tag, a scheme ID, a position or an index. A parameter takes the form a result gives, so
-a height in `block_id` is a decimal string.
+64 bits. An integer of 32 bits or fewer is a JSON number: a version, a threshold, a position
+or an index. A signature scheme and a delay are names in snake case, not their wire tags. A
+parameter takes the form a result gives, so a height in `block_id` is a decimal string.
 `spq_getHead` answers the head itself. `spq_getAccount` and `spq_getTransactionStatus` name the
 head they were made at, and take an optional `at`, a block hash: they fail with `HEAD_MOVED` if
 the head is another block. `spq_getNetwork` and `spq_getBlock` name no head and take no `at`.
@@ -214,22 +214,28 @@ the head is another block. `spq_getNetwork` and `spq_getBlock` name no head and 
 | `spq_getTransactionStatus` | `hash`, `at` | `head` and `inclusion`. A transaction outside the current chain returns `inclusion: null` and no other fields besides `head`. An inclusion gives `hash`, `height`, zero-based `position` and `depth`. The separate `delayed` field is null unless this transaction requested a delayed transfer. Otherwise it gives `release_at`, `outcome`, `reason` and `release_block` as described below. |
 | `spq_getBlock` | `block_id`, a string (hash, height in decimal or `"latest"`), optional `bodies`, `releases` and `raw` flags | `hash`, `height`, `parent_hash`, `timestamp`, `gas_used`, `base_price`, `reward_address`, `difficulty_target` (compact target as eight hex digits prefixed with `0x`), `tx_list_commitment`, `release_commitment` and `tx_entries`. An unknown block returns `null`. |
 
-**Network.** `schemes` and `tx_versions` give enabled IDs in ascending order.
-Version 1 is supported. The scheme IDs are 1 for SHA2-128s, 2 for BLAKE2s-128s,
-3 for BLAKE2s-128f and 4 for SHA2-128f. With `k` schemes, index `i` of scheme
-position `j` is funded when `i * k + j < funded_accounts`. `node_commit` is
+**Network.** `schemes` and `tx_versions` give what is enabled in ascending wire order.
+Version 1 is supported. The schemes are `slh_dsa_sha2_128s`, `slh_blake2s_128s`,
+`slh_blake2s_128f` and `slh_dsa_sha2_128f`, in that order. With `k` schemes, index `i` of
+scheme position `j` is funded when `i * k + j < funded_accounts`. `node_commit` is
 null unless built with `SPQ_NODE_COMMIT`. `delay_params` gives the priority
 caps `max_policy_change_tip` and `max_alert_tip` and the `block_release_gas_limit`.
-Triplet `delay` and alert `level` use the same [delay tags](agents/ACCOUNT_TX_DESIGN.md#triplet-encoding).
-For example, tag 8 means one week. Alert transactions accept 3 through 9 or 0 to
-clear. A cleared alert appears as `null` on the account.
+Triplet `delay` and alert `level` name one of the [delays](agents/ACCOUNT_TX_DESIGN.md#triplet-encoding):
+`zero`, `ten_minutes`, `thirty_minutes`, `two_hours`, `six_hours`, `one_day`, `two_days`,
+`four_days`, `one_week`, `two_weeks`, `four_weeks` and `eight_weeks`. An alert sets
+`two_hours` through `two_weeks`, or clears with `zero`. A cleared alert appears as `null` on
+the account.
 
 **Account.** The `policy_state` object always includes `in_force` and
-`pending_change`. The active policy contains `keys`, `transfer_triplets`,
-`change_policy_triplets`, `guardian`, `watchers`, `threshold_as_guardian` and
-`threshold_as_watcher`. Each logical key has ordered `slots` with `scheme_type`
-and `public_key`. Initial keys are null. A triplet contains `guardian_required`,
-`owner_threshold` and `delay`. A null role threshold disables that role.
+`pending_change`. `in_force` is null while the account is on the network's initial policy,
+which no row stores: one key, the one whose hash is the address, signs transfers and policy
+changes alone with no delay; the account has no guardian or watchers, can act as a guardian
+with that key's signature, and cannot publish an alert. A stored policy contains `keys`,
+`transfer_triplets`, `change_policy_triplets`, `guardian`, `watchers`,
+`threshold_as_guardian` and `threshold_as_watcher`. Each logical key is a pair: its first
+public key, then its second or null for none; a public key has `scheme` and `public_key`. A triplet
+contains `guardian_required`, `owner_threshold` and `delay`. A null role threshold disables
+that role.
 
 A pending change blocks outgoing transfers. It has `triplet_index`, `proposed_policy`,
 `requested_at`, `own_due_at` and `expected_activation_at`. The last field
@@ -242,13 +248,14 @@ These two 32-byte values let a client reconstruct `tx_list_commitment`
 ([working design, item 35](agents/WORKING_DESIGN.md)). With `bodies=true` or
 `raw=true`, the ordered arrays `sender_signers` and `guardian_signers` replace
 `signer_keys_hash`. Both arrays appear even when one is empty or the body
-is missing. Each signer has `scheme_type` and `public_key`. The `releases`
+is missing. Each signer has `scheme` and `public_key`. The `releases`
 flag is independent.
 
 - `bodies` adds `body` per entry. It includes `version`, `sender`, `nonce`, `price`,
-  `priority`, nullable `metadata` and `action`. A `transfer` adds `triplet_index`
-  and `transfers`. A `change_policy` adds `triplet_index` and `proposed_policy`.
-  An `alert` adds `level`. An unavailable body is `null`.
+  `priority`, nullable `metadata` and `action`, the action's name. A `transfer` adds
+  `triplet_index` and `transfers`. A `change_policy` adds `triplet_index` and
+  `proposed_policy`, a policy as the account gives it. An `alert` adds `level`. An
+  unavailable body is `null`.
   For a known transfer on the canonical chain, `effect` appears beside `body`.
   It is `paid` for immediate payment or `delayed` for a queued transfer, even
   after release. Other entries omit it. Only transaction status gives the schedule.

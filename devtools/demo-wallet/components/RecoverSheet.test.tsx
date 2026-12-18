@@ -39,7 +39,7 @@ const newKey: KeyInfo = {
 
 /** The guarded account's policy as the node writes it: a ten-minute owner rule, and a guardian-only one when `recovery`. */
 function accountJson(recovery: boolean) {
-  const owner = { guardian_required: false, owner_threshold: 1, delay: 1 };
+  const owner = { guardian_required: false, owner_threshold: 1, delay: "ten_minutes" };
   return {
     head: { hash: "0x" + "22".repeat(32), height: "119" },
     exists: true,
@@ -47,9 +47,9 @@ function accountJson(recovery: boolean) {
     nonce: "4",
     policy_state: {
       in_force: {
-        keys: [{ slots: [{ scheme_type: 2, public_key: ME }] }],
-        transfer_triplets: [{ guardian_required: true, owner_threshold: 1, delay: 1 }],
-        change_policy_triplets: recovery ? [owner, { guardian_required: true, owner_threshold: 0, delay: 1 }] : [owner],
+        keys: [[{ scheme: "slh_blake2s_128s", public_key: ME }, null]],
+        transfer_triplets: [{ guardian_required: true, owner_threshold: 1, delay: "ten_minutes" }],
+        change_policy_triplets: recovery ? [owner, { guardian_required: true, owner_threshold: 0, delay: "ten_minutes" }] : [owner],
         threshold_as_guardian: 1, threshold_as_watcher: null, watchers: [],
         guardian: GUARDIAN,
       },
@@ -100,7 +100,7 @@ function renderSheet(
 ) {
   const nodeAccount = accountJson(recovery);
   if (options.secondRule) nodeAccount.policy_state.in_force.change_policy_triplets.push({
-    guardian_required: true, owner_threshold: 0, delay: 2,
+    guardian_required: true, owner_threshold: 0, delay: "thirty_minutes",
   });
   const previewAction = vi.fn<SignerClient["previewAction"]>(async () => preview);
   const signAction = vi.fn<SignerClient["signAction"]>(async () => signed);

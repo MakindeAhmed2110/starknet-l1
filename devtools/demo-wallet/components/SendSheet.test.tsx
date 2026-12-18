@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ActiveAccount } from "@/lib/accounts";
-import { type AccountState, NodeApi, parsePolicy, withOwnerKey } from "@/lib/nodeApi";
+import { type AccountState, DELAY_NAMES, NodeApi, initialPolicy, parsePolicy, withOwnerKey } from "@/lib/nodeApi";
 import type { SentTransaction } from "@/lib/sentLog";
 import { type SignedTransfer, type TransferPreview, paymentAction } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
@@ -21,14 +21,8 @@ const me: ActiveAccount = {
   key: { kind: "seed", scheme, seed: "0x" + "09".repeat(48) },
 };
 const recipient = "0x" + "bb".repeat(32);
-/** The policy every account starts with, as `spq_getAccount` gives it: one key, no guardian and no delay. */
-const SINGLE_KEY_POLICY = {
-  keys: null,
-  transfer_triplets: [{ guardian_required: false, owner_threshold: 1, delay: 0 }],
-  change_policy_triplets: [{ guardian_required: false, owner_threshold: 1, delay: 0 }],
-  threshold_as_guardian: 1, threshold_as_watcher: null, watchers: [], guardian: null,
-};
-const SINGLE_KEY_POLICY_STATE = { in_force: SINGLE_KEY_POLICY, pending_change: null };
+/** An account still on the network's initial policy, as `spq_getAccount` gives it. */
+const SINGLE_KEY_POLICY_STATE = { in_force: null, pending_change: null };
 /** The account as the last poll read it: before its transfer at nonce 1 reached a block. */
 const polled: AccountState = {
   address: me.address,
@@ -37,7 +31,7 @@ const polled: AccountState = {
   nonce: 1,
   headHeight: 118,
   headHash: "0x" + "21".repeat(32),
-  policyState: { inForce: parsePolicy(SINGLE_KEY_POLICY), pendingChange: undefined },
+  policyState: { inForce: initialPolicy(), pendingChange: undefined },
 };
 
 /** One transfer to an account that has a record, from an account past its first transaction. */
@@ -150,7 +144,7 @@ describe("SendSheet", () => {
     expect(previewAction.mock.calls[0]).toEqual([
       me.key,
       signAction.mock.calls[0]?.[1],
-      { policy: withOwnerKey(parsePolicy(SINGLE_KEY_POLICY), me.keySlot), newRecipients: [], basePrice: "1", balance: "999893903" },
+      { policy: withOwnerKey(initialPolicy(), me.keySlot), newRecipients: [], basePrice: "1", balance: "999893903" },
     ]);
     expect(signAction.mock.calls[0]?.[0]).toEqual(me.key);
     expect(signAction.mock.calls[0]?.[1]).toEqual(
@@ -551,9 +545,9 @@ describe("SendSheet on an account with a guardian", () => {
     guardian: { address: guardianAddress, label: "Account 0", key: guardianKey },
   };
   const policy = (publicKey: string, delay: number, guardian: string | null) => ({
-    keys: [{ slots: [{ scheme_type: 2, public_key: publicKey }] }],
-    transfer_triplets: [{ guardian_required: guardian !== null, owner_threshold: 1, delay }],
-    change_policy_triplets: [{ guardian_required: false, owner_threshold: 1, delay }],
+    keys: [[{ scheme: "slh_blake2s_128s", public_key: publicKey }, null]],
+    transfer_triplets: [{ guardian_required: guardian !== null, owner_threshold: 1, delay: DELAY_NAMES[delay] }],
+    change_policy_triplets: [{ guardian_required: false, owner_threshold: 1, delay: DELAY_NAMES[delay] }],
     threshold_as_guardian: 1, threshold_as_watcher: null, watchers: [], guardian,
   });
   const policyStateOf = (inForce: object) => ({
@@ -596,7 +590,7 @@ describe("SendSheet on an account with a guardian", () => {
 
   const twoRules = {
     ...guardedPolicy,
-    transfer_triplets: [...guardedPolicy.transfer_triplets, { guardian_required: false, owner_threshold: 1, delay: 0 }],
+    transfer_triplets: [...guardedPolicy.transfer_triplets, { guardian_required: false, owner_threshold: 1, delay: "zero" as const }],
   };
   const twoRuleAccount = { ...polled, policyState: { ...polled.policyState, inForce: parsePolicy(twoRules) } };
 
@@ -666,9 +660,9 @@ describe("SendSheet on an account that follows a watchtower", () => {
   const head = { hash: "0x" + "22".repeat(32), height: "119" };
   function followerNode(alert: unknown, delay = 0) {
     const followerInForce = {
-      keys: [{ slots: [{ scheme_type: 2, public_key: me.address }] }],
-      transfer_triplets: [{ guardian_required: false, owner_threshold: 1, delay }],
-      change_policy_triplets: [{ guardian_required: false, owner_threshold: 1, delay: 0 }],
+      keys: [[{ scheme: "slh_blake2s_128s", public_key: me.address }, null]],
+      transfer_triplets: [{ guardian_required: false, owner_threshold: 1, delay: DELAY_NAMES[delay] }],
+      change_policy_triplets: [{ guardian_required: false, owner_threshold: 1, delay: "zero" }],
       threshold_as_guardian: 1, threshold_as_watcher: null, watchers: [TOWER], guardian: null,
     };
     return (async (_url: string | URL | Request, init?: RequestInit) => {
@@ -720,8 +714,8 @@ describe("SendSheet on an account that follows a watchtower", () => {
 
   it("prices the transfer as waiting while the watchtower's alert is active, and says for how long at least", async () => {
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, waits: true });
-    // Level 2, until 1,620: active at 1,050.
-    renderFollower(previewAction, { level: 3, level_set_at: "1000" });
+    // Two hours from 1,000, until 8,200: active at 1,050.
+    renderFollower(previewAction, { level: "two_hours", level_set_at: "1000" });
     fillAndReview();
     await screen.findByText(/This transfer waits out at least 2 h: a watchtower this account follows raised an alert/);
     expect(previewAction.mock.calls[0]?.[2]?.waits).toBe(true);
@@ -730,7 +724,7 @@ describe("SendSheet on an account that follows a watchtower", () => {
   it("names the transfer delay, not the alert, when the delay is the longer wait", async () => {
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, waits: true });
     // The alert lasts two hours and the transfer delay is six hours.
-    renderFollower(previewAction, { level: 3, level_set_at: "1000" }, 4);
+    renderFollower(previewAction, { level: "two_hours", level_set_at: "1000" }, 4);
     fillAndReview();
     await screen.findByText(/This transfer waits out its transfer delay, 6 h\./);
     expect(screen.queryByText(/raised an alert/)).toBeNull();

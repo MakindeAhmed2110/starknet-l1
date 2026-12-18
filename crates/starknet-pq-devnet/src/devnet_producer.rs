@@ -23,7 +23,6 @@ use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage};
-use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::Height;
 use starknet_pq_producer::chain_watch::ChainWatch;
 use starknet_pq_producer::runner::{
@@ -508,7 +507,7 @@ pub fn api_network_info(params: &ChainParams, accounts: &FundedAccounts) -> Netw
         api_version: API_VERSION,
         network_id: params.network,
         genesis_hash: params.genesis_header(accounts.genesis_accounts()).hash(),
-        schemes: params.schemes.iter().map(SignatureScheme::tag).collect(),
+        schemes: params.schemes.iter().collect(),
         tx_versions: TX_VERSIONS,
         block_interval_seconds: DecimalU64(params.block_interval_secs),
         max_future_timestamp_seconds: DecimalU64(MAX_FUTURE_TIMESTAMP_SECS),

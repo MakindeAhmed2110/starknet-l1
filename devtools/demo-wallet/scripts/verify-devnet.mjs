@@ -6,7 +6,7 @@
 import { webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { networkSchemes } from "../lib/networkSchemes.mjs";
+import { networkSchemes, schemeTag } from "../lib/networkSchemes.mjs";
 import init, { WalletKey, seedLength } from "../signer-pkg/demo_wallet_signer.js";
 
 const url = process.argv[2] ?? "http://127.0.0.1:9545/v0";
@@ -253,7 +253,7 @@ check(
   `the node must accept transaction version ${WALLET_TX_VERSION}, got ${JSON.stringify(network.tx_versions)}`,
 );
 const schemes = networkSchemes(network.schemes);
-check(schemes !== undefined, "expected increasing, supported signature scheme IDs");
+check(schemes !== undefined, "expected supported signature scheme names in increasing wire order");
 console.log(`network ${network.network_id}, ${schemes.join(", ")}, ${network.funded_accounts} funded accounts, API ${network.api_version}`);
 
 // One of odd index has a guardian, which co-signs its transfers; the faucet is even, so its
@@ -318,7 +318,7 @@ const raised = await sendAction("raise the two-hour alert", watcher, {
   network: network.network_id, nonce: optedIn.after.nonce, price: offeredPrice(head.next_base_price),
   priority: "1", signingMode: "owner", action: { kind: "alert", level: 3 },
 }, { basePrice: head.next_base_price, balance: optedIn.after.balance });
-check(raised.after.alert?.level === 3 && raised.after.alert.level_set_at === raised.block.timestamp, "incorrect alert");
+check(raised.after.alert?.level === "two_hours" && raised.after.alert.level_set_at === raised.block.timestamp, "incorrect alert");
 
 const afterAlert = await call("spq_getHead");
 const followed = await sendAction("pay under an active alert", own, {
@@ -368,7 +368,7 @@ const recovered = await settleAction(
 );
 // A change with no delay takes effect in the block that includes it.
 check(
-  recovered.after.policy_state.in_force.keys?.[0]?.slots?.[0]?.public_key === replacement.publicKey,
+  recovered.after.policy_state.in_force.keys?.[0]?.[0]?.public_key === replacement.publicKey,
   `the recovered account's keys in force are ${JSON.stringify(recovered.after.policy_state.in_force.keys)}`,
 );
 console.log(`ok  the guardian alone recovers the account: gas ${recoveryPreview.gas}, block ${recovered.status.inclusion.height}`);
@@ -407,7 +407,7 @@ const rotatedSeed = webcrypto.getRandomValues(new Uint8Array(seedLength(schemes[
 const rotated = WalletKey.fromSeed(schemes[rotatedScheme], "0x" + Buffer.from(rotatedSeed).toString("hex"));
 const rotatedPolicy = {
   ...recoveredPolicy,
-  keys: [{ slots: [{ schemeType: network.schemes[rotatedScheme], publicKey: rotated.publicKey }] }],
+  keys: [{ slots: [{ schemeType: schemeTag(network.schemes[rotatedScheme]), publicKey: rotated.publicKey }] }],
 };
 const beforeRotation = await call("spq_getHead");
 const rotation = {
@@ -423,7 +423,7 @@ const rotatedAccount = await settleAction(
   JSON.parse(replacement.signAction(JSON.stringify(rotation))),
 );
 check(
-  rotatedAccount.after.policy_state.in_force.keys?.[0]?.slots?.[0]?.public_key === rotated.publicKey,
+  rotatedAccount.after.policy_state.in_force.keys?.[0]?.[0]?.public_key === rotated.publicKey,
   `the rotated account's keys in force are ${JSON.stringify(rotatedAccount.after.policy_state.in_force.keys)}`,
 );
 console.log(`ok  the owner rotates the account's key to ${rotated.scheme}: gas ${rotationPreview.gas}, block ${rotatedAccount.status.inclusion.height}`);

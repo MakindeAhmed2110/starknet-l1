@@ -30,7 +30,7 @@ use crate::network_info::{API_VERSION, DelayParamsInfo, NetworkInfo};
 use crate::policy_state_result::PendingChangeResult;
 
 fn hex_of(byte: u8) -> String {
-    format!("0x{}", format!("{byte:02x}").repeat(32))
+    to_prefixed_hex(&[byte; 32])
 }
 
 fn head(height: u64) -> ChainHead {
@@ -136,13 +136,19 @@ fn test_an_account_shows_its_current_alert_until_cleared() {
         .watcher
         .transition(Delay::TwoHours, 1_000_030)
         .unwrap();
-    assert_eq!(alert(&account), json!({"level":3,"level_set_at":"1000030"}));
+    assert_eq!(
+        alert(&account),
+        json!({"level":"two_hours","level_set_at":"1000030"})
+    );
     account
         .policy_state
         .watcher
         .transition(Delay::SixHours, 1_000_031)
         .unwrap();
-    assert_eq!(alert(&account), json!({"level":4,"level_set_at":"1000031"}));
+    assert_eq!(
+        alert(&account),
+        json!({"level":"six_hours","level_set_at":"1000031"})
+    );
     account
         .policy_state
         .watcher
@@ -169,7 +175,7 @@ fn test_an_account_shows_full_active_keys() {
     assert_eq!(result.policy_state, PolicyStateResult::from(&policy_state));
     assert_eq!(
         serde_json::to_value(result).unwrap()["policy_state"]["in_force"]["keys"],
-        json!([{"slots":[{"scheme_type":2,"public_key":hex_of(0xc1)}]}])
+        json!([[{"scheme":"slh_blake2s_128s","public_key":hex_of(0xc1)},null]])
     );
 }
 
@@ -341,89 +347,6 @@ fn body() -> TxBody {
 }
 
 #[test]
-fn test_a_body_that_is_not_a_transfer_shows_what_its_action_carries() {
-    let change = body_with(Action::ChangePolicy {
-        triplet_index: TripletIndex::new(1).unwrap(),
-        proposed_policy: AccountPolicy::single_key(block_key(0xc1)),
-    });
-    let configured = serde_json::to_value(BodyResult::from(&change)).unwrap();
-    assert_eq!(configured["action"], "change_policy");
-    assert_eq!(configured["triplet_index"], 1);
-    assert_eq!(
-        configured["proposed_policy"]["keys"][0]["slots"][0]["public_key"],
-        hex_of(0xc1)
-    );
-    let alert = body_with(Action::Alert {
-        level: Delay::SixHours,
-    });
-    assert_eq!(
-        serde_json::to_value(BodyResult::from(&alert)).unwrap(),
-        json!({
-            "version":1, "sender":hex_of(7),"nonce":"3","price":"30","priority":"2","action":"alert","level":4,"metadata":null
-        })
-    );
-}
-
-#[test]
-fn test_a_body_shows_its_metadata_as_hex_and_none_as_null() {
-    let metadata_bytes: [u8; METADATA_BYTES] =
-        core::array::from_fn(|index| 0x40 + u8::try_from(index).unwrap());
-    let with = |action: Action, metadata: Option<Metadata>| TxBody {
-        metadata,
-        ..body_with(action)
-    };
-    let transfers = || Action::Transfer {
-        triplet_index: TripletIndex::new(0).unwrap(),
-        transfers: Transfers::new(vec![Transfer {
-            recipient: Address(Digest([8; 32])),
-            amount: Amount(1),
-        }])
-        .unwrap(),
-    };
-    // None is `null`.
-    let none = BodyResult::from(&with(transfers(), None));
-    assert_eq!(none.metadata, None);
-    assert_eq!(
-        serde_json::to_value(&none).unwrap()["metadata"],
-        json!(null)
-    );
-    // Some is its 32 bytes in order, as `0x` and 64 lowercase hex digits.
-    let some = with(transfers(), Some(Metadata(metadata_bytes)));
-    let result = BodyResult::from(&some);
-    assert_eq!(
-        serde_json::to_value(&result).unwrap()["metadata"],
-        json!("0x404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f")
-    );
-    assert_ne!(
-        some.tx_hash(NetworkId(1)),
-        with(transfers(), None).tx_hash(NetworkId(1))
-    );
-    let zeros = BodyResult::from(&with(transfers(), Some(Metadata([0; METADATA_BYTES]))));
-    assert_eq!(
-        serde_json::to_value(&zeros).unwrap()["metadata"],
-        json!(format!("0x{}", "00".repeat(32)))
-    );
-    // Every action shows it the same way.
-    for action in [
-        Action::Alert {
-            level: Delay::TwoHours,
-        },
-        Action::ChangePolicy {
-            triplet_index: TripletIndex::new(0).unwrap(),
-            proposed_policy: AccountPolicy::single_key(block_key(2)),
-        },
-    ] {
-        let result = BodyResult::from(&with(action, Some(Metadata(metadata_bytes))));
-        assert_eq!(
-            serde_json::to_value(&result).unwrap()["metadata"],
-            json!(to_prefixed_hex(&metadata_bytes)),
-            "{:?}",
-            result.action
-        );
-    }
-}
-
-#[test]
 fn test_each_role_reports_the_keys_it_commits() {
     for (sender, guardian) in [(true, false), (true, true), (false, true)] {
         let entry = TxListEntry {
@@ -437,14 +360,8 @@ fn test_each_role_reports_the_keys_it_commits() {
         assert_eq!(
             result.signers,
             EntrySigners::Full {
-                sender_signers: sender
-                    .then(|| KeyResult::from(&block_key(0xc1)))
-                    .into_iter()
-                    .collect(),
-                guardian_signers: guardian
-                    .then(|| KeyResult::from(&block_key(0xc2)))
-                    .into_iter()
-                    .collect(),
+                sender_signers: sender.then(|| block_key(0xc1)).into_iter().collect(),
+                guardian_signers: guardian.then(|| block_key(0xc2)).into_iter().collect(),
             }
         );
     }
@@ -504,8 +421,8 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
     let mut with = without;
     with["tx_entries"][0] = json!({
         "tx_hash": tx_hash,
-        "sender_signers":[{"scheme_type":2,"public_key":hex_of(0xc1)}],
-        "guardian_signers":[{"scheme_type":2,"public_key":hex_of(0xc2)}]
+        "sender_signers":[{"scheme":"slh_blake2s_128s","public_key":hex_of(0xc1)}],
+        "guardian_signers":[{"scheme":"slh_blake2s_128s","public_key":hex_of(0xc2)}]
     });
     with["tx_entries"][0]["body"] = json!({
         "version": 1,
@@ -699,7 +616,8 @@ fn test_unrequested_raw_fields_are_absent() {
     assert_eq!(
         value["tx_entries"],
         json!([{
-            "tx_hash":hex_of(0xd1),"sender_signers":[{"scheme_type":2,"public_key":hex_of(0xc1)}],
+            "tx_hash":hex_of(0xd1),
+            "sender_signers":[{"scheme":"slh_blake2s_128s","public_key":hex_of(0xc1)}],
             "guardian_signers":[],"body":null
         }])
     );
@@ -1093,15 +1011,11 @@ fn collect_fields(
 
 /// The fields the API writes as JSON numbers: each is 32 bits or fewer, or an index or a
 /// count of a list that short. Every other integer is a decimal string.
-const NUMBER_FIELDS: [&str; 14] = [
+const NUMBER_FIELDS: [&str; 10] = [
     "actual",
-    "delay",
     "expected",
-    "level",
     "owner_threshold",
     "position",
-    "scheme_type",
-    "schemes",
     "signature_index",
     "threshold_as_guardian",
     "threshold_as_watcher",
@@ -1147,7 +1061,7 @@ fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
         api_version: API_VERSION,
         network_id: NetworkId(u64::MAX),
         genesis_hash: BlockHash(Digest([1; 32])),
-        schemes: vec![2],
+        schemes: vec![SignatureScheme::SlhBlake2s128s],
         tx_versions: &[1],
         block_interval_seconds: DecimalU64(60),
         max_future_timestamp_seconds: DecimalU64(7_200),
@@ -1186,8 +1100,8 @@ fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
     )
     .unwrap();
     let pending_change = PendingChangeResult {
-        triplet_index: 0,
-        proposed_policy: PolicyRef::Stored(&proposed_policy).into(),
+        triplet_index: TripletIndex::new(0).unwrap(),
+        proposed_policy,
         requested_at: DecimalU64(1),
         own_due_at: DecimalU64(2),
         expected_activation_at: DecimalU64(3),

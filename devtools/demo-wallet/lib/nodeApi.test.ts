@@ -41,10 +41,10 @@ function nodeFetch(answer: (method: string, params: Record<string, unknown> | un
 const hash = "0x" + "ab".repeat(32);
 const endpoint = "https://node.test/v0";
 
-const row = { guardian_required: false, owner_threshold: 1, delay: 0 };
-const slot = { scheme_type: 2, public_key: hash };
+const row = { guardian_required: false, owner_threshold: 1, delay: "zero" };
+const slot = { scheme: "slh_blake2s_128s", public_key: hash };
 const policy = {
-  keys: [{ slots: [slot] }], transfer_triplets: [row], change_policy_triplets: [row],
+  keys: [[slot, null]], transfer_triplets: [row], change_policy_triplets: [row],
   guardian: null, watchers: [], threshold_as_guardian: 1, threshold_as_watcher: null,
 };
 const policy_state = { in_force: policy, pending_change: null };
@@ -64,7 +64,7 @@ const network = {
   api_version: "0.2.0",
   network_id: "1",
   genesis_hash: hash,
-  schemes: [2],
+  schemes: ["slh_blake2s_128s"],
   tx_versions: [1],
   block_interval_seconds: "60",
   max_future_timestamp_seconds: "60",
@@ -92,12 +92,22 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     expect(offDevnet.nodeCommit).toBeUndefined();
   });
 
-  it("requires enabled scheme IDs in wire order, even for one scheme", () => {
-    expect(parseNetwork({ ...network, schemes: [1, 2, 3, 4] }).schemes).toEqual([
+  it("requires enabled scheme names in wire order, even for one scheme", () => {
+    const allSchemes = ["slh_dsa_sha2_128s", "slh_blake2s_128s", "slh_blake2s_128f", "slh_dsa_sha2_128f"];
+    expect(parseNetwork({ ...network, schemes: allSchemes }).schemes).toEqual([
       "SLH-DSA-SHA2-128s", "SLH-BLAKE2s-128s", "SLH-BLAKE2s-128f", "SLH-DSA-SHA2-128f",
     ]);
-    for (const schemes of [undefined, [], [0], [2, 1], [1, 1], [1, 5], [1.5], ["2"]]) {
-      expect(() => parseNetwork({ ...network, schemes, scheme: "SLH-BLAKE2s-128s" })).toThrow(/scheme IDs/);
+    expect(parseNetwork({ ...network, schemes: ["slh_blake2s_128f", "slh_dsa_sha2_128f"] }).schemes).toEqual([
+      "SLH-BLAKE2s-128f", "SLH-DSA-SHA2-128f",
+    ]);
+    for (const schemes of [
+      undefined, [], [2], [1, 2, 3, 4], ["SLH-BLAKE2s-128s"], ["slh_blake2s_256s"], [null],
+      ["slh_blake2s_128s", "slh_dsa_sha2_128s"], ["slh_blake2s_128s", "slh_blake2s_128s"],
+      [...allSchemes, "slh_blake2s_256s"],
+    ]) {
+      expect(() => parseNetwork({ ...network, schemes, scheme: "SLH-BLAKE2s-128s" })).toThrow(
+        "expected supported signature scheme names in increasing wire order",
+      );
     }
   });
 
@@ -183,15 +193,27 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
 
   it("read a watchtower's alert, and none for an account that never raised one", () => {
     const account = accountAnswer({ alert: undefined });
-    expect(parseAccount("0x01", { ...account, alert: { level: 3, level_set_at: "1000" } }).alert).toEqual({
+    expect(parseAccount("0x01", { ...account, alert: { level: "two_hours", level_set_at: "1000" } }).alert).toEqual({
       level: 3,
+      levelSetAt: 1_000,
+    });
+    expect(parseAccount("0x01", { ...account, alert: { level: "two_weeks", level_set_at: "1000" } }).alert).toEqual({
+      level: 9,
       levelSetAt: 1_000,
     });
     expect(parseAccount("0x01", { ...account, alert: null }).alert).toBeUndefined();
     expect(parseAccount("0x01", account).alert).toBeUndefined();
-    expect(() => parseAccount("0x01", { ...account, alert: { level: "3", level_set_at: "1000" } })).toThrow(
-      NodeApiError,
-    );
+  });
+
+  it("refuse an alert level outside two hours to two weeks, and a name it does not know", () => {
+    const account = accountAnswer({ alert: undefined });
+    const alertOf = (level: unknown) => parseAccount("0x01", { ...account, alert: { level, level_set_at: "1000" } });
+    for (const level of ["zero", "thirty_minutes", "four_weeks", "eight_weeks"]) {
+      expect(() => alertOf(level)).toThrow("invalid alert level");
+    }
+    for (const level of [3, "3", "Two_Hours", "one_hour", null]) {
+      expect(() => alertOf(level)).toThrow(`the node's alert level is not one the wallet knows: ${String(level)}`);
+    }
   });
 
   it("refuse an account whose amounts are not decimal strings", () => {
@@ -254,14 +276,15 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     }
   });
 
-  it("supplies the initial public key locally and preserves the active keys once configured", () => {
-    const initial = parsePolicy({ ...policy, keys: null });
+  it("supplies the initial policy for a null in force, its key locally, and keeps stored keys", () => {
+    const initial = parseAccount(hash, accountAnswer({ policy_state: { in_force: null, pending_change: null } })).policyState.inForce;
     const stored = parsePolicy(policy);
-    expect(initial.keys).toBeNull();
+    expect(initial).toEqual({ ...stored, keys: null });
     expect(withOwnerKey(initial, { schemeType: 2, publicKey: hash })).toEqual(stored);
     expect(withOwnerKey(stored, { schemeType: 3, publicKey: hash })).toEqual(stored);
     expect(stored.thresholdAsWatcher).toBeNull();
     expect(stored.transferTriplets).toEqual([{ guardianRequired: false, ownerThreshold: 1, delay: 0 }]);
+    expect(() => parsePolicy({ ...policy, keys: null })).toThrow("the node's keys is not a list");
   });
 
   it("reads a full pending proposal, its index and both deadlines", () => {
@@ -271,7 +294,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       inForce: parsePolicy(policy),
       pendingChange: { tripletIndex: 0, proposedPolicy: parsePolicy(policy), requestedAt: 100, ownDueAt: 700, expectedActivationAt: 7300 },
     });
-    expect(() => parseAccount(hash, accountAnswer({ policy_state: { in_force: policy, pending_change: { ...pending, proposed_policy: { ...policy, keys: null } } } }))).toThrow("missing proposed keys");
+    expect(() => parseAccount(hash, accountAnswer({ policy_state: { in_force: policy, pending_change: { ...pending, proposed_policy: { ...policy, keys: null } } } }))).toThrow("the node's keys is not a list");
   });
 
   it("reads the two tip caps together", () => {
@@ -285,10 +308,60 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
   it("bounds each policy list, scheme slot and mandatory threshold", () => {
     for (const fields of [
       { keys: Array(MAX_KEYS + 1).fill(policy.keys[0]) }, { watchers: Array(MAX_WATCHERS + 1).fill(hash) },
-      { keys: [{ slots: [slot, slot, slot] }] }, { keys: [{ slots: [] }] }, { transfer_triplets: Array(7).fill(row) },
+      { keys: [] }, { transfer_triplets: Array(7).fill(row) },
       { change_policy_triplets: [] }, { guardian: hash + "00" }, { threshold_as_guardian: 0 },
-      { threshold_as_watcher: 2 }, { transfer_triplets: [{ ...row, delay: 9 }] },
+      { threshold_as_watcher: 2 }, { transfer_triplets: [{ ...row, delay: "two_weeks" }] },
     ]) expect(() => parsePolicy({ ...policy, ...fields })).toThrow(NodeApiError);
+    // A transfer waits at most a week.
+    expect(parsePolicy({ ...policy, transfer_triplets: [{ ...row, delay: "one_week" }] }).transferTriplets).toEqual([
+      { guardianRequired: false, ownerThreshold: 1, delay: 8 },
+    ]);
+  });
+
+  it("read a logical key as one slot when its second is null and two when it is set, each scheme as its tag", () => {
+    const keyOf = (scheme: string, byte: string) => ({ scheme, public_key: `0x${byte.repeat(32)}` });
+    const keys = [
+      [keyOf("slh_dsa_sha2_128s", "01"), keyOf("slh_blake2s_128s", "02")],
+      [keyOf("slh_blake2s_128f", "03"), null],
+      [keyOf("slh_dsa_sha2_128f", "04"), null],
+    ];
+    expect(parsePolicy({ ...policy, keys }).keys).toEqual([
+      { slots: [{ schemeType: 1, publicKey: `0x${"01".repeat(32)}` }, { schemeType: 2, publicKey: `0x${"02".repeat(32)}` }] },
+      { slots: [{ schemeType: 3, publicKey: `0x${"03".repeat(32)}` }] },
+      { slots: [{ schemeType: 4, publicKey: `0x${"04".repeat(32)}` }] },
+    ]);
+  });
+
+  it("refuse a key of a scheme it does not know, and a logical key that is not a pair of keys", () => {
+    for (const scheme of ["slh_blake2s_256s", "SLH-BLAKE2s-128s", 2, null]) {
+      for (const key of [[{ ...slot, scheme }, null], [slot, { ...slot, scheme }]]) {
+        expect(() => parsePolicy({ ...policy, keys: [key] })).toThrow(
+          `the node's signature scheme is not one the wallet knows: ${String(scheme)}`,
+        );
+      }
+    }
+    for (const key of [{ first: slot, second: null }, [], [slot], [slot, null, null], null]) {
+      expect(() => parsePolicy({ ...policy, keys: [key] })).toThrow("the node's logical key is not a pair");
+    }
+    for (const key of [[null, null], [null, slot], [[slot], null]]) {
+      expect(() => parsePolicy({ ...policy, keys: [key] })).toThrow("the node's key slot is not an object");
+    }
+  });
+
+  it("read each delay name as its wire tag, and refuse a name it does not know", () => {
+    for (const [delay, tag] of [
+      ["zero", 0], ["ten_minutes", 1], ["thirty_minutes", 2], ["two_hours", 3], ["six_hours", 4], ["one_day", 5],
+      ["two_days", 6], ["four_days", 7], ["one_week", 8], ["two_weeks", 9], ["four_weeks", 10], ["eight_weeks", 11],
+    ] as const) {
+      expect(parsePolicy({ ...policy, change_policy_triplets: [{ ...row, delay }] }).changePolicyTriplets).toEqual([
+        { guardianRequired: false, ownerThreshold: 1, delay: tag },
+      ]);
+    }
+    for (const delay of [0, "0", "one_hour", "Zero", "", null, undefined]) {
+      expect(() => parsePolicy({ ...policy, change_policy_triplets: [{ ...row, delay }] })).toThrow(
+        `the node's delay is not one the wallet knows: ${String(delay)}`,
+      );
+    }
   });
 });
 
@@ -642,7 +715,7 @@ const PAYMENT = {
 };
 
 const entry = (body: unknown) => ({ tx_hash: txHash, sender_signers: [slotForPayment], guardian_signers: [], body });
-const slotForPayment = { scheme_type: 2, public_key: hash };
+const slotForPayment = { scheme: "slh_blake2s_128s", public_key: hash };
 
 function parsedTx(body: typeof PAYMENT) {
   const { sender, nonce, price, priority, action, transfers } = body;
@@ -676,7 +749,7 @@ describe("parseBlockTx", () => {
 
   it("rejects a transfer effect on an alert", () => {
     const { transfers, ...base } = PAYMENT;
-    const alert = entry({ ...base, action: "alert", level: 3 });
+    const alert = entry({ ...base, action: "alert", level: "two_hours" });
     expect(() => parseBlockTx({ ...alert, effect: "paid" })).toThrow("unexpected effect on this action");
   });
 
@@ -691,7 +764,7 @@ describe("parseBlockTx", () => {
     expect(parseBlockTx(entry({ ...PAYMENT, metadata: zeros })).metadata).toBe(zeros);
     // Any action carries it.
     const { transfers, ...base } = PAYMENT;
-    const alert = { ...base, action: "alert", level: 3, metadata };
+    const alert = { ...base, action: "alert", level: "two_hours", metadata };
     expect(parseBlockTx(entry(alert)).metadata).toBe(metadata);
     // It is 32 bytes of hex: 31 and 33 are refused, and so is what is not hex.
     expect(() => parseBlockTx(entry({ ...PAYMENT, metadata: metadata.slice(0, -2) }))).toThrow(

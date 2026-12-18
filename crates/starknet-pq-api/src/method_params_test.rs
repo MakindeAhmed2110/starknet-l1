@@ -1,10 +1,11 @@
+use ledger_core::to_prefixed_hex;
 use serde_json::json;
 use starknet_pq_p2p::hash::{BlockHash, Digest};
 
 use super::*;
 
 fn hex_of(byte: u8) -> String {
-    format!("0x{}", format!("{byte:02x}").repeat(32))
+    to_prefixed_hex(&[byte; 32])
 }
 
 #[test]

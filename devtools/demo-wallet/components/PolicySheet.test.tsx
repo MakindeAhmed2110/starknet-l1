@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ActiveAccount, ReplacementKey } from "@/lib/accounts";
-import { type AccountState, type DelayParams, NodeApi, parseAccount } from "@/lib/nodeApi";
+import { type AccountState, DELAY_NAMES, type DelayParams, NodeApi, parseAccount } from "@/lib/nodeApi";
 import type { SentTransaction } from "@/lib/sentLog";
 import type { ActionPreview, SignedAction } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
@@ -32,12 +32,15 @@ const PARAMS: DelayParams = {
   maxAlertTip: "10",
 };
 
-/** A policy as the node writes it. */
+/** A key as the node writes it. */
+type NodeKey = { scheme: string; public_key: string };
+
+/** A policy as the node writes it, with rules of the delay of tag `delay`. */
 function policyJson(guardian: string | null, delay: number) {
   return {
-    keys: [{ slots: [{ scheme_type: 2, public_key: ME }] }],
-    transfer_triplets: [{ guardian_required: guardian !== null, owner_threshold: 1, delay }],
-    change_policy_triplets: [{ guardian_required: guardian !== null, owner_threshold: 1, delay }],
+    keys: [[{ scheme: "slh_blake2s_128s", public_key: ME }, null] as [NodeKey, NodeKey | null]],
+    transfer_triplets: [{ guardian_required: guardian !== null, owner_threshold: 1, delay: DELAY_NAMES[delay] }],
+    change_policy_triplets: [{ guardian_required: guardian !== null, owner_threshold: 1, delay: DELAY_NAMES[delay] }],
     threshold_as_guardian: 1, threshold_as_watcher: null, watchers: [] as string[],
     guardian,
   };
@@ -215,7 +218,7 @@ describe("PolicySheet", () => {
     expect(screen.getByText(/Adds a policy rule with the first rule’s delay/)).toBeTruthy();
     cleanup();
     const withRecovery = accountJson(GUARDIAN, 1);
-    withRecovery.policy_state.in_force.change_policy_triplets.push({ guardian_required: true, owner_threshold: 0, delay: 2 });
+    withRecovery.policy_state.in_force.change_policy_triplets.push({ guardian_required: true, owner_threshold: 0, delay: "thirty_minutes" });
     renderSheet({}, guarded, withRecovery);
     click("Security");
     expect(screen.getByText(/Recovery delay is 30 min/)).toBeTruthy();
@@ -223,7 +226,7 @@ describe("PolicySheet", () => {
     expect(screen.getByText("This change removes the recovery rule.")).toBeTruthy();
     cleanup();
     const recoveryFirst = accountJson(GUARDIAN, 1);
-    recoveryFirst.policy_state.in_force.change_policy_triplets.unshift({ guardian_required: true, owner_threshold: 0, delay: 2 });
+    recoveryFirst.policy_state.in_force.change_policy_triplets.unshift({ guardian_required: true, owner_threshold: 0, delay: "thirty_minutes" });
     renderSheet({}, guarded, recoveryFirst);
     click("Security");
     expect(screen.getByText(/Recovery delay is 30 min/)).toBeTruthy();
@@ -433,7 +436,7 @@ describe("PolicySheet", () => {
   it("edits both sets of rules, rejects duplicates and authorizes under a current rule", async () => {
     const signer = signerMock();
     const account = accountJson(null, 0);
-    account.policy_state.in_force.change_policy_triplets.push({ owner_threshold: 1, guardian_required: false, delay: 2 });
+    account.policy_state.in_force.change_policy_triplets.push({ owner_threshold: 1, guardian_required: false, delay: "thirty_minutes" });
     renderSheet(signer, alone, account);
     click("Add rule");
     fireEvent.change(screen.getByLabelText("Delay"), { target: { value: "0" } });
@@ -489,7 +492,7 @@ describe("PolicySheet", () => {
 
   it("shows removed rules only in Changes and unchanged rules only in Full policy", async () => {
     const account = accountJson(null, 0);
-    account.policy_state.in_force.transfer_triplets.push({ owner_threshold: 1, guardian_required: false, delay: 1 });
+    account.policy_state.in_force.transfer_triplets.push({ owner_threshold: 1, guardian_required: false, delay: "ten_minutes" });
     renderSheet(signerMock(), alone, account);
     click(/Edit Transfers rule 2/);
     click("Remove");
@@ -530,8 +533,8 @@ describe("PolicySheet", () => {
     const other = "0x" + "53".repeat(32);
     const second = "0x" + "ad".repeat(32);
     const keys = account.policy_state.in_force.keys;
-    keys[0]!.slots.push({ scheme_type: 1, public_key: other });
-    keys.push({ slots: [{ scheme_type: 3, public_key: second }] });
+    keys[0]![1] = { scheme: "slh_dsa_sha2_128s", public_key: other };
+    keys.push([{ scheme: "slh_blake2s_128f", public_key: second }, null]);
     const props = sheetProps(signer, alone, account);
     const { rerender } = render(<PolicySheet {...props} />);
     click("Security");
@@ -540,6 +543,8 @@ describe("PolicySheet", () => {
     await screen.findByRole("button", { name: "Confirm" });
     rerender(<PolicySheet {...props} myAccount={parseAccount(ME, accountJson(null, 0))} />);
     for (const key of [ME, other, second, NEW_PUBLIC_KEY]) expect(screen.getByText(key)).toBeTruthy();
+    for (const name of ["SLH-DSA-SHA2-128s", "SLH-BLAKE2s-128f"]) expect(document.body.textContent).toContain(name);
+    expect(document.body.textContent).not.toMatch(/Scheme \d/);
     click("Full policy");
     for (const key of [ME, other, second]) expect(screen.queryByText(key)).toBeNull();
     expect(screen.getByText(NEW_PUBLIC_KEY)).toBeTruthy();

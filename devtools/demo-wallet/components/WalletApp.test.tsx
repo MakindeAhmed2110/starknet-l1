@@ -12,7 +12,8 @@ const watchedAddress = "0x" + "ab".repeat(32);
 let fundedAccounts = 512;
 /** The transaction versions the fake node accepts. */
 let txVersions = [1];
-let networkSchemes = [2];
+/** The schemes the fake node accepts, as it names them. */
+let networkSchemes = ["slh_blake2s_128s"];
 /** The scheme of each seed key `FundedKeysFailWorker` was asked to load, in order. */
 let seedSchemesLoaded: string[] = [];
 /** Whether the fake node answers spq_getBlock with its blocks, a minute apart. */
@@ -59,17 +60,17 @@ const DELAY_PARAMS = {
   max_policy_change_tip: "10",
   max_alert_tip: "10",
 };
-const row = { owner_threshold: 1, guardian_required: false, delay: 0 };
+const row = { owner_threshold: 1, guardian_required: false, delay: "zero" };
 const policy = {
-  keys: [{ slots: [{ scheme_type: 2, public_key: sender }] }],
+  keys: [[{ scheme: "slh_blake2s_128s", public_key: sender }, null]],
   transfer_triplets: [row], change_policy_triplets: [row], threshold_as_guardian: 1,
   threshold_as_watcher: null, guardian: null, watchers: [],
 };
 let towers = new Set<string>();
 /** The public key an account's policy in force names, by address, in place of `policy`'s. */
 let keysInForce: Record<string, string> = {};
-/** The scheme type of the keys `keysInForce` names. */
-let schemeTypeInForce = 2;
+/** The scheme of the keys `keysInForce` names, as the node names it. */
+let schemeInForce = "slh_blake2s_128s";
 /** The wire IDs of the schemes the test worker makes keys of. */
 const SCHEME_TYPES: Record<string, number> = { "SLH-BLAKE2s-128s": 2, "SLH-BLAKE2s-128f": 3 };
 const delayedHash = "0x" + "88".repeat(32);
@@ -320,7 +321,7 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
             ...policy,
             ...(keysInForce[String(params?.address)] === undefined
               ? {}
-              : { keys: [{ slots: [{ scheme_type: schemeTypeInForce, public_key: keysInForce[String(params?.address)] }] }] }),
+              : { keys: [[{ scheme: schemeInForce, public_key: keysInForce[String(params?.address)] }, null]] }),
             watchers: followedTowers, threshold_as_watcher: towers.has(String(params?.address)) ? 1 : null },
         },
       };
@@ -349,7 +350,7 @@ describe("WalletApp", () => {
     window.localStorage.clear();
     fundedAccounts = 512;
     txVersions = [1];
-    networkSchemes = [2];
+    networkSchemes = ["slh_blake2s_128s"];
     seedSchemesLoaded = [];
     servesBlocks = false;
     blocksDown = false;
@@ -369,7 +370,7 @@ describe("WalletApp", () => {
     missingHeights = new Set();
     towers = new Set();
     keysInForce = {};
-    schemeTypeInForce = 2;
+    schemeInForce = "slh_blake2s_128s";
     pendingChange = null;
     followedTowers = [];
     alerts = {};
@@ -791,7 +792,7 @@ describe("WalletApp", () => {
     const tower = "0x" + "77".repeat(32);
     followedTowers = [tower];
     const now = Math.floor(Date.now() / 1_000);
-    alerts = { [tower]: { level: 3, level_set_at: String(now) } };
+    alerts = { [tower]: { level: "two_hours", level_set_at: String(now) } };
     render(<WalletApp />);
     await screen.findByText("250,000");
     // The head has not moved: one read of the account, and the watchtower's with it.
@@ -810,7 +811,7 @@ describe("WalletApp", () => {
     const tower = "0x" + "77".repeat(32);
     followedTowers = [tower];
     const now = Math.floor(Date.now() / 1_000);
-    alerts = { [tower]: { level: 3, level_set_at: String(now) } };
+    alerts = { [tower]: { level: "two_hours", level_set_at: String(now) } };
     render(<WalletApp />);
     // A poll reads the account, which names the watchtower; the poll of the next head reads it.
     await screen.findByText("250,000");
@@ -955,7 +956,7 @@ describe("WalletApp", () => {
     expect(await screen.findByText("SLH-BLAKE2s-128s")).toBeTruthy();
 
     keysInForce = { [mine]: "0x" + "0b".repeat(32) };
-    schemeTypeInForce = 3;
+    schemeInForce = "slh_blake2s_128f";
     chainHead = 11;
     headHash = "0x" + chainHead.toString(16).padStart(64, "0");
     await act(async () => {
@@ -1378,7 +1379,7 @@ describe("WalletApp", () => {
 
   it("makes a new account's key of the scheme picked among those the network accepts", async () => {
     vi.stubGlobal("Worker", FundedKeysFailWorker);
-    networkSchemes = [2, 3];
+    networkSchemes = ["slh_blake2s_128s", "slh_blake2s_128f"];
     const network = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
     vi.stubGlobal("fetch", fakeNode().fetchImpl);
     render(<WalletApp />);

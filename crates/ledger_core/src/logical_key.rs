@@ -8,13 +8,15 @@ use crate::{Decode, DecodeError, Encode, PublicKey, Reader, SchemeSet, Signature
 /// Both slots together can contribute only one signature to a threshold.
 /// The first slot is also the key's position in the policy's canonical order.
 ///
-/// As JSON, `first` and `second`, `null` for none.
+/// As JSON, a pair: the first public key, then the second or `null` for none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
-pub struct LogicalKey {
-    first: PublicKey,
-    second: Option<PublicKey>,
-}
+pub struct LogicalKey(
+    /// The first slot.
+    PublicKey,
+    /// The second slot, if the key has one.
+    Option<PublicKey>,
+);
 
 impl LogicalKey {
     /// Preserves the configured order, even if the second scheme has a lower wire tag.
@@ -28,17 +30,19 @@ impl LogicalKey {
         {
             return Err(RepeatedHash);
         }
-        Ok(Self { first, second })
+        Ok(Self(first, second))
     }
 
     /// Determines the order of logical keys independently of the scheme selected at inclusion.
     pub(crate) fn first_slot(&self) -> &PublicKey {
-        &self.first
+        let Self(first, _) = self;
+        first
     }
 
     /// All configured slots, including those disabled on this network.
     pub fn slots(&self) -> impl Iterator<Item = &PublicKey> {
-        iter::once(&self.first).chain(self.second.as_ref())
+        let Self(first, second) = self;
+        iter::once(first).chain(second.as_ref())
     }
 
     /// Selects the first safe enabled slot at inclusion. If every enabled slot is unsafe,
@@ -65,7 +69,8 @@ impl LogicalKey {
 /// One byte for the slot count, then each public key with its own scheme tag.
 impl Encode for LogicalKey {
     fn encode_to(&self, out: &mut Vec<u8>) {
-        out.push(if self.second.is_some() { 2 } else { 1 });
+        let Self(_, second) = self;
+        out.push(if second.is_some() { 2 } else { 1 });
         for slot in self.slots() {
             slot.encode_to(out);
         }

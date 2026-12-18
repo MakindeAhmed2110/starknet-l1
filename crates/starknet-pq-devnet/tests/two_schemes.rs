@@ -70,7 +70,13 @@ async fn accounts_of_both_schemes_are_funded_in_turn_and_their_payments_included
     let producer_addr = producer.handle().local_addr().unwrap();
 
     let network = api_network_info(&params(), &producer.accounts);
-    assert_eq!(network.schemes, [1, 2]);
+    assert_eq!(
+        network.schemes,
+        [
+            SignatureScheme::SlhDsaSha2_128s,
+            SignatureScheme::SlhBlake2s128s
+        ]
+    );
     // The genesis hash is the one the producer stored, which covers both schemes.
     assert_eq!(
         network.genesis_hash,

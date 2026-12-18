@@ -1,6 +1,6 @@
 import { type ReactNode, useState } from "react";
 
-import { networkSchemes } from "@/lib/networkSchemes.mjs";
+import { schemeName } from "@/lib/networkSchemes.mjs";
 import { comparePolicies, describeRule, ownersText, ruleDelay, ruleSigners } from "@/lib/policyChange";
 import { shortAddress } from "@/lib/recipient";
 import type { PolicyView, Triplet } from "@/lib/signer/protocol";
@@ -173,7 +173,7 @@ export function PublicKeys({ keys, side, highlight = true }: {
 }) {
   return keys.map(({ slots }, index) =>
     slots.map(({ publicKey, schemeType }, position) => {
-      const scheme = networkSchemes([schemeType])?.[0] ?? "Scheme " + schemeType;
+      const scheme = schemeName(schemeType) ?? "Scheme " + schemeType;
       const keyNumber = keys.length > 1 ? " " + (index + 1) : "";
       const slotLabel = slots.length > 1 ? " · Slot " + (position + 1) : "";
       return (

@@ -1,6 +1,6 @@
 use ledger_core::{
-    AccountPolicy, AccountPolicyState, Address, BoundedVec, Delay, LogicalKey, SignatureScheme,
-    TripletIndex, WatcherState,
+    AccountPolicyState, Address, BoundedVec, Delay, LogicalKey, PublicKey, SignatureScheme,
+    Triplet, WatcherState, to_prefixed_hex,
 };
 use serde_json::json;
 
@@ -10,24 +10,31 @@ const REQUESTED_AT: u64 = 1_764_750_000;
 const OWN_DUE_AT: u64 = 1_764_836_400;
 
 #[test]
-fn test_initial_policy_has_no_published_key_or_watcher_authority() {
+fn test_the_initial_policy_is_written_as_null() {
     let result = PolicyStateResult::from(&PolicyStateAtHead::default());
-    assert_eq!(result.in_force.keys, None);
-    assert_eq!(result.in_force.threshold_as_guardian, Some(1));
-    assert_eq!(result.in_force.threshold_as_watcher, None);
-    assert_eq!(result.pending_change, None);
+    assert_eq!(
+        serde_json::to_value(result).unwrap(),
+        json!({"in_force": null, "pending_change": null})
+    );
 }
 
 #[test]
 fn test_pending_change_reports_the_authorizing_row_and_both_deadlines() {
     let result = at(OWN_DUE_AT - 1, &WatcherState::default());
     let pending = result.pending_change.unwrap();
-    assert_eq!(pending.triplet_index, 0);
+    assert_eq!(pending.triplet_index, TripletIndex::new(0).unwrap());
     assert_eq!(pending.requested_at, DecimalU64(REQUESTED_AT));
     assert_eq!(pending.own_due_at, DecimalU64(OWN_DUE_AT));
     assert_eq!(pending.expected_activation_at, DecimalU64(OWN_DUE_AT));
-    assert_eq!(result.in_force.change_policy_triplets[0].delay, 5);
-    assert_eq!(pending.proposed_policy.change_policy_triplets[0].delay, 0);
+    let in_force = result.in_force.unwrap();
+    assert_eq!(
+        PolicyRef::Stored(&in_force).change_policy_triplets()[0].delay(),
+        Delay::OneDay
+    );
+    assert_eq!(
+        PolicyRef::Stored(&pending.proposed_policy).change_policy_triplets()[0].delay(),
+        Delay::Zero
+    );
 }
 
 #[test]
@@ -47,10 +54,7 @@ fn test_an_alert_that_holds_a_change_past_its_own_due_at_shows_until_when() {
 fn test_a_change_that_is_due_is_in_force_and_no_longer_pending() {
     let result = at(OWN_DUE_AT, &WatcherState::default());
     assert_eq!(result.pending_change, None);
-    assert_eq!(
-        result.in_force,
-        PolicyResult::from(PolicyRef::Stored(&proposal()))
-    );
+    assert_eq!(result.in_force, Some(proposal()));
 }
 
 #[test]
@@ -62,26 +66,14 @@ fn test_proposal_reports_the_entire_policy_including_cleared_fields() {
         value["in_force"]["watchers"],
         json!([to_prefixed_hex(&[4; 32])])
     );
-    let initial = json!([{"guardian_required":false,"owner_threshold":1,"delay":0}]);
+    let initial = json!([{"guardian_required":false,"owner_threshold":1,"delay":"zero"}]);
     assert_eq!(
         value["pending_change"]["proposed_policy"],
         json!({
-           "keys":[{"slots":[{"scheme_type":2,"public_key":to_prefixed_hex(&[2;32])}]}],
+           "keys":[[{"scheme":"slh_blake2s_128s","public_key":to_prefixed_hex(&[2;32])},null]],
            "transfer_triplets":initial,"change_policy_triplets":initial,"guardian":null,
            "watchers":[],"threshold_as_guardian":1,"threshold_as_watcher":null
         })
-    );
-}
-
-#[test]
-fn test_slots_keep_the_configured_priority_order() {
-    let first = key(1);
-    let second = PublicKey::new(SignatureScheme::SlhDsaSha2_128s, &[9; 32]).unwrap();
-    let stored = policy(LogicalKey::new(first.clone(), Some(second.clone())).unwrap());
-    let result = PolicyResult::from(PolicyRef::Stored(&stored));
-    assert_eq!(
-        result.keys.unwrap()[0].slots,
-        [KeyResult::from(&first), KeyResult::from(&second)]
     );
 }
 

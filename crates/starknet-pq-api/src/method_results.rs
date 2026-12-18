@@ -2,8 +2,7 @@
 //! every integer wider than 32 bits as a decimal string.
 
 use ledger_core::{
-    Action, Amount, Digest, Encode, GasAmount, GasPrice, Metadata, Nonce, PolicyRef,
-    TransactionVersion, Transfer, to_prefixed_hex,
+    Amount, Delay, Digest, Encode, GasAmount, GasPrice, Nonce, PublicKey, to_prefixed_hex,
 };
 use serde::Serialize;
 use starknet_pq_net::service::{
@@ -22,7 +21,7 @@ use starknet_pq_pow::compact_target::CompactTarget;
 
 use crate::api_error::ApiError;
 use crate::decimal_u64::DecimalU64;
-use crate::policy_state_result::{KeyResult, PolicyResult, PolicyStateResult};
+use crate::policy_state_result::PolicyStateResult;
 
 /// The head a read was made at.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -92,7 +91,7 @@ impl AccountResult {
                 .watcher
                 .current()
                 .map(|alert| AlertResult {
-                    level: alert.level().tag(),
+                    level: alert.level(),
                     level_set_at: DecimalU64(alert.level_set_at()),
                 }),
         }
@@ -102,8 +101,8 @@ impl AccountResult {
 /// An alert currently published by the account.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AlertResult {
-    /// Active alert level as a delay tag from 3 through 9.
-    pub level: u8,
+    /// Active alert level, a delay from two hours through two weeks.
+    pub level: Delay,
     /// Unix seconds when the current level took effect.
     pub level_set_at: DecimalU64,
 }
@@ -266,8 +265,8 @@ pub enum EntrySigners {
     Compact { signer_keys_hash: Digest },
     /// Both ordered lists for decoded or raw body requests.
     Full {
-        sender_signers: Vec<KeyResult>,
-        guardian_signers: Vec<KeyResult>,
+        sender_signers: Vec<PublicKey>,
+        guardian_signers: Vec<PublicKey>,
     },
 }
 
@@ -280,7 +279,7 @@ pub struct EntryResult {
     pub signers: EntrySigners,
     /// Decoded transaction body when requested. Null if unavailable.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub body: Option<Option<BodyResult>>,
+    pub body: Option<Option<TxBody>>,
     /// Whether a canonical transfer paid at inclusion or entered the queue.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effect: Option<TransferEffectName>,
@@ -290,8 +289,8 @@ impl EntryResult {
     fn new(entry: &TxListEntry, parts: BlockParts, body: Option<&BlockBody>) -> Self {
         let signers = if parts.bodies || parts.raw {
             EntrySigners::Full {
-                sender_signers: entry.keys.sender().iter().map(KeyResult::from).collect(),
-                guardian_signers: entry.keys.guardian().iter().map(KeyResult::from).collect(),
+                sender_signers: entry.keys.sender().to_vec(),
+                guardian_signers: entry.keys.guardian().to_vec(),
             }
         } else {
             EntrySigners::Compact {
@@ -302,7 +301,7 @@ impl EntryResult {
         Self {
             tx_hash: entry.tx_hash,
             signers,
-            body: body.map(|slot| slot.map(|known| BodyResult::from(&known.body))),
+            body: body.map(|slot| slot.map(|known| known.body.clone())),
             effect: body
                 .flatten()
                 .and_then(|known| known.effect)
@@ -328,81 +327,6 @@ impl From<TransferEffect> for TransferEffectName {
             TransferEffect::Delayed => Self::Delayed,
         }
     }
-}
-
-/// Decoded fields signed by the participating keys.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct BodyResult {
-    /// Transaction format version.
-    pub version: TransactionVersion,
-    /// Account issuing the action.
-    pub sender: Address,
-    /// Sender nonce consumed by the action.
-    pub nonce: Nonce,
-    /// Maximum price per gas unit.
-    pub price: GasPrice,
-    /// Maximum priority fee per gas unit.
-    pub priority: GasPrice,
-    /// Optional 32-byte transaction metadata.
-    pub metadata: Option<Metadata>,
-    /// The action's name and its signed fields.
-    #[serde(flatten)]
-    pub action: ActionResult,
-}
-
-impl From<&TxBody> for BodyResult {
-    fn from(body: &TxBody) -> Self {
-        Self {
-            version: body.version,
-            sender: body.sender,
-            nonce: body.nonce,
-            price: body.price,
-            priority: body.priority,
-            metadata: body.metadata,
-            action: match &body.action {
-                Action::Transfer {
-                    triplet_index: index,
-                    transfers,
-                } => ActionResult::Transfer {
-                    triplet_index: index.get(),
-                    transfers: transfers.as_slice().to_vec(),
-                },
-                Action::ChangePolicy {
-                    triplet_index: index,
-                    proposed_policy: policy,
-                } => ActionResult::ChangePolicy {
-                    triplet_index: index.get(),
-                    proposed_policy: PolicyRef::Stored(policy).into(),
-                },
-                Action::Alert { level } => ActionResult::Alert { level: level.tag() },
-            },
-        }
-    }
-}
-
-/// The signed action: a transfer, a policy change or an alert.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
-pub enum ActionResult {
-    /// A request to pay the listed recipients as one batch.
-    Transfer {
-        /// Zero-based transfer row in the policy in force.
-        triplet_index: u8,
-        /// Recipients and amounts in signed order. The list may be empty.
-        transfers: Vec<Transfer>,
-    },
-    /// A proposal to replace the sender's entire account policy.
-    ChangePolicy {
-        /// Zero-based change row in the policy in force.
-        triplet_index: u8,
-        /// Complete proposed policy, including its public keys.
-        proposed_policy: PolicyResult,
-    },
-    /// Immediate change to the sender's watcher alert.
-    Alert {
-        /// Wire tag from `ledger_core::Delay`. Zero clears the alert and 3 through 9 set it.
-        level: u8,
-    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

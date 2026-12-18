@@ -242,7 +242,7 @@ fn test_initial_policy_has_no_watcher_authority_and_an_explicit_absence_disables
 
 #[cfg(feature = "serde")]
 #[test]
-fn test_a_policy_writes_each_key_first_then_second_and_every_field_by_name() {
+fn test_a_policy_writes_each_key_as_a_pair_and_every_field_by_name() {
     let stored = AccountPolicy::new(
         list(vec![key(1, Some(2)), key(3, None)]),
         list(vec![Triplet::new(true, 2, Delay::TenMinutes).unwrap()]),
@@ -259,11 +259,11 @@ fn test_a_policy_writes_each_key_first_then_second_and_every_field_by_name() {
     let hex = |byte: u8| to_prefixed_hex(&[byte; 32]);
     let expected = json!({
         "keys": [
-            {
-                "first": {"scheme": "slh_dsa_sha2_128s", "public_key": hex(1)},
-                "second": {"scheme": "slh_blake2s_128s", "public_key": hex(2)}
-            },
-            {"first": {"scheme": "slh_dsa_sha2_128s", "public_key": hex(3)}, "second": null}
+            [
+                {"scheme": "slh_dsa_sha2_128s", "public_key": hex(1)},
+                {"scheme": "slh_blake2s_128s", "public_key": hex(2)}
+            ],
+            [{"scheme": "slh_dsa_sha2_128s", "public_key": hex(3)}, null]
         ],
         "transfer_triplets": [
             {"guardian_required": true, "owner_threshold": 2, "delay": "ten_minutes"}

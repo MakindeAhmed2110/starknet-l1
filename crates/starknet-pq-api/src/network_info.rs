@@ -1,7 +1,7 @@
 //! What `spq_getNetwork` answers: facts about the network and the build that do not change
 //! while the process runs, which the process supplies when it starts the API.
 
-use ledger_core::{DelayParams, GasAmount, GasPrice, NetworkId};
+use ledger_core::{DelayParams, GasAmount, GasPrice, NetworkId, SignatureScheme};
 use serde::Serialize;
 
 use starknet_pq_p2p::hash::BlockHash;
@@ -21,8 +21,8 @@ pub struct NetworkInfo {
     pub network_id: NetworkId,
     /// The hash of the genesis block: with `network_id`, what tells one devnet from another.
     pub genesis_hash: BlockHash,
-    /// Enabled signature scheme IDs in strictly increasing wire order, at least one.
-    pub schemes: Vec<u8>,
+    /// Enabled signature schemes in strictly increasing wire order, at least one.
+    pub schemes: Vec<SignatureScheme>,
     /// The transaction versions accepted by `spq_submitTransaction`, in strictly increasing order.
     pub tx_versions: &'static [u8],
     /// Target interval between blocks in seconds.

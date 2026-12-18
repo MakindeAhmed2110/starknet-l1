@@ -18,7 +18,7 @@ use ledger_core::domain_tags::{SIGNERS_TAG, TX_LIST_LEAF_TAG};
 use ledger_core::{
     AccountPolicy, BLOCK_GAS_LIMIT, BoundedVec, Delay, Encode, GasPrice, LogicalKey, Metadata,
     NonZeroGasPrice, RoleLists, SigningKey, TransactionVersion, Triplet, TripletIndex,
-    decode_exact, hash_encoded,
+    decode_exact, hash_encoded, to_prefixed_hex,
 };
 use ledger_core::{LedgerHash, LedgerHasher};
 use serde_json::{Value, json};
@@ -212,14 +212,6 @@ async fn error(api_addr: SocketAddr, method: &str, params: Value) -> (i64, Strin
     )
 }
 
-fn hex(bytes: &[u8]) -> String {
-    let mut hex = String::from("0x");
-    for byte in bytes {
-        hex.push_str(&format!("{byte:02x}"));
-    }
-    hex
-}
-
 /// The number a result's decimal string `field` stands for: every 64-bit number of the API.
 fn number_of(field: &Value) -> u64 {
     field.as_str().unwrap().parse().unwrap()
@@ -231,12 +223,7 @@ fn bytes_of_hex(field: &Value) -> Vec<u8> {
 }
 
 fn initial_policy_state() -> Value {
-    let initial = json!([{"guardian_required": false, "owner_threshold": 1, "delay": 0}]);
-    json!({
-        "in_force": {"keys": null, "transfer_triplets": initial,"change_policy_triplets": initial,
-            "guardian": null, "watchers": [], "threshold_as_guardian": 1, "threshold_as_watcher": null},
-        "pending_change": null,
-    })
+    json!({"in_force": null, "pending_change": null})
 }
 
 /// A transfer of `amount` from the payer to `recipient` at `nonce`, signed with the payer's
@@ -286,7 +273,7 @@ async fn submit(api_addr: SocketAddr, transaction: &Transaction) -> Value {
     call(
         api_addr,
         "spq_submitTransaction",
-        json!({"transaction": hex(&transaction.encode())}),
+        json!({"transaction": to_prefixed_hex(&transaction.encode())}),
     )
     .await
 }
@@ -318,14 +305,16 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     })
     .await;
 
-    let genesis_hash = hex(PARAMS
-        .genesis_header(api_node.accounts.genesis_accounts())
-        .hash()
-        .as_bytes());
-    let payer = hex(api_node.accounts.address(PAYER).as_bytes());
+    let genesis_hash = to_prefixed_hex(
+        PARAMS
+            .genesis_header(api_node.accounts.genesis_accounts())
+            .hash()
+            .as_bytes(),
+    );
+    let payer = to_prefixed_hex(api_node.accounts.address(PAYER).as_bytes());
     // An address nobody was ever paid at: the transfer creates its record.
     let recipient_address = Address::from([0xab; 32]);
-    let recipient = hex(recipient_address.as_bytes());
+    let recipient = to_prefixed_hex(recipient_address.as_bytes());
 
     // --- The network, the head and the accounts before anything is sent. No miner runs yet,
     // so the chain stands at genesis and the pool keeps what it is given.
@@ -335,7 +324,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "api_version": "0.1.0",
             "network_id": "45",
             "genesis_hash": genesis_hash,
-            "schemes": [2],
+            "schemes": ["slh_blake2s_128s"],
             "tx_versions": [1],
             "block_interval_seconds": "10",
             "max_future_timestamp_seconds": "60",
@@ -386,7 +375,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
 
     // --- Submission reports the pool while the chain still has no inclusion.
     let paid = transfer(&api_node, 0, recipient_address, AMOUNT);
-    let paid_hash = hex(paid.tx_hash(PARAMS.network).as_bytes());
+    let paid_hash = to_prefixed_hex(paid.tx_hash(PARAMS.network).as_bytes());
     let pooled = json!({"hash": paid_hash, "status": "pool"});
     assert_eq!(submit(api, &paid).await["result"], pooled);
     // The same transaction again is found where it is.
@@ -487,7 +476,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         error(
             api,
             "spq_submitTransaction",
-            json!({"transaction": hex(&tampered)})
+            json!({"transaction": to_prefixed_hex(&tampered)})
         )
         .await,
         (
@@ -506,7 +495,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         error(
             api,
             "spq_submitTransaction",
-            json!({"transaction": hex(&tampered_replacement)})
+            json!({"transaction": to_prefixed_hex(&tampered_replacement)})
         )
         .await,
         (
@@ -524,7 +513,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         error(
             api,
             "spq_submitTransaction",
-            json!({"transaction": hex(&tampered_ahead)})
+            json!({"transaction": to_prefixed_hex(&tampered_ahead)})
         )
         .await,
         (
@@ -554,7 +543,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         error(
             api,
             "spq_submitTransaction",
-            json!({"transaction": hex(&wrong_scheme.encode())})
+            json!({"transaction": to_prefixed_hex(&wrong_scheme.encode())})
         )
         .await,
         (
@@ -575,7 +564,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         error(
             api,
             "spq_submitTransaction",
-            json!({"transaction": hex(&trailing)})
+            json!({"transaction": to_prefixed_hex(&trailing)})
         )
         .await
         .0,
@@ -600,7 +589,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         tokio::time::sleep(Duration::from_millis(300)).await;
         let after = result(api, "spq_getHead", json!({})).await;
         let producer_head = producer.handle().head().await.unwrap();
-        (before == after && after["hash"] == json!(hex(producer_head.hash.as_bytes())))
+        (before == after && after["hash"] == json!(to_prefixed_hex(producer_head.hash.as_bytes())))
             .then_some(after)
     })
     .await;
@@ -636,7 +625,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     let signer_hash = hash_encoded(SIGNERS_TAG, &paid.authorization.signers());
     assert_eq!(
         block["tx_entries"],
-        json!([{"tx_hash": paid_hash, "signer_keys_hash": hex(signer_hash.as_bytes())}])
+        json!([{"tx_hash": paid_hash, "signer_keys_hash": to_prefixed_hex(signer_hash.as_bytes())}])
     );
     let leaf = LedgerHasher::hash(
         TX_LIST_LEAF_TAG,
@@ -646,7 +635,10 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         ]
         .concat(),
     );
-    assert_eq!(block["tx_list_commitment"], hex(leaf.as_bytes()));
+    assert_eq!(
+        block["tx_list_commitment"],
+        to_prefixed_hex(leaf.as_bytes())
+    );
     assert_eq!(block["base_price"], json!(BASE_PRICE.to_string()));
     assert!(block["tx_entries"][0].get("body").is_none());
     let with_bodies = result(
@@ -678,7 +670,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(
         without_bodies["tx_entries"],
         json!([{
-            "tx_hash": paid_hash, "sender_signers": [{"scheme_type":2,"public_key":hex(payer_key.as_bytes())}],
+            "tx_hash": paid_hash, "sender_signers": [{"scheme":"slh_blake2s_128s","public_key":to_prefixed_hex(payer_key.as_bytes())}],
             "guardian_signers": []
         }])
     );
@@ -692,7 +684,10 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     )
     .await;
     let raw_header: BlockHeader = decode_exact(&bytes_of_hex(&raw["raw_header"])).unwrap();
-    assert_eq!(json!(hex(raw_header.hash().as_bytes())), block["hash"]);
+    assert_eq!(
+        json!(to_prefixed_hex(raw_header.hash().as_bytes())),
+        block["hash"]
+    );
     // What the header alone says, which no decoded field does: the block met this network's
     // difficulty.
     assert_eq!(
@@ -718,7 +713,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(raw_bodies, vec![paid.body.clone()]);
     let hashes_of_raw_bodies: Vec<String> = raw_bodies
         .iter()
-        .map(|body| hex(body.tx_hash(PARAMS.network).as_bytes()))
+        .map(|body| to_prefixed_hex(body.tx_hash(PARAMS.network).as_bytes()))
         .collect();
     assert_eq!(json!(hashes_of_raw_bodies), json!([paid_hash]));
     // Raw and decoded requests expose the same signer lists.
@@ -736,8 +731,14 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     )
     .await;
     assert_eq!(both_forms["tx_entries"], with_bodies["tx_entries"]);
-    assert_eq!(both_forms["raw_bodies"], json!([hex(&paid.body.encode())]));
-    assert_eq!(both_forms["raw_header"], json!(hex(&raw_header.encode())));
+    assert_eq!(
+        both_forms["raw_bodies"],
+        json!([to_prefixed_hex(&paid.body.encode())])
+    );
+    assert_eq!(
+        both_forms["raw_header"],
+        json!(to_prefixed_hex(&raw_header.encode()))
+    );
 
     let latest = result(api, "spq_getBlock", json!({"block_id": "latest"})).await;
     assert_eq!(latest["hash"], head["hash"]);
@@ -752,7 +753,12 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         Value::Null
     );
     assert_eq!(
-        result(api, "spq_getBlock", json!({"block_id": hex(&[0x77; 32])})).await,
+        result(
+            api,
+            "spq_getBlock",
+            json!({"block_id": to_prefixed_hex(&[0x77; 32])})
+        )
+        .await,
         Value::Null
     );
 
@@ -813,7 +819,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         result(
             api,
             "spq_getTransactionStatus",
-            json!({"hash": hex(&[0x55; 32])})
+            json!({"hash": to_prefixed_hex(&[0x55; 32])})
         )
         .await,
         json!({"head": head_ref, "inclusion": null})
@@ -930,8 +936,8 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
     let metadata_bytes: [u8; 32] =
         core::array::from_fn(|index| 0x40 + u8::try_from(index).unwrap());
     let recipient_address = Address::from([0xcd; 32]);
-    let recipient = hex(recipient_address.as_bytes());
-    let payer = hex(api_node.accounts.address(PAYER).as_bytes());
+    let recipient = to_prefixed_hex(recipient_address.as_bytes());
+    let payer = to_prefixed_hex(api_node.accounts.address(PAYER).as_bytes());
     let body = TxBody {
         metadata: Some(Metadata(metadata_bytes)),
         ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
@@ -939,7 +945,7 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
     let body_length = body.encoded_len();
     assert_eq!(body_length, 157);
     let sent = signed(&api_node, body);
-    let sent_hash = hex(sent.tx_hash(PARAMS.network).as_bytes());
+    let sent_hash = to_prefixed_hex(sent.tx_hash(PARAMS.network).as_bytes());
 
     // A field whose first byte is neither 0, for none, nor 1, for some, is refused before any
     // rule runs: the field begins 33 bytes before the end of the body, which the transaction
@@ -952,7 +958,7 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
         error(
             api,
             "spq_submitTransaction",
-            json!({"transaction": hex(&unknown_field_byte)}),
+            json!({"transaction": to_prefixed_hex(&unknown_field_byte)}),
         )
         .await,
         (1, "MALFORMED_TRANSACTION".to_string(), Value::Null)
@@ -1055,7 +1061,7 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
             proposed_policy: policy,
         },
     );
-    let setup_hash = hex(setup.tx_hash(PARAMS.network).as_bytes());
+    let setup_hash = to_prefixed_hex(setup.tx_hash(PARAMS.network).as_bytes());
     assert_eq!(submit(api, &setup).await["result"]["hash"], setup_hash);
     let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
@@ -1064,7 +1070,7 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
         let account = result(
             api,
             "spq_getAccount",
-            json!({"address":hex(sender.as_bytes())}),
+            json!({"address":to_prefixed_hex(sender.as_bytes())}),
         )
         .await;
         (account["policy_state"]["in_force"]["threshold_as_watcher"] == 1).then_some(())
@@ -1076,7 +1082,7 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
             level: Delay::TwoHours,
         },
     );
-    let alert_hash = hex(alert.tx_hash(PARAMS.network).as_bytes());
+    let alert_hash = to_prefixed_hex(alert.tx_hash(PARAMS.network).as_bytes());
     assert_eq!(
         submit(api, &alert).await["result"],
         json!({"hash":alert_hash,"status":"pool"})
@@ -1096,13 +1102,13 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
     let account = result(
         api,
         "spq_getAccount",
-        json!({"address": hex(api_node.accounts.address(watchtower).as_bytes())}),
+        json!({"address": to_prefixed_hex(api_node.accounts.address(watchtower).as_bytes())}),
     )
     .await;
     assert_eq!(
         account["alert"],
         json!({
-            "level": 3,
+            "level": "two_hours",
             "level_set_at": raised_at,
         })
     );
@@ -1138,12 +1144,12 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
             ..transfer_body(&api_node, 0, Address::default(), AMOUNT)
         },
     );
-    let setup_hash = hex(setup.tx_hash(PARAMS.network).as_bytes());
+    let setup_hash = to_prefixed_hex(setup.tx_hash(PARAMS.network).as_bytes());
     // Exercise the default public listener with a signed policy change. Pad the JSON
     // with whitespace to reach the exact transport cap without changing signed bytes.
     let request = json!({
         "jsonrpc": "2.0", "id": 1, "method": "spq_submitTransaction",
-        "params": {"transaction": hex(&setup.encode())},
+        "params": {"transaction": to_prefixed_hex(&setup.encode())},
     });
     let mut body = request.to_string();
     body.push_str(&" ".repeat(1024 * 1024 - body.len()));
@@ -1159,11 +1165,11 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
         let account = result(
             api,
             "spq_getAccount",
-            json!({"address": hex(api_node.accounts.address(DELAYED_PAYER).as_bytes())}),
+            json!({"address": to_prefixed_hex(api_node.accounts.address(DELAYED_PAYER).as_bytes())}),
         )
         .await;
         (account["policy_state"]["in_force"]["guardian"]
-            == hex(api_node.accounts.address(GUARDIAN).as_bytes()))
+            == to_prefixed_hex(api_node.accounts.address(GUARDIAN).as_bytes()))
         .then_some(())
     })
     .await;
@@ -1186,7 +1192,7 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
         ),
         body,
     };
-    let transfer_hash = hex(tx_hash.as_bytes());
+    let transfer_hash = to_prefixed_hex(tx_hash.as_bytes());
     let submitted = submit(api, &transfer).await;
     assert_eq!(submitted["result"]["hash"], transfer_hash, "{submitted}");
     let included = wait_for("the transfer to be included", || async {
@@ -1207,7 +1213,7 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
         json!({"block_id": included["inclusion"]["hash"], "releases": true}),
     )
     .await;
-    let empty_root = hex(release_commitment(&[]).as_bytes());
+    let empty_root = to_prefixed_hex(release_commitment(&[]).as_bytes());
     assert_eq!(
         (&requested["release_commitment"], &requested["releases"]),
         (&json!(empty_root), &json!([]))

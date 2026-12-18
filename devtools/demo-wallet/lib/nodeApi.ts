@@ -2,11 +2,14 @@
  * The node API as the wallet calls it: JSON-RPC 2.0 at `POST /v0`, straight from the browser,
  * with params by name. These are the methods `docs/DEVNET.md` lists under "The JSON-RPC API",
  * with the shapes and error codes given there: this file is the only place that knows the wire
- * format. Fields are snake_case on the wire; the parsers also take
- * camelCase.
+ * format, with `networkSchemes.mjs` for the scheme names, which the devnet script shares. Fields
+ * are snake_case on the wire; the parsers also take camelCase. The node names a scheme, a delay
+ * and an alert level, and writes a logical key as a pair. The wallet holds a key's scheme, a
+ * triplet's delay and an alert's level as their wire tags, the network's schemes as display
+ * names, and a logical key as its slots.
  */
 
-import { networkSchemes } from "./networkSchemes.mjs";
+import { networkSchemes, schemeTag } from "./networkSchemes.mjs";
 import type { PolicyView, KeySlot, Triplet } from "./signer/protocol";
 
 /** The node API's URL: dev-01's endpoint in a deployment, a local devnet's by default. */
@@ -86,6 +89,19 @@ export interface AccountPolicyState {
 
 // Until the first change, only the address is stored. The wallet supplies the actual key.
 export type ActivePolicy = Omit<PolicyView, "keys"> & { keys: PolicyView["keys"] | null };
+
+/**
+ * The network's initial policy, which `spq_getAccount` gives as a null `in_force`: the key whose
+ * hash is the address signs transfers and policy changes alone with no delay, and acts for the
+ * account as a guardian; the account has no guardian or watchers and cannot publish an alert.
+ */
+export function initialPolicy(): ActivePolicy {
+  const row: Triplet = { guardianRequired: false, ownerThreshold: 1, delay: 0 };
+  return {
+    keys: null, transferTriplets: [row], changePolicyTriplets: [{ ...row }],
+    guardian: null, watchers: [], thresholdAsGuardian: 1, thresholdAsWatcher: null,
+  };
+}
 
 export function withOwnerKey(policy: ActivePolicy, owner: KeySlot): PolicyView {
   return { ...policy, keys: policy.keys ?? [{ slots: [owner] }] };
@@ -827,7 +843,7 @@ export function parseNetwork(value: unknown): NetworkInfo {
   const txVersions = parseTxVersions(field(record, "txVersions"));
   const schemes = networkSchemes(record.schemes);
   if (schemes === undefined) {
-    throw new NodeApiError(-32603, "expected increasing, supported signature scheme IDs", record.schemes);
+    throw new NodeApiError(-32603, "expected supported signature scheme names in increasing wire order", record.schemes);
   }
   const apiVersion = field(record, "apiVersion");
   if (typeof apiVersion !== "string") {
@@ -888,59 +904,82 @@ export function parseAccount(address: string, value: unknown): AccountState {
 function parseAlert(value: unknown): AccountAlert | undefined {
   if (value == null) return undefined;
   const record = asRecord(value, "alert");
-  const level = asNumber(record.level, "alert level");
-  if (level < 3 || level > 9) throw new NodeApiError(-32603, "invalid alert level", level);
+  const level = asDelayTag(record.level, "alert level");
+  // An alert lasts from two hours (tag 3) to two weeks (tag 9).
+  if (level < 3 || level > 9) throw new NodeApiError(-32603, "invalid alert level", record.level);
   return { level, levelSetAt: asDecimalNumber(field(record, "levelSetAt"), "alert start") };
 }
 
 function parsePolicyState(value: unknown): AccountPolicyState {
   const record = asRecord(value, "account policy");
+  const inForce = field(record, "inForce");
   const pending = field(record, "pendingChange");
   return {
-    inForce: parsePolicy(field(record, "inForce")),
+    inForce: inForce === null ? initialPolicy() : parsePolicy(inForce),
     pendingChange: pending == null ? undefined : parsePendingChange(pending),
   };
 }
 
 function parsePendingChange(value: unknown): PendingChange {
   const record = asRecord(value, "pending change");
-  const proposed = parsePolicy(field(record, "proposedPolicy"));
-  if (!proposed.keys) throw new NodeApiError(-32603, "missing proposed keys", value);
   return {
     tripletIndex: asNumber(field(record, "tripletIndex"), "triplet index"),
-    proposedPolicy: { ...proposed, keys: proposed.keys },
+    proposedPolicy: parsePolicy(field(record, "proposedPolicy")),
     requestedAt: asDecimalNumber(field(record, "requestedAt"), "request time"),
     ownDueAt: asDecimalNumber(field(record, "ownDueAt"), "base due time"),
     expectedActivationAt: asDecimalNumber(field(record, "expectedActivationAt"), "expected activation"),
   };
 }
 
+/** A public key: the node names its scheme, and the wallet holds the scheme's wire tag. */
 function parseKey(value: unknown): KeySlot {
   const slot = asRecord(value, "key slot");
-  return {
-    schemeType: asNumber(field(slot, "schemeType"), "scheme"),
-    publicKey: asHex(field(slot, "publicKey"), "public key"),
-  };
+  const scheme = field(slot, "scheme");
+  const schemeType = schemeTag(scheme);
+  if (schemeType === undefined) {
+    throw new NodeApiError(-32603, `the node's signature scheme is not one the wallet knows: ${String(scheme)}`, scheme);
+  }
+  return { schemeType, publicKey: asHex(field(slot, "publicKey"), "public key") };
+}
+
+/** A logical key: the pair of its first public key and its second or `null`, as one or two slots. */
+function parseLogicalKey(value: unknown): PolicyView["keys"][number] {
+  if (!Array.isArray(value) || value.length !== 2) {
+    throw new NodeApiError(-32603, "the node's logical key is not a pair", value);
+  }
+  const [first, second] = value;
+  const firstSlot = parseKey(first);
+  return { slots: second === null ? [firstSlot] : [firstSlot, parseKey(second)] };
+}
+
+/** `ledger_core::Delay` as the node names it, indexed by wire tag as `DELAY_SECONDS` is. */
+export const DELAY_NAMES = [
+  "zero", "ten_minutes", "thirty_minutes", "two_hours", "six_hours", "one_day",
+  "two_days", "four_days", "one_week", "two_weeks", "four_weeks", "eight_weeks",
+] as const;
+
+/** `value`, a delay as the node names it, as its wire tag. */
+function asDelayTag(value: unknown, what: string): number {
+  return DELAY_NAMES.indexOf(asName(value, DELAY_NAMES, what));
 }
 
 function parseTriplet(value: unknown): Triplet {
   const row = asRecord(value, "signing rule");
   const guardianRequired = field(row, "guardianRequired");
-  const delay = asNumber(row.delay, "delay");
-  if (typeof guardianRequired !== "boolean" || delay > 11) {
+  const delay = asDelayTag(row.delay, "delay");
+  if (typeof guardianRequired !== "boolean") {
     throw new NodeApiError(-32603, "invalid signing rule", value);
   }
   return { guardianRequired, delay, ownerThreshold: asNumber(field(row, "ownerThreshold"), "owner threshold") };
 }
 
-export function parsePolicy(value: unknown): ActivePolicy {
+/** A stored policy, which always lists its keys. */
+export function parsePolicy(value: unknown): PolicyView {
   const record = asRecord(value, "account policy");
-  const keys = record.keys === null ? null : cappedList(record.keys, "keys", MAX_KEYS, (key) => ({
-    slots: cappedList(asRecord(key, "logical key").slots, "slots", 2, parseKey),
-  }));
+  const keys = cappedList(record.keys, "keys", MAX_KEYS, parseLogicalKey);
   const transferTriplets = cappedList(field(record, "transferTriplets"), "transfer rules", MAX_TRIPLETS, parseTriplet);
   const changePolicyTriplets = cappedList(field(record, "changePolicyTriplets"), "change rules", MAX_TRIPLETS, parseTriplet);
-  if (keys?.length === 0 || keys?.some((key) => !key.slots.length) || !transferTriplets.length ||
+  if (!keys.length || !transferTriplets.length ||
       transferTriplets.some((row) => row.delay > 8) || !changePolicyTriplets.length) {
     throw new NodeApiError(-32603, "invalid policy keys or signing rules", value);
   }
@@ -948,7 +987,7 @@ export function parsePolicy(value: unknown): ActivePolicy {
     const value = field(record, name);
     if (value === null) return null;
     const n = asNumber(value, name);
-    if (n < 1 || n > (keys?.length ?? 1)) throw new NodeApiError(-32603, "invalid role threshold", n);
+    if (n < 1 || n > keys.length) throw new NodeApiError(-32603, "invalid role threshold", n);
     return n;
   };
   return {
