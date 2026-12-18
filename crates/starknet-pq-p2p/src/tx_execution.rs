@@ -296,7 +296,7 @@ fn execute_action(
                 u8::try_from(num_records).expect("bounded recipient count"),
                 transfers.clone(),
             )
-            .expect("each new recipient is named in the transfer list");
+            .expect("valid block timestamp and at most one new record per transfer");
             let effect = GasEffect::delays(&request);
             delayed = Some((*release_time, request));
             effect

@@ -3,8 +3,8 @@
 use ledger_core::transaction::{MAX_RECIPIENTS, Transfer, Transfers};
 use ledger_core::{
     AccountPolicy, AccountPolicyState, Amount, BoundedVec, Delay, DelayedTransfer,
-    DelayedTransferKey, Digest, LogicalKey, PublicKey, SignatureScheme, Triplet, TripletIndex,
-    WatcherState,
+    DelayedTransferKey, Digest, LogicalKey, MAX_BLOCK_TIMESTAMP, PublicKey, SignatureScheme,
+    Triplet, TripletIndex, WatcherState,
 };
 use proptest::prelude::*;
 use starknet_pq_p2p::hash::{Address, TxHash};
@@ -67,7 +67,7 @@ pub(crate) fn generated_account_policy_state() -> impl Strategy<Value = AccountP
         proptest::collection::btree_set(any::<u8>(), 1..=12),
         proptest::collection::btree_set(any::<[u8; 32]>(), 0..=6),
         proptest::sample::select(vec![Delay::Zero, Delay::TenMinutes, Delay::OneWeek]),
-        proptest::option::of((any::<u8>(), 0..=ledger_core::MAX_BLOCK_TIMESTAMP)),
+        proptest::option::of((any::<u8>(), 0..=MAX_BLOCK_TIMESTAMP)),
     )
         .prop_map(|(seeds, watchers, delay, proposal)| {
             let stored = policy(
@@ -131,7 +131,7 @@ pub(crate) fn generated_queued_transfer() -> impl Strategy<Value = DelayedTransf
     (
         any::<[u8; 32]>(),
         any::<[u8; 32]>(),
-        any::<u64>(),
+        0..=MAX_BLOCK_TIMESTAMP,
         any::<u64>(),
         proptest::collection::vec((any::<[u8; 32]>(), 1_u128..), 0..=MAX_RECIPIENTS),
         any::<proptest::sample::Index>(),
@@ -156,7 +156,7 @@ pub(crate) fn generated_queued_transfer() -> impl Strategy<Value = DelayedTransf
                     num_records_paid_for,
                     Transfers::new(transfers).expect("at most MAX_RECIPIENTS transfers"),
                 )
-                .expect("no more records than transfers")
+                .expect("valid request time and no more records than transfers")
             },
         )
 }

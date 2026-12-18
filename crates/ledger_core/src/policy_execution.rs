@@ -166,11 +166,6 @@ pub enum ReleaseDecision {
 /// enforces the signed base delay and all prior extensions. A new alert can only
 /// extend the wait, measured from the original request. Every policy change cancels
 /// older requests, so the original policy is still active for a surviving entry.
-///
-/// # Panics
-///
-/// If a manually constructed request has a timestamp beyond the block time bound
-/// and computing its deadline overflows. Decoding and inclusion enforce this bound.
 pub fn release_decision<'w>(
     request: &DelayedTransfer,
     sender: &AccountPolicyState,

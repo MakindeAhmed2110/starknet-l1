@@ -114,7 +114,7 @@ fn test_a_delayed_transfer_encodes_as_its_fields_then_the_transfers() {
 }
 
 #[test]
-fn test_a_transfer_requested_at_the_last_block_timestamp_decodes_and_one_past_it_does_not() {
+fn test_request_time_accepts_the_last_block_timestamp_and_rejects_one_past_it() {
     let requested_at = |requested_at| {
         DelayedTransfer::new(
             TxHash(Digest([3; DIGEST_BYTES])),
@@ -124,15 +124,22 @@ fn test_a_transfer_requested_at_the_last_block_timestamp_decodes_and_one_past_it
             1,
             transfers_to(2),
         )
-        .unwrap()
     };
-    let latest = requested_at(MAX_BLOCK_TIMESTAMP);
+    let latest_request = requested_at(MAX_BLOCK_TIMESTAMP).unwrap();
+    let mut bytes = latest_request.encode();
+    assert_eq!(decode_exact::<DelayedTransfer>(&bytes), Ok(latest_request));
+
+    let invalid_timestamp = MAX_BLOCK_TIMESTAMP + 1;
     assert_eq!(
-        decode_exact::<DelayedTransfer>(&latest.encode()),
-        Ok(latest)
+        requested_at(invalid_timestamp),
+        Err(DelayedTransferError::InvalidTimestamp {
+            requested_at: invalid_timestamp,
+        })
     );
+    // The request timestamp follows the transaction hash and sender address.
+    bytes[64..72].copy_from_slice(&invalid_timestamp.to_le_bytes());
     assert_eq!(
-        decode_exact::<DelayedTransfer>(&requested_at(MAX_BLOCK_TIMESTAMP + 1).encode()),
+        decode_exact::<DelayedTransfer>(&bytes),
         Err(DecodeError::Invalid {
             type_name: "DelayedTransfer",
             reason: "a stored time is at most the last timestamp a block may carry",
@@ -225,7 +232,7 @@ fn arbitrary_delayed_transfer() -> impl Strategy<Value = DelayedTransfer> {
     (
         any::<[u8; DIGEST_BYTES]>(),
         any::<u8>(),
-        any::<u64>(),
+        0..=MAX_BLOCK_TIMESTAMP,
         any::<u64>(),
         proptest::collection::vec((any::<u8>(), 1_u128..), 0..=MAX_RECIPIENTS),
         any::<proptest::sample::Index>(),

@@ -9,7 +9,7 @@
 
 use core::fmt;
 
-use crate::block_time::read_block_timestamp;
+use crate::block_time::{MAX_BLOCK_TIMESTAMP, read_block_timestamp};
 use crate::encoding::{Decode, DecodeError, Encode, Reader};
 use crate::transaction::{Address, Transfers, TxHash};
 
@@ -21,8 +21,7 @@ pub const DELAYED_TRANSFER_KEY_BYTES: usize = 16;
 /// they got it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DelayedTransferKey {
-    /// The first block timestamp, in seconds, at which the transfer may be released: a block
-    /// stamped `release_time` or later releases it.
+    /// First block timestamp, in Unix seconds, at which the queue may process this transfer.
     pub release_time: u64,
     /// The value of the state's counter that the transfer took when it was put in the queue,
     /// at its request and again each time it is rescheduled. No two rows share one.
@@ -76,6 +75,8 @@ impl DelayedTransferKey {
 /// Why fields are not a delayed transfer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DelayedTransferError {
+    /// The request time exceeds the last valid block timestamp.
+    InvalidTimestamp { requested_at: u64 },
     /// The request is said to have paid for more new records than it has transfers. Each
     /// transfer creates at most one record, its recipient's.
     MoreRecordsThanTransfers,
@@ -85,6 +86,7 @@ impl DelayedTransferError {
     /// The rule the fields broke, for [`DecodeError::Invalid`].
     const fn reason(self) -> &'static str {
         match self {
+            Self::InvalidTimestamp { .. } => "request time exceeds the maximum block timestamp",
             Self::MoreRecordsThanTransfers => "more records paid for than transfers",
         }
     }
@@ -98,9 +100,7 @@ impl fmt::Display for DelayedTransferError {
 
 impl std::error::Error for DelayedTransferError {}
 
-/// A transfer that waits out a delay: what its request left in the queue, and everything its
-/// release needs. Built only through [`Self::new`] or decoding, which refuse a count of records
-/// above the number of transfers.
+/// A queued transfer and the information needed to release it.
 ///
 /// Encoded as its fields in declaration order: 81 bytes, then the transfers in the encoding the
 /// transaction carries them in. A transfer to one recipient is 130 bytes.
@@ -119,7 +119,7 @@ impl DelayedTransfer {
     ///
     /// # Errors
     ///
-    /// [`DelayedTransferError::MoreRecordsThanTransfers`] when `num_records_paid_for` is above
+    /// Rejects `requested_at` above [`MAX_BLOCK_TIMESTAMP`] or `num_records_paid_for` above
     /// the number of `transfers`.
     pub fn new(
         tx_hash: TxHash,
@@ -129,6 +129,9 @@ impl DelayedTransfer {
         num_records_paid_for: u8,
         transfers: Transfers,
     ) -> Result<Self, DelayedTransferError> {
+        if requested_at > MAX_BLOCK_TIMESTAMP {
+            return Err(DelayedTransferError::InvalidTimestamp { requested_at });
+        }
         if usize::from(num_records_paid_for) > transfers.len() {
             return Err(DelayedTransferError::MoreRecordsThanTransfers);
         }
