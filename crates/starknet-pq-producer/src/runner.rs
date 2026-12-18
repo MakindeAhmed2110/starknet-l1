@@ -251,7 +251,7 @@ where
         spawn_event_log(handle.clone(), Arc::clone(&chain_watch), reward_address),
     ];
     if !run.peer_names.is_empty() {
-        tasks.push(spawn_peer_resolver(handle.clone(), run.peer_names.clone()));
+        tasks.push(spawn_peer_resolver(handle.clone(), run));
     }
     let listen = handle
         .local_addr()
@@ -283,16 +283,17 @@ where
     })
 }
 
-/// Keeps the service's static peers on the addresses `names` resolve to now: a new address is
-/// added, one a name no longer resolves to is taken back. While a name does not resolve, its
-/// last addresses stay.
-fn spawn_peer_resolver(handle: NodeHandle, names: Vec<String>) -> JoinHandle<()> {
+/// Keeps dialing fixed peers and the last successful addresses of each peer name.
+fn spawn_peer_resolver(handle: NodeHandle, run: &RunConfig) -> JoinHandle<()> {
+    let names = run.peer_names.clone();
+    let fixed_peers = run.peers.clone();
     tokio::spawn(async move {
         let mut resolved = vec![BTreeSet::new(); names.len()];
         let mut failures = vec![0u32; names.len()];
         let mut ticker = tokio::time::interval(RESOLVE_INTERVAL);
         loop {
             ticker.tick().await;
+            let mut answers = Vec::with_capacity(names.len());
             for (index, name) in names.iter().enumerate() {
                 let now: BTreeSet<SocketAddr> = match tokio::net::lookup_host(name.as_str()).await {
                     Ok(addrs) => addrs.collect(),
@@ -303,25 +304,65 @@ fn spawn_peer_resolver(handle: NodeHandle, names: Vec<String>) -> JoinHandle<()>
                         {
                             warn!(target: "producer::peers", %name, %error, attempts = failures[index], "peer name not resolved");
                         }
+                        answers.push(None);
                         continue;
                     }
                 };
                 failures[index] = 0;
-                for gone in resolved[index].difference(&now) {
-                    if handle.remove_static_peer(*gone).await.is_err() {
-                        return;
-                    }
-                }
                 for addr in now.difference(&resolved[index]) {
                     info!(target: "producer::peers", %name, %addr, "peer name resolved");
-                    if handle.add_static_peer(*addr).await.is_err() {
-                        return;
-                    }
                 }
-                resolved[index] = now;
+                answers.push(Some(now));
+            }
+            let changes = refresh_peers(&fixed_peers, &mut resolved, answers);
+            for addr in changes.removed {
+                if handle.remove_static_peer(addr).await.is_err() {
+                    return;
+                }
+            }
+            for addr in changes.added {
+                if handle.add_static_peer(addr).await.is_err() {
+                    return;
+                }
             }
         }
     })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct PeerChanges {
+    added: Vec<SocketAddr>,
+    removed: Vec<SocketAddr>,
+}
+
+/// Retain the last successful addresses for names whose lookup failed.
+fn refresh_peers(
+    fixed_peers: &[SocketAddr],
+    resolved: &mut [BTreeSet<SocketAddr>],
+    answers: Vec<Option<BTreeSet<SocketAddr>>>,
+) -> PeerChanges {
+    let previous = peer_addresses(fixed_peers, resolved);
+    for (addresses, answer) in resolved.iter_mut().zip(answers) {
+        if let Some(peers) = answer {
+            *addresses = peers;
+        }
+    }
+    let current = peer_addresses(fixed_peers, resolved);
+    PeerChanges {
+        added: current.difference(&previous).copied().collect(),
+        removed: previous.difference(&current).copied().collect(),
+    }
+}
+
+fn peer_addresses(
+    fixed_peers: &[SocketAddr],
+    resolved: &[BTreeSet<SocketAddr>],
+) -> BTreeSet<SocketAddr> {
+    fixed_peers
+        .iter()
+        .chain(resolved.iter().flatten())
+        .copied()
+        .collect()
 }
 
 /// The first 12 hex digits of a hash or an address, as the status line shows a head.
