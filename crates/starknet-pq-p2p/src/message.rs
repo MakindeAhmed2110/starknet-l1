@@ -11,10 +11,10 @@ use crate::proven_ranges_reply::{
 use crate::transaction::{MAX_TX_BODY_BYTES, Transaction, TxBody};
 use crate::tx_list_entry::TxListEntry;
 use crate::units::{NetworkId, ProtocolVersion};
-use ledger_core::{
+use starknet_pq_authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
+use starknet_pq_ledger_core::{
     Decode, DecodeError, Encode, Reader, decode_list, decode_option, encode_list, encode_option,
 };
-use starknet_pq_authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
 use starknet_pq_pow::aux_pow::AuxPow;
 use starknet_pq_pow::work::Work;
 

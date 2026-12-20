@@ -1,6 +1,6 @@
 //! A range of the proven chain as a node keeps it (design §8.4).
 
-use ledger_core::{Decode, DecodeError, Encode, Reader, decode_option, encode_option};
+use starknet_pq_ledger_core::{Decode, DecodeError, Encode, Reader, decode_option, encode_option};
 
 use crate::hash::BlockHash;
 use crate::units::Height;

@@ -5,8 +5,8 @@
 
 use std::collections::HashMap;
 
-use ledger_core::transaction::total_amount;
-use ledger_core::{
+use starknet_pq_ledger_core::transaction::total_amount;
+use starknet_pq_ledger_core::{
     AccountPolicyState, Action, Address, Amount, BalanceError, DelayParams, DelayedTransfer,
     GasAmount, GasEffect, GasPrice, MAX_BLOCK_TIMESTAMP, NetworkId, Nonce, PolicyRef,
     PreparationError, PreparedAction, PublicKey, RoleLists, SchemeSet, Transfers, TxBody,

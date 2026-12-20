@@ -3,12 +3,12 @@
 
 use std::sync::Arc;
 
-use ledger_core::transaction::MAX_RECIPIENTS;
-use ledger_core::{
+use starknet_pq_devnet_accounts::devnet_seed;
+use starknet_pq_ledger_core::transaction::MAX_RECIPIENTS;
+use starknet_pq_ledger_core::{
     AccountRecord, Action, Amount, BlockHash, DomainTag, GasPrice, Nonce, RoleLists, SigningKey,
     Transaction, TransactionVersion, Transfer, Transfers, TripletIndex, TxBody,
 };
-use starknet_pq_devnet_accounts::devnet_seed;
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_p2p::node::SubmitOutcome;
 use tracing::warn;

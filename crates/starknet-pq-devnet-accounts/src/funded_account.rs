@@ -1,6 +1,6 @@
 //! The key seeds and policies of the funded accounts.
 
-use ledger_core::{
+use starknet_pq_ledger_core::{
     AccountPolicy, Address, BoundedVec, Delay, DomainTag, LedgerHash, LedgerHasher, LogicalKey,
     PublicKey, SignatureScheme, Triplet,
 };

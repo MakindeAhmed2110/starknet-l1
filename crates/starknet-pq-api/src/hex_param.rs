@@ -3,8 +3,8 @@
 
 use core::fmt;
 
-use ledger_core::{HEX_PREFIX, lower_hex_digit_value};
 use serde::de::{Deserialize, Deserializer, Error as _};
+use starknet_pq_ledger_core::{HEX_PREFIX, lower_hex_digit_value};
 use starknet_pq_p2p::hash::{Address, BlockHash, DIGEST_BYTES, Digest, TxHash};
 
 /// Why a string is not the hex of some bytes.

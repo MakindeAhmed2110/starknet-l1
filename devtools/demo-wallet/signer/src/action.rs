@@ -4,10 +4,11 @@
 
 use std::fmt;
 
-use ledger_core::transaction::{
+use serde::{Deserialize, Serialize};
+use starknet_pq_ledger_core::transaction::{
     MAX_RECIPIENTS, Transaction, TxBodyError, check_recipients, total_amount,
 };
-use ledger_core::{
+use starknet_pq_ledger_core::{
     Action, Address, Amount, BalanceError, BoundedVec, Delay, DelayedTransfer, Encode, GasEffect,
     GasPrice, MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, Metadata, NetworkId, Nonce, PolicyRef,
     PublicKey, RoleLists, SignatureScheme, SigningError, SigningKey, TransactionVersion, Transfer,
@@ -15,7 +16,6 @@ use ledger_core::{
     balance_after, decode_exact, fee_in_block, max_fee, num_new_recipients,
     num_required_signatures,
 };
-use serde::{Deserialize, Serialize};
 
 use crate::decimal_amount::{AmountError, parse_amount};
 use crate::hex_bytes::{HexError, parse_address, parse_digest, to_hex};
@@ -392,8 +392,8 @@ pub struct ActionPreview {
     pub gas: u64,
     /// The least gas any state charges ([`action_least_gas`]).
     pub least_gas: u64,
-    /// `ledger_core`'s bound on the gas in any state, at the number of signatures the context
-    /// counts in the lists the signing mode names ([`action_max_gas`]).
+    /// `starknet-pq-ledger-core`'s bound on the gas in any state, at the number of signatures the
+    /// context counts in the lists the signing mode names ([`action_max_gas`]).
     pub max_gas: u64,
     /// The sum of the amounts; "0" for an action that is not one of transfers.
     pub total_amount: String,

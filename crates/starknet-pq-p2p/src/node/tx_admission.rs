@@ -1,7 +1,7 @@
 //! Admission, replacement and expiry in the local transaction pool (design §4.4).
 
 use crate::pool_replacement::{PoolAction, ReplacementBid, ReplacementRefusal};
-use ledger_core::{Action, GasAmount, GasPrice, PolicyRef, SchemeSet};
+use starknet_pq_ledger_core::{Action, GasAmount, GasPrice, PolicyRef, SchemeSet};
 
 use crate::authorization_record::RecordSigners;
 use crate::hash::TxHash;

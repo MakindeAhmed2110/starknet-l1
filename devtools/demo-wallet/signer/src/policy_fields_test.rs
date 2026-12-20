@@ -1,8 +1,8 @@
-use ledger_core::{
+use proptest::prelude::*;
+use starknet_pq_ledger_core::{
     AccountPolicy, Delay, MAX_LOGICAL_KEYS, MAX_WATCHERS, PolicyError, PublicKey, SignatureScheme,
     TripletError,
 };
-use proptest::prelude::*;
 
 use super::{PolicyFieldError, policy_from_view};
 use crate::hex_bytes::{HexError, to_hex};

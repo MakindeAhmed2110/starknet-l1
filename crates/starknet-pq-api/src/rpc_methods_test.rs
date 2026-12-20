@@ -1,4 +1,4 @@
-use ledger_core::{Delay, GasPrice};
+use starknet_pq_ledger_core::{Delay, GasPrice};
 use starknet_pq_p2p::broken_invariant::BrokenInvariant;
 use starknet_pq_p2p::hash::{BlockHash, Digest, TxHash};
 use starknet_pq_p2p::units::Height;

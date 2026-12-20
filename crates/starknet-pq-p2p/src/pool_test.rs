@@ -1,6 +1,6 @@
 use super::*;
 use crate::transaction::test_support::{address, body};
-use ledger_core::RoleLists;
+use starknet_pq_ledger_core::RoleLists;
 
 fn tx_hash(byte: u8) -> TxHash {
     TxHash::from([byte; 32])

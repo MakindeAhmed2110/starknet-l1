@@ -1,5 +1,5 @@
 [package]
-name = "ledger_core"
+name = "starknet-pq-ledger-core"
 description = "Starknet L1 ledger types: transactions and their authorization, logical keys, network signature schemes, account records, gas, canonical encoding, the ledger hash, and the identifiers of blocks."
 version = "0.1.0"
 edition.workspace = true

@@ -1,7 +1,7 @@
 //! SLH-BLAKE2s-128s, SLH-BLAKE2s-128f and SLH-DSA-SHA2-128s verification.
 //! The three circuits share FIPS 205 Algorithm 20 (`slh_verify_internal`).
 //!
-//! The traversal mirrors `ledger_core::slh_dsa` step by step, with one change a circuit needs: a circuit has
+//! The traversal mirrors `starknet_pq_ledger_core::slh_dsa` step by step, with one change a circuit needs: a circuit has
 //! a fixed shape, but a WOTS+ chain runs a number of steps its digit chooses. Each chain therefore
 //! runs all w − 1 steps from its signature value, hash addresses `digit` to `digit + 14`, and a
 //! one-hot selector picks the value after `w − 1 − digit` of them; the steps past it are unused.
@@ -15,10 +15,12 @@ use circuits::context::{Context, Var};
 use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::{add, cond_flip, eq, guess, mul, sub};
 use circuits::wrappers::U32Wrapper;
-use ledger_core::hash::domain_prefix;
-use ledger_core::slh_blake2s::{ADRS_WORDS, F_TAG, H_MSG_MGF1_TAG, H_MSG_TAG, H_TAG, T_TAG};
-use ledger_core::slh_dsa::{AdrsType, FAST_128, LEN, LEN1, N, Params, SMALL_128, W};
-use ledger_core::{DIGEST_BYTES, DomainTag};
+use starknet_pq_ledger_core::hash::domain_prefix;
+use starknet_pq_ledger_core::slh_blake2s::{
+    ADRS_WORDS, F_TAG, H_MSG_MGF1_TAG, H_MSG_TAG, H_TAG, T_TAG,
+};
+use starknet_pq_ledger_core::slh_dsa::{AdrsType, FAST_128, LEN, LEN1, N, Params, SMALL_128, W};
+use starknet_pq_ledger_core::{DIGEST_BYTES, DomainTag};
 
 use crate::byte_wires::{
     Byte, Message, WORD_BYTES, Word, assert_bit, assert_equal_words, bits, constant_bytes,

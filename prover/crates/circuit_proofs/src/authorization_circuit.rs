@@ -25,10 +25,10 @@
 
 use circuits::context::{Context, FinalizedContext};
 use circuits::ivalue::{IValue, NoValue};
-use ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
-use ledger_core::domain_tags::{ADDRESS_TAG, AUTHORIZATION_LIST_TAG};
-use ledger_core::slh_dsa::SMALL_128;
-use ledger_core::{DIGEST_BYTES, Encode, SignatureScheme};
+use starknet_pq_ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
+use starknet_pq_ledger_core::domain_tags::{ADDRESS_TAG, AUTHORIZATION_LIST_TAG};
+use starknet_pq_ledger_core::slh_dsa::SMALL_128;
+use starknet_pq_ledger_core::{DIGEST_BYTES, Encode, SignatureScheme};
 use stwo::core::fields::qm31::QM31;
 
 use crate::byte_wires::{

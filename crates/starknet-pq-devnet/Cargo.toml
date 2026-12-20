@@ -30,7 +30,7 @@ starknet-pq-producer = { path = "../starknet-pq-producer" }
 starknet-pq-proof-verifier = { path = "../starknet-pq-proof-verifier" }
 starknet-pq-storage = { path = "../starknet-pq-storage" }
 starknet-pq-devnet-accounts = { path = "../starknet-pq-devnet-accounts" }
-ledger_core = { path = "../ledger_core" }
+starknet-pq-ledger-core = { path = "../starknet-pq-ledger-core" }
 starknet-pq-p2p = { path = "../starknet-pq-p2p" }
 tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
 # Wipes a mining password given on the command line from memory when it is dropped.

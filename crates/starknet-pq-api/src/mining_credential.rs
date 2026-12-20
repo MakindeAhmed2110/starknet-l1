@@ -14,8 +14,8 @@
 use core::fmt;
 
 use hmac::{Hmac, KeyInit, Mac};
-use ledger_core::lower_hex_digit_value;
 use sha2::{Digest, Sha256};
+use starknet_pq_ledger_core::lower_hex_digit_value;
 use subtle::ConstantTimeEq;
 
 /// Why a user and a password are not a credential.

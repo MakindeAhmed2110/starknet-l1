@@ -1,4 +1,4 @@
-use ledger_core::{BLOCK_GAS_LIMIT, GasPrice, TipCaps};
+use starknet_pq_ledger_core::{BLOCK_GAS_LIMIT, GasPrice, TipCaps};
 
 use super::*;
 use crate::transaction::test_support::TEST_SCHEME;

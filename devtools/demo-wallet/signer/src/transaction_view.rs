@@ -1,10 +1,10 @@
 //! Decode the signed transaction with the network selected by the wallet.
 
-use ledger_core::{
+use serde::{Deserialize, Serialize};
+use starknet_pq_ledger_core::{
     AccountPolicy, Action, Authorization, DecodeError, NetworkId, PolicyRef, Transaction, Triplet,
     decode_exact,
 };
-use serde::{Deserialize, Serialize};
 
 use crate::hex_bytes::to_hex;
 

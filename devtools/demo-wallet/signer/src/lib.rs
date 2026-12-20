@@ -1,7 +1,7 @@
-//! The demo wallet's signer: `ledger_core` compiled to WebAssembly, so the browser derives a
-//! devnet's funded accounts and builds, prices, signs and decodes actions (transfers, policy
-//! changes and alerts, signed by the owner's keys, by the owner's and the guardian's, or by the
-//! guardian's alone, as many keys in each list as the account's rules ask) with the code the
+//! The demo wallet's signer: `starknet-pq-ledger-core` compiled to WebAssembly, so the browser
+//! derives a devnet's funded accounts and builds, prices, signs and decodes actions (transfers,
+//! policy changes and alerts, signed by the owner's keys, by the owner's and the guardian's, or by
+//! the guardian's alone, as many keys in each list as the account's rules ask) with the code the
 //! node runs. For development and testing on devnets only: keys live in the browser's memory,
 //! and anyone can derive a devnet's funded keys.
 //!
@@ -9,7 +9,7 @@
 //! decimal strings (a `u128` does not fit a JavaScript number), hashes, addresses and byte
 //! strings as `0x` and lowercase hex.
 //!
-//! It builds version 1 transactions with `ledger_core::transaction`.
+//! It builds version 1 transactions with `starknet_pq_ledger_core::transaction`.
 
 mod action;
 mod decimal_amount;

@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use ledger_core::{
+use starknet_pq_ledger_core::{
     GasAmount, GasPrice, NonZeroGasPrice, RoleLists, TransactionVersion, TripletIndex,
     action_max_cost, action_max_gas, num_required_signatures,
 };

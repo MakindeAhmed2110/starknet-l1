@@ -1,5 +1,5 @@
 use crate::{FAKE_NETWORK, FakeAccount};
-use ledger_core::{
+use starknet_pq_ledger_core::{
     AccountPolicy, Action, Address, GasPrice, Nonce, PolicyRef, SchemeLengthError, SchemeSet,
     SignaturePosition, SignatureScheme, SignerError, SigningKey, TransactionVersion, Transfers,
     TripletIndex, TxBody,

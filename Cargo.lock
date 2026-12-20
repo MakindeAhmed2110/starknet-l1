@@ -2027,20 +2027,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
-name = "ledger_core"
-version = "0.1.0"
-dependencies = [
- "blake2",
- "proptest",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "sha3 0.11.0",
- "slh-dsa",
- "zeroize",
-]
-
-[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3135,11 +3121,11 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonrpsee",
- "ledger_core",
  "proptest",
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "starknet-pq-ledger-core",
  "starknet-pq-net",
  "starknet-pq-p2p",
  "starknet-pq-pow",
@@ -3156,20 +3142,20 @@ name = "starknet-pq-authorization-proof"
 version = "0.1.0"
 dependencies = [
  "blake2",
- "ledger_core",
+ "starknet-pq-ledger-core",
 ]
 
 [[package]]
 name = "starknet-pq-devnet"
 version = "0.1.0"
 dependencies = [
- "ledger_core",
  "num-traits",
  "redb",
  "serde",
  "serde_json",
  "starknet-pq-api",
  "starknet-pq-devnet-accounts",
+ "starknet-pq-ledger-core",
  "starknet-pq-metrics",
  "starknet-pq-miner",
  "starknet-pq-net",
@@ -3189,7 +3175,7 @@ dependencies = [
 name = "starknet-pq-devnet-accounts"
 version = "0.1.0"
 dependencies = [
- "ledger_core",
+ "starknet-pq-ledger-core",
 ]
 
 [[package]]
@@ -3210,6 +3196,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "starknet-pq-ledger-core"
+version = "0.1.0"
+dependencies = [
+ "blake2",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "sha3 0.11.0",
+ "slh-dsa",
+ "zeroize",
+]
+
+[[package]]
 name = "starknet-pq-metrics"
 version = "0.1.0"
 
@@ -3222,9 +3222,9 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "ledger_core",
  "proptest",
  "serde_json",
+ "starknet-pq-ledger-core",
  "starknet-pq-pow",
  "tokio",
  "tracing",
@@ -3235,9 +3235,9 @@ dependencies = [
 name = "starknet-pq-net"
 version = "0.1.0"
 dependencies = [
- "ledger_core",
  "socket2",
  "starknet-pq-authorization-proof",
+ "starknet-pq-ledger-core",
  "starknet-pq-p2p",
  "starknet-pq-pow",
  "tokio",
@@ -3249,10 +3249,10 @@ name = "starknet-pq-p2p"
 version = "0.1.0"
 dependencies = [
  "hashlink",
- "ledger_core",
  "proptest",
  "ruint",
  "starknet-pq-authorization-proof",
+ "starknet-pq-ledger-core",
  "starknet-pq-pow",
  "starknet-pq-test-utils",
  "tracing",
@@ -3262,11 +3262,11 @@ dependencies = [
 name = "starknet-pq-pow"
 version = "0.1.0"
 dependencies = [
- "ledger_core",
  "proptest",
  "ruint",
  "serde",
  "sha2 0.11.1",
+ "starknet-pq-ledger-core",
 ]
 
 [[package]]
@@ -3293,8 +3293,8 @@ dependencies = [
  "circuit-verifier",
  "circuits",
  "circuits-stark-verifier",
- "ledger_core",
  "starknet-pq-authorization-proof",
+ "starknet-pq-ledger-core",
  "starknet-pq-test-utils",
  "stwo",
  "stwo-constraint-framework",
@@ -3304,10 +3304,10 @@ dependencies = [
 name = "starknet-pq-storage"
 version = "0.1.0"
 dependencies = [
- "ledger_core",
  "proptest",
  "redb",
  "starknet-pq-authorization-proof",
+ "starknet-pq-ledger-core",
  "starknet-pq-p2p",
  "starknet-pq-pow",
  "tempfile",
@@ -3318,7 +3318,7 @@ dependencies = [
 name = "starknet-pq-test-utils"
 version = "0.1.0"
 dependencies = [
- "ledger_core",
+ "starknet-pq-ledger-core",
 ]
 
 [[package]]

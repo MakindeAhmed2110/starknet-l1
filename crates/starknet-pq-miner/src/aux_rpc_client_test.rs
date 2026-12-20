@@ -1,6 +1,6 @@
 use core::time::Duration;
-use ledger_core::{Digest, Height};
 use serde_json::json;
+use starknet_pq_ledger_core::{Digest, Height};
 use starknet_pq_pow::aux_pow::ChainId;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;

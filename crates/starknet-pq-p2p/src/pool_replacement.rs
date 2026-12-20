@@ -4,7 +4,7 @@
 use core::cmp::Ordering;
 use core::fmt;
 
-use ledger_core::{Delay, GasPrice, TipCaps};
+use starknet_pq_ledger_core::{Delay, GasPrice, TipCaps};
 
 /// An action resolved against the policy in force. Delays exclude watcher effects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

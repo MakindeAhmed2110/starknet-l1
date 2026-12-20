@@ -1,9 +1,9 @@
 //! What the methods take, by name. A parameter the method does not know is refused, so a
 //! misspelled `at` cannot silently read the head.
 
-use ledger_core::HEX_PREFIX;
 use serde::Deserialize;
 use serde::de::{Deserializer, Error as _};
+use starknet_pq_ledger_core::HEX_PREFIX;
 use starknet_pq_net::service::BlockSelector;
 use starknet_pq_p2p::units::Height;
 

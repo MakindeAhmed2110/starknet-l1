@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use ledger_core::{LedgerHash, LedgerHasher};
+use starknet_pq_ledger_core::{LedgerHash, LedgerHasher};
 
 use crate::rng::{FAKE_RNG_TAG, FakeRng};
 

@@ -1,9 +1,9 @@
 //! One signature for a proof to cover: the transaction it signs, and the key with its signature.
 
-use ledger_core::{
+use starknet_pq_authorization_proof::AuthorizationEntry;
+use starknet_pq_ledger_core::{
     Authorization, Decode, DecodeError, Encode, NetworkId, Reader, Transaction, TxHash,
 };
-use starknet_pq_authorization_proof::AuthorizationEntry;
 
 /// A signature on a transaction, as a prover takes it: the transaction's hash, which the
 /// signature signs, and the key with its signature. Whose key it is, and whether it may sign

@@ -1,5 +1,5 @@
-use ledger_core::{DecodeError, Digest, Encode, decode_exact};
 use proptest::prelude::*;
+use starknet_pq_ledger_core::{DecodeError, Digest, Encode, decode_exact};
 
 use crate::authorization_record::{AuthorizationRecord, KeyBits};
 use crate::hash::BlockHash;

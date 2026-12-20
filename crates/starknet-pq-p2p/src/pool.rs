@@ -10,7 +10,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ledger_core::{Address, BlockHash, GasAmount, GasPrice, TxHash, priority_fee_per_gas};
+use starknet_pq_ledger_core::{
+    Address, BlockHash, GasAmount, GasPrice, TxHash, priority_fee_per_gas,
+};
 
 use crate::pool_replacement::ReplacementBid;
 use crate::transaction::Transaction;

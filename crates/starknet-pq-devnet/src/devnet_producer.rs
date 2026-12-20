@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ledger_core::TransactionVersion;
 use starknet_pq_api::api_server::{ApiLimits, ApiServer};
 use starknet_pq_api::aux_calls::{AuxCalls, TargetName};
 use starknet_pq_api::decimal_u64::DecimalU64;
@@ -16,6 +15,7 @@ use starknet_pq_api::mining_credential::MiningAuth;
 use starknet_pq_api::mining_server::{MiningLimits, MiningServer, serve_mining};
 use starknet_pq_api::network_info::{API_VERSION, DelayParamsInfo, NetworkInfo};
 use starknet_pq_api::node_build::NodeBuild;
+use starknet_pq_ledger_core::TransactionVersion;
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::config::NodeConfig;

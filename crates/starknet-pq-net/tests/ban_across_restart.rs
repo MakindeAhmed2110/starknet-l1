@@ -11,7 +11,7 @@ use starknet_pq_pow::compact_target::CompactTarget;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ledger_core::{
+use starknet_pq_ledger_core::{
     Amount, BLOCK_GAS_LIMIT, DelayParams, GasAmount, GasPrice, NonZeroGasPrice, TipCaps,
 };
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};

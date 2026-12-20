@@ -137,7 +137,7 @@ export class SignerClient {
     return this.send({ op: "seedLength", scheme }) as Promise<number>;
   }
 
-  /** The most gas one block may use, as the node's `ledger_core` defines it. */
+  /** The most gas one block may use, as the node's `starknet-pq-ledger-core` defines it. */
   blockGasLimit(): Promise<number> {
     return this.send({ op: "blockGasLimit" }) as Promise<number>;
   }

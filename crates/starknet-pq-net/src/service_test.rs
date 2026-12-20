@@ -1,4 +1,4 @@
-use ledger_core::{GasAmount, PublicKey, RoleLists, SignatureScheme};
+use starknet_pq_ledger_core::{GasAmount, PublicKey, RoleLists, SignatureScheme};
 use starknet_pq_p2p::merkle::tx_list_root;
 use starknet_pq_p2p::message::{BlockTxHashes, BlockTxHashesReply, TxsReply};
 use starknet_pq_p2p::release_outcome::release_commitment;

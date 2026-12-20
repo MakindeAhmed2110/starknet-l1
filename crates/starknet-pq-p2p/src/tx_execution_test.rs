@@ -6,12 +6,12 @@ use crate::test_world::{
     fresh, guarded, key, params_with, plain, tower, transfer, trivial_change,
 };
 use crate::tx_execution::{Signers, TxFailure};
-use ledger_core::{
+use proptest::prelude::*;
+use starknet_pq_ledger_core::{
     AccountPolicy, AlertTransitionError, BoundedVec, Delay, GasAmount, GasPrice,
     MAX_BLOCK_TIMESTAMP, Metadata, PolicyChangeError, PreparationError, SignaturePosition,
     SignerError, Triplet, TxBodyError,
 };
-use proptest::prelude::*;
 
 /// What every action pays for: `num_signatures` signatures, the bytes of its body, the
 /// sender's balance change.
@@ -71,7 +71,7 @@ fn test_initial_account_uses_its_address_until_a_complete_change() {
         world.in_force(sender.address, START),
         (plain(8).policy, None)
     );
-    payment.body.nonce = ledger_core::Nonce(2);
+    payment.body.nonce = starknet_pq_ledger_core::Nonce(2);
     assert_eq!(world.failure(START, &payment), wrong_key);
     assert_eq!(
         world.policy_state(sender.address).unwrap().cancel_count().0,
@@ -673,9 +673,9 @@ proptest! {
         has_small_budget in any::<bool>(),
     ) {
         let mut world = generated_world(if has_small_budget {
-            ledger_core::MAX_DELAYED_TRANSFER_WEIGHT
+            starknet_pq_ledger_core::MAX_DELAYED_TRANSFER_WEIGHT
         } else {
-            ledger_core::BLOCK_GAS_LIMIT
+            starknet_pq_ledger_core::BLOCK_GAS_LIMIT
         });
         let (_, senders) = actors();
         let mut seeds = NEW_ADDRESS_SEEDS;

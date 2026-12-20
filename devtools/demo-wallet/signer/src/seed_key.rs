@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use ledger_core::{SignatureScheme, SigningKey};
+use starknet_pq_ledger_core::{SignatureScheme, SigningKey};
 use zeroize::Zeroizing;
 
 use crate::hex_bytes::{HexError, from_hex_capped};

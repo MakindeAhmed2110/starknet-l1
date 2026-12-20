@@ -6,7 +6,7 @@
 use core::fmt;
 use std::io;
 
-use ledger_core::{Decode, DecodeError, Encode, Reader, decode_exact};
+use starknet_pq_ledger_core::{Decode, DecodeError, Encode, Reader, decode_exact};
 use starknet_pq_p2p::message::{MAX_MESSAGE_BYTES, Message};
 use starknet_pq_p2p::units::NetworkId;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};

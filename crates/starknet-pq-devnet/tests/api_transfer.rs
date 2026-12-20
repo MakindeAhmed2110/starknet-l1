@@ -14,18 +14,18 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ledger_core::domain_tags::{SIGNERS_TAG, TX_LIST_LEAF_TAG};
-use ledger_core::{
-    AccountPolicy, BLOCK_GAS_LIMIT, BoundedVec, Delay, Encode, GasPrice, LogicalKey, Metadata,
-    NonZeroGasPrice, RoleLists, SigningKey, TransactionVersion, Triplet, TripletIndex,
-    decode_exact, hash_encoded, to_prefixed_hex,
-};
-use ledger_core::{LedgerHash, LedgerHasher};
 use serde_json::{Value, json};
 use starknet_pq_api::hex_param::from_hex;
 use starknet_pq_devnet::chain_params::{CHAIN_ID, ChainParams, FUNDED_BALANCE, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, NODE_COMMIT, launch, run};
 use starknet_pq_devnet::local_miner::LocalMiner;
+use starknet_pq_ledger_core::domain_tags::{SIGNERS_TAG, TX_LIST_LEAF_TAG};
+use starknet_pq_ledger_core::{
+    AccountPolicy, BLOCK_GAS_LIMIT, BoundedVec, Delay, Encode, GasPrice, LogicalKey, Metadata,
+    NonZeroGasPrice, RoleLists, SigningKey, TransactionVersion, Triplet, TripletIndex,
+    decode_exact, hash_encoded, to_prefixed_hex,
+};
+use starknet_pq_ledger_core::{LedgerHash, LedgerHasher};
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::Address;
 use starknet_pq_p2p::release_outcome::release_commitment;

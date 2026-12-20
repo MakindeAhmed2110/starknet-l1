@@ -5,7 +5,7 @@
 //! Not for secrets. It exists so the fake data needs no RNG dependency and reproduces exactly
 //! from a seed.
 
-use ledger_core::{DIGEST_BYTES, Digest, DomainTag, LedgerHash, LedgerHasher};
+use starknet_pq_ledger_core::{DIGEST_BYTES, Digest, DomainTag, LedgerHash, LedgerHasher};
 
 const FAKE_RNG_TAG: DomainTag = DomainTag::new("SNPQ/TESTKIT-RNG/v0");
 

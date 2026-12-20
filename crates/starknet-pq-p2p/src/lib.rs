@@ -16,7 +16,7 @@
 //! disconnect, ban, a head change) for the transport to carry out. Everything the
 //! design leaves out of scope (the difficulty, base-price and reward rules) is
 //! a trait the caller provides. Transactions, their signatures, accounts and gas are the ledger
-//! crate's (`ledger_core`).
+//! crate's (`starknet-pq-ledger-core`).
 
 pub mod authorization_record;
 pub mod block;
@@ -45,7 +45,7 @@ pub mod recent;
 pub mod release_outcome;
 mod release_phase;
 pub mod rules;
-pub use ledger_core::scheme_set;
+pub use starknet_pq_ledger_core::scheme_set;
 pub mod storage;
 #[cfg(test)]
 mod test_world;

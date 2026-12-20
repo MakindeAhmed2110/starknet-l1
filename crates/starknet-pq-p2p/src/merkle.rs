@@ -5,8 +5,8 @@
 //! unpaired node is carried up unchanged instead of being duplicated, so no two lists share a
 //! root. An empty list has its own constant root.
 
-use ledger_core::domain_tags::{TX_LIST_EMPTY_TAG, TX_LIST_LEAF_TAG, TX_LIST_NODE_TAG};
-use ledger_core::{LedgerHash, LedgerHasher, hash_pair};
+use starknet_pq_ledger_core::domain_tags::{TX_LIST_EMPTY_TAG, TX_LIST_LEAF_TAG, TX_LIST_NODE_TAG};
+use starknet_pq_ledger_core::{LedgerHash, LedgerHasher, hash_pair};
 
 use crate::hash::{DIGEST_BYTES, Digest, DomainTag};
 use crate::tx_list_entry::TxListEntry;

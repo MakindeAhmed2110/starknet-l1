@@ -14,8 +14,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 
-use ledger_core::Action;
-pub use ledger_core::{
+use starknet_pq_ledger_core::Action;
+pub use starknet_pq_ledger_core::{
     AccountPolicyState, AccountRecord, DelayedTransfer, DelayedTransferKey, WatcherState,
 };
 

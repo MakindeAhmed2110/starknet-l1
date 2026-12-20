@@ -1,8 +1,8 @@
 //! The verifier a node is given for its network's proof format (design §8.8).
 
-use ledger_core::Digest;
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
+use starknet_pq_ledger_core::Digest;
 
 use crate::authorization_verifier::AuthorizationVerifier;
 use crate::proof_format::ProofFormat;

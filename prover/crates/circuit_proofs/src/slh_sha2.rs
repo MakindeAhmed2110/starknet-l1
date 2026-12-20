@@ -4,8 +4,8 @@
 use circuits::context::Context;
 use circuits::ivalue::IValue;
 use circuits::ops::eq;
-use ledger_core::slh_blake2s::ADRS_WORDS;
-use ledger_core::slh_dsa::{N, Params};
+use starknet_pq_ledger_core::slh_blake2s::ADRS_WORDS;
+use starknet_pq_ledger_core::slh_dsa::{N, Params};
 
 use crate::byte_wires::{
     Byte, WORD_BYTES, Word, constant_bytes, constant_word, guess_bytes, word_from_bytes, words,

@@ -92,7 +92,7 @@ See [`docs/DEVNET.md`](docs/DEVNET.md) for more on running a devnet.
 
 | Path | Contents |
 |---|---|
-| `crates/ledger_core` | Shared core: transactions, encodings and hashes, accounts, signature schemes, gas, block hashes and heights. |
+| `crates/starknet-pq-ledger-core` | Shared core: transactions, encodings and hashes, accounts, signature schemes, gas, block hashes and heights. |
 | `crates/starknet-pq-p2p` | Peer protocol logic without I/O: pool, relay, sync, validation, execution and state. |
 | `crates/starknet-pq-net` | The peer protocol over TCP. |
 | `crates/starknet-pq-producer`, `-miner`, `-wallet` | Block producer, miner and wallet, as libraries. |

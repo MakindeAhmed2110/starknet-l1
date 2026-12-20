@@ -38,11 +38,11 @@
 use core::fmt;
 use core::ops::Range;
 
-use ledger_core::{BoundedBytes, BoundedVec, Decode, DecodeError, Encode, Reader};
 use sha2::{Digest as _, Sha256};
+use starknet_pq_ledger_core::{BoundedBytes, BoundedVec, Decode, DecodeError, Encode, Reader};
 
 use crate::compact_target::CompactTarget;
-use ledger_core::{BlockHash, Digest};
+use starknet_pq_ledger_core::{BlockHash, Digest};
 
 /// The bytes that announce the aux Merkle root in a coinbase input script (Namecoin's
 /// `pchMergedMiningHeader`).

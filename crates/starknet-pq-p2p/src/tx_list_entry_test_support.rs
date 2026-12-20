@@ -1,5 +1,5 @@
-use ledger_core::{BoundedVec, PublicKey, RoleLists, SignatureScheme, TxHash};
 use proptest::prelude::*;
+use starknet_pq_ledger_core::{BoundedVec, PublicKey, RoleLists, SignatureScheme, TxHash};
 
 use crate::tx_list_entry::TxListEntry;
 

@@ -13,12 +13,12 @@ use std::net::SocketAddr;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use ledger_core::{
+use starknet_pq_authorization_proof::ProofVerifier;
+use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
+use starknet_pq_ledger_core::{
     BLOCK_GAS_LIMIT, DelayParams, GasAmount, GasEffect, GasPrice, NonZeroGasPrice, RoleLists,
     SigningKey, TipCaps, TransactionVersion, TripletIndex, action_gas, num_required_signatures,
 };
-use starknet_pq_authorization_proof::ProofVerifier;
-use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::{
     AccountAtHead, BlockContents, BlockParts, BlockReadError, BlockSelector, HeadWithHeader,

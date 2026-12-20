@@ -2,10 +2,10 @@
 """Writes `docs/transaction_vectors.json`: bodies of transactions, their canonical encodings and
 their hashes.
 
-A second implementation of the body's encoding and hash, apart from `ledger_core`: it shares no
-code with it and uses Python's `hashlib` alone. `ledger_core`'s tests read the file and hold the
-crate to it (`crates/ledger_core/src/transaction_test.rs`), so the two agree only if both
-read the format the same way.
+A second implementation of the body's encoding and hash, apart from `starknet-pq-ledger-core`: it
+shares no code with it and uses Python's `hashlib` alone. `starknet-pq-ledger-core`'s tests read the
+file and hold the crate to it (`crates/starknet-pq-ledger-core/src/transaction_test.rs`), so the two
+agree only if both read the format the same way.
 
 Usage: python3 docs/transaction_vectors.py > docs/transaction_vectors.json
 """
@@ -497,7 +497,8 @@ def main():
     largest = encode_body(BODIES["change_to_the_largest_policy"][1])
     assert len(largest) == MAX_BODY_BYTES, len(largest)
     document = {
-        "source": "docs/transaction_vectors.py, an implementation apart from ledger_core.",
+        "source": "docs/transaction_vectors.py, an implementation apart from "
+        "starknet-pq-ledger-core.",
         "vectors": vectors,
         "undecodable": [
             {"name": name, "encoding": to_hex(encoding), "why": why}

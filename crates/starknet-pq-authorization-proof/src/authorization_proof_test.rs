@@ -6,8 +6,8 @@
 )]
 
 use blake2::{Blake2s256, Digest as _};
-use ledger_core::hash::domain_prefix;
-use ledger_core::{DecodeError, Digest, Encode, KeyHash, Reader, TxHash};
+use starknet_pq_ledger_core::hash::domain_prefix;
+use starknet_pq_ledger_core::{DecodeError, Digest, Encode, KeyHash, Reader, TxHash};
 
 use crate::authorization_proof::{
     AUTHORIZATION_ENTRY_BYTES, AUTHORIZATION_LIST_TAG, AuthorizationEntry,

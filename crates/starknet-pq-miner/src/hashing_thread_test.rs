@@ -1,5 +1,5 @@
-use ledger_core::Digest;
 use proptest::prelude::*;
+use starknet_pq_ledger_core::Digest;
 use starknet_pq_pow::aux_pow::ChainId;
 use starknet_pq_pow::compact_target::CompactTarget;
 

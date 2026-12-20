@@ -39,8 +39,8 @@
 use std::convert::Infallible;
 
 use blake2::{Blake2s256, Digest as _};
-use ledger_core::{DIGEST_BYTES, Digest};
 use starknet_pq_authorization_proof::{AuthorizationEntry, authorization_list_hash};
+use starknet_pq_ledger_core::{DIGEST_BYTES, Digest};
 
 /// `items` cut, in order, into leaves of `leaf_size`, the last one filled by repeating the last
 /// item. Lazy, so a caller builds one leaf at a time; none if `items` is empty.

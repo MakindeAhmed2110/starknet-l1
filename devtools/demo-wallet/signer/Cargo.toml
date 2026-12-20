@@ -4,11 +4,11 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
-description = "The demo wallet's signer: ledger_core compiled to WebAssembly. For development and testing on devnets only."
+description = "The demo wallet's signer: starknet-pq-ledger-core compiled to WebAssembly. For development and testing on devnets only."
 
 # A workspace of its own, as `prover/` is: wasm-bindgen stays out of the node's lockfile, and the
-# root CI never needs the WebAssembly target. It builds against `ledger_core` on the same commit,
-# by path.
+# root CI never needs the WebAssembly target. It builds against `starknet-pq-ledger-core` on the
+# same commit, by path.
 [workspace]
 
 # The repository's ban on unsafe code holds here too. rustc does not report the lint inside code
@@ -51,7 +51,7 @@ crate-type = ["cdylib", "rlib"]
 # HMAC-SHA512, of the mnemonic accounts' key derivation (docs/WALLET_KEY_DERIVATION.md). Both are
 # in the lockfile already, under `slh-dsa`.
 hmac = "0.13"
-ledger_core = { path = "../../../crates/ledger_core" }
+starknet-pq-ledger-core = { path = "../../../crates/starknet-pq-ledger-core" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"

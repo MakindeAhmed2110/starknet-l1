@@ -10,10 +10,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ledger_core::transaction::{
+use starknet_pq_ledger_core::transaction::{
     Transaction, TxBodyError, check_recipients, have_positive_amounts, total_amount,
 };
-use ledger_core::{
+use starknet_pq_ledger_core::{
     AccountPolicy, AccountRecord, Action, Address, Amount, Delay, GasPrice, KeyHash, Metadata,
     NetworkId, Nonce, PolicyRef, RoleLists, SigningError, SigningKey, TransactionVersion, Transfer,
     Transfers, Triplet, TripletIndex, TxBody, TxHash, action_max_cost, action_max_gas, max_fee,

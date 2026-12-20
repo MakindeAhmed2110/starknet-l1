@@ -1,4 +1,4 @@
-use ledger_core::{Delay, PolicyRef, SignatureScheme};
+use starknet_pq_ledger_core::{Delay, PolicyRef, SignatureScheme};
 
 use crate::wallet_account::WalletAccount;
 use starknet_pq_devnet_accounts::funded_seed;

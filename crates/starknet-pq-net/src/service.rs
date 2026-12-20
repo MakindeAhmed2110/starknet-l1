@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use ledger_core::GasPrice;
 use starknet_pq_authorization_proof::ProofVerifier;
+use starknet_pq_ledger_core::GasPrice;
 use starknet_pq_p2p::authorization_record::SignerKeys;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain::ChainIndex;

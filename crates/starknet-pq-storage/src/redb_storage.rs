@@ -16,15 +16,15 @@ use core::fmt;
 use std::net::IpAddr;
 use std::path::Path;
 
-use ledger_core::encoding::{Decode, DecodeError, Encode, Reader, decode_exact};
-use ledger_core::transaction::Transaction;
-use ledger_core::{
-    AccountPolicyState, AccountRecord, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer,
-    DelayedTransferKey, PublicKey, RoleLists, TxBody, WatcherState,
-};
 use redb::{
     Database, Durability, MultimapTableDefinition, ReadTransaction, ReadableDatabase,
     ReadableTable, TableDefinition,
+};
+use starknet_pq_ledger_core::encoding::{Decode, DecodeError, Encode, Reader, decode_exact};
+use starknet_pq_ledger_core::transaction::Transaction;
+use starknet_pq_ledger_core::{
+    AccountPolicyState, AccountRecord, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer,
+    DelayedTransferKey, PublicKey, RoleLists, TxBody, WatcherState,
 };
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, RecordSigners, SignerKeys};
 use starknet_pq_p2p::chain_proof::ChainProof;

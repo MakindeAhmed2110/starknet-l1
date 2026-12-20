@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use ledger_core::{Amount, Transfer, Transfers};
 use proptest::prelude::*;
+use starknet_pq_ledger_core::{Amount, Transfer, Transfers};
 
 use crate::delayed_queue_in_block::{DelayedQueueError, DelayedQueueInBlock};
 use crate::hash::{Address, Digest, TxHash};

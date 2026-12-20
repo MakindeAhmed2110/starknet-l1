@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
-use ledger_core::{
+use proptest::prelude::*;
+use starknet_pq_ledger_core::{
     Delay, DelayedTransfer, DelayedTransferKey, Digest, GasAmount, GasPrice,
     MAX_DELAYED_TRANSFER_WEIGHT, WatcherState, delayed_transfer_weight,
 };
-use proptest::prelude::*;
 
 use crate::executor::StateFailure;
 use crate::hash::{Address, BlockHash, TxHash};

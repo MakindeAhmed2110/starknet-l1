@@ -8,7 +8,7 @@ protocol. Part 5 records the implementation checks.
 
 ### Triplet encoding
 
-The node uses `ledger_core::AccountPolicy`. Each transfer or policy change
+The node uses `starknet_pq_ledger_core::AccountPolicy`. Each transfer or policy change
 selects one row of the corresponding list in the policy in force at execution.
 The signed index fixes the guardian requirement, owner count and base delay.
 
@@ -246,7 +246,7 @@ next accepted policy request rewrites the row.
 
 ### Policy execution
 
-In `ledger_core`, `prepare_action` checks the verified signer lists against
+In `starknet-pq-ledger-core`, `prepare_action` checks the verified signer lists against
 the sender and any required guardian at the same block position. It returns
 the new watcher row or policy row for an accepted alert or policy
 request. A pending policy blocks outgoing transfers until activation.

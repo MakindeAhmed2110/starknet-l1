@@ -1,5 +1,5 @@
-use ledger_core::transaction::Transaction;
-use ledger_core::{
+use starknet_pq_ledger_core::transaction::Transaction;
+use starknet_pq_ledger_core::{
     AccountPolicy, Action, Address, Amount, BoundedVec, Delay, Digest, Encode, GasPrice,
     LogicalKey, MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, Metadata, NetworkId, Nonce,
     PolicyAction, PolicyRef, PublicKey, RoleListError, RoleLists, SchemeSet, SignaturePosition,
@@ -420,8 +420,8 @@ fn test_prices_a_later_payment_as_the_node_does() {
     // The body has 75 fixed bytes, a one-byte count, 48 bytes per transfer and a byte for
     // absent metadata. Gas includes one signature
     // (50,000), 16 per body byte, the sender's balance change and one per transfer (500 each),
-    // and 20,000 per record the payment creates. `ledger_core`'s bound on the most it can cost,
-    // over every state at this policy's one signature, counts a new record for every
+    // and 20,000 per record the payment creates. `starknet-pq-ledger-core`'s bound on the most it
+    // can cost, over every state at this policy's one signature, counts a new record for every
     // recipient and the 20,000 of a row in the queue of delayed transfers, though this account,
     // with no delay and no watchtowers, never waits.
 
@@ -476,8 +476,8 @@ fn test_charges_a_new_record_once_per_distinct_recipient_the_payment_names() {
     assert_eq!(gas(&[address(2), address(2)]), two_transfers + 20_000);
     let preview = preview_transfer(sender(), &body, &[], 1, 1_000_000).unwrap();
     assert_eq!(preview.total_amount, "1023");
-    // Two new records, and the row of a transfer that waits, which `ledger_core`'s bound counts
-    // whatever the account's delays.
+    // Two new records, and the row of a transfer that waits, which `starknet-pq-ledger-core`'s
+    // bound counts whatever the account's delays.
     assert_eq!(preview.max_gas, two_transfers + 40_000 + 20_000);
 }
 
@@ -1059,8 +1059,8 @@ fn test_a_transfer_that_waits_pays_for_its_row_of_the_queue() {
         ..context(new_recipients, 1, 1_000_000)
     };
     let preview = |context| preview_action(sender(), &body, SigningMode::Owner, &context).unwrap();
-    // `ledger_core`'s bound is the dearest effect: transfers that wait and pay for a record
-    // for every distinct recipient. Waiting with both recipients new is exactly that.
+    // `starknet-pq-ledger-core`'s bound is the dearest effect: transfers that wait and pay for a
+    // record for every distinct recipient. Waiting with both recipients new is exactly that.
     let both_new = preview(waiting(&[address(2), address(3)]));
     assert_eq!(both_new.gas, both_new.max_gas);
     // Each recipient that has a record saves the record the row pays for.

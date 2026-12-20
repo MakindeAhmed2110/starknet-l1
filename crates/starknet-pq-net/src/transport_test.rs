@@ -1,4 +1,4 @@
-use ledger_core::Encode;
+use starknet_pq_ledger_core::Encode;
 use starknet_pq_p2p::hash::TxHash;
 use starknet_pq_p2p::message::Message;
 use tokio::io::AsyncWriteExt;

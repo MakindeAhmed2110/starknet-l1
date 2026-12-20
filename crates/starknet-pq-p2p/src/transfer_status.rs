@@ -5,7 +5,7 @@
 
 use core::fmt;
 
-use ledger_core::{Decode, DecodeError, Encode, Reader};
+use starknet_pq_ledger_core::{Decode, DecodeError, Encode, Reader};
 
 use crate::hash::BlockHash;
 use crate::release_outcome::ReleaseEffect;

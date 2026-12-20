@@ -4,7 +4,7 @@
 
 use core::fmt;
 
-use ledger_core::{Digest, SignatureScheme};
+use starknet_pq_ledger_core::{Digest, SignatureScheme};
 use starknet_pq_proof_verifier::authorization_tree::TreeBuilder;
 use starknet_pq_proof_verifier::{AuthorizationProofConfig, AuthorizationVerifier, VerifyError};
 

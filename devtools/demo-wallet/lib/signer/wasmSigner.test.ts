@@ -237,9 +237,9 @@ describe("the signer in WebAssembly", () => {
       bodyBytes: 125,
       gas: 53_000,
       leastGas: 53_000,
-      // ledger_core's bound at this account's one signature, in any state: a new record for the
-      // recipient, and the row of a transfer that waits, which this account, with no delay and
-      // no watchtowers, never does.
+      // starknet-pq-ledger-core's bound at this account's one signature, in any state: a new record
+      // for the recipient, and the row of a transfer that waits, which this account, with no delay
+      // and no watchtowers, never does.
       maxGas: 53_000 + 20_000 + 20_000,
       totalAmount: "1000",
       maxFee: "106000",
@@ -382,7 +382,7 @@ describe("the signer in WebAssembly", () => {
     key.free();
   });
 
-  it("gives the block gas limit of ledger_core", () => {
+  it("gives the block gas limit of starknet-pq-ledger-core", () => {
     expect(signer.blockGasLimit()).toBe(30_000_000n);
   });
 

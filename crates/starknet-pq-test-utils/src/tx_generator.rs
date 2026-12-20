@@ -1,6 +1,6 @@
 //! Fake signed transactions, and the account records that fund them.
 
-use ledger_core::{
+use starknet_pq_ledger_core::{
     AccountPolicy, AccountRecord, Action, Address, Amount, GasPrice, NetworkId, Nonce,
     SignatureScheme, SigningError, Transaction, TransactionVersion, Transfer, Transfers,
     TripletIndex, TxBody, action_max_cost, action_max_gas, num_required_signatures,

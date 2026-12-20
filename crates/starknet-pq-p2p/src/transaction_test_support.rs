@@ -11,14 +11,16 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use ledger_core::{
+use starknet_pq_ledger_core::{
     Authorization, GasAmount, GasEffect, GasPrice, KeyHash, NetworkId, RoleLists, SigningKey,
     TransactionVersion, TripletIndex, action_gas, num_required_signatures,
 };
 
 use super::*;
 use crate::hash::{Address, Digest, TxHash};
-use ledger_core::{AccountPolicy, AccountPolicyState, BoundedVec, Delay, LogicalKey, Triplet};
+use starknet_pq_ledger_core::{
+    AccountPolicy, AccountPolicyState, BoundedVec, Delay, LogicalKey, Triplet,
+};
 
 /// The network of the test transactions: the one of the test config.
 pub(crate) const TEST_NETWORK: NetworkId = NetworkId(1);

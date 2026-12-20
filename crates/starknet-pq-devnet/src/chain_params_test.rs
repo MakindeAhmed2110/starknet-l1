@@ -1,4 +1,6 @@
-use ledger_core::{Delay, GasAmount, LedgerHash, LedgerHasher, NonZeroGasPrice, Triplet};
+use starknet_pq_ledger_core::{
+    Delay, GasAmount, LedgerHash, LedgerHasher, NonZeroGasPrice, Triplet,
+};
 use starknet_pq_p2p::merkle::tx_list_root;
 
 use super::*;

@@ -1,4 +1,4 @@
-use ledger_core::{PublicKey, RoleLists, SignatureScheme};
+use starknet_pq_ledger_core::{PublicKey, RoleLists, SignatureScheme};
 use starknet_pq_p2p::hash::{BlockHash, TxHash};
 use starknet_pq_p2p::message::{BlockTxHashes, BlockTxHashesReply};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;

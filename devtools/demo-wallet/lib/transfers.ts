@@ -3,7 +3,7 @@
  * recipient and an amount, typed or pasted as a list.
  */
 
-/** The most transfers one transaction holds (`ledger_core`'s transfer body; the signer refuses more). */
+/** The most transfers one transaction holds (`starknet-pq-ledger-core`'s transfer body; the signer refuses more). */
 export const MAX_TRANSFERS = 16;
 
 /** One row of the Send form, as typed. */

@@ -3,8 +3,8 @@
 
 use core::fmt;
 
-use ledger_core::domain_tags::GENESIS_CONFIG_TAG;
-use ledger_core::{
+use starknet_pq_ledger_core::domain_tags::GENESIS_CONFIG_TAG;
+use starknet_pq_ledger_core::{
     Amount, DelayParams, Encode, GasAmount, GasPrice, Height, KIND_GAS_MAX, LedgerHash,
     LedgerHasher, MAX_BLOCK_TIMESTAMP, SignatureScheme, encode_len, encode_list,
 };

@@ -2,10 +2,11 @@
 """Writes `docs/signed_transaction_vectors.json`: signed transactions as a node takes them, the
 bytes `spq_submitTransaction` is given.
 
-A second implementation of a signed transaction, apart from `ledger_core`: the body and the
-transaction's hash come from `transaction_vectors.py`, beside this file, and the keys and
-signatures from the `openssl` command (3.5 or later, which has SLH-DSA). `ledger_core`'s tests
-read the file and hold the crate to it (`crates/ledger_core/src/transaction_test.rs`).
+A second implementation of a signed transaction, apart from `starknet-pq-ledger-core`: the body and
+the transaction's hash come from `transaction_vectors.py`, beside this file, and the keys and
+signatures from the `openssl` command (3.5 or later, which has SLH-DSA).
+`starknet-pq-ledger-core`'s tests read the file and hold the crate to it
+(`crates/starknet-pq-ledger-core/src/transaction_test.rs`).
 
 Every key is of an SLH-DSA-SHA2 scheme, the two `openssl` has. SLH-BLAKE2s is this repository's
 own, so nothing apart from it signs with it; an SLH-BLAKE2s authorization is framed the same
@@ -271,8 +272,8 @@ def main():
             )
         document = {
             "source": "docs/signed_transaction_vectors.py, an implementation apart from "
-            "ledger_core, with the keys and deterministic signatures of FIPS 205 SLH-DSA, which "
-            "any conforming signer reproduces byte for byte.",
+            "starknet-pq-ledger-core, with the keys and deterministic signatures of FIPS 205 "
+            "SLH-DSA, which any conforming signer reproduces byte for byte.",
             "vectors": vectors,
             "undecodable": [
                 {"name": name, "encoding": to_hex(encoding), "why": why}

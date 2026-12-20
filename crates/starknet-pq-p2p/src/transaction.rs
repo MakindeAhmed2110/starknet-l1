@@ -1,14 +1,16 @@
 //! The canonical transaction body and both ordered lists of authorizations.
 //! A block commits the signing keys separately from the network-bound transaction hash.
 
-pub use ledger_core::transaction::{MAX_TX_BODY_BYTES, Transaction, have_positive_amounts};
-pub use ledger_core::{
+pub use starknet_pq_ledger_core::transaction::{
+    MAX_TX_BODY_BYTES, Transaction, have_positive_amounts,
+};
+pub use starknet_pq_ledger_core::{
     Action, Amount, Nonce, SignatureScheme, Transfer, Transfers, TxBody, action_least_gas,
 };
 
 use crate::hash::AuthorizationDigest;
-use ledger_core::domain_tags::AUTHORIZATION_DIGEST_TAG;
-use ledger_core::hash_encoded;
+use starknet_pq_ledger_core::domain_tags::AUTHORIZATION_DIGEST_TAG;
+use starknet_pq_ledger_core::hash_encoded;
 
 /// Longest encoded transaction, in bytes.
 pub const MAX_TRANSACTION_BYTES: usize = Transaction::MAX_ENCODED_BYTES;

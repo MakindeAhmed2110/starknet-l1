@@ -5,10 +5,10 @@ use core::cmp::Ordering;
 use core::fmt;
 use std::net::IpAddr;
 
-use ledger_core::encoding::{
+use starknet_pq_ledger_core::encoding::{
     Decode, DecodeError, Encode, Reader, decode_list, encode_len, encode_list,
 };
-use ledger_core::{
+use starknet_pq_ledger_core::{
     AccountPolicyState, AccountRecord, Amount, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer,
     DelayedTransferKey, Nonce, WatcherState,
 };

@@ -4,7 +4,7 @@ use crate::{
     FAKE_NETWORK, FakeTxGenerator, MAX_FAKE_PRICE, MAX_FAKE_PRIORITY, MIN_FAKE_PRICE,
     funded_action_record,
 };
-use ledger_core::{
+use starknet_pq_ledger_core::{
     AccountPolicy, Action, Address, BoundedVec, Delay, GasPrice, Nonce, SchemeSet, SignatureScheme,
     TransactionVersion, Triplet, TripletIndex, action_max_cost, action_max_gas,
     num_required_signatures,

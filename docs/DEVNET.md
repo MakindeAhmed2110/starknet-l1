@@ -122,7 +122,7 @@ JSON object with `method`, positional `params` and `id`; its `jsonrpc` member ma
   `coinbasevalue` is what the candidate credits its address in units of 10^-8 STRK, rounded
   down, a whole number, which is the unit and the type pool software expects of the field;
   `coinbasevaluebaseunits` is the same credit exactly, in base units, as a string of decimal
-  digits of any length. A STRK is 10^18 base units (`ledger_core::UNIT_DECIMALS`), and by that a devnet's `coinbasevalue`
+  digits of any length. A STRK is 10^18 base units (`starknet_pq_ledger_core::UNIT_DECIMALS`), and by that a devnet's `coinbasevalue`
   is 0: its block reward is 1,000,000 base units and its fees are of that order, far below
   one unit of 10^-8 STRK. Read the string for a devnet's amounts. With
   `--mining-target-name _target` the target is answered under the name `_target` in place of

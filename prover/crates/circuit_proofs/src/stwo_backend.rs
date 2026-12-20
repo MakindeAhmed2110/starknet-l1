@@ -19,7 +19,7 @@ use circuits::hash::HashValue;
 use circuits::ivalue::{IValue, NoValue};
 use circuits_stark_verifier::order_hash_map::OrderedHashMap;
 use circuits_stark_verifier::proof::Proof;
-use ledger_core::Digest;
+use starknet_pq_ledger_core::Digest;
 use stwo::core::fields::qm31::QM31;
 use stwo::core::fri::FriParams;
 use stwo::core::pcs::PcsConfig;

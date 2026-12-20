@@ -1,8 +1,8 @@
 //! The transaction hash commits the body. The block separately commits the signed
 //! copy through the ordered public keys for both roles (working design §6.1).
 
-use ledger_core::domain_tags::SIGNERS_TAG;
-use ledger_core::{
+use starknet_pq_ledger_core::domain_tags::SIGNERS_TAG;
+use starknet_pq_ledger_core::{
     DIGEST_BYTES, Decode, DecodeError, Digest, Encode, MAX_SIGNATURES, PublicKey, Reader,
     RoleLists, TxHash, hash_encoded,
 };
@@ -34,7 +34,10 @@ impl TxListEntry {
     }
 
     /// Collect the keys of the signatures carried by this copy, without verifying them.
-    pub fn of_transaction(transaction: &Transaction, network: ledger_core::NetworkId) -> Self {
+    pub fn of_transaction(
+        transaction: &Transaction,
+        network: starknet_pq_ledger_core::NetworkId,
+    ) -> Self {
         Self {
             tx_hash: transaction.tx_hash(network),
             keys: transaction.authorization.signers(),

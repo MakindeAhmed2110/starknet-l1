@@ -11,8 +11,8 @@ description = "The node's JSON-RPC API for wallets and explorers: account and ch
 workspace = true
 
 [dependencies]
-# With the JSON form of its values, which the results write as `ledger_core` defines it.
-ledger_core = { path = "../ledger_core", features = ["serde"] }
+# With the JSON form of its values, which the results write as `starknet-pq-ledger-core` defines it.
+starknet-pq-ledger-core = { path = "../starknet-pq-ledger-core", features = ["serde"] }
 starknet-pq-net = { path = "../starknet-pq-net" }
 starknet-pq-p2p = { path = "../starknet-pq-p2p" }
 # The JSON-RPC server: HTTP today, and WebSocket for the block stream later. Its `server`

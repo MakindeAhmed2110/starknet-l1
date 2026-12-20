@@ -50,7 +50,7 @@ Nonce, balance, fees, gas and authorization:
     for it: the records the block overwrote and the addresses of the records it created (the layout
     of the record is item 27's). The amount of a transfer is positive (4.1). Every amount is a
     128-bit whole number of base units, and one STRK is 10^18 base units
-    (`ledger_core::UNIT_DECIMALS`): the decimals of STRK on Starknet, so that one STRK is the same
+    (`starknet_pq_ledger_core::UNIT_DECIMALS`): the decimals of STRK on Starknet, so that one STRK is the same
     number of base units on both layers. This document had not stated the decimals before; if the
     implementation design says otherwise, it wins. No rule of the ledger reads them: only what says
     an amount in another unit does (6.8).
@@ -154,7 +154,7 @@ For the undo record (sections 4.2 and 5.1):
     alone, is handed it by the node.
 
 The [account design](ACCOUNT_TX_DESIGN.md) details the rules implemented in
-`ledger_core::transaction` and `ledger_core::account_policy`.
+`starknet_pq_ledger_core::transaction` and `starknet_pq_ledger_core::account_policy`.
 
 28. **Accounts, actions and signatures.** A funded address starts with the
     [initial policy](ACCOUNT_TX_DESIGN.md#complete-account-policy). Its owner can
@@ -252,7 +252,7 @@ through them (`Executor::apply_kinds`, item 34):
       - a policy change adds the encoded bytes of the policy it gives, at the cost of a policy byte;
       - an alert adds nothing.
 
-      The formulas and every value are placeholders (`ledger_core::gas`: `action_gas`, the weight
+      The formulas and every value are placeholders (`starknet_pq_ledger_core::gas`: `action_gas`, the weight
       `delayed_transfer_weight`, and `KIND_GAS_MAX`, the most an action can have, which every network's
       `block_gas_limit` is at least, item 33). Each signature currently has the same
       gas cost across schemes. Calibration remains open.
@@ -312,7 +312,7 @@ through them (`Executor::apply_kinds`, item 34):
     for it.
 
 34. **Running the account rules.** The node, wallet and signer use
-    `ledger_core::Transaction` throughout.
+    `starknet_pq_ledger_core::Transaction` throughout.
     - **Arrival.** Decode the body and two role lists. Check the body and verify
       the signatures over the network-specific hash (4.4). A pending block needs
       the exact keys committed in its transaction list, even when the transaction
@@ -425,14 +425,14 @@ through them (`Executor::apply_kinds`, item 34):
 
 For the implementation: storage is behind a general `Storage` trait, with an in-memory implementation
 and one on disk; the protocol has one hash function `H`, BLAKE2s-256 today, behind one name
-(`ledger_core::LedgerHasher`, see "The hash function" below); transactions, signatures, account records
-and gas are the ledger crate's (`ledger_core`), in its encoding; a network accepts a set of signature schemes, a
+(`starknet_pq_ledger_core::LedgerHasher`, see "The hash function" below); transactions, signatures, account records
+and gas are the ledger crate's (`starknet-pq-ledger-core`), in its encoding; a network accepts a set of signature schemes, a
 config value, and each key and signature names its scheme by a tag, so a later scheme is a new tag; every
 constant is a field of a config struct, with provisional values.
 
 **The hash function.** Every hash of the protocol is `H`: a transaction's hash, a key hash and an address, a
 block's hash, the commitments to a block's transactions and releases, the digest of an authorization's bytes, and
-the digest of an authorization list. Code reaches it only through `ledger_core::LedgerHasher`, and a lint refuses
+the digest of an authorization list. Code reaches it only through `starknet_pq_ledger_core::LedgerHasher`, and a lint refuses
 BLAKE2s by name elsewhere (`disallowed-types` in `clippy.toml`), so replacing `H` is a new implementation behind
 that name. Three hashes are not `H` and do not move with it: the internals of a signature scheme (SLH-BLAKE2s is
 BLAKE2s by definition; a scheme is replaced by a new scheme tag), the SHA-256d of the Bitcoin-format proof of work,
@@ -2489,7 +2489,7 @@ its transactions, in units of 10^-8 STRK and rounded down, a JSON whole number (
 chains put a 64-bit amount of 10^-8 of their coin there, and pool software reads the field as a whole number into
 64 bits, while amounts here are 128-bit and in a finer unit. The exact credit is answered beside it as
 `coinbasevaluebaseunits`, a string of decimal digits in base units, a field of this port's own that pool software
-ignores. The conversion reads the unit's decimals from one constant, `ledger_core::UNIT_DECIMALS`, 18 (item 15);
+ignores. The conversion reads the unit's decimals from one constant, `starknet_pq_ledger_core::UNIT_DECIMALS`, 18 (item 15);
 with it a devnet's `coinbasevalue` is 0, its amounts being far below one unit. The rounding refuses no candidate: one that credits less than a unit is answered 0. Only a credit past the
 64-bit bound is refused: a credit that `coinbasevalue` cannot say in 64 bits is a
 broken invariant, answered -32603 with the amount and no value in its place

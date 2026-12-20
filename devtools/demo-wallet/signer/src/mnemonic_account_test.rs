@@ -1,5 +1,5 @@
-use ledger_core::SignatureScheme;
 use serde::Deserialize;
+use starknet_pq_ledger_core::SignatureScheme;
 
 use super::{
     AccountIndex, AccountIndexError, BIP39_SEED_BYTES, MAX_ACCOUNT_INDEX, account_label,

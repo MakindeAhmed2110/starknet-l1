@@ -13,7 +13,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use ledger_core::{AccountPolicy, MAX_BLOCK_TIMESTAMP, PendingPolicyChange, WatcherState};
+use starknet_pq_ledger_core::{
+    AccountPolicy, MAX_BLOCK_TIMESTAMP, PendingPolicyChange, WatcherState,
+};
 
 use crate::authorization_record::RecordSigners;
 use crate::block::BlockHeader;

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ledger_core::{Digest, Transfer};
 use serde::Deserialize;
+use starknet_pq_ledger_core::{Digest, Transfer};
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;

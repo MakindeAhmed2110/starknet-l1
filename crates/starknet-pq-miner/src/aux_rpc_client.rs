@@ -13,8 +13,8 @@ use hyper::body::Bytes;
 use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST};
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use ledger_core::{Address, BlockHash, push_lower_hex};
 use serde_json::{Value, json};
+use starknet_pq_ledger_core::{Address, BlockHash, push_lower_hex};
 use starknet_pq_pow::mining_error_codes::{
     INVALID_ADDRESS, NO_WORK, UNDECODABLE_PROOF, UNKNOWN_BLOCK,
 };

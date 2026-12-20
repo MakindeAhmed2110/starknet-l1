@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use ledger_core::{
+use starknet_pq_ledger_core::{
     AccountPolicy, AccountRecord, Amount, BoundedVec, Delay, Digest, GasPrice, KeyHash, LogicalKey,
     NetworkId, Nonce, PendingPolicyChange, PolicyRef, SigningKey, Transfer, Transfers, Triplet,
     TripletIndex,

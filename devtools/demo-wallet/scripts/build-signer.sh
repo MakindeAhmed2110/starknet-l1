@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds the signer (signer/, ledger_core compiled to WebAssembly) into signer-pkg/, and copies
-# its .wasm to public/signer/, where the signer worker fetches it. Needs Rust with the
+# Builds the signer (signer/, starknet-pq-ledger-core compiled to WebAssembly) into signer-pkg/, and
+# copies its .wasm to public/signer/, where the signer worker fetches it. Needs Rust with the
 # wasm32-unknown-unknown target for the repository's pinned toolchain, and wasm-pack.
 set -eu
 cd "$(dirname "$0")/.."

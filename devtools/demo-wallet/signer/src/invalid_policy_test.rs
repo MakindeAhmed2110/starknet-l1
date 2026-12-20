@@ -1,4 +1,4 @@
-use ledger_core::{
+use starknet_pq_ledger_core::{
     AccountPolicy, Address, DecodeError, Digest, Encode, MAX_LOGICAL_KEYS, MAX_TRIPLETS,
     MAX_WATCHERS, PublicKey, SignatureScheme, Transaction, decode_exact,
 };

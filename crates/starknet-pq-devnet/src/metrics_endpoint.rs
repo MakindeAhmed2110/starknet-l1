@@ -6,7 +6,7 @@
 
 use core::fmt::{self, Write as _};
 use core::num::NonZeroU16;
-use ledger_core::GasAmount;
+use starknet_pq_ledger_core::GasAmount;
 use std::io;
 use std::time::Duration;
 

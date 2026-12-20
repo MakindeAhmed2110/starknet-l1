@@ -16,7 +16,7 @@ use crate::transaction::{Amount, Nonce, Transfer, Transfers};
 use crate::tx_execution::{
     ExecutionParams, Pricing, ResolvedSigners, Signers, TxFailure, TxOutcome, execute_tx,
 };
-use ledger_core::{
+use starknet_pq_ledger_core::{
     AccountPolicy, AccountPolicyState, Action, BLOCK_GAS_LIMIT, BoundedVec, Delay, DelayParams,
     DelayedTransfer, DelayedTransferKey, Digest, GasAmount, GasPrice, LogicalKey, NetworkId,
     PublicKey, SchemeSet, TipCaps, TransactionVersion, Triplet, TripletIndex, TxBody,

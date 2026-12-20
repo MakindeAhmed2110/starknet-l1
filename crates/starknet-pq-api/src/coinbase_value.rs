@@ -8,7 +8,7 @@
 
 use core::fmt;
 
-use ledger_core::Amount;
+use starknet_pq_ledger_core::Amount;
 
 /// The decimals of the unit `coinbasevalue` is in: 10^-8 of a coin, as in Bitcoin and the
 /// chains merge-mined with it.

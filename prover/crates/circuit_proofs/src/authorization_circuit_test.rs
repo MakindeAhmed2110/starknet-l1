@@ -5,7 +5,7 @@ use circuit_common::finalize::{ComponentSizes, pad_to_targets, raw_component_siz
 use circuit_common::preprocessed::PreprocessedCircuit;
 use circuits::context::FinalizedContext;
 use circuits::ivalue::IValue;
-use ledger_core::{SignatureScheme, Transaction};
+use starknet_pq_ledger_core::{SignatureScheme, Transaction};
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeAccount, FakeTxGenerator};
 use stwo::core::fields::qm31::QM31;
 

@@ -15,9 +15,9 @@ use std::time::Instant;
 use circuit_proofs::{
     AuthorizationProofConfig, AuthorizationProver, AuthorizationVerifier, ProofFormat, TxSignature,
 };
-use ledger_core::SignatureScheme;
 use num_traits::ToPrimitive;
 use starknet_pq_authorization_proof::AuthorizationEntry;
+use starknet_pq_ledger_core::SignatureScheme;
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
 
 /// Seed of the fake transactions both phases generate.

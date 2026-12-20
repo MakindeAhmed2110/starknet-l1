@@ -1,7 +1,7 @@
 //! Checks-off policy tests only. The RPC decodes a policy before reading the authorization.
 //! Keep these bytes out of the transaction, signing, pricing and guardian approval paths.
 
-use ledger_core::{
+use starknet_pq_ledger_core::{
     Authorization, DecodeError, Encode, GasPrice, MAX_LOGICAL_KEYS, MAX_TRIPLETS, MAX_WATCHERS,
     Metadata, Nonce, RoleLists, Transaction, TransactionVersion, TripletIndex, decode_exact,
     encode_option,

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use ledger_core::{Address, DIGEST_BYTES, Digest};
+use starknet_pq_ledger_core::{Address, DIGEST_BYTES, Digest};
 
 /// Why a string is not the hex the wallet expects.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,7 +1,7 @@
 //! What JavaScript calls: a key type, and free functions that take and return JSON strings.
 //! Each is a thin wrapper over the crate's Rust functions, which the native tests cover.
 
-use ledger_core::{NetworkId, SignatureScheme, Transaction, decode_exact};
+use starknet_pq_ledger_core::{NetworkId, SignatureScheme, Transaction, decode_exact};
 use wasm_bindgen::prelude::*;
 
 use crate::action::{
@@ -191,11 +191,11 @@ pub fn seed_length(scheme_name: &str) -> Result<usize, JsError> {
     Ok(scheme_named(scheme_name)?.seed_bytes())
 }
 
-/// The most gas one block may use (`ledger_core::BLOCK_GAS_LIMIT`): what the chain panel
-/// measures a block's fill against, since the API does not report it.
+/// The most gas one block may use (`starknet_pq_ledger_core::BLOCK_GAS_LIMIT`): what the chain
+/// panel measures a block's fill against, since the API does not report it.
 #[wasm_bindgen(js_name = blockGasLimit)]
 pub fn block_gas_limit() -> u64 {
-    ledger_core::BLOCK_GAS_LIMIT.0
+    starknet_pq_ledger_core::BLOCK_GAS_LIMIT.0
 }
 
 fn scheme_named(name: &str) -> Result<SignatureScheme, JsError> {

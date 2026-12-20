@@ -1,6 +1,6 @@
 //! A signing key and the policy requested for its account. Only the key determines its address.
 
-use ledger_core::{AccountPolicy, Address, PolicyRef, SignatureScheme, SigningKey};
+use starknet_pq_ledger_core::{AccountPolicy, Address, PolicyRef, SignatureScheme, SigningKey};
 use zeroize::Zeroizing;
 
 use crate::seed_key::{SeedKeyError, key_from_seed_hex};

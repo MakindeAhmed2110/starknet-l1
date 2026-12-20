@@ -53,7 +53,7 @@ The inputs are a mnemonic, an optional passphrase, a signature scheme and an acc
 
 ### Scheme names
 
-The name is the one `SignatureScheme::name()` returns in `crates/ledger_core`. It is
+The name is the one `SignatureScheme::name()` returns in `crates/starknet-pq-ledger-core`. It is
 case-sensitive and has no terminator. No name holds a colon, and none may: the colon after
 the name is what ends it in the label. None holds a slash either.
 
@@ -98,7 +98,7 @@ under a scheme is index 0, and it counts up from there.
 
 - **Addresses.** The address of the account a key controls is the ledger's to define: under the
   default account definition it is the hash of the public key with its scheme
-  (`PublicKey::address` in `crates/ledger_core`). The test vectors carry the address the ledger
+  (`PublicKey::address` in `crates/starknet-pq-ledger-core`). The test vectors carry the address the ledger
   gives today, and change with it.
 - **Other keys of an account.** An account's policy can name several keys and a guardian. Which
   index a wallet uses for them is not set here.

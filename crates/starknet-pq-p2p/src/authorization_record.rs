@@ -16,7 +16,7 @@
 
 use core::fmt;
 
-use ledger_core::{
+use starknet_pq_ledger_core::{
     Decode, DecodeError, Encode, KeyHash, MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, PolicyRef,
     PublicKey, Reader, RoleLists, TxHash,
 };

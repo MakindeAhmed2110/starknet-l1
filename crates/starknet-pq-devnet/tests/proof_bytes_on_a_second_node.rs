@@ -14,8 +14,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ledger_core::NonZeroGasPrice;
-use ledger_core::{DecodeError, Encode as _, decode_exact};
 use redb::{Database, ReadableDatabase as _, TableDefinition};
 use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_api::mining_credential::MiningAuth;
@@ -23,6 +21,8 @@ use starknet_pq_devnet::chain_params::{CHAIN_ID, ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{
     DevnetConfig, DevnetProducer, STORAGE_FILE_NAME, launch,
 };
+use starknet_pq_ledger_core::NonZeroGasPrice;
+use starknet_pq_ledger_core::{DecodeError, Encode as _, decode_exact};
 use starknet_pq_miner::aux_block::AuxBlock;
 use starknet_pq_miner::aux_rpc_client::AuxRpcClient;
 use starknet_pq_miner::aux_rpc_endpoint::AuxRpcEndpoint;

@@ -43,11 +43,11 @@ implicit_clone = "deny"
 
 [workspace.dependencies]
 circuit_proofs = { path = "crates/circuit_proofs" }
-ledger_core = { path = "../crates/ledger_core" }
 # The peer protocol's constants for proofs: the stable workspace's crate, by path.
 starknet-pq-authorization-proof = { path = "../crates/starknet-pq-authorization-proof" }
 # A prover is a devnet node that does not mine: the stable workspace's node, by path.
 starknet-pq-devnet = { path = "../crates/starknet-pq-devnet" }
+starknet-pq-ledger-core = { path = "../crates/starknet-pq-ledger-core" }
 starknet-pq-net = { path = "../crates/starknet-pq-net" }
 # The peer protocol, for the node a prover runs: the stable workspace's crate, by path.
 starknet-pq-p2p = { path = "../crates/starknet-pq-p2p" }
@@ -80,9 +80,10 @@ stwo-constraint-framework = { git = "https://github.com/starkware-libs/proving",
 # crates do.
 [profile.dev.package."*"]
 debug = false
-# Both signature schemes' generic code is compiled in ledger_core, where it is instantiated:
-# optimized, SLH-DSA signing takes about 90 ms instead of 2 s. See the root workspace's profile.
-[profile.dev.package.ledger_core]
+# Both signature schemes' generic code is compiled in starknet-pq-ledger-core, where it is
+# instantiated: optimized, SLH-DSA signing takes about 90 ms instead of 2 s. See the root
+# workspace's profile.
+[profile.dev.package.starknet-pq-ledger-core]
 debug = true
 opt-level = 3
 [profile.dev.package.starknet-pq-test-utils]

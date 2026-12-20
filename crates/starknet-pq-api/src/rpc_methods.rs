@@ -6,7 +6,7 @@ use jsonrpsee::RpcModule;
 use jsonrpsee::core::RegisterMethodError;
 use jsonrpsee::types::error::ErrorCode;
 use jsonrpsee::types::{ErrorObjectOwned, Params};
-use ledger_core::{
+use starknet_pq_ledger_core::{
     AlertTransitionError, DecodeError, PolicyAction, PolicyChangeError, PreparationError,
     RoleListError, SignaturePosition, SignerError, TxBodyError, decode_exact,
 };

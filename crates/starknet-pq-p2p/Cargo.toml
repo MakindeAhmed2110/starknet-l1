@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 hashlink = "0.12.2"
-ledger_core = { path = "../ledger_core" }
+starknet-pq-ledger-core = { path = "../starknet-pq-ledger-core" }
 ruint.workspace = true
 starknet-pq-authorization-proof = { path = "../starknet-pq-authorization-proof" }
 starknet-pq-pow = { path = "../starknet-pq-pow" }

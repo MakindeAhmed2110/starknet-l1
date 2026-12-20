@@ -1,5 +1,5 @@
-use ledger_core::{Amount, GasAmount, GasPrice};
 use serde_json::json;
+use starknet_pq_ledger_core::{Amount, GasAmount, GasPrice};
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::units::Height;
 use starknet_pq_pow::aux_pow::AuxPowError;

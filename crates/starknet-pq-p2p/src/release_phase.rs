@@ -10,7 +10,9 @@
 
 use std::collections::HashMap;
 
-use ledger_core::{DelayedTransferKey, ReleaseDecision, delayed_transfer_weight, release_decision};
+use starknet_pq_ledger_core::{
+    DelayedTransferKey, ReleaseDecision, delayed_transfer_weight, release_decision,
+};
 
 use crate::block_state::BlockState;
 use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};

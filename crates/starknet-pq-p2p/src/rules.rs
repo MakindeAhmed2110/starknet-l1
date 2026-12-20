@@ -7,8 +7,8 @@ use std::fmt;
 use crate::block::BlockHeader;
 use crate::hash::BlockHash;
 use crate::storage::StoredHeader;
-use ledger_core::{Amount, GasAmount, GasPrice, NonZeroGasPrice};
 use ruint::aliases::U256;
+use starknet_pq_ledger_core::{Amount, GasAmount, GasPrice, NonZeroGasPrice};
 use starknet_pq_pow::aux_pow::ChainId;
 use starknet_pq_pow::compact_target::CompactTarget;
 

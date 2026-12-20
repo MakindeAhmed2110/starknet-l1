@@ -1,4 +1,4 @@
-use ledger_core::{GasAmount, GasPrice, NonZeroGasPrice};
+use starknet_pq_ledger_core::{GasAmount, GasPrice, NonZeroGasPrice};
 
 use starknet_pq_p2p::storage::BlockStatus;
 use starknet_pq_p2p::units::Height;

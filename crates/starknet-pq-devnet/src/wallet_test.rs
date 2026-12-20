@@ -1,4 +1,4 @@
-use ledger_core::{
+use starknet_pq_ledger_core::{
     AccountPolicyState, BLOCK_GAS_LIMIT, BoundedVec, DelayParams, Digest, LogicalKey,
     METADATA_BYTES, NumRequiredSignatures, PendingPolicyChange, PreparationError, PublicKey,
     SchemeSet, SignaturePosition, SignatureScheme, SignerError, TipCaps, Transfer, Triplet,
@@ -91,7 +91,7 @@ fn test_the_wallet_combines_and_sorts_before_signing_and_rejects_self_payment() 
     assert_eq!(
         wallet.send(0, own, 1_000),
         Err(OrderError::InvalidBody(
-            ledger_core::TxBodyError::SelfTransfer
+            starknet_pq_ledger_core::TxBodyError::SelfTransfer
         ))
     );
     let transfer = |byte, amount| Transfer {
@@ -141,7 +141,7 @@ fn test_the_wallet_signs_a_priority_equal_to_the_price_and_refuses_one_above_it(
     assert_eq!(
         wallet.send(0, above, 1_000),
         Err(OrderError::InvalidBody(
-            ledger_core::TxBodyError::PriorityAbovePrice
+            starknet_pq_ledger_core::TxBodyError::PriorityAbovePrice
         ))
     );
     assert!(wallet.is_idle(0));

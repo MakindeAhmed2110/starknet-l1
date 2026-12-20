@@ -2,8 +2,8 @@
 //! with the config its proofs are made and checked with and the keys of its circuits.
 
 use circuit_common::finalize::ComponentSizes;
-use ledger_core::DIGEST_BYTES;
 use starknet_pq_authorization_proof::STANDARD_PROOF_FORMAT;
+use starknet_pq_ledger_core::DIGEST_BYTES;
 use stwo::core::fri::FriParams;
 
 use crate::authorization_verifier::CircuitKeys;

@@ -1,5 +1,5 @@
 use crate::transaction::test_support::{configured, policy};
-use ledger_core::Delay;
+use starknet_pq_ledger_core::Delay;
 
 use super::*;
 use crate::hash::{Digest, TxHash};
@@ -110,7 +110,7 @@ fn test_a_block_state_holds_the_tables_read_by_key_and_gives_their_undo_rows_in_
 
     // One row of each of two tables is written, the higher address first.
     let funded = |balance: u128| AccountRecord {
-        balance: ledger_core::Amount(balance),
+        balance: starknet_pq_ledger_core::Amount(balance),
         ..AccountRecord::default()
     };
     assert_eq!(state.account(address(2)), AccountRecord::default());
@@ -176,9 +176,9 @@ fn queued_transfer(sender: Address) -> DelayedTransfer {
         1_000,
         0,
         1,
-        ledger_core::Transfers::new(vec![ledger_core::Transfer {
+        starknet_pq_ledger_core::Transfers::new(vec![starknet_pq_ledger_core::Transfer {
             recipient: address(0xee),
-            amount: ledger_core::Amount(500),
+            amount: starknet_pq_ledger_core::Amount(500),
         }])
         .expect("one transfer is a list of transfers"),
     )
@@ -219,7 +219,7 @@ fn test_a_block_state_holds_the_queue_under_the_checkpoints_of_the_tables_and_gi
         Ok(key(60, 1))
     );
     let funded = AccountRecord {
-        balance: ledger_core::Amount(5),
+        balance: starknet_pq_ledger_core::Amount(5),
         ..AccountRecord::default()
     };
     state.set_account(address(2), funded.clone());

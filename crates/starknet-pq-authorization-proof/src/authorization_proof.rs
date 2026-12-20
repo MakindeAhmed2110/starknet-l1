@@ -9,8 +9,8 @@
 
 use core::fmt;
 
-use ledger_core::domain_tags::AUTHORIZATION_LIST_TAG;
-use ledger_core::{
+use starknet_pq_ledger_core::domain_tags::AUTHORIZATION_LIST_TAG;
+use starknet_pq_ledger_core::{
     BoundedBytes, DIGEST_BYTES, Decode, DecodeError, Digest, Encode, KeyHash, LedgerHash,
     LedgerHasher, Reader, TxHash,
 };

@@ -1,6 +1,6 @@
-use ledger_core::{DecodeError, Encode, decode_exact};
-use ledger_core::{LedgerHash, LedgerHasher, hash_pair};
 use proptest::prelude::*;
+use starknet_pq_ledger_core::{DecodeError, Encode, decode_exact};
+use starknet_pq_ledger_core::{LedgerHash, LedgerHasher, hash_pair};
 
 use super::*;
 use crate::block::BlockHeader;

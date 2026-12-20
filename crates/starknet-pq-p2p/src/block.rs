@@ -2,10 +2,10 @@
 
 use crate::hash::{Address, BlockHash, Digest};
 use crate::tx_list_entry::TxListEntry;
-use ledger_core::domain_tags::BLOCK_HASH_TAG;
-use ledger_core::hash_encoded;
-use ledger_core::quantities::GAS_PRICE_BYTES;
-use ledger_core::{
+use starknet_pq_ledger_core::domain_tags::BLOCK_HASH_TAG;
+use starknet_pq_ledger_core::hash_encoded;
+use starknet_pq_ledger_core::quantities::GAS_PRICE_BYTES;
+use starknet_pq_ledger_core::{
     Decode, DecodeError, Encode, GasAmount, GasPrice, Height, Reader, decode_list, encode_list,
 };
 use starknet_pq_pow::aux_pow::AuxPow;

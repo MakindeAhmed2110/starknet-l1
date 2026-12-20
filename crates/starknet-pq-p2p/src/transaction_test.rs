@@ -1,5 +1,5 @@
 use crate::transaction::test_support::TEST_NETWORK;
-use ledger_core::{
+use starknet_pq_ledger_core::{
     Decode, DecodeError, Encode, LedgerHash, LedgerHasher, Reader, SchemeSet, action_max_cost,
     decode_exact,
 };

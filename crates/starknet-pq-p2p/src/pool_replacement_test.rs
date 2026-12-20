@@ -1,4 +1,4 @@
-use ledger_core::{Delay, GasPrice, TipCaps};
+use starknet_pq_ledger_core::{Delay, GasPrice, TipCaps};
 
 use crate::pool_replacement::{PoolAction, ReplacementBid, ReplacementRefusal};
 

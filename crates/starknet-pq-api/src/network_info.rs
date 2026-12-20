@@ -1,8 +1,8 @@
 //! What `spq_getNetwork` answers: facts about the network and the build that do not change
 //! while the process runs, which the process supplies when it starts the API.
 
-use ledger_core::{DelayParams, GasAmount, GasPrice, NetworkId, SignatureScheme};
 use serde::Serialize;
+use starknet_pq_ledger_core::{DelayParams, GasAmount, GasPrice, NetworkId, SignatureScheme};
 
 use starknet_pq_p2p::hash::BlockHash;
 

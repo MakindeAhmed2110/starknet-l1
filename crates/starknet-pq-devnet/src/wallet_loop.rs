@@ -7,8 +7,8 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ledger_core::transaction::Transaction;
-use ledger_core::{Address, Nonce, TxHash};
+use starknet_pq_ledger_core::transaction::Transaction;
+use starknet_pq_ledger_core::{Address, Nonce, TxHash};
 use starknet_pq_net::service::{AccountAtHead, NodeHandle, ServiceStopped, TxStatus};
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::hash::BlockHash;

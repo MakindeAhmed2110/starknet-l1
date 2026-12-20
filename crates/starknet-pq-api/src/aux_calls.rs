@@ -13,8 +13,8 @@
 
 use std::sync::Arc;
 
-use ledger_core::UNIT_DECIMALS;
 use serde_json::{Value, json};
+use starknet_pq_ledger_core::UNIT_DECIMALS;
 use starknet_pq_net::service::NodeHandle;
 use starknet_pq_p2p::hash::{Address, BlockHash, DIGEST_BYTES, Digest};
 use starknet_pq_p2p::node::{AddressCandidate, AuxProofRefusal, CandidateRefusal};

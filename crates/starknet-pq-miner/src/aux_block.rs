@@ -9,8 +9,8 @@
 
 use core::fmt;
 
-use ledger_core::{BlockHash, DIGEST_BYTES, Digest, Height, lower_hex_digit_value};
 use serde_json::{Map, Value};
+use starknet_pq_ledger_core::{BlockHash, DIGEST_BYTES, Digest, Height, lower_hex_digit_value};
 use starknet_pq_pow::aux_pow::ChainId;
 use starknet_pq_pow::compact_target::{CompactTarget, CompactTargetError, FullTarget};
 

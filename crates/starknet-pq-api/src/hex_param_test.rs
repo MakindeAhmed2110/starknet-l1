@@ -1,5 +1,5 @@
-use ledger_core::to_prefixed_hex;
 use proptest::prelude::*;
+use starknet_pq_ledger_core::to_prefixed_hex;
 
 use super::*;
 

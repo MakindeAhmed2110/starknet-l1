@@ -1,6 +1,6 @@
 //! Fixed public inputs and fake signing keys for the committed two-signature proof.
 
-use ledger_core::{SignatureScheme, SigningKey, TxHash};
+use starknet_pq_ledger_core::{SignatureScheme, SigningKey, TxHash};
 
 use crate::FakeRng;
 

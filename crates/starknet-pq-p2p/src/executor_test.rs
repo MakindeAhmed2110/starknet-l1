@@ -1,10 +1,10 @@
-use ledger_core::{
+use proptest::prelude::*;
+use starknet_pq_ledger_core::{
     AccountPolicy, AccountPolicyState, Action, BLOCK_GAS_LIMIT, BoundedVec, Delay, Digest,
     GasEffect, Height, LogicalKey, NetworkId, PreparationError, SchemeSet, SignaturePosition,
     SignerError, TransactionVersion, Triplet, TxBody, TxBodyError, action_gas,
     num_required_signatures,
 };
-use proptest::prelude::*;
 use std::collections::HashMap;
 
 use super::*;

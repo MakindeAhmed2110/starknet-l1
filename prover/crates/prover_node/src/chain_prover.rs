@@ -469,7 +469,8 @@ impl ChainProver {
                 output: digest.0,
             },
             Some(held) => {
-                let output = verifier.combined_output(&ledger_core::Digest(held.output), &digest);
+                let output = verifier
+                    .combined_output(&starknet_pq_ledger_core::Digest(held.output), &digest);
                 // The fold waits for a worker for as long as none is free, or none is
                 // connected. The loop does not wait with it past its next look at the chain:
                 // it keeps the fold, goes on watching the chain, and comes back to it.

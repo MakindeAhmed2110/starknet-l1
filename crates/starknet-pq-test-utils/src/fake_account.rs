@@ -3,7 +3,7 @@
 use core::fmt;
 
 use crate::FAKE_NETWORK;
-use ledger_core::{
+use starknet_pq_ledger_core::{
     AccountPolicy, Address, RoleLists, SchemeLengthError, SignatureScheme, SigningError,
     SigningKey, Transaction, TxBody,
 };

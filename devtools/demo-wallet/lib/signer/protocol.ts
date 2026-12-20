@@ -1,7 +1,7 @@
 /**
- * The messages between the page and the signer worker, which runs `ledger_core` compiled to
- * WebAssembly off the main thread: an SLH-BLAKE2s-128s signature takes about a quarter of a
- * second, too long to block the page.
+ * The messages between the page and the signer worker, which runs `starknet-pq-ledger-core`
+ * compiled to WebAssembly off the main thread: an SLH-BLAKE2s-128s signature takes about a quarter
+ * of a second, too long to block the page.
  */
 
 import type { KeyRef } from "../accounts";

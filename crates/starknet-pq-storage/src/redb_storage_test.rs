@@ -1,14 +1,14 @@
 use starknet_pq_pow::compact_target::CompactTarget;
 
-use ledger_core::transaction::{Transfer, Transfers};
-use ledger_core::{
+use proptest::prelude::*;
+use redb::TableHandle;
+use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
+use starknet_pq_ledger_core::transaction::{Transfer, Transfers};
+use starknet_pq_ledger_core::{
     AccountPolicy, Action, Amount, Authorization, BLOCK_GAS_LIMIT, Delay, DelayParams, Digest,
     GasAmount, GasPrice, NetworkId, NonZeroGasPrice, Nonce, PublicKey, RoleLists, SchemeSet,
     Signature, SignatureScheme, TipCaps, TransactionVersion, TripletIndex,
 };
-use proptest::prelude::*;
-use redb::TableHandle;
-use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain::{ChainIndex, ChainRecoveryError};

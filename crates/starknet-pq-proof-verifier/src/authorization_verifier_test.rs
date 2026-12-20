@@ -1,7 +1,7 @@
 //! The verifier of each format: it refuses an empty list, and bytes that are not a proof in its
 //! layout.
 
-use ledger_core::{Digest, KeyHash, TxHash};
+use starknet_pq_ledger_core::{Digest, KeyHash, TxHash};
 
 use crate::authorization_verifier::{
     AuthorizationVerifier, MAX_AUTHORIZATION_PROOF_BYTES, NoLeafSignaturesError, VerifyError,

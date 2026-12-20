@@ -1,9 +1,9 @@
 //! An account's policy in force and the change pending on it, as `spq_getAccount` gives them.
-//! Both take the JSON of `ledger_core`'s policy; the policy in force is `null` while the account
-//! is on the network's initial policy.
+//! Both take the JSON of `starknet-pq-ledger-core`'s policy; the policy in force is `null` while
+//! the account is on the network's initial policy.
 
-use ledger_core::{AccountPolicy, PolicyRef, TripletIndex, due};
 use serde::Serialize;
+use starknet_pq_ledger_core::{AccountPolicy, PolicyRef, TripletIndex, due};
 use starknet_pq_p2p::node::PolicyStateAtHead;
 
 use crate::decimal_u64::DecimalU64;

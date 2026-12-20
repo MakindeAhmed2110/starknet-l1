@@ -1,10 +1,10 @@
 //! What the methods return, as JSON: field names in snake case, hashes and addresses as hex,
 //! every integer wider than 32 bits as a decimal string.
 
-use ledger_core::{
+use serde::Serialize;
+use starknet_pq_ledger_core::{
     Amount, Delay, Digest, Encode, GasAmount, GasPrice, Nonce, PublicKey, to_prefixed_hex,
 };
-use serde::Serialize;
 use starknet_pq_net::service::{
     AccountAtHead, BlockContents, BlockParts, HeadWithHeader, TxStatus,
 };

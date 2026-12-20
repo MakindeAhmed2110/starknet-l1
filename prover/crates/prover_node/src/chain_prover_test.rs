@@ -6,9 +6,9 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use ledger_core::NonZeroGasPrice;
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_devnet::chain_params::ChainParams;
+use starknet_pq_ledger_core::NonZeroGasPrice;
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
 use starknet_pq_net::transport::NoSessionAuth;
 use starknet_pq_p2p::chain_proof::ChainProof;

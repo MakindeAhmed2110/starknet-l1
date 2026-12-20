@@ -1,5 +1,5 @@
 use super::*;
-use ledger_core::decode_exact;
+use starknet_pq_ledger_core::decode_exact;
 
 #[test]
 fn units_round_trip() {

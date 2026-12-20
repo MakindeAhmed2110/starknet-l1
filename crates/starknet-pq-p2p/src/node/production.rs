@@ -2,7 +2,7 @@
 //! candidates it makes for the reward addresses miners name, and storing its own block once a
 //! proof of work comes for one.
 
-use ledger_core::{GasPrice, priority_fee_per_gas};
+use starknet_pq_ledger_core::{GasPrice, priority_fee_per_gas};
 use std::sync::Arc;
 use tracing::{debug, info};
 

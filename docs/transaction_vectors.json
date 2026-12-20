@@ -1,5 +1,5 @@
 {
-  "source": "docs/transaction_vectors.py, an implementation apart from ledger_core.",
+  "source": "docs/transaction_vectors.py, an implementation apart from starknet-pq-ledger-core.",
   "vectors": [
     {
       "name": "one_transfer",

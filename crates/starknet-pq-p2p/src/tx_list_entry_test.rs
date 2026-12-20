@@ -1,10 +1,10 @@
 use std::slice::from_ref;
 
-use ledger_core::{
+use proptest::prelude::*;
+use starknet_pq_ledger_core::{
     DecodeError, Encode, MAX_LOGICAL_KEYS, RoleListError, RoleLists, SignaturePosition, TxHash,
     decode_exact,
 };
-use proptest::prelude::*;
 
 use crate::authorization_record::RecordSigners;
 use crate::merkle::tx_list_root;

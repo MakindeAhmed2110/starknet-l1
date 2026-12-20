@@ -1,5 +1,7 @@
-use ledger_core::{Delay, Digest, GasAmount, GasPrice, PublicKey, RoleLists, SignatureScheme};
 use proptest::prelude::*;
+use starknet_pq_ledger_core::{
+    Delay, Digest, GasAmount, GasPrice, PublicKey, RoleLists, SignatureScheme,
+};
 use starknet_pq_p2p::authorization_record::{KeyBits, SignerKeys};
 use starknet_pq_p2p::hash::{Address, TxHash};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
@@ -667,7 +669,7 @@ fn a_block_undo_entry_whose_account_policy_state_is_malformed_is_refused() {
         }))
     );
     let mut reader = Reader::new(&row);
-    ledger_core::AccountPolicy::decode_from(&mut reader).unwrap();
+    starknet_pq_ledger_core::AccountPolicy::decode_from(&mut reader).unwrap();
     let count_start = row.len() - reader.remaining_len();
     assert_eq!(
         entry_error(&row[..count_start]),

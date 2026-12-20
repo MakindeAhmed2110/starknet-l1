@@ -1,8 +1,8 @@
-use ledger_core::{
+use proptest::prelude::*;
+use starknet_pq_ledger_core::{
     DecodeError, Delay, Digest, Encode, KeyHash, MAX_LOGICAL_KEYS, PolicyRef, RoleLists, TxHash,
     decode_exact,
 };
-use proptest::prelude::*;
 
 use crate::authorization_record::{
     AuthorizationRecord, KeyBits, NotTheSigners, RecordSigners, SignerKeys, check_record,

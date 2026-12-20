@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use ledger_core::{BLOCK_GAS_LIMIT, GasPrice, KIND_GAS_MAX, TipCaps};
+use starknet_pq_ledger_core::{BLOCK_GAS_LIMIT, GasPrice, KIND_GAS_MAX, TipCaps};
 
 use super::test_support::config;
 use super::*;

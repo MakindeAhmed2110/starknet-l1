@@ -1,5 +1,5 @@
-use ledger_core::NonZeroGasPrice;
-use ledger_core::{AccountRecord, RoleLists};
+use starknet_pq_ledger_core::NonZeroGasPrice;
+use starknet_pq_ledger_core::{AccountRecord, RoleLists};
 use starknet_pq_p2p::node::PolicyStateAtHead;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
@@ -330,7 +330,7 @@ fn test_the_overdrawn_amount_exceeds_fees_at_the_default_price() {
             keep_nonces: 2,
         },
     );
-    let balance = ledger_core::AccountRecord {
+    let balance = starknet_pq_ledger_core::AccountRecord {
         balance: WORKER_BALANCE,
         nonce: Nonce(5),
     };

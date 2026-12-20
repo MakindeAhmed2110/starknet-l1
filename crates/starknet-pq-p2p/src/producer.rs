@@ -2,7 +2,7 @@
 //! transactions are chosen.
 
 use core::cmp::Reverse;
-use ledger_core::{Amount, GasAmount, GasPrice};
+use starknet_pq_ledger_core::{Amount, GasAmount, GasPrice};
 
 use crate::block::BlockHeader;
 use crate::hash::{Address, BlockHash, Digest, TxHash};

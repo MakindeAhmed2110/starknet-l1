@@ -1,5 +1,5 @@
-use ledger_core::{BLOCK_GAS_LIMIT, DelayParams, GasPrice, TipCaps};
 use serde_json::json;
+use starknet_pq_ledger_core::{BLOCK_GAS_LIMIT, DelayParams, GasPrice, TipCaps};
 
 use super::DelayParamsInfo;
 

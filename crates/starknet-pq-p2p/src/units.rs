@@ -3,19 +3,19 @@
 
 use core::fmt;
 
-use ledger_core::{Decode, DecodeError, Encode, Reader};
+use starknet_pq_ledger_core::{Decode, DecodeError, Encode, Reader};
 
 /// A block height: the ledger crate's, which wallets and miners name blocks by too.
-pub use ledger_core::Height;
+pub use starknet_pq_ledger_core::Height;
 
 /// An amount of gas and a price per unit of gas: the ledger crate's, which a header's `gas_used`, a
 /// network's gas limits and the pool's prices are held in.
-pub use ledger_core::{GasAmount, GasPrice};
+pub use starknet_pq_ledger_core::{GasAmount, GasPrice};
 
 /// Which Starknet L1 network a node belongs to (the same value as in its discovery record). It
 /// is the ledger crate's, the one a transaction names, so that a node compares the two as one
 /// type.
-pub use ledger_core::NetworkId;
+pub use starknet_pq_ledger_core::NetworkId;
 
 /// A version of the peer protocol. Two peers speak the highest version both support.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

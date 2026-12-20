@@ -2,8 +2,9 @@
 //! the network ID and the account's index, and the policy it starts with.
 //!
 //! The devnet node builds its genesis from them, and the demo wallet's signer, compiled to
-//! WebAssembly, derives the same keys in a browser, so this crate depends on `ledger_core`
-//! alone. The seeds are public: nothing here is fit for an account of value.
+//! WebAssembly, derives the same keys in a browser, so this crate depends on
+//! `starknet-pq-ledger-core` alone. The seeds are public: nothing here is fit for an account of
+//! value.
 
 mod funded_account;
 

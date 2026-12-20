@@ -3,8 +3,8 @@
 
 use jsonrpsee::types::ErrorObjectOwned;
 use jsonrpsee::types::error::{INTERNAL_ERROR_CODE, INTERNAL_ERROR_MSG};
-use ledger_core::{GasPrice, Nonce};
 use serde_json::{Value, json};
+use starknet_pq_ledger_core::{GasPrice, Nonce};
 use starknet_pq_net::service::{BlockReadError, ServiceStopped};
 use starknet_pq_p2p::hash::TxHash;
 use tracing::error;

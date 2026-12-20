@@ -1,4 +1,4 @@
-use ledger_core::{Amount, GasAmount, GasPrice};
+use starknet_pq_ledger_core::{Amount, GasAmount, GasPrice};
 use starknet_pq_p2p::hash::{Address, Digest};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::Height;

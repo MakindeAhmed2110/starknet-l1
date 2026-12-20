@@ -2,8 +2,8 @@
 //! Only final payments and drops enter the header and the public release list.
 //! Nodes derive both lists from the parent state and block timestamp.
 
-use ledger_core::domain_tags::{RELEASE_EMPTY_TAG, RELEASE_LEAF_TAG, RELEASE_NODE_TAG};
-use ledger_core::{Decode, DecodeError, Encode, Reader};
+use starknet_pq_ledger_core::domain_tags::{RELEASE_EMPTY_TAG, RELEASE_LEAF_TAG, RELEASE_NODE_TAG};
+use starknet_pq_ledger_core::{Decode, DecodeError, Encode, Reader};
 
 use crate::hash::{Digest, TxHash};
 use crate::merkle::{ListTags, PathSibling, list_path, list_root, root_of_path};

@@ -1,7 +1,7 @@
 //! Validate complete wallet proposals with the same constructors as the node.
 use std::fmt;
 
-use ledger_core::{
+use starknet_pq_ledger_core::{
     AccountPolicy, BoundedVec, Delay, LogicalKey, MAX_TRIPLETS, PolicyError, PublicKey,
     SignatureScheme, Triplet, TripletError, decode_exact,
 };

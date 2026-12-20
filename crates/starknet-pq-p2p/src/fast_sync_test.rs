@@ -8,7 +8,7 @@
 //! extending run on blocks with transactions, with a verifier of their own.
 
 use crate::transaction::test_support::TEST_NETWORK;
-use ledger_core::{
+use starknet_pq_ledger_core::{
     AccountPolicy, BoundedVec, Delay, GasPrice, LogicalKey, RoleLists, Triplet, hash_pair,
 };
 

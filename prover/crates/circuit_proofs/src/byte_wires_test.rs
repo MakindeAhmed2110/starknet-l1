@@ -10,8 +10,8 @@ use blake2::{Blake2s256, Digest as _};
 use circuits::context::Context;
 use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::guess;
-use ledger_core::domain_tags::TX_HASH_TAG;
-use ledger_core::hash::domain_prefix;
+use starknet_pq_ledger_core::domain_tags::TX_HASH_TAG;
+use starknet_pq_ledger_core::hash::domain_prefix;
 use stwo::core::fields::m31::M31;
 use stwo::core::fields::qm31::QM31;
 

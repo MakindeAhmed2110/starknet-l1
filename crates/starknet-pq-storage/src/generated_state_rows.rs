@@ -1,12 +1,12 @@
 //! Account policies, delayed transfers and watcher histories for the storage tests.
 
-use ledger_core::transaction::{MAX_RECIPIENTS, Transfer, Transfers};
-use ledger_core::{
+use proptest::prelude::*;
+use starknet_pq_ledger_core::transaction::{MAX_RECIPIENTS, Transfer, Transfers};
+use starknet_pq_ledger_core::{
     AccountPolicy, AccountPolicyState, Amount, BoundedVec, Delay, DelayedTransfer,
     DelayedTransferKey, Digest, LogicalKey, MAX_BLOCK_TIMESTAMP, PublicKey, SignatureScheme,
     Triplet, TripletIndex, WatcherState,
 };
-use proptest::prelude::*;
 use starknet_pq_p2p::hash::{Address, TxHash};
 
 fn policy(seeds: Vec<u8>, watchers: Vec<Address>, delay: Delay) -> AccountPolicy {

@@ -1,6 +1,6 @@
 //! Scenario tests for the node state machine, one per flow of the design.
 
-use ledger_core::{
+use starknet_pq_ledger_core::{
     AccountPolicy, AccountPolicyState, BoundedVec, DELAYED_ROW_GAS, DecodeError, Delay,
     Encode as _, GasAmount, GasPrice, LogicalKey, Metadata, NetworkId, NonZeroGasPrice,
     PreparationError, RoleLists, SignaturePosition, SignatureScheme, SignerError, SigningKey,

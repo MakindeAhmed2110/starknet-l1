@@ -954,7 +954,9 @@ function parseLogicalKey(value: unknown): PolicyView["keys"][number] {
   return { slots: second === null ? [firstSlot] : [firstSlot, parseKey(second)] };
 }
 
-/** `ledger_core::Delay` as the node names it, indexed by wire tag as `DELAY_SECONDS` is. */
+/**
+ * `starknet_pq_ledger_core::Delay` as the node names it, indexed by wire tag as `DELAY_SECONDS` is.
+ */
 export const DELAY_NAMES = [
   "zero", "ten_minutes", "thirty_minutes", "two_hours", "six_hours", "one_day",
   "two_days", "four_days", "one_week", "two_weeks", "four_weeks", "eight_weeks",

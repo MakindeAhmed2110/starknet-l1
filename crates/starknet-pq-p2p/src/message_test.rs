@@ -4,8 +4,8 @@ use crate::block::test_support::{header, relayed, with_aux_pow};
 use crate::proven_ranges_reply::{ListedRange, RangeListing};
 use crate::transaction::test_support::transaction;
 use crate::tx_list_entry::test_support::keys;
-use ledger_core::{MAX_LOGICAL_KEYS, decode_exact};
 use starknet_pq_authorization_proof::ProofBytes;
+use starknet_pq_ledger_core::{MAX_LOGICAL_KEYS, decode_exact};
 
 fn sample_handshake() -> Handshake {
     Handshake {

@@ -1,5 +1,5 @@
-use ledger_core::{Amount, GasAmount, GasPrice};
 use proptest::prelude::*;
+use starknet_pq_ledger_core::{Amount, GasAmount, GasPrice};
 use starknet_pq_pow::compact_target::CompactTarget;
 
 use super::*;

@@ -21,7 +21,7 @@
 //! burned, and its gas at its priority fee, which goes to the block's producer.
 
 use hashlink::LruCache;
-use ledger_core::{GasAmount, GasPrice};
+use starknet_pq_ledger_core::{GasAmount, GasPrice};
 use std::hash::RandomState;
 
 use crate::block::BlockHeader;

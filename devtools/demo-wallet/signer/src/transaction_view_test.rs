@@ -2,8 +2,8 @@ use super::{SignerView, TransactionView, TransferView, policy_view, view_transac
 use crate::action::{ActionKindRequest, ActionRequest, SigningMode, TransferLine, tx_body};
 use crate::hex_bytes::to_hex;
 use crate::wallet_account::WalletAccount;
-use ledger_core::transaction::Transaction;
-use ledger_core::{
+use starknet_pq_ledger_core::transaction::Transaction;
+use starknet_pq_ledger_core::{
     Action, Delay, Encode, Metadata, NetworkId, RoleLists, SignatureScheme, SigningKey,
     TripletIndex, TxBody, decode_exact,
 };

@@ -4,7 +4,7 @@
 
 use core::fmt;
 
-use ledger_core::{Decode, DecodeError, Encode, Reader, encode_len};
+use starknet_pq_ledger_core::{Decode, DecodeError, Encode, Reader, encode_len};
 
 use crate::authorization_record::AuthorizationRecord;
 use crate::hash::BlockHash;

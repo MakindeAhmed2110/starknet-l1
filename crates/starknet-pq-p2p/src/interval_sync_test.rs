@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::iter::once;
 
-use ledger_core::{Amount, Delay, RoleLists};
+use starknet_pq_ledger_core::{Amount, Delay, RoleLists};
 
 use crate::authorization_record::{AuthorizationRecord, KeyBits, RecordSigners, SignerKeys};
 use crate::block::test_support::{header, relayed};
@@ -1232,9 +1232,9 @@ fn queued_transfer(tx_byte: u8) -> DelayedTransfer {
         1_000,
         0,
         1,
-        ledger_core::Transfers::new(vec![ledger_core::Transfer {
+        starknet_pq_ledger_core::Transfers::new(vec![starknet_pq_ledger_core::Transfer {
             recipient: Address::from([0xee; 32]),
-            amount: ledger_core::Amount(500),
+            amount: starknet_pq_ledger_core::Amount(500),
         }])
         .expect("one transfer is a list of transfers"),
     )

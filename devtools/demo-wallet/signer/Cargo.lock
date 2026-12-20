@@ -180,12 +180,12 @@ name = "demo-wallet-signer"
 version = "0.0.0"
 dependencies = [
  "hmac",
- "ledger_core",
  "proptest",
  "serde",
  "serde_json",
  "sha2",
  "starknet-pq-devnet-accounts",
+ "starknet-pq-ledger-core",
  "wasm-bindgen",
  "zeroize",
 ]
@@ -322,16 +322,6 @@ checksum = "d8f198d1db720e4940b5a493201d199d9f24f568f8f746bd13706243a2f71598"
 dependencies = [
  "cfg-if",
  "cpufeatures",
-]
-
-[[package]]
-name = "ledger_core"
-version = "0.1.0"
-dependencies = [
- "blake2",
- "sha2",
- "slh-dsa",
- "zeroize",
 ]
 
 [[package]]
@@ -604,7 +594,17 @@ dependencies = [
 name = "starknet-pq-devnet-accounts"
 version = "0.1.0"
 dependencies = [
- "ledger_core",
+ "starknet-pq-ledger-core",
+]
+
+[[package]]
+name = "starknet-pq-ledger-core"
+version = "0.1.0"
+dependencies = [
+ "blake2",
+ "sha2",
+ "slh-dsa",
+ "zeroize",
 ]
 
 [[package]]

@@ -1,5 +1,5 @@
-use ledger_core::to_prefixed_hex;
 use serde_json::json;
+use starknet_pq_ledger_core::to_prefixed_hex;
 use starknet_pq_p2p::hash::{BlockHash, Digest};
 
 use super::*;

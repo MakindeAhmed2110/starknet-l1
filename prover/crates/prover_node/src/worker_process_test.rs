@@ -12,8 +12,8 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use circuit_proofs::{AuthorizationVerifier, TxSignature, VerifyError};
-use ledger_core::{Digest, SignatureScheme};
 use starknet_pq_authorization_proof::AuthorizationEntry;
+use starknet_pq_ledger_core::{Digest, SignatureScheme};
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 

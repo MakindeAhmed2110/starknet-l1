@@ -1,14 +1,14 @@
 use std::collections::BTreeSet;
 
-use ledger_core::domain_tags::{BLOCK_HASH_TAG, TX_HASH_TAG};
-use ledger_core::{
+use proptest::prelude::*;
+use serde_json::{Value, json};
+use starknet_pq_ledger_core::domain_tags::{BLOCK_HASH_TAG, TX_HASH_TAG};
+use starknet_pq_ledger_core::{
     AccountPolicy, BoundedVec, Delay, GasAmount, GasPrice, LogicalKey, METADATA_BYTES, Metadata,
     NetworkId, PublicKey, RoleLists, SignatureScheme, TransactionVersion, Triplet, TripletIndex,
 };
-use ledger_core::{Decode, decode_exact};
-use ledger_core::{LedgerHash, LedgerHasher};
-use proptest::prelude::*;
-use serde_json::{Value, json};
+use starknet_pq_ledger_core::{Decode, decode_exact};
+use starknet_pq_ledger_core::{LedgerHash, LedgerHasher};
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::{BlockHash, Digest};
 use starknet_pq_p2p::node::{PolicyStateAtHead, TxInclusion};

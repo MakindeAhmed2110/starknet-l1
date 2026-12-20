@@ -59,16 +59,17 @@ circuits-stark-verifier = { git = "https://github.com/starkware-libs/proving", r
 stwo = { git = "https://github.com/starkware-libs/proving", rev = "27d1eff8e5cb5bc122382062a49d119fbee8e148" }
 stwo-constraint-framework = { git = "https://github.com/starkware-libs/proving", rev = "27d1eff8e5cb5bc122382062a49d119fbee8e148" }
 # SLH-DSA (FIPS 205), one of the two signature schemes behind addresses and authorizations; the
-# other is this repository's own code in ledger_core. Pinned exactly: 0.2 is a release candidate,
-# where the stable 0.1 pulls pre-release dependencies of its own. Keys come from seeds and signing
-# is deterministic. Its PKCS#8 support is not optional, so `pkcs8` is compiled for it; nothing here
-# uses it.
+# other is this repository's own code in starknet-pq-ledger-core. Pinned exactly: 0.2 is a release
+# candidate, where the stable 0.1 pulls pre-release dependencies of its own. Keys come from seeds
+# and signing is deterministic. Its PKCS#8 support is not optional, so `pkcs8` is compiled for it;
+# nothing here uses it.
 slh-dsa = { version = "=0.2.0-rc.5", default-features = false, features = ["zeroize"] }
 proptest = "1.6.0"
 # 256-bit integers, for chain work and targets as Bitcoin computes them. Already in the tree
 # through the proving repo's verifier crates.
 ruint = { version = "1.21", default-features = false }
-# SHAKE, for the FIPS 205 known-answer tests of the generic SLH-DSA in ledger_core. Test-only.
+# SHAKE, for the FIPS 205 known-answer tests of the generic SLH-DSA in starknet-pq-ledger-core.
+# Test-only.
 sha3 = { version = "0.11", default-features = false }
 # SHA-256, for the Bitcoin-format proof of work of a merge-mined block. Already in the
 # tree through slh-dsa.
@@ -89,7 +90,8 @@ opt-level = 3
 # SLH-BLAKE2s signing computes millions of BLAKE2s compressions.
 [profile.dev.package.blake2]
 opt-level = 3
-# Both schemes' generic code is compiled where it is instantiated, in ledger_core: optimized,
-# SLH-DSA signing takes about 90 ms instead of 2 s. Debug assertions and overflow checks stay on.
-[profile.dev.package.ledger_core]
+# Both schemes' generic code is compiled where it is instantiated, in starknet-pq-ledger-core:
+# optimized, SLH-DSA signing takes about 90 ms instead of 2 s. Debug assertions and overflow checks
+# stay on.
+[profile.dev.package.starknet-pq-ledger-core]
 opt-level = 3

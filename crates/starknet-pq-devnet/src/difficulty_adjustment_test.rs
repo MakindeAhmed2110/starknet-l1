@@ -1,5 +1,5 @@
-use ledger_core::{GasAmount, GasPrice};
 use num_traits::ToPrimitive;
+use starknet_pq_ledger_core::{GasAmount, GasPrice};
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 

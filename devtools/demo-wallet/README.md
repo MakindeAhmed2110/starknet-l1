@@ -38,7 +38,7 @@ browser's storage, and must never touch anything of value.
   Results refresh when the head changes. Inspecting an account leaves the active account
   and watch list unchanged.
 
-It signs and prices transactions with `ledger_core` itself, compiled to WebAssembly, so its
+It signs and prices transactions with `starknet-pq-ledger-core` itself, compiled to WebAssembly, so its
 encoding, hashes, signatures and gas are the node's.
 
 The wallet signs version 1 transactions. It warns that it needs an update if the node's
@@ -201,7 +201,7 @@ when it gets a 403.
 
 | Path | What |
 | --- | --- |
-| `signer/` | Rust compiled to WebAssembly with wasm-bindgen. The signer uses [the shared devnet key derivation](../../crates/starknet-pq-devnet-accounts/src/funded_account.rs) and `ledger_core` to build, price, sign and decode transactions. It also derives accounts from browser-generated seeds. The mnemonic reference implementation in `mnemonic_account.rs` follows [the derivation guide](../../docs/WALLET_KEY_DERIVATION.md). The wallet pages do not use it yet. |
+| `signer/` | Rust compiled to WebAssembly with wasm-bindgen. The signer uses [the shared devnet key derivation](../../crates/starknet-pq-devnet-accounts/src/funded_account.rs) and `starknet-pq-ledger-core` to build, price, sign and decode transactions. It also derives accounts from browser-generated seeds. The mnemonic reference implementation in `mnemonic_account.rs` follows [the derivation guide](../../docs/WALLET_KEY_DERIVATION.md). The wallet pages do not use it yet. |
 | `lib/` | The TypeScript side: the node API client (`nodeApi.ts`), the chain panel's figures (`chain.ts`), the faults and the answers they should get (`faults.ts`), accounts and the faucet, the file of exported accounts (`cast.ts`), the signer worker (`signer/`), amounts, balance tracking and the log of sent transactions. |
 | `components/`, `app/` | The Next.js app: the wallet screen (`WalletApp`), its activity rows (`ActivityList`), the status line and chain panel (`ChainPanel`), the copy chips (`Copy`), and the Send and Mint flows. |
 | `scripts/` | `build-signer.sh` builds `signer/` into `signer-pkg/` and `public/signer/`; `vercel-build.sh` is Vercel's build; `verify-devnet.mjs` sends payments, policy changes, an alert, a recovery, a key rotation and a payment of eighteen signatures signed by the built signer to a running devnet. |
@@ -252,7 +252,7 @@ pnpm run build:signer && pnpm run typecheck && pnpm test && pnpm exec next build
 The TypeScript tests load the built signer in Node, so they need `pnpm run build:signer` first.
 The build uses webpack: Turbopack's production build copies the signer worker's TypeScript as a
 raw file instead of bundling it, and the page then has no signer. The [CI workflow](../../.github/workflows/demo-wallet.yml)
-runs these checks when the demo wallet, `crates/ledger_core`, `crates/starknet-pq-devnet-accounts`,
+runs these checks when the demo wallet, `crates/starknet-pq-ledger-core`, `crates/starknet-pq-devnet-accounts`,
 `crates/starknet-pq-devnet/src/funded_addresses.in`, `docs/wallet_key_derivation_vectors.json`
 or the workflow itself changes.
 

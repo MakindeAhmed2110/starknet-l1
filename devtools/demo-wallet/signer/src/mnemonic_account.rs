@@ -1,6 +1,6 @@
 //! The signing key of an account that comes from a mnemonic, by the convention of
 //! `docs/WALLET_KEY_DERIVATION.md`, so that every wallet given one mnemonic shows the same
-//! accounts. This is the convention's reference implementation, on `ledger_core`'s key
+//! accounts. This is the convention's reference implementation, on `starknet-pq-ledger-core`'s key
 //! generation; the document's test vectors are checked against it.
 //!
 //! ```text
@@ -20,8 +20,8 @@
 use std::fmt;
 
 use hmac::{Hmac, KeyInit, Mac};
-use ledger_core::{SignatureScheme, SigningKey};
 use sha2::Sha512;
+use starknet_pq_ledger_core::{SignatureScheme, SigningKey};
 use zeroize::Zeroizing;
 
 /// Bytes of a BIP-39 seed.

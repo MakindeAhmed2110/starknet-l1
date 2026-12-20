@@ -1,8 +1,8 @@
-use ledger_core::{
+use serde_json::json;
+use starknet_pq_ledger_core::{
     AccountPolicyState, Address, BoundedVec, Delay, LogicalKey, PublicKey, SignatureScheme,
     Triplet, WatcherState, to_prefixed_hex,
 };
-use serde_json::json;
 
 use super::*;
 

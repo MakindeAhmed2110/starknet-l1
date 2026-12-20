@@ -1,5 +1,5 @@
-use ledger_core::{DecodeError, Encode, decode_exact};
 use proptest::prelude::*;
+use starknet_pq_ledger_core::{DecodeError, Encode, decode_exact};
 
 use super::*;
 

@@ -1,5 +1,5 @@
 {
-  "source": "docs/signed_transaction_vectors.py, an implementation apart from ledger_core, with the keys and deterministic signatures of FIPS 205 SLH-DSA, which any conforming signer reproduces byte for byte.",
+  "source": "docs/signed_transaction_vectors.py, an implementation apart from starknet-pq-ledger-core, with the keys and deterministic signatures of FIPS 205 SLH-DSA, which any conforming signer reproduces byte for byte.",
   "vectors": [
     {
       "name": "transfer_signed_by_its_sender",

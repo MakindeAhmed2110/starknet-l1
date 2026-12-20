@@ -15,11 +15,11 @@ use std::net::SocketAddr;
 use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
-use ledger_core::NonZeroGasPrice;
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::difficulty_adjustment::DifficultyAdjustment;
 use starknet_pq_devnet::local_miner::LocalMiner;
+use starknet_pq_ledger_core::NonZeroGasPrice;
 use starknet_pq_net::service::NodeEvent;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::scheme_set::SchemeSet;

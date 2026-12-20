@@ -8,7 +8,7 @@
 use std::cell::{Cell, RefCell};
 
 use blake2::{Blake2s256, Digest as _};
-use ledger_core::{Digest, KeyHash, TxHash};
+use starknet_pq_ledger_core::{Digest, KeyHash, TxHash};
 
 use crate::authorization_tree::{
     NodeOutput, TreeBuilder, TreeHashes, fold_output, leaves, reduce, root_output,

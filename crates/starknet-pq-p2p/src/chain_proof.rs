@@ -1,7 +1,7 @@
 //! The chain proof as a node keeps it (design §8.4): one proof for every range from genesis to
 //! a range end. A checkpoint is a chain proof that is kept after later ones replace it.
 
-use ledger_core::{Decode, DecodeError, Encode, Reader};
+use starknet_pq_ledger_core::{Decode, DecodeError, Encode, Reader};
 
 use crate::hash::BlockHash;
 use crate::units::Height;

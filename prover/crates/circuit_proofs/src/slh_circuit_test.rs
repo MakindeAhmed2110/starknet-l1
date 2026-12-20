@@ -4,12 +4,12 @@
 use circuits::context::Context;
 use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::guess;
-use ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
-use ledger_core::slh_blake2s::Blake2sSlh;
-use ledger_core::slh_dsa::{
+use starknet_pq_ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
+use starknet_pq_ledger_core::slh_blake2s::Blake2sSlh;
+use starknet_pq_ledger_core::slh_dsa::{
     self, FAST_128, N, Node, Params, SMALL_128, SecretKey, keygen_internal, sign_internal,
 };
-use ledger_core::{SigningKey, TxHash};
+use starknet_pq_ledger_core::{SigningKey, TxHash};
 use stwo::core::fields::qm31::QM31;
 
 use crate::byte_wires::{bits, constant_bytes, guess_bytes, guess_words};

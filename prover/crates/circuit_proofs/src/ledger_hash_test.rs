@@ -2,8 +2,8 @@
 
 use circuits::context::Context;
 use circuits::ivalue::IValue;
-use ledger_core::domain_tags::{ADDRESS_TAG, AUTHORIZATION_LIST_TAG};
-use ledger_core::{LedgerHash, LedgerHasher};
+use starknet_pq_ledger_core::domain_tags::{ADDRESS_TAG, AUTHORIZATION_LIST_TAG};
+use starknet_pq_ledger_core::{LedgerHash, LedgerHasher};
 use stwo::core::fields::qm31::QM31;
 
 use crate::byte_wires::guess_bytes;

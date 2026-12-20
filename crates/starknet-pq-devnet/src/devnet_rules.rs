@@ -1,7 +1,7 @@
 //! The consensus rules of a development network: the devnet's chain ID, a target that is
 //! fixed or adjusted, a constant base price and a constant block reward.
 
-use ledger_core::Amount;
+use starknet_pq_ledger_core::Amount;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::rules::{BasePriceRule, ConsensusRules};

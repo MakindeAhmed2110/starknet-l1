@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use circuit_proofs::{AuthorizationProver, ProveError, SetupError, TxSignature};
-use ledger_core::Digest;
+use starknet_pq_ledger_core::Digest;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
