@@ -33,7 +33,6 @@ const PARAMS: ChainParams = ChainParams {
     difficulty: 100_000,
     min_price: NonZeroGasPrice::MIN,
     schemes: SchemeSet::single(PROVEN_SCHEME),
-    num_funded_accounts: 2,
     block_interval_secs: 10,
     difficulty_period_blocks: None,
 };

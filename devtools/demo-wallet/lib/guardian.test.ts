@@ -95,7 +95,7 @@ function fixture() {
         : { address, scheme, publicKey: sig.publicKey },
     previewAction,
   } as unknown as SignerClient;
-  const guardians = guardianWallet(api, signer, network, 512, new Map(), [], []);
+  const guardians = guardianWallet(api, signer, network, new Map(), [], []);
   const plan = () => prepareSigning({ me, signer, guardians }, sender, request);
   return { api, sender, role, signer, guardians, plan, tx, signAction, decodeTransaction, previewAction };
 }
@@ -270,7 +270,7 @@ describe("several keys per role", () => {
     const { api, sender, role, signer, signAction, tx } = fixture();
     const seeds = [hex("c1"), hex("c2"), hex("c3")];
     role.policyState.inForce = { ...initialPolicy(), keys: keysOf(seeds), thresholdAsGuardian: 2 };
-    const wallet = (held: string[]) => guardianWallet(api, signer, network, 512, new Map(), [], guardianKeys(held));
+    const wallet = (held: string[]) => guardianWallet(api, signer, network, new Map(), [], guardianKeys(held));
     const localPlan = await prepareSigning({ me, signer, guardians: wallet(seeds) }, sender, request);
     expect(localPlan.external).toBeUndefined();
     expect(localPlan.counts).toEqual({ numOwnerSignatures: 1, numGuardianSignatures: 2 });
@@ -299,7 +299,7 @@ describe("several keys per role", () => {
       transferTriplets: [{ guardianRequired: true, ownerThreshold: 3, delay: 0 }],
     };
     tx.guardianSigners = [];
-    const wallet = guardianWallet(api, signer, network, 512, new Map(), [], guardianKeys(seeds));
+    const wallet = guardianWallet(api, signer, network, new Map(), [], guardianKeys(seeds));
     const review = await reviewRequest(wallet, file(), { ...me, address });
     expect(review.numGuardianSignatures).toBe(2);
     expect(previewAction.mock.calls[0]).toContainEqual(expect.objectContaining({ numOwnerSignatures: 3, numGuardianSignatures: 2 }));
@@ -307,7 +307,7 @@ describe("several keys per role", () => {
     const keys = [seedKey(seeds[1]!), seedKey(seeds[0]!)];
     const approval = { ...request, signingMode: "guardian", sender: me.address };
     expect(signAction).toHaveBeenCalledWith(keys[0], approval, { owners: [], guardians: keys });
-    const oneKeyGuardianWallet = guardianWallet(api, signer, network, 512, new Map(), [], guardianKeys(seeds.slice(1)));
+    const oneKeyGuardianWallet = guardianWallet(api, signer, network, new Map(), [], guardianKeys(seeds.slice(1)));
     await expect(reviewRequest(oneKeyGuardianWallet, file(), { ...me, address })).rejects.toThrow(
       "This wallet does not hold the 2 active keys the selected guardian signs with.",
     );

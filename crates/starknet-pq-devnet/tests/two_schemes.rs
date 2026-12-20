@@ -9,12 +9,13 @@ use ledger_core::NonZeroGasPrice;
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, api_network_info, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
+use starknet_pq_devnet::simulator::SimulatorConfig;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
 
 const WAIT: Duration = Duration::from_secs(120);
-const NUM_FUNDED_ACCOUNTS: usize = 4;
+const NUM_WORKERS: usize = 4;
 /// Transactions of each account that must be included before the check passes.
 const TARGET_TXS_PER_ACCOUNT: u64 = 2;
 
@@ -32,8 +33,6 @@ fn params() -> ChainParams {
         difficulty: 100_000,
         min_price: NonZeroGasPrice::MIN,
         schemes: SchemeSet::new(&SCHEMES).expect("two distinct schemes"),
-        num_funded_accounts: u64::try_from(NUM_FUNDED_ACCOUNTS)
-            .expect("the test funds at most eight accounts"),
         block_interval_secs: 10,
         difficulty_period_blocks: None,
     }
@@ -57,7 +56,10 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        tx_simulator_accounts: None,
+        simulator: SimulatorConfig {
+            num_accounts: NUM_WORKERS,
+            ..SimulatorConfig::default()
+        },
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
@@ -87,9 +89,9 @@ async fn accounts_of_both_schemes_are_funded_in_turn_and_their_payments_included
             .unwrap()
             .unwrap()
     );
-    // The schemes take the funded accounts in turn, in tag order.
-    let schemes: Vec<SignatureScheme> = (0..NUM_FUNDED_ACCOUNTS)
-        .map(|position| producer.accounts.key(position).scheme())
+    // The schemes take the workers in turn, in tag order.
+    let schemes: Vec<SignatureScheme> = (0..NUM_WORKERS)
+        .map(|position| params().worker_key(0, position).scheme())
         .collect();
     assert_eq!(
         schemes,
@@ -102,11 +104,13 @@ async fn accounts_of_both_schemes_are_funded_in_turn_and_their_payments_included
     let tx_simulator = launch(&config(vec![producer_addr], None)).await.unwrap();
 
     // Every account, of either scheme, has had payments included.
+    let workers: Vec<_> = (0..NUM_WORKERS)
+        .map(|position| params().worker_key(0, position).address())
+        .collect();
     let started = Instant::now();
     loop {
         let mut nonces = Vec::new();
-        for position in 0..NUM_FUNDED_ACCOUNTS {
-            let address = producer.accounts.address(position);
+        for &address in &workers {
             nonces.push(producer.handle().account(address).await.unwrap().nonce.0);
         }
         if nonces.iter().all(|&nonce| nonce >= TARGET_TXS_PER_ACCOUNT) {

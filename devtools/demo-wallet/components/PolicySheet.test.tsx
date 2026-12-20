@@ -118,7 +118,7 @@ function sheetProps(
     schemes: [scheme, OTHER_SCHEME],
     timestamp: 1_050,
     watcherChoices: [TOWER],
-    numFundedAccounts: 512,
+
     delayParams: PARAMS,
     me: account,
     myAccount,
@@ -620,7 +620,7 @@ describe("PolicySheet", () => {
     expect(signer.signAction.mock.calls[0]?.[1]).toMatchObject({ price: "2" });
   });
 
-  it("accepts a full address and a funded index outside suggestions, catching duplicate and incomplete input", async () => {
+  it("accepts a full address and a demo account number outside suggestions, catching duplicate and incomplete input", async () => {
     const signer = rotatingSignerMock();
     renderSheet(signer, alone, accountJson(null, 0));
     click("Watchtowers");

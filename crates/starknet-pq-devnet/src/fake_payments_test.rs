@@ -4,6 +4,8 @@ use starknet_pq_p2p::node::PolicyStateAtHead;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
+use std::ops::Range;
+use std::sync::Arc;
 
 /// The gas of a fabricated payment signed by the owner alone: one signature verification, the
 /// fee's balance change and the transfer's, and a body of 125 bytes at 16 gas a byte.
@@ -12,22 +14,35 @@ const PINNED_GAS: u64 = 50_000 + 2 * 500 + 125 * 16;
 use starknet_pq_wallet::wallet::{Wallet, WalletConfig};
 
 use super::*;
-use crate::chain_params::{ChainParams, FUNDED_BALANCE};
+use crate::chain_params::{ChainParams, FundedAccounts, WORKER_BALANCE};
 
 fn default_payments(accounts: Arc<FundedAccounts>, range: Range<usize>, seed: u64) -> FakePayments {
-    FakePayments::new(accounts, range, seed, NonZeroGasPrice::MIN).unwrap()
+    let mut payments = FakePayments::new(seed, NonZeroGasPrice::MIN).unwrap();
+    payments.recipients = range.map(|index| accounts.address(index)).collect();
+    payments
 }
 
 fn accounts() -> Arc<FundedAccounts> {
-    Arc::new(FundedAccounts::new(&ChainParams {
-        network: NetworkId(7),
-        difficulty: 2,
-        min_price: NonZeroGasPrice::MIN,
-        schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-        num_funded_accounts: 32,
-        block_interval_secs: 10,
-        difficulty_period_blocks: None,
-    }))
+    Arc::new(FundedAccounts::derive(
+        &ChainParams {
+            network: NetworkId(7),
+            difficulty: 2,
+            min_price: NonZeroGasPrice::MIN,
+            schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
+            block_interval_secs: 10,
+            difficulty_period_blocks: None,
+        },
+        32,
+        Some(0),
+    ))
+}
+
+#[test]
+#[should_panic(expected = "a payment requires a ready sender and a distinct recipient")]
+fn test_a_single_ready_worker_cannot_make_a_payment() {
+    let mut payments = FakePayments::new(1, NonZeroGasPrice::MIN).unwrap();
+    payments.recipients.push(Address::from([1; 32]));
+    payments.payment(0, Nonce(0));
 }
 
 #[test]
@@ -45,10 +60,9 @@ fn the_same_seed_account_and_nonce_give_the_same_payment() {
 
 #[test]
 fn simulator_budgets_the_guardian_and_the_fees_before_the_overdraft() {
-    let accounts = accounts();
     let affordable = |price| {
         let min = NonZeroGasPrice::new(GasPrice(price)).unwrap();
-        FakePayments::new(Arc::clone(&accounts), 0..4, 1, min).is_some()
+        FakePayments::new(1, min).is_some()
     };
     // Four fees at p + 20 and one at 2p + 20, plus the outstanding amount.
     // 143,000 × (6p + 100) + 1,000,000,000 must leave at least one unit to send.
@@ -60,13 +74,10 @@ fn simulator_budgets_the_guardian_and_the_fees_before_the_overdraft() {
 #[test]
 fn payments_are_within_the_fake_limits_and_go_to_another_funded_account() {
     let accounts = accounts();
-    let payments = FakePayments::new(
-        Arc::clone(&accounts),
-        0..accounts.len(),
-        1,
-        NonZeroGasPrice::new(GasPrice(7)).unwrap(),
-    )
-    .unwrap();
+    let mut payments = FakePayments::new(1, NonZeroGasPrice::new(GasPrice(7)).unwrap()).unwrap();
+    payments.recipients = (0..accounts.len())
+        .map(|index| accounts.address(index))
+        .collect();
     for account in 0..accounts.len() {
         for nonce in 0..4 {
             let payment = payments.payment(account, Nonce(nonce));
@@ -240,7 +251,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
     let accounts = accounts();
     let payments = default_payments(Arc::clone(&accounts), 0..accounts.len(), 3);
     let mut wallet = Wallet::new(
-        accounts.wallet_accounts(),
+        accounts.wallet_accounts_from(0),
         WalletConfig {
             network: NetworkId(7),
             rebroadcast_after_secs: 30,
@@ -248,7 +259,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
         },
     );
     let record = |nonce: u64| AccountRecord {
-        balance: FUNDED_BALANCE,
+        balance: WORKER_BALANCE,
         nonce: Nonce(nonce),
     };
     let in_force = |policy| PolicyStateAtHead {
@@ -313,7 +324,7 @@ fn test_the_overdrawn_amount_exceeds_fees_at_the_default_price() {
     // account, with its guardian's signature and a recipient the wallet budgets as new.
     let accounts = accounts();
     let mut wallet = Wallet::new(
-        accounts.wallet_accounts(),
+        accounts.wallet_accounts_from(0),
         WalletConfig {
             network: NetworkId(7),
             rebroadcast_after_secs: 30,
@@ -321,7 +332,7 @@ fn test_the_overdrawn_amount_exceeds_fees_at_the_default_price() {
         },
     );
     let balance = ledger_core::AccountRecord {
-        balance: FUNDED_BALANCE,
+        balance: WORKER_BALANCE,
         nonce: Nonce(5),
     };
     wallet.observe_account(0, balance.clone(), 1_000, |_| true);
@@ -348,109 +359,10 @@ fn test_the_overdrawn_amount_exceeds_fees_at_the_default_price() {
     let Action::Transfer { transfers, .. } = &overdraft.body.action else {
         panic!("an overdraft is a transfer");
     };
-    let most_fees = *FUNDED_BALANCE - *transfers.as_slice()[0].amount;
+    let most_fees = *WORKER_BALANCE - *transfers.as_slice()[0].amount;
     assert_eq!(most_fees % highest_price, 0);
     assert!(
         *OVERDRAWN_AMOUNT >= 100 * most_fees,
         "{OVERDRAWN_AMOUNT} against fees of at most {most_fees}"
     );
-}
-
-#[test]
-#[should_panic(expected = "paying accounts 7..8 of 32 funded")]
-fn one_paying_account_has_nobody_to_pay() {
-    let _ = default_payments(accounts(), 7..8, 9);
-}
-
-#[test]
-#[should_panic(expected = "paying accounts 0..33 of 32 funded")]
-fn more_paying_accounts_than_funded_ones_are_refused() {
-    let _ = default_payments(accounts(), 0..33, 9);
-}
-
-#[test]
-#[should_panic(expected = "paying accounts 31..33 of 32 funded")]
-fn paying_accounts_past_the_last_funded_one_are_refused() {
-    let _ = default_payments(accounts(), 31..33, 9);
-}
-
-#[test]
-fn payments_of_a_range_stay_within_it_and_each_account_acts_by_its_index() {
-    let accounts = accounts();
-    let paying_accounts = 5..12;
-    let payments = default_payments(Arc::clone(&accounts), paying_accounts.clone(), 9);
-    let paying: Vec<Address> = paying_accounts
-        .clone()
-        .map(|index| accounts.address(index))
-        .collect();
-    let mut recipients_seen = vec![false; paying.len()];
-    for account in 0..paying.len() {
-        for nonce in 0..64 {
-            let recipient =
-                payments.payment(account, Nonce(nonce)).transfers.as_slice()[0].recipient;
-            assert_ne!(recipient, paying[account], "never to itself");
-            let position = paying
-                .iter()
-                .position(|address| *address == recipient)
-                .expect("the recipient is one of the range's accounts");
-            recipients_seen[position] = true;
-        }
-    }
-    assert_eq!(recipients_seen, vec![true; paying.len()]);
-
-    // Position 0 is account 5, odd and the recovered one: it installs its policy, then
-    // recovers. Position 1 is account 6, even, which pays from nonce 0. Position 2 is account
-    // 7, of a long delay, whose nonce 2 cancels its payment.
-    let first = payments.payment(0, Nonce(0));
-    assert_eq!(
-        payments.order(0, Nonce(0)),
-        Order::Configure {
-            price: first.price,
-            priority: first.priority,
-        }
-    );
-    let recovery = payments.payment(0, RECOVERY_NONCE);
-    assert_eq!(
-        payments.order(0, RECOVERY_NONCE),
-        Order::Recover {
-            price: recovery.price,
-            priority: recovery.priority,
-        }
-    );
-    assert_eq!(
-        payments.order(1, Nonce(0)),
-        Order::Pay(payments.payment(1, Nonce(0)))
-    );
-    let cancelled = payments.payment(2, Nonce(2));
-    assert_eq!(
-        payments.order(2, Nonce(2)),
-        Order::Cancel {
-            price: cancelled.price,
-            priority: cancelled.priority,
-        }
-    );
-    assert!(payments.is_urgent(2, Nonce(2)));
-    assert!(!payments.is_urgent(1, Nonce(2)));
-}
-
-#[test]
-fn a_range_from_zero_pays_as_the_whole_set_of_paying_accounts_of_that_size_did() {
-    // The range starting at 0 is the former "first N accounts": the same payments.
-    let accounts = accounts();
-    let from_zero = default_payments(Arc::clone(&accounts), 0..8, 4);
-    for account in 0..8 {
-        for nonce in 0..16 {
-            let payment = from_zero.payment(account, Nonce(nonce));
-            let sender = account_index(account);
-            let mut generator = SplitMix64(
-                4 ^ sender.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                    ^ nonce.wrapping_mul(0xBF58_476D_1CE4_E5B9),
-            );
-            let recipient = (u128::from(sender) + generator.in_range(1, 7)) % 8;
-            assert_eq!(
-                payment.transfers.as_slice()[0].recipient,
-                accounts.address(usize::try_from(recipient).unwrap())
-            );
-        }
-    }
 }

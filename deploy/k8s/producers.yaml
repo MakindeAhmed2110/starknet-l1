@@ -94,7 +94,7 @@ spec:
               memory: 512Mi
             limits:
               memory: 2Gi
-          # The port opens once the node is up: it derives the funded accounts' keys and reads
+          # The port opens once the node is up: it derives the two genesis keys and reads
           # its chain back from its volume first, which takes longer as the chain grows (2.5 to
           # 3 minutes at height 1,790), and longer still when redb
           # repairs the file after a kill (5 minutes). Until then the pod is not ready and the

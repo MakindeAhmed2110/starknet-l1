@@ -13,10 +13,11 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ledger_core::NonZeroGasPrice;
+use ledger_core::{Address, NonZeroGasPrice};
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
+use starknet_pq_devnet::simulator::SimulatorConfig;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{AccountRecord, ChainHead};
 use starknet_pq_p2p::transaction::SignatureScheme;
@@ -29,15 +30,15 @@ const WAIT: Duration = Duration::from_secs(120);
 
 const PARAMS: ChainParams = ChainParams {
     network: NetworkId(44),
-    // Expected hashes per block. Tests run unoptimized, where a thread hashes a few hundred
-    // thousand headers per second.
-    difficulty: 100_000,
+    // Keep block production slower than peer sync even under release optimizations.
+    difficulty: if cfg!(debug_assertions) {
+        100_000
+    } else {
+        4_000_000
+    },
     // The scheme the devnet runs by default.
     min_price: NonZeroGasPrice::MIN,
     schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-    // Every process derives the funded accounts' keys when it starts, and the transaction simulator
-    // needs few.
-    num_funded_accounts: 8,
     block_interval_secs: 10,
     difficulty_period_blocks: None,
 };
@@ -58,7 +59,10 @@ fn config(peers: Vec<SocketAddr>, data_dir: Option<&Path>) -> DevnetConfig {
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        tx_simulator_accounts: None,
+        simulator: SimulatorConfig {
+            num_accounts: 8,
+            ..SimulatorConfig::default()
+        },
         status_interval: Duration::from_secs(1),
         run_for: None,
         verbose: false,
@@ -102,6 +106,10 @@ async fn snapshot(node: &DevnetProducer) -> (ChainHead, Vec<AccountRecord>) {
     let mut accounts = Vec::new();
     for index in 0..node.accounts.len() {
         let address = node.accounts.address(index);
+        accounts.push(node.handle().account(address).await.unwrap());
+    }
+    for index in 0..8 {
+        let address = PARAMS.worker_key(0, index).address();
         accounts.push(node.handle().account(address).await.unwrap());
     }
     accounts.push(
@@ -175,7 +183,10 @@ async fn a_restarted_producer_continues_from_its_stored_head_and_state() {
     // state holds every transaction the transaction simulator saw confirmed, each of which raised
     // its account's nonce by one. They need not be of different accounts: an account's urgent order
     // goes before the other accounts' turns.
-    let num_transactions: u64 = accounts.iter().map(|record| *record.nonce).sum();
+    let num_transactions: u64 = accounts[restarted.accounts.len()..]
+        .iter()
+        .map(|record| *record.nonce)
+        .sum();
     assert!(
         num_transactions >= num_confirmed,
         "the payments are not in the stored state: the nonces add up to {num_transactions}, \
@@ -266,18 +277,6 @@ async fn a_restarted_producer_continues_from_its_stored_head_and_state() {
         error.to_string().contains("difficulty-period-blocks=60"),
         "{error}"
     );
-    // And to the accounts its state started with, which the genesis block covers too.
-    let more_accounts = DevnetConfig {
-        params: ChainParams {
-            num_funded_accounts: PARAMS.num_funded_accounts + 1,
-            ..PARAMS
-        },
-        ..config(vec![], Some(&producer_dir))
-    };
-    let Err(error) = launch(&more_accounts).await else {
-        panic!("a data directory of other funded accounts was accepted");
-    };
-    assert!(error.to_string().contains("another network"), "{error}");
     // None of the refusals changed what the directory is bound to.
     launch(&config(vec![], Some(&producer_dir)))
         .await
@@ -291,11 +290,14 @@ async fn common_snapshot(
     first: &DevnetProducer,
     second: &DevnetProducer,
 ) -> (ChainHead, Vec<AccountRecord>, Vec<AccountRecord>) {
+    let workers: Vec<_> = (0..8)
+        .map(|index| PARAMS.worker_key(0, index).address())
+        .collect();
     let started = Instant::now();
     loop {
         let before = first.handle().head().await.unwrap();
-        let (second_head, second_accounts) = moving_snapshot(second).await;
-        let (first_head, first_accounts) = moving_snapshot(first).await;
+        let (second_head, second_accounts) = moving_snapshot(second, &workers).await;
+        let (first_head, first_accounts) = moving_snapshot(first, &workers).await;
         if before == first_head && first_head == second_head {
             return (first_head, first_accounts, second_accounts);
         }
@@ -308,12 +310,18 @@ async fn common_snapshot(
 }
 
 /// [`snapshot`] of a node whose head moves: read again until the head stood still meanwhile.
-async fn moving_snapshot(node: &DevnetProducer) -> (ChainHead, Vec<AccountRecord>) {
+async fn moving_snapshot(
+    node: &DevnetProducer,
+    workers: &[Address],
+) -> (ChainHead, Vec<AccountRecord>) {
     loop {
         let head = node.handle().head().await.unwrap();
         let mut accounts = Vec::new();
         for index in 0..node.accounts.len() {
             let address = node.accounts.address(index);
+            accounts.push(node.handle().account(address).await.unwrap());
+        }
+        for &address in workers {
             accounts.push(node.handle().account(address).await.unwrap());
         }
         for producer_id in [PRODUCER, OTHER_PRODUCER] {

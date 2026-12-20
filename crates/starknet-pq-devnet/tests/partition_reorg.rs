@@ -19,6 +19,7 @@ use ledger_core::NonZeroGasPrice;
 use starknet_pq_devnet::chain_params::{BLOCK_REWARD, ChainParams, FUNDED_BALANCE, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
+use starknet_pq_devnet::simulator::SimulatorConfig;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::AccountRecord;
 use starknet_pq_p2p::transaction::{Nonce, SignatureScheme};
@@ -41,7 +42,6 @@ const PARAMS: ChainParams = ChainParams {
     // The scheme the devnet runs by default.
     min_price: NonZeroGasPrice::MIN,
     schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-    num_funded_accounts: 32,
     block_interval_secs: 10,
     difficulty_period_blocks: None,
 };
@@ -64,7 +64,10 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        tx_simulator_accounts: None,
+        simulator: SimulatorConfig {
+            num_accounts: 32,
+            ..SimulatorConfig::default()
+        },
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
@@ -111,9 +114,10 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
     })
     .await
     .unwrap();
-    wait_for("the follower holding blocks with transactions", || async {
-        let chain = follower.chain_watch().await;
-        chain.height() >= STALE_BLOCKS && chain.blocks_with_txs() >= 1
+    let worker = PARAMS.worker_key(0, 0).address();
+    wait_for("the follower applying a worker payment", || async {
+        follower.chain_watch().await.height() >= STALE_BLOCKS
+            && follower.handle().account(worker).await.unwrap().nonce > Nonce(0)
     })
     .await;
 
@@ -209,13 +213,12 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
             .unwrap(),
         AccountRecord::default()
     );
-    // The reverted blocks' transactions are live again: one per sender is back in the pool,
-    // a sender's later ones wait behind it.
-    assert!(switched_status.producer.pool_size >= 1, "{switched_status}");
-    assert!(
-        switched_status.producer.pool_size <= usize::try_from(PARAMS.num_funded_accounts).unwrap(),
-        "{switched_status}"
+    assert_eq!(
+        follower.handle().account(worker).await.unwrap(),
+        AccountRecord::default()
     );
+    // The shared source can fund the distributors again. Workers have lost their funding.
+    assert_eq!(switched_status.producer.pool_size, 1, "{switched_status}");
     assert_eq!(switched_status.producer.own_in_chain, 0);
 
     // From then on the follower tracks the second producer without further switches.

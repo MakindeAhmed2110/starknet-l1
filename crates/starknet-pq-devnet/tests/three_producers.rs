@@ -12,10 +12,11 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use ledger_core::NonZeroGasPrice;
+use ledger_core::{Address, NonZeroGasPrice};
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
+use starknet_pq_devnet::simulator::SimulatorConfig;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{AccountRecord, ChainHead};
 use starknet_pq_p2p::transaction::SignatureScheme;
@@ -35,9 +36,6 @@ const PARAMS: ChainParams = ChainParams {
     // The scheme the devnet runs by default.
     min_price: NonZeroGasPrice::MIN,
     schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-    // Every process derives the funded accounts' keys when it starts, and the transaction simulator
-    // needs few.
-    num_funded_accounts: 8,
     block_interval_secs: 10,
     difficulty_period_blocks: None,
 };
@@ -62,7 +60,10 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        tx_simulator_accounts: None,
+        simulator: SimulatorConfig {
+            num_accounts: 8,
+            ..SimulatorConfig::default()
+        },
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
@@ -84,12 +85,18 @@ where
 
 /// A producer's head and the records of the funded accounts and the three reward accounts,
 /// read before and after to make sure the head did not move in between.
-async fn snapshot(producer: &DevnetProducer) -> (ChainHead, Vec<AccountRecord>) {
+async fn snapshot(
+    producer: &DevnetProducer,
+    workers: &[Address],
+) -> (ChainHead, Vec<AccountRecord>) {
     loop {
         let head = producer.handle().head().await.unwrap();
         let mut accounts = Vec::new();
         for index in 0..producer.accounts.len() {
             let address = producer.accounts.address(index);
+            accounts.push(producer.handle().account(address).await.unwrap());
+        }
+        for &address in workers {
             accounts.push(producer.handle().account(address).await.unwrap());
         }
         for producer_id in 1..=3 {
@@ -154,10 +161,13 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
     // No header says anything about the state: the producers agree on it because they applied
     // the same blocks. Read each one's head and accounts; at a moment when the heads agree, the
     // accounts must too.
+    let workers: Vec<_> = (0..8)
+        .map(|index| PARAMS.worker_key(0, index).address())
+        .collect();
     wait_for("the same state at the same head", || async {
         let mut snapshots = Vec::with_capacity(producers.len());
         for producer in &producers {
-            snapshots.push(snapshot(producer).await);
+            snapshots.push(snapshot(producer, &workers).await);
         }
         let same_head = snapshots
             .iter()
@@ -237,7 +247,7 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
     let tx_simulator_stats = tx_simulator_status
         .tx_simulator
         .expect("the process runs the transaction simulator");
-    assert_eq!(tx_simulator_stats.num_accounts, tx_simulator.accounts.len());
+    assert_eq!(tx_simulator_stats.num_accounts, 8);
     assert!(
         tx_simulator_stats.sent >= tx_simulator_stats.confirmed,
         "{tx_simulator_status}"

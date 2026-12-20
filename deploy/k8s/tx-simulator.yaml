@@ -1,7 +1,11 @@
-# The transaction simulator: one pod that follows the chain without producing blocks, holds the keys
-# of the funded accounts and pays between them. Run exactly one per network here: two would sign
-# different transactions for the same accounts and nonces, unless each has a range of accounts
-# of its own (TX_SIMULATOR_FIRST_ACCOUNT and TX_SIMULATOR_ACCOUNTS).
+# The simulator reloads this projection without restarting the pod.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: spq-simulator-load
+data:
+  load.json: '{"active_accounts":500,"target_tps":2.35}'
+---
 apiVersion: v1
 kind: Service
 metadata:
@@ -56,6 +60,14 @@ spec:
           env:
             - name: ROLE
               value: tx-simulator
+            - name: PRODUCER_NUMBER
+              value: "1"
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: SIMULATOR_SETTINGS
+              value: /simulator/load.json
           envFrom:
             - configMapRef:
                 name: spq-network
@@ -73,7 +85,8 @@ spec:
               memory: 512Mi
             limits:
               memory: 2Gi
-          # The port opens once the node is up: it derives the funded accounts' keys and reads
+          # Worker keys are derived after startup as the load grows. Before opening the
+          # port the node derives only the two genesis keys and reads
           # its chain back from its volume first, which takes longer as the chain grows (2.5 to
           # 3 minutes at height 1,790), and longer still when redb
           # repairs the file after a kill (5 minutes). Until then the pod is not ready and the
@@ -90,6 +103,13 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            - name: load
+              mountPath: /simulator
+              readOnly: true
+      volumes:
+        - name: load
+          configMap:
+            name: spq-simulator-load
   volumeClaimTemplates:
     - metadata:
         name: data

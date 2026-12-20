@@ -49,15 +49,14 @@ const PARAMS: ChainParams = ChainParams {
     difficulty: 100_000,
     // The scheme the devnet runs by default.
     schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-    num_funded_accounts: 8,
     block_interval_secs: 10,
     difficulty_period_blocks: None,
 };
 /// The funded account the test pays from, and the priority fee it offers per unit of gas.
-const PAYER: usize = 6;
+const PAYER: usize = 0;
 /// A funded account of index 1 modulo 4: its transfers, which its guardian co-signs, wait
 /// ten minutes.
-const DELAYED_PAYER: usize = 5;
+const DELAYED_PAYER: usize = 1;
 /// The guardian of every funded account of odd index.
 const GUARDIAN: usize = 0;
 const PRIORITY: u128 = 3;
@@ -83,7 +82,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        tx_simulator_accounts: None,
+        simulator: Default::default(),
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
@@ -328,7 +327,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "tx_versions": [1],
             "block_interval_seconds": "10",
             "max_future_timestamp_seconds": "60",
-            "funded_accounts": "8",
+            "funded_accounts": "2",
             "node_commit": NODE_COMMIT.filter(|commit| !commit.is_empty()),
             "delay_params": {
                 "max_policy_change_tip": "1000",
@@ -1028,7 +1027,7 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
     .await;
 
     // Install a watcher policy before sending an alert at the next nonce.
-    let watchtower = 2;
+    let watchtower = 0;
     let sender = api_node.accounts.address(watchtower);
     let key =
         LogicalKey::new(api_node.accounts.key(watchtower).public_key().clone(), None).unwrap();

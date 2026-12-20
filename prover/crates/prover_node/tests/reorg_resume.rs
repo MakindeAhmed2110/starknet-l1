@@ -34,6 +34,7 @@ use starknet_pq_authorization_proof::AuthorizationEntry;
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
+use starknet_pq_devnet::simulator::SimulatorConfig;
 use starknet_pq_net::service::NodeHandle;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::scheme_set::SchemeSet;
@@ -54,7 +55,6 @@ const PARAMS: ChainParams = ChainParams {
     difficulty: TEST_DIFFICULTY,
     min_price: NonZeroGasPrice::MIN,
     schemes: SchemeSet::single(PROVEN_SCHEME),
-    num_funded_accounts: 4,
     block_interval_secs: 10,
     difficulty_period_blocks: None,
 };
@@ -82,7 +82,10 @@ fn config(
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        tx_simulator_accounts: None,
+        simulator: SimulatorConfig {
+            num_accounts: 4,
+            ..SimulatorConfig::default()
+        },
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,

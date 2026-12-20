@@ -1,9 +1,13 @@
 {{- if .Values.simulator.enabled }}
 {{- $name := include "spq.name" . -}}
-# The transaction simulator (deploy/k8s/tx-simulator.yaml): a node that follows the chain without
-# producing blocks, holds the keys of the funded accounts and pays between them. Each cluster's
-# simulator pays between a range of the accounts of its own (simulator.firstAccount and
-# simulator.accounts): two of one account sign different transactions for the same nonces.
+# The simulator reloads this projection without restarting the pod.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-simulator-load
+data:
+  load.json: {{ dict "active_accounts" .Values.simulator.accounts "target_tps" .Values.simulator.targetTps | toJson | quote }}
+---
 apiVersion: v1
 kind: Service
 metadata:
@@ -51,16 +55,16 @@ spec:
             # This cluster's producer, then the producers of the other clusters.
             - name: PEERS
               value: {{ include "spq.nodePeers" . | quote }}
-            - name: TXS_PER_BLOCK
-              value: {{ .Values.simulator.txsPerBlock | quote }}
             - name: SPLIT_ACCOUNTS
               value: {{ .Values.simulator.splitAccounts | quote }}
-            - name: TX_SIMULATOR_FIRST_ACCOUNT
-              value: {{ .Values.simulator.firstAccount | quote }}
-            {{- with .Values.simulator.accounts }}
-            - name: TX_SIMULATOR_ACCOUNTS
-              value: {{ . | quote }}
-            {{- end }}
+            - name: PRODUCER_NUMBER
+              value: {{ include "spq.producerNumber" . | quote }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: SIMULATOR_SETTINGS
+              value: /simulator/load.json
           envFrom:
             - configMapRef:
                 name: {{ $name }}-network
@@ -75,5 +79,12 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            - name: load
+              mountPath: /simulator
+              readOnly: true
+      volumes:
+        - name: load
+          configMap:
+            name: {{ $name }}-simulator-load
   {{- include "spq.dataVolumeClaim" (dict "storage" .Values.simulator.storage) | nindent 2 }}
 {{- end }}

@@ -25,7 +25,7 @@ browser's storage, and must never touch anything of value.
   Pending policies have a separate activation countdown.
   When there is no inclusion the node cannot distinguish
   a pooled transaction from one it has never seen.
-  Choose **Account** and enter a funded number or full address to inspect the balance,
+  Choose **Account** and enter a demo account number or full address to inspect the balance,
   nonce, rules, signing keys, watchtowers and alerts. **Pending policy** highlights
   changes and shows the expected activation time. Initial public keys can be unavailable.
   Results refresh when the head changes. Inspecting an account leaves the active account
@@ -43,8 +43,9 @@ sign here or in a second wallet.
 
 ## Accounts and Mint
 
-- **Addresses.** Genesis funds the hash of each original public key. An account starts with
-  one key, no guardian and no delay. A single-signature payment to an existing
+- **Addresses.** An address is the hash of the original public key. Genesis funds only
+  the faucet and the simulator source. Other accounts start empty with one key,
+  no guardian and no delay. A single-signature payment to an existing
   recipient costs 53,000 gas without metadata and 53,512 with it.
 - **Accounts made in the browser.** The wallet draws the seed with `crypto.getRandomValues`
   and stores it in this browser, with the address the seed gives. When the network accepts
@@ -55,8 +56,8 @@ sign here or in a second wallet.
   accounts to those the browser holds, and refuses the file if an account's seed gives another
   address or the seed of one of those keys does not load. What the browser holds wins over the file.
 - **Guardians.** Every account can send immediately under its initial policy. In **Policy → Security**,
-  enter a funded account number or a full address. Choose which actions require co-signing.
-  Use **Rules** to configure individual triplets. Odd funded accounts also offer an optional
+  enter a demo account number or a full address. Choose which actions require co-signing.
+  Use **Rules** to configure individual triplets. Odd demo accounts also offer an optional
   Account 0 preset with the original ten or thirty minute delays. It replaces both lists of rules.
   The current policy determines who signs a change, even when replacing the guardian.
 - **Co-signing.** One confirmation uses every key the action needs if this browser has them:
@@ -96,7 +97,7 @@ sign here or in a second wallet.
 - **Policy.** Open **Current policy** to see the active rules. **Rules** edits up to six
   alternatives each for transfers and policy changes. Each specifies the required owner
   signatures, whether a guardian signs and the delay. Authorize the proposal with a rule
-  already in force. In **Watchtowers**, choose suggestions or enter a funded account
+  already in force. In **Watchtowers**, choose suggestions or enter a demo account
   number or a full `0x` address. Follow up to six distinct addresses. **Security** controls
   alert signing, guardian recovery and the account's keys. Rotation replaces the account's keys by
   one made in this browser. **Add keys made in this browser** (**More new keys, beside the new
@@ -127,15 +128,12 @@ sign here or in a second wallet.
   increase applies immediately. A decrease or clear requires the current
   duration to have elapsed from the last change. Alerts persist until changed.
   Send includes the largest active watcher delay when previewing a payment.
-- **The faucet.** One account the genesis funds, the last even one by default (254 of 256 locally, 510 of 512 on dev-01), whose
-  key every wallet derives, as anyone can derive a devnet's funded keys. Mint is a transfer from
-  the faucet to your account; the faucet pays the fee. It sends one transaction per block, since the pool holds one per
-  account: when it is busy, Mint waits for the next block and tries again, up to 5 times.
-- **The last twelve funded accounts** (244 to 255 on a default local devnet) are left to people: the faucet and,
-  for people who want a funded key, the other eleven. The wallet reads how many accounts the
-  devnet funds from the node. The devnet's transaction simulator stays off them when it runs
-  with `--tx-simulator-accounts` set to the funded count less twelve (`TX_SIMULATOR_ACCOUNTS=244`
-  for 256 accounts); otherwise it races anyone using those accounts for their nonces, the faucet included.
+- **The faucet.** Account 0 pays for Mint and its fee. Only one mint can use the next
+  nonce. A busy faucet retries in the next block, up to five attempts. Genesis also funds
+  account 1, reserved for the transaction simulator.
+- **Shared demo accounts.** Accounts 500 through 511 have public keys that anyone can
+  derive and start empty. Choose an unused account and use Mint to fund it. The simulator
+  creates its own worker accounts and never needs these demo keys.
 
 ## Checks off
 
@@ -208,19 +206,19 @@ NEXT_PUBLIC_SPQ_RPC_URL=http://127.0.0.1:9545/v0 pnpm dev
 ```
 
 `pnpm dev` builds the signer, then serves the wallet on http://localhost:3000. It needs a node
-that serves the API at that URL, such as a devnet from the repository root, whose 256 funded
-accounts leave 244 to 255 to people:
+that serves the API at that URL. From the repository root run
 
 ```bash
-API_PORT=9545 TX_SIMULATOR_ACCOUNTS=244 scripts/devnet.sh 1
+API_PORT=9545 scripts/devnet.sh 1
 ```
+
+The faucet and the simulator use separate genesis accounts. Choose **Mint** to
+fund a new account or a shared demo account.
 
 | Variable | What | Default |
 | --- | --- | --- |
 | `NEXT_PUBLIC_SPQ_RPC_URL` | The node API's URL, which the browser calls | `http://127.0.0.1:9545/v0` |
-| `NEXT_PUBLIC_FAUCET_INDEX` | The funded account Mint pays from, an even one of the last twelve; another is ignored | the last even funded account |
 | `NEXT_PUBLIC_NETWORK_LABEL` | The devnet's name in the top bar | `devnet` |
-| `NEXT_PUBLIC_FUNDED_ACCOUNTS` | How many accounts the devnet funds, when the node does not say | `512`, as on dev-01 |
 | `NEXT_PUBLIC_SCHEME` | The scheme a new account's key is of until another is picked, when the network accepts it; otherwise its first. A rotation or recovery starts from the account's own scheme | `SLH-BLAKE2s-128s` |
 
 ## Test it
@@ -247,8 +245,8 @@ and run:
 node scripts/verify-devnet.mjs
 ```
 
-It pays an account made on the spot from the last funded account, sends that account's first
-payment and its second, then a payment of the odd funded account beside the faucet, co-signed by
+It uses the faucet to fund a new account, sends two payments, then funds account 501
+and sends a delayed transfer co-signed by
 account 0, and checks that each is included at the gas the signer previewed and that the
 co-signed one queues the largest possible amount while paying just the fee.
 Resubmitting the active policy cancels it.

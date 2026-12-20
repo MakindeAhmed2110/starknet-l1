@@ -1,16 +1,13 @@
-//! A development-network process: the real producer composed with the devnet's parameters and
-//! funded accounts; or, in place of producing blocks, the transaction simulator, which pays
-//! from those accounts with a wallet; and the run loop of the binary.
+//! A devnet node, optionally producing blocks or running a transaction simulator.
 
 use core::fmt;
 use std::io::{self, Write};
 use std::net::SocketAddr;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ledger_core::{Digest, TransactionVersion};
+use ledger_core::TransactionVersion;
 use starknet_pq_api::api_server::{ApiLimits, ApiServer};
 use starknet_pq_api::aux_calls::{AuxCalls, TargetName};
 use starknet_pq_api::decimal_u64::DecimalU64;
@@ -30,8 +27,8 @@ use starknet_pq_producer::runner::{
 };
 use starknet_pq_proof_verifier::{FormatVerifier, ProofFormat};
 use starknet_pq_storage::redb_storage::RedbStorage;
-use starknet_pq_wallet::wallet::{Wallet, WalletConfig, WalletStats};
-use starknet_pq_wallet::wallet_loop::{self, Routing, SharedWallet};
+use starknet_pq_wallet::wallet::WalletStats;
+use starknet_pq_wallet::wallet_loop;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{MutexGuard, Semaphore};
@@ -43,19 +40,14 @@ use crate::chain_params::{
     network_params, reward_address,
 };
 use crate::difficulty_adjustment::DifficultyAdjustment;
-use crate::fake_payments::{FakePayments, MIN_PAYMENT_INTERVAL, RECOVERY_NONCE, fake_payment_gas};
+use crate::fake_payments::fake_payment_gas;
 use crate::metrics_endpoint::{
     ACCEPT_RETRY_DELAY, MAX_CONCURRENT_SCRAPES, MetricsSnapshot, ProcessInfo, Role,
     TxSimulatorLoad, answer_scrape, next_scrape, render, render_mining_port,
 };
 use crate::mining_rpc_config::MiningRpcConfig;
+use crate::simulator::{Simulator, SimulatorConfig, Workload};
 
-/// The transaction simulator announces a transaction again if it is not included after this many
-/// block intervals.
-const REBROADCAST_AFTER_INTERVALS: u64 = 6;
-/// The transaction simulator remembers the transactions it sent this many nonces back, for
-/// reorgs.
-const TX_SIMULATOR_KEEP_NONCES: u64 = 16;
 /// The database file inside a process's data directory.
 pub const STORAGE_FILE_NAME: &str = "chain.redb";
 
@@ -73,9 +65,7 @@ pub struct DevnetConfig {
     /// The producer's number, which its reward address is made from; `None` to not produce
     /// blocks.
     pub producer_id: Option<u64>,
-    /// The time between two payments the process's transaction simulator sends, from the
-    /// accounts the genesis funds, [`MIN_PAYMENT_INTERVAL`] at least; `None` for no transaction
-    /// simulator.
+    /// Initial simulator pacing when no settings file is specified. `None` disables the simulator.
     pub payment_interval: Option<Duration>,
     /// Whether the transaction simulator announces each account's payments to one producer
     /// only, the accounts dealt out over the producers it is connected to; otherwise to all of
@@ -95,10 +85,7 @@ pub struct DevnetConfig {
     /// The port [`run`] serves the mining calls on (design §6.8), and what its callers
     /// present; `None` for no such port.
     pub mining_rpc: Option<MiningRpcConfig>,
-    /// The indexes of the funded accounts the process's transaction simulator pays between,
-    /// end exclusive, 2 at least; `None` for all of them. The others are left to people and to
-    /// other simulators: this one neither spends from them nor pays them.
-    pub tx_simulator_accounts: Option<Range<u64>>,
+    pub simulator: SimulatorConfig,
     pub status_interval: Duration,
     /// How long [`run`] runs; `None` until interrupted.
     pub run_for: Option<Duration>,
@@ -119,7 +106,7 @@ pub struct DevnetProducer {
     pub producer: RunningProducer,
     /// The accounts the network's genesis funds, with their keys.
     pub accounts: Arc<FundedAccounts>,
-    tx_simulator: Option<(SharedWallet, JoinHandle<()>)>,
+    tx_simulator: Option<Simulator>,
     /// The database file, for a process that keeps its chain on disk.
     storage_path: Option<PathBuf>,
 }
@@ -137,10 +124,7 @@ impl DevnetProducer {
     pub async fn status(&self) -> Result<DevnetStatus, ServiceStopped> {
         Ok(DevnetStatus {
             producer: self.producer.status().await?,
-            tx_simulator: self
-                .tx_simulator
-                .as_ref()
-                .map(|(wallet, _)| wallet_loop::stats(wallet)),
+            tx_simulator: self.tx_simulator.as_ref().map(Simulator::stats),
         })
     }
 
@@ -166,7 +150,7 @@ impl DevnetProducer {
         let tx_simulator_timings = self
             .tx_simulator
             .as_ref()
-            .map(|(wallet, _)| wallet_loop::timings(wallet));
+            .map(|simulator| wallet_loop::timings(&simulator.wallet));
         let chain_watch = self.chain_watch().await;
         Ok(MetricsSnapshot {
             status,
@@ -234,8 +218,8 @@ impl DevnetProducer {
 
     /// Stops the transaction simulator and the node.
     pub async fn shutdown(self) {
-        if let Some((_, tx_simulator_task)) = self.tx_simulator {
-            tx_simulator_task.abort();
+        if let Some(simulator) = self.tx_simulator {
+            simulator.task.abort();
         }
         self.producer.shutdown().await;
     }
@@ -263,62 +247,17 @@ impl fmt::Display for DevnetStatus {
 ///
 /// # Errors
 ///
-/// See [`launch_on_storage`]. A transaction simulator limited to fewer than two accounts
-/// (`config.tx_simulator_accounts`) has nobody to pay, and one limited to accounts past the
-/// last funded one has no keys for them. Its funded balance must cover the first
-/// cycle at the network's minimum price. With a data directory also: the
-/// directory or its database file could not be created or opened, another process holds the
-/// file, or its chain has a different genesis block or difficulty adjustment. The genesis
-/// hash covers the network id, starting target, minimum price, signature schemes, funded
-/// accounts, delay parameters and block limits.
+/// Returns an error for invalid simulator settings, insufficient worker funds for the
+/// first cycle, a data directory bound to another network or a node launch failure.
 pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
     let params = config.params;
-    let with_tx_simulator = config.payment_interval.is_some();
-    // Deriving the keys takes a moment under the hash-based schemes.
     let accounts = tokio::task::spawn_blocking(move || FundedAccounts::new(&params))
         .await
-        .map_err(|error| RunError::Io(std::io::Error::other(error)))?;
+        .map_err(|error| RunError::Io(io::Error::other(error)))?;
     let accounts = Arc::new(accounts);
-    // The accounts the transaction simulator pays between: all of them unless told otherwise.
-    let tx_simulator_accounts = if with_tx_simulator {
-        Some(tx_simulator_range(
-            config.tx_simulator_accounts.as_ref(),
-            accounts.len(),
-        )?)
-    } else {
-        None
-    };
-    let payers = tx_simulator_accounts.clone().map(|tx_simulator_accounts| {
-        let payers: Vec<_> = accounts
-            .wallet_accounts()
-            .drain(tx_simulator_accounts.clone())
-            .collect();
-        // Where a reader of the chain finds the recovery: the account's address, and the key
-        // its policy in force lists once the recovery is.
-        for (account, payer) in tx_simulator_accounts.zip(&payers) {
-            if let Some(recovery_key) = payer.recovery_key() {
-                info!(
-                    target: "devnet::tx_simulator",
-                    account,
-                    address = %payer.address(),
-                    recovery_public_key = %Digest(recovery_key.public_key().as_bytes().try_into().expect("32-byte public key")),
-                    nonce = *RECOVERY_NONCE,
-                    "the transaction simulator recovers this account by its guardian"
-                );
-            }
-        }
-        payers
-    });
-    let payments = tx_simulator_accounts
-        .map(|range| {
-            FakePayments::new(Arc::clone(&accounts), range, config.seed, params.min_price)
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "the funded balance cannot cover the first simulator cycle at this minimum price",
-                    )
-                })
-        })
+    let workload = config
+        .payment_interval
+        .map(|interval| Workload::new(config, interval, &accounts))
         .transpose()?;
     let producer = config
         .producer_id
@@ -348,31 +287,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
             launch_on_storage(node_config, storage, rules, verifier, &run).await?
         }
     };
-    let tx_simulator = payers.zip(payments).zip(config.payment_interval).map(
-        |((payers, payments), payment_interval)| {
-            let wallet: SharedWallet = Arc::new(Mutex::new(Wallet::new(
-                payers,
-                WalletConfig {
-                    network: params.network,
-                    rebroadcast_after_secs: REBROADCAST_AFTER_INTERVALS
-                        .saturating_mul(params.block_interval_secs),
-                    keep_nonces: TX_SIMULATOR_KEEP_NONCES,
-                },
-            )));
-            let task = wallet_loop::spawn(
-                producer.handle.clone(),
-                Arc::clone(&wallet),
-                payments,
-                payment_interval.max(MIN_PAYMENT_INTERVAL),
-                if config.split_accounts {
-                    Routing::OnePeerPerAccount
-                } else {
-                    Routing::AllPeers
-                },
-            );
-            (wallet, task)
-        },
-    );
+    let tx_simulator = workload.map(|workload| workload.spawn(producer.handle.clone()));
     Ok(DevnetProducer {
         producer,
         accounts,
@@ -382,46 +297,6 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
             .as_ref()
             .map(|data_dir| data_dir.join(STORAGE_FILE_NAME)),
     })
-}
-
-/// The indexes of the funded accounts a transaction simulator pays between: `configured`, or
-/// all `num_accounts` of them when `None`.
-///
-/// # Errors
-///
-/// `configured` holds fewer than two accounts, or reaches past the last funded one.
-fn tx_simulator_range(
-    configured: Option<&Range<u64>>,
-    num_accounts: usize,
-) -> Result<Range<usize>, RunError> {
-    let range = match configured {
-        None => 0..num_accounts,
-        Some(configured) => match (
-            usize::try_from(configured.start),
-            usize::try_from(configured.end),
-        ) {
-            (Ok(start), Ok(end)) if end <= num_accounts => start..end,
-            _ => {
-                return Err(RunError::Io(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!(
-                        "the transaction simulator's accounts {configured:?} reach past the \
-                         {num_accounts} funded accounts"
-                    ),
-                )));
-            }
-        },
-    };
-    if range.len() < 2 {
-        return Err(RunError::Io(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "a transaction simulator needs two accounts to pay between, and has {}",
-                range.len()
-            ),
-        )));
-    }
-    Ok(range)
 }
 
 /// The build of this crate, which `getnetworkinfo` on the mining port states: the package's
@@ -448,7 +323,7 @@ pub fn devnet_build() -> NodeBuild {
 ///
 /// The directory or the file could not be created or opened, another process holds the file,
 /// or the file belongs to another chain. The genesis hash covers `--network`, the target
-/// from `--difficulty`, `--min-price`, `--scheme`, `--funded-accounts`, delay parameters
+/// from `--difficulty`, `--min-price`, `--scheme`, delay parameters
 /// and block limits. Storage also records the difficulty adjustment (`--block-interval-secs`
 /// with an adjustment, `--fixed-difficulty` without).
 fn open_storage(
@@ -511,7 +386,9 @@ pub fn api_network_info(params: &ChainParams, accounts: &FundedAccounts) -> Netw
         tx_versions: TX_VERSIONS,
         block_interval_seconds: DecimalU64(params.block_interval_secs),
         max_future_timestamp_seconds: DecimalU64(MAX_FUTURE_TIMESTAMP_SECS),
-        funded_accounts: Some(DecimalU64(params.num_funded_accounts)),
+        funded_accounts: Some(DecimalU64(
+            u64::try_from(accounts.len()).expect("two genesis accounts"),
+        )),
         // An empty value is a build that was given no commit.
         node_commit: NODE_COMMIT.filter(|commit| !commit.is_empty()),
         delay_params: DelayParamsInfo::new(&params.delay_params()),
@@ -680,6 +557,12 @@ pub async fn run_with(
                     Ok(stream) => {
                         // Beyond the slots the connection is dropped: the scraper asks again.
                         if let Ok(slot) = Arc::clone(&scrape_slots).try_acquire_owned() {
+                            if let Some(simulator) = &producer.tx_simulator {
+                                info.tx_simulator_load = Some(TxSimulatorLoad {
+                                    payment_interval: simulator.payment_interval(),
+                                    payment_gas: fake_payment_gas(),
+                                });
+                            }
                             let mut metrics = render(&info, &producer.metrics_snapshot().await?);
                             if mining.is_some() {
                                 metrics.push_str(&render_mining_port(&mining_counters.counts()));
@@ -745,13 +628,7 @@ fn process_info(config: &DevnetConfig) -> ProcessInfo {
         difficulty: config.params.difficulty,
         block_interval_secs: config.params.block_interval_secs,
         start_time_secs: now_secs(),
-        tx_simulator_load: config
-            .payment_interval
-            .map(|payment_interval| TxSimulatorLoad {
-                // As the wallet loop in `launch` paces them.
-                payment_interval: payment_interval.max(MIN_PAYMENT_INTERVAL),
-                payment_gas: fake_payment_gas(),
-            }),
+        tx_simulator_load: None,
     }
 }
 

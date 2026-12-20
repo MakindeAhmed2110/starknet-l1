@@ -5,13 +5,13 @@
 //! network adds around it, none of which belongs in a real block producer:
 //!
 //! - [`chain_params`]: the genesis, `NodeConfig` and consensus rules every producer of a
-//!   devnet derives from its network id, block interval, starting difficulty, minimum price,
-//!   signature schemes and number of funded accounts. The base price stays at the minimum.
+//!   devnet derives from its network id, block interval, starting difficulty, minimum price
+//!   and signature schemes. The base price stays at the minimum.
 //!   Anyone can derive the keys of the accounts funded at genesis.
 //! - [`difficulty_adjustment`]: the target set again once per period of blocks from the time
 //!   the period took, as in Bitcoin, so that the network holds its block interval.
 //! - [`devnet_rules`]: the consensus rules made of the above.
-//! - [`fake_payments`]: fabricated payments between the funded accounts, which the devnet's
+//! - [`fake_payments`]: fabricated payments between simulator workers, which the devnet's
 //!   transaction simulator signs and sends in place of real users.
 //! - [`devnet_producer`]: the block producer library composed with the above, or the
 //!   transaction simulator (the `starknet-pq-wallet` library on a node that produces no
@@ -44,3 +44,5 @@ pub mod mining_rpc_config;
 pub mod process_runtime;
 pub mod rpc_miner;
 pub mod rpc_miner_config;
+pub mod simulator;
+mod simulator_funding;

@@ -74,7 +74,7 @@ prometheus.io/port: {{ .Values.ports.metrics | quote }}
 prometheus.io/path: /metrics
 {{- end -}}
 
-{{/* A node's probes: its P2P port opens once it has derived the funded accounts' keys and
+{{/* A node's probes: its P2P port opens once it has derived the two genesis keys and
 read its chain back, which takes minutes on a long chain; after 15 minutes the kubelet
 restarts it. */}}
 {{- define "spq.nodeProbes" -}}

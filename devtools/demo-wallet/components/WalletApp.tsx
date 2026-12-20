@@ -36,7 +36,7 @@ import {
   headHealth,
   withBlocks,
 } from "@/lib/chain";
-import { type PeopleAccounts, fundedAccountsSetting, peopleAccounts } from "@/lib/faucet";
+import { DEMO_ACCOUNTS, type PeopleAccounts } from "@/lib/faucet";
 import {
   type AccountAlert,
   type AccountState,
@@ -85,8 +85,6 @@ const MAX_BLOCK_READ_ROUNDS = 3;
 const POLL_MS = 5_000;
 /** The devnet's name, which the API does not report. */
 const NETWORK_LABEL = process.env.NEXT_PUBLIC_NETWORK_LABEL ?? "devnet";
-/** How many accounts the devnet funds, when the node does not say: 512 on dev-01. */
-const NUM_FUNDED_ACCOUNTS = fundedAccountsSetting(process.env.NEXT_PUBLIC_FUNDED_ACCOUNTS);
 /** Wallet preference for a new seed, when enabled by the network. */
 const DEFAULT_SCHEME = process.env.NEXT_PUBLIC_SCHEME ?? "SLH-BLAKE2s-128s";
 
@@ -161,7 +159,7 @@ export function WalletApp() {
   const [sheet, setSheet] = useState<"send" | "receive" | "mint" | "policy" | "alert" | "recover" | "approve">();
   // The alerts of the watchtowers the active account follows, by address, as last read.
   const [followedAlerts, setFollowedAlerts] = useState<ReadonlyMap<string, AccountAlert | undefined>>(new Map());
-  // The funded accounts of the people's range that the policy sheet and the dashboard's pending
+  // The shared demo accounts that the policy sheet and the dashboard's pending
   // change name, the watchtowers among them, by address; derived once the signer, the network
   // and the people's range are known, whether or not the sheet is open.
   const [fundedLabels, setFundedLabels] = useState<ReadonlyMap<string, number>>(new Map());
@@ -194,20 +192,14 @@ export function WalletApp() {
   // The scheme a new account's key is of: the one picked, while the network accepts it.
   const [pickedScheme, setPickedScheme] = useState<string>();
   const newKeyScheme = pickedScheme !== undefined && network?.schemes.includes(pickedScheme) ? pickedScheme : scheme;
-  const numFunded = network?.fundedAccounts ?? NUM_FUNDED_ACCOUNTS;
-  // Unknown until the node says how many accounts it funds: a range from the fallback could
-  // name accounts a smaller devnet does not fund.
-  const people = useMemo(
-    () => (network === undefined ? undefined : peopleAccounts(network.fundedAccounts ?? NUM_FUNDED_ACCOUNTS)),
-    [network],
-  );
-  // Any funded account can opt in to sending alerts.
+
+  const people = network === undefined ? undefined : DEMO_ACCOUNTS;
   useEffect(() => {
     if (signer === undefined || network === undefined || people === undefined) return;
     let live = true;
     void (async () => {
       const labels = new Map<string, number>();
-      for (const index of new Set([...people.pickable, 0])) {
+      for (const index of [...people.pickable, people.faucet]) {
         try {
           const info = await signer.loadKey(
             fundedKeyRef(network.networkId, network.schemes, index),
@@ -933,8 +925,8 @@ export function WalletApp() {
     ...active, guardian: { address, label: labelOf(address), keys: [] },
   } : active;
   const guardians = useMemo(() => network && signer
-    ? guardianWallet(api, signer, network, numFunded, fundedLabels, ownAccounts, replacementKeys)
-    : undefined, [api, signer, network, numFunded, fundedLabels, ownAccounts, replacementKeys]);
+    ? guardianWallet(api, signer, network, fundedLabels, ownAccounts, replacementKeys)
+    : undefined, [api, signer, network, fundedLabels, ownAccounts, replacementKeys]);
   const myWatchtower = myAccount?.policyState.inForce.thresholdAsWatcher != null;
   const submitted = sent.find(
     (entry) => entry.kind !== "mint" && entry.from === active?.address && isOpen(entry) && entry.status?.kind !== "included" &&
@@ -1021,7 +1013,7 @@ export function WalletApp() {
   }
 
   async function resolveAccount(input: string): Promise<WatchedEntry> {
-    const parsed = parseRecipient(input, numFunded);
+    const parsed = parseRecipient(input);
     if (parsed.kind === "invalid") throw new Error(parsed.reason);
     if (parsed.kind === "address") return { address: parsed.address, index: undefined };
     if (signer === undefined || network === undefined) throw new Error("The signer is not ready yet.");
@@ -1399,7 +1391,7 @@ export function WalletApp() {
           signer={signer}
           networkId={network.networkId}
           schemes={network.schemes}
-          numFundedAccounts={numFunded}
+
           me={current}
           myAccount={myAccount}
           submission={submitted}
@@ -1435,7 +1427,7 @@ export function WalletApp() {
             guardians={guardians}
             guardianChoices={[...ownAccounts.map((account) => account.address), ...fundedLabels.keys()]}
             watcherChoices={[...fundedLabels.keys()]}
-            numFundedAccounts={numFunded}
+
             timestamp={head.timestamp}
             // Another account starts a sheet of its own, so a review never signs as an account it did not show.
             key={current.address}
@@ -1530,7 +1522,7 @@ function Fact(props: { label: string; value: string }) {
 
 function AccountChooser(props: {
   ownAccounts: OwnAccount[];
-  /** The funded accounts left to people, which a person may pick; `undefined` until the node says. */
+  /** Public demo accounts available after the network loads. */
   people: PeopleAccounts | undefined;
   choice: AccountChoice | undefined;
   active: ActiveAccount | undefined;
@@ -1564,7 +1556,7 @@ function AccountChooser(props: {
         </optgroup>
       )}
       {props.people !== undefined && (
-        <optgroup label={`Funded at genesis (${props.people.first} to ${props.people.last}, not the faucet)`}>
+        <optgroup label={`Shared demo accounts (${props.people.first} to ${props.people.last})`}>
           {props.people.pickable.map((index) => (
             <option key={index} value={`funded:${index}`}>
               Account {index}
@@ -1593,7 +1585,7 @@ function AccountChooser(props: {
           </button>
         </div>
         <div className="field" style={{ marginTop: 20 }}>
-          <label htmlFor="account-pick">Or use an account funded at genesis</label>
+          <label htmlFor="account-pick">Or use a shared demo account</label>
           <select
             id="account-pick"
             defaultValue=""
@@ -1608,7 +1600,7 @@ function AccountChooser(props: {
             {options}
           </select>
           <span className="hint">
-            Pick one nobody else uses: two people on one account race each other&apos;s nonces.
+            Pick an unused account. If its balance is zero, use Mint to get tokens.
           </span>
         </div>
       </div>

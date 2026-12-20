@@ -112,7 +112,7 @@ function renderSheet(
       networkId={1}
       scheme={scheme}
       schemes={[scheme]}
-      numFundedAccounts={512}
+
       me={account}
       myAccount={myAccount}
       nextBasePrice="1"
@@ -739,7 +739,7 @@ describe("SendSheet on an account that follows a watchtower", () => {
         networkId={1}
         scheme={scheme}
         schemes={[scheme]}
-        numFundedAccounts={512}
+
         me={me}
         myAccount={polled}
         nextBasePrice="1"

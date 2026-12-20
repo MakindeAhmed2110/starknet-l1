@@ -3197,6 +3197,7 @@ dependencies = [
  "ledger_core",
  "num-traits",
  "redb",
+ "serde",
  "serde_json",
  "starknet-pq-api",
  "starknet-pq-metrics",

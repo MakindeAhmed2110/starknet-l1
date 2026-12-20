@@ -56,7 +56,7 @@ interface SendSheetProps {
   networkId: number;
   scheme: string;
   schemes: readonly string[];
-  numFundedAccounts: number;
+
   /** The sending account. */
   me: ActiveAccount;
   /** The sending account as last read. */
@@ -165,7 +165,7 @@ export function SendSheet(props: SendSheetProps) {
       const prefix = rows.length > 1 ? `Transfer ${index + 1}: ` : "";
       const amount = parseAmountInput(row.amount);
       if ("error" in amount) return fail(prefix + describeAmountInputError(amount.error));
-      const input = parseRecipient(row.to, props.numFundedAccounts);
+      const input = parseRecipient(row.to);
       if (input.kind === "invalid") return fail(prefix + input.reason);
       checked.push({ input, amount: amount.amount });
     }
@@ -371,7 +371,7 @@ export function SendSheet(props: SendSheetProps) {
                   spellCheck={false}
                 />
                 <span className="hint">
-                  A funded index or an address, then an amount in base units. Up to {MAX_TRANSFERS} lines.
+                  A demo account number or an address, then an amount in base units. Up to {MAX_TRANSFERS} lines.
                 </span>
               </div>
             ) : rows.length === 0 ? (

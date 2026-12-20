@@ -42,7 +42,6 @@ const PARAMS: ChainParams = ChainParams {
     // The scheme the devnet runs by default.
     min_price: NonZeroGasPrice::MIN,
     schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-    num_funded_accounts: 2,
     // Above a second: timestamps a second apart are the fastest a chain can show, and the
     // difficulty rises only if that is faster than asked for.
     block_interval_secs: 2,
@@ -66,7 +65,7 @@ fn config(params: ChainParams, peers: Vec<SocketAddr>, producer_id: Option<u64>)
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        tx_simulator_accounts: None,
+        simulator: Default::default(),
         status_interval: Duration::from_secs(1),
         run_for: None,
         verbose: false,

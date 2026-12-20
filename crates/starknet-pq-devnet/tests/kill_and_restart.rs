@@ -65,10 +65,6 @@ impl Process {
             "SLH-BLAKE2s-128s",
             "--status-secs",
             "1",
-            // Every node derives the funded accounts' keys each time it starts, 256 of them
-            // by default, and the transaction simulator needs few.
-            "--funded-accounts",
-            "8",
             "--data-dir",
         ]
         .map(String::from)
@@ -288,6 +284,8 @@ fn killed_producers_come_back_from_disk_and_the_network_converges() {
         0,
         &[
             // Ten payments a second, at the default block interval of 10 seconds.
+            "--tx-simulator-accounts".to_string(),
+            "8".to_string(),
             "--txs-per-block".to_string(),
             "100".to_string(),
             "--peer".to_string(),

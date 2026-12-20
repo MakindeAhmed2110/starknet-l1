@@ -672,22 +672,9 @@ impl Wallet {
     /// A wallet over `accounts`, numbered in that order. Every account starts with the record
     /// of an address the state does not know; [`Self::observe_account`] sets the real one.
     pub fn new(accounts: impl IntoIterator<Item = WalletAccount>, config: WalletConfig) -> Self {
-        let accounts = accounts
-            .into_iter()
-            .map(|account| {
-                let address = account.address();
-                Account {
-                    address,
-                    account,
-                    record: AccountRecord::default(),
-                    sent: BTreeMap::new(),
-                    policy_state: PolicyStateAtHead::default(),
-                }
-            })
-            .collect();
-        Self {
+        let mut wallet = Self {
             config,
-            accounts,
+            accounts: Vec::new(),
             sent: 0,
             confirmed: 0,
             rebroadcasts: 0,
@@ -698,7 +685,23 @@ impl Wallet {
                 inclusion: Histogram::new(INCLUSION_BOUNDS_MS),
                 signing: Histogram::new(SIGNING_BOUNDS_MS),
             },
-        }
+        };
+        wallet.extend(accounts);
+        wallet
+    }
+
+    /// Append accounts without disturbing signed orders or their reorg history.
+    pub fn extend(&mut self, accounts: impl IntoIterator<Item = WalletAccount>) {
+        self.accounts.extend(accounts.into_iter().map(|account| {
+            let address = account.address();
+            Account {
+                address,
+                account,
+                record: AccountRecord::default(),
+                sent: BTreeMap::new(),
+                policy_state: PolicyStateAtHead::default(),
+            }
+        }));
     }
 
     pub fn num_accounts(&self) -> usize {

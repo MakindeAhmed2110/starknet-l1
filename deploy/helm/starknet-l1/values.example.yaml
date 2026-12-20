@@ -18,7 +18,6 @@ network:
   difficulty: "36000000"
   # Minimum base units per unit of gas.
   minPrice: "1"
-  fundedAccounts: 512
   proofs: standard
   replaceSignatures: true
 
@@ -36,12 +35,11 @@ producer:
 mining:
   existingSecret: spq-mining
 
-# This cluster's simulator pays between accounts 0 to 165; the other clusters' take 166 to 332
-# and 333 to 499.
+# The other clusters can use the same settings with a different producer.number.
 simulator:
   enabled: true
-  firstAccount: 0
   accounts: 166
+  targetTps: 2.35
 
 api:
   globalStaticIPName: example-api-address

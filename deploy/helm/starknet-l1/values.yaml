@@ -17,7 +17,7 @@ images:
 
 # The network's parameters, in the ConfigMap every pod reads. They MUST be identical in the
 # values of every cluster of the network: a node with another one is on another chain. A change
-# to id, scheme, blockIntervalSecs, difficulty, minPrice or fundedAccounts makes another chain, which the
+# to id, scheme, blockIntervalSecs, difficulty or minPrice makes another chain, which the
 # volumes of the old one refuse (deploy/k8s/README.md, "Start over").
 network:
   id: "1"
@@ -30,7 +30,6 @@ network:
   difficulty: "36000000"
   # Minimum base units per unit of gas.
   minPrice: "1"
-  fundedAccounts: 512
   # standard, insecure-test or none. Every node and the prover must agree.
   proofs: standard
   # Nodes but producer 1 drop the signatures a verified proof covers.
@@ -88,23 +87,13 @@ miner:
     requests: {cpu: "1", memory: 64Mi}
     limits: {memory: 256Mi}
 
-# The transaction simulator, which signs payments between the funded accounts. Every cluster
-# may run one, each on a range of accounts no other simulator of the network pays from
-# (`firstAccount`, `accounts`): two that share an account sign different transactions for its
-# nonces, and refuse each other's.
+# Each simulator derives its own workers from the producer number and pod ordinal.
 simulator:
   enabled: true
-  # Payments per block interval, of this simulator: the network's load is the sum over the
-  # clusters that run one.
-  txsPerBlock: 141
-  # Each account's payments go to one producer.
-  splitAccounts: true
-  # Pay only between `accounts` funded accounts from index `firstAccount`, and leave the
-  # others to people and to the other clusters' simulators. Every cluster that runs one gives
-  # it a range of its own: two simulators of one account sign different transactions for the
-  # same nonces. Empty accounts: all of them from firstAccount.
-  firstAccount: 0
+  # Changes to accounts or targetTps reach the running simulator through its mounted file.
   accounts: 500
+  targetTps: 2.35
+  splitAccounts: true
   storage:
     size: 20Gi
     className: ""

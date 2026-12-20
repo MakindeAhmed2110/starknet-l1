@@ -5,17 +5,19 @@ processes print and export. The [README](../README.md) has the short version.
 
 ## A network on localhost
 
-`scripts/devnet.sh 3` runs three block producers on localhost (the `spq-devnet` binary of
-`crates/starknet-pq-devnet`: the real producer with a difficulty adjusted every 60 blocks to hold
-a set block interval, `BLOCK_INTERVAL_SECS`, and a genesis state that funds a set of accounts), a
-miner on each producer's mining calls (`spq-miner --mining-rpc`, a second binary of the same crate, below: it is given
-candidates by its producer and does SHA-256d work on a simulated Bitcoin header for them; the
-miners are the only processes that hash, and a network without one makes no blocks), a
-transaction simulator (`spq-devnet tx-simulator`: a node that produces no blocks, holds the keys of
-those accounts, sends signed payments to the producers and tracks the balances and nonces) and a
-late joiner; logs go to `devnet-logs/`. With `DATA_DIR=<dir>` every node keeps its chain and state on disk (`--data-dir`, a redb database file) and continues from them on the next run. The node checks the storage
-format and bound network parameters on open. Use a fresh data directory on each node
-when starting a new chain or changing incompatible network settings.
+`scripts/devnet.sh 3` starts three block producers on localhost. Each runs
+`spq-devnet` with a miner (`spq-miner`) that requests candidates over the mining
+RPC. Only miners do the proof of work. The producers adjust difficulty every
+60 blocks to target `BLOCK_INTERVAL_SECS`.
+
+Genesis funds a demo faucet and a simulator source. The transaction simulator
+(`spq-devnet tx-simulator`) funds its own workers from that source, signs their
+payments and tracks their balances and nonces. It produces no blocks.
+
+The script also starts a late joiner and writes logs in `devnet-logs/`.
+Set `DATA_DIR=<dir>` to retain node state between runs. The node checks the
+storage format and network settings when opening its database. Start each new
+chain with a fresh directory on every node.
 
 Set the minimum price in base units per unit of gas with `MIN_PRICE=7 scripts/devnet.sh 3`
 or pass `--min-price 7` to every node, including the transaction simulator. The setting
@@ -23,11 +25,14 @@ accepts a positive 64-bit integer and defaults to 1. It sets the genesis base pr
 keeps that price fixed for the chain. Changing it requires a new chain and fresh data
 directories. Wallets read the price from `spq_getHead.next_base_price`.
 
-The simulator offers twice the minimum plus its priority. It checks every account
-range against the same conservative startup budget. Allow for four paid fees
+The simulator offers twice the minimum plus its priority. It checks the
+worker balance against a conservative startup budget. Allow for four paid fees
 (setup, payment, cancellation and a second payment), the outstanding amount and
 the maximum fee for an overdraft. Each fee assumes an owner and a guardian
-signature at maximum priority. Higher prices can exhaust balances sooner.
+signature at maximum priority. Workers get one initial allocation. The simulator
+leaves spent balances alone to preserve low-balance and overdraft scenarios.
+High prices can exhaust that allocation quickly and reduce the number of
+workers able to send.
 This check applies only to the simulator. Set `TXS_PER_BLOCK=0` in
 `scripts/devnet.sh` to start only the nodes and miners.
 
@@ -217,7 +222,9 @@ the head is another block. `spq_getNetwork` and `spq_getBlock` name no head and 
 **Network.** `schemes` and `tx_versions` give what is enabled in ascending wire order.
 Version 1 is supported. The schemes are `slh_dsa_sha2_128s`, `slh_blake2s_128s`,
 `slh_blake2s_128f` and `slh_dsa_sha2_128f`, in that order. With `k` schemes, index `i` of
-scheme position `j` is funded when `i * k + j < funded_accounts`. `node_commit` is
+scheme position `j` is funded when `i * k + j < funded_accounts`. Devnet genesis
+funds two accounts, the demo faucet at position 0 and the simulator source at 1.
+`node_commit` is
 null unless built with `SPQ_NODE_COMMIT`. `delay_params` gives the priority
 caps `max_policy_change_tip` and `max_alert_tip` and the `block_release_gas_limit`.
 Triplet `delay` and alert `level` name one of the [delays](agents/ACCOUNT_TX_DESIGN.md#triplet-encoding):
@@ -375,7 +382,8 @@ watchers and set separate triplets for transfers and changes.
 The node accepts transaction version 1, speaks peer protocol 1 and uses storage
 format 1. Run matching builds of the nodes and wallets.
 
-Even accounts pay immediately. The simulator installs a policy on odd accounts
+Worker indices are local to each simulator. Even workers pay immediately.
+The simulator installs a policy on odd workers
 at nonce zero. The change takes effect immediately. Account 0 co-signs their
 payments. The transfer and owner-only change rows wait ten minutes for an
 index of 1 modulo 4 and thirty minutes for 3 modulo 4.
@@ -383,8 +391,8 @@ index of 1 modulo 4 and thirty minutes for 3 modulo 4.
 Account 5 adds a second change row. Account 0 can sign it alone to install
 a recovery key. At nonce 1 the simulator submits this replacement and waits
 for activation. The pending proposal has `triplet_index` 1. After activation,
-the new key in `in_force` signs transfers together with account 0. Networks
-with fewer than six funded accounts skip this case.
+the new key in `in_force` signs transfers together with account 0. Simulators
+with fewer than six active workers skip this case.
 
 For accounts at index 3 modulo 4 the simulator exercises cancellation. Once
 a block includes a transfer, the simulator sends the
@@ -408,17 +416,27 @@ with a level from 3 through 9. It persists until the watcher changes it.
 A decrease or clear (level 0) requires waiting the current level's duration
 from `level_set_at`. Any strict increase takes effect immediately.
 
-To use funded accounts by hand next to the devnet's transaction simulator, start it with
-`--tx-simulator-accounts N` (`TX_SIMULATOR_ACCOUNTS=N scripts/devnet.sh`): it pays between the first
-`N` funded accounts only, and neither spends from the others nor pays them. Use `funded_accounts`
-from `spq_getNetwork` minus twelve for `N`. With the local default of 256 funded accounts,
-`TX_SIMULATOR_ACCOUNTS=244` leaves accounts 244 through 255 free for manual testing.
+### Configure a simulator
 
-Several transaction simulators can run on one network when each pays between a range of the
-funded accounts of its own: `--tx-simulator-first-account F --tx-simulator-accounts N` pays between
-accounts `F` to `F+N-1`. Ranges that overlap make two simulators sign different transactions for
-the same account and nonce, and only one of each is included. Without `--tx-simulator-accounts`,
-the range runs from `F` to the last funded account.
+Give each concurrent simulator on a network a unique, stable `--simulator-id`
+(`SIMULATOR_ID`, default 0). A restart reuses the same worker addresses. The
+shared genesis source pays 16 distributors per instance. Each funds up to 16
+missing workers per batch. Workers start with their own nonce zero. They never
+spend from the demo faucet. Use a fresh chain when switching to this genesis.
+
+The default is 256 workers. Set `--tx-simulator-accounts` or `TX_SIMULATOR_ACCOUNTS`
+for a fixed count. For live control pass `--simulator-settings FILE` or set
+`SIMULATOR_SETTINGS` when running `scripts/devnet.sh`. Replace the file with a
+complete JSON object such as `{"active_accounts":500,"target_tps":2.35}`.
+
+The file overrides both startup settings. Use 2 to 8,192 accounts and 0.001 to
+100 transactions per second. Set either value to zero to pause new orders.
+An invalid initial file stops startup. After startup the simulator checks for
+changes once a second and keeps the last valid settings on read or parse errors.
+
+Shrinking the active set leaves earlier orders under observation. Growing it
+reactivates those accounts and funds new ones. The target paces new submissions.
+Signing speed, available senders and block capacity limit actual throughput.
 
 ## Reading the logs
 
@@ -483,11 +501,11 @@ The others are gauges.
 | `spq_miner_threads`, `spq_miner_hashes_total` | (miner) threads that hash, and the SHA-256d hashes they computed: its rate is the miner's hash rate |
 | `spq_miner_proofs_total{outcome}` | (miner) proofs of work it found: `accepted` and `refused` (the producer answered `submitauxblock` with `true` and with `false`), and `failed` (the call failed or timed out, or the miner dropped the proof without calling: its work was no longer among the last `createauxblock` answers it remembers) |
 | `spq_miner_polls_failed_total` | (miner) calls of `createauxblock` that gave no work: the call failed, timed out or answered what is not work |
-| `spq_tx_simulator_accounts`, `spq_tx_simulator_balance` | (tx-simulator) its accounts and the sum of their balances |
+| `spq_tx_simulator_accounts`, `spq_tx_simulator_balance` | (tx-simulator) requested active workers and total balance of all workers retained in the wallet |
 | `spq_tx_simulator_txs_sent_total`, `spq_tx_simulator_txs_confirmed`, `spq_tx_simulator_txs_pending` | (tx-simulator) payments sent, included now, and waiting for a block |
 | `spq_tx_simulator_rebroadcasts_total`, `spq_tx_simulator_txs_reverted_total` | (tx-simulator) announcements repeated; confirmed payments a reorg took out |
 | `spq_tx_simulator_transfers_waiting`, `spq_tx_simulator_transfers_released`, `spq_tx_simulator_transfers_dropped` | (tx-simulator) payments of accounts with a transfer delay that the chain includes: those no block has released or dropped yet (a policy change's cancel included, until a release phase drops it), those released, and those dropped, as the node's status index tells (a reorg can lower the last two) |
-| `spq_tx_simulator_payment_interval_seconds`, `spq_tx_simulator_payment_gas` | (tx-simulator) the time between two payments and the gas of each from an account that pays in its block (one from an account whose transfers wait pays its guardian's signature and the weight of its release on top): the block interval over the first is the payments per block it paces, and that times the second about the gas per block. That is `TXS_PER_BLOCK` up to the interval's rounding down to the millisecond and its floor of 10 ms: 141 a minute paces 141.18, 1024 per 10 seconds 1000 |
+| `spq_tx_simulator_payment_interval_seconds`, `spq_tx_simulator_payment_gas` | Target interval between orders (zero when paused) and gas for an immediate payment. A live `target_tps` sets the interval to its reciprocal and overrides `--txs-per-block`. |
 | `spq_tx_simulator_inclusion_seconds` | (tx-simulator) histogram: from sending a payment to first seeing it included, to the second and no finer than the transaction simulator reads its accounts |
 | `spq_tx_simulator_signing_seconds` | (tx-simulator) histogram: time to sign a payment |
 

@@ -56,7 +56,7 @@ trap 'exit 143' TERM
 # about 9 million hashes a second; the difficulty adjustment is off so the pace does not change
 # during the run.
 common=(--network 4242 --difficulty 9000000 --fixed-difficulty --block-interval-secs 1
-    --funded-accounts 16 --status-secs 2 --run-secs "$run_secs")
+    --status-secs 2 --run-secs "$run_secs")
 names=(producer-0 producer-1 tx-simulator miner)
 metrics_ports=("$((base_port + 100))" "$((base_port + 101))" "$((base_port + 199))")
 api_port=$((base_port + 150))
@@ -77,7 +77,7 @@ pids+=($!)
     >"$log_dir/producer-1.log" 2>&1 &
 pids+=($!)
 "$node_bin" tx-simulator --listen "127.0.0.1:$((base_port + 99))" --peer "127.0.0.1:$base_port" \
-    --txs-per-block 4 \
+    --tx-simulator-accounts 16 --txs-per-block 4 \
     --metrics-listen "127.0.0.1:${metrics_ports[2]}" "${common[@]}" \
     >"$log_dir/tx-simulator.log" 2>&1 &
 pids+=($!)
@@ -192,7 +192,7 @@ payments_included() {
     [ "${confirmed:-0}" -ge "$target_confirmed_payments" ]
 }
 
-# Every other funded account's payments wait at least 10 minutes, longer than the run: the
+# Every other worker account's payments wait at least 10 minutes, longer than the run: the
 # transaction simulator saw one included and waiting for its release.
 delayed_payments_wait() {
     local waiting
@@ -201,7 +201,7 @@ delayed_payments_wait() {
     [ "${waiting:-0}" -ge 1 ]
 }
 
-# One funded account has recovery on: at the nonce after setup the transaction simulator sends a
+# One worker account has recovery on: at the nonce after setup the transaction simulator sends a
 # recovery its guardian signs alone, which makes the account's recovery key its one key at its
 # block's timestamp plus exactly 10 minutes. The
 # simulator logs the account's address, the public key and the recovery's nonce when it starts. The

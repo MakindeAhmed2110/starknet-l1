@@ -71,7 +71,7 @@ interface PolicySheetProps {
   timestamp: number;
   guardianChoices?: string[];
   watcherChoices: string[];
-  numFundedAccounts: number;
+
   delayParams: DelayParams;
   /** The account whose policy changes. */
   me: ActiveAccount;
@@ -483,7 +483,7 @@ function PolicyEditor(props: PolicySheetProps) {
                   setQuery={setQuery}
                   suggestions={props.watcherChoices}
                   labelOf={labelOf}
-                  numFundedAccounts={props.numFundedAccounts}
+
                   resolveIndex={resolveIndex}
                 />
               )}
@@ -491,7 +491,7 @@ function PolicyEditor(props: PolicySheetProps) {
                 <>
                   <GuardianSettings
                     wallet={props.guardians} me={props.me} form={form} checksOff={props.checksOff}
-                    choices={props.guardianChoices ?? props.watcherChoices} numFunded={props.numFundedAccounts}
+                    choices={props.guardianChoices ?? props.watcherChoices}
                     resolveIndex={resolveIndex} labelOf={labelOf}
                     onChange={(patch) => setForm((previous) => ({ ...previous, ...patch }))}
                     onRules={(kind) => { setKind(kind); navigate("Rules"); }}

@@ -17,7 +17,7 @@ interface SettingsProps {
   form: PolicyForm;
   checksOff: boolean;
   choices: string[];
-  numFunded: number;
+
   resolveIndex: (index: number) => Promise<string>;
   labelOf: (address: string) => string;
   onChange: (patch: Partial<PolicyForm>) => void;
@@ -74,7 +74,7 @@ export function GuardianSettings(props: SettingsProps) {
   async function choose(input: string, applyPreset = false) {
     setBusy(true);
     try {
-      const parsed = parseRecipient(input, props.numFunded);
+      const parsed = parseRecipient(input);
       if (parsed.kind === "invalid") throw new Error(parsed.reason);
       const next = parsed.kind === "index" ? await props.resolveIndex(parsed.index) : parsed.address;
       if (me.address === next && !props.checksOff) throw new Error(me.label + " cannot be its own guardian.");

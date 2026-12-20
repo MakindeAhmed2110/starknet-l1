@@ -4,7 +4,6 @@ use core::fmt;
 use core::num::IntErrorKind;
 use std::ffi::OsString;
 use std::net::SocketAddr;
-use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -15,13 +14,13 @@ use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_proof_verifier::ProofFormat;
 
 use crate::chain_params::{
-    ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, DEFAULT_NUM_FUNDED_ACCOUNTS,
-    DIFFICULTY_PERIOD_BLOCKS, MAX_BLOCK_INTERVAL_SECS, MAX_FUNDED_ACCOUNTS, MIN_DIFFICULTY,
-    MIN_FUNDED_ACCOUNTS,
+    ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, DIFFICULTY_PERIOD_BLOCKS, MAX_BLOCK_INTERVAL_SECS,
+    MIN_DIFFICULTY,
 };
 use crate::devnet_producer::DevnetConfig;
 use crate::fake_payments::MIN_PAYMENT_INTERVAL;
 use crate::mining_rpc_config::{MiningFlags, MiningFlagsError, MiningPassword};
+use crate::simulator::{MAX_SIMULATOR_ACCOUNTS, SimulatorConfig};
 
 /// Expected hashes per block at the start when `--difficulty` is not given: about 10 seconds
 /// for one miner of 9 million SHA-256d hashes per second (about what one optimized thread
@@ -37,12 +36,13 @@ pub const MAX_STATUS_SECS: u64 = 3_600;
 /// Payments the transaction simulator sends per block interval when `--txs-per-block` is not
 /// given.
 const DEFAULT_TX_SIMULATOR_TXS_PER_BLOCK: u64 = 5;
+const MAX_TXS_PER_INTERVAL: u64 = 1024;
 
 /// The usage text.
 pub const USAGE: &str = "\
 usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-dir DIR]
                       [--block-interval-secs N] [--difficulty N] [--fixed-difficulty] [--min-price N]
-                      [--scheme NAME[,NAME]] [--network N] [--funded-accounts N]
+                      [--scheme NAME[,NAME]] [--network N]
                       [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
                       [--mining-listen ADDR] [--mining-user USER --mining-password PW]
                       [--mining-auth ENTRY]... [--mining-cookie-file PATH] [--mining-no-auth]
@@ -50,10 +50,10 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-di
                       [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
                       [--replace-signatures]
        spq-devnet tx-simulator [--listen ADDR] [--peer ADDR]... [--txs-per-block N]
-                      [--seed N] [--split-accounts] [--tx-simulator-first-account N]
+                      [--seed N] [--split-accounts] [--simulator-id N] [--simulator-settings FILE]
                       [--tx-simulator-accounts N] [--data-dir DIR]
                       [--block-interval-secs N] [--difficulty N] [--fixed-difficulty] [--min-price N]
-                      [--scheme NAME[,NAME]] [--network N] [--funded-accounts N]
+                      [--scheme NAME[,NAME]] [--network N]
                       [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
                       [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
                       [--replace-signatures]
@@ -66,13 +66,11 @@ without a miner makes no blocks.
 
 The miner is its own binary, `spq-miner` (`spq-miner --help`).
 
-`tx-simulator` runs the network's transaction simulator: a node that follows the chain without
-producing blocks, holds the keys of the accounts the genesis state funds, sends signed payments
-between them to the producers it is connected to, and tracks their balances and nonces. Several
-may run on one network, each on accounts of its own (--tx-simulator-first-account).
+`tx-simulator` follows the chain and funds its own workers from a shared genesis source.
+Give each instance a stable, unique --simulator-id on the network.
 
 Every process of a network must be started with the same --network, --block-interval-secs,
---difficulty, --fixed-difficulty, --min-price, --scheme and --funded-accounts.
+--difficulty, --fixed-difficulty, --min-price and --scheme.
 Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
 
   --listen ADDR         address to accept peers on (default 127.0.0.1:0, a port the OS picks)
@@ -83,22 +81,18 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
                         without it the process only relays
   --txs-per-block N     (tx-simulator) payments to send per block interval,
                         1 to 1024 (default 5), spread evenly over it and
-                        at most 6000 a minute. A block holds at most one payment per funded
-                        account, and about 565 by its gas
+                        at most 6000 a minute. Each worker can send one
+                        transaction per block
   --split-accounts      (tx-simulator) announce each account's payments to one producer only,
                         the accounts dealt out over the connected producers; the other
                         producers learn them from that one. Without it, to all connected
                         producers
-  --tx-simulator-first-account N
-                        (tx-simulator) pay only between the funded accounts from index N,
-                        0 to 1022 (default 0). Simulators of one network given ranges that
-                        do not overlap never send for the same account
+  --simulator-id N      (tx-simulator) unique stable instance number, 0 to 4294967295 (default 0)
   --tx-simulator-accounts N
-                        (tx-simulator) pay only between N funded accounts from
-                        --tx-simulator-first-account, 2 to --funded-accounts minus
-                        --tx-simulator-first-account (default: all of them from there).
-                        The others are left to people and to other simulators: this one
-                        neither spends from them nor pays them
+                        (tx-simulator) active workers, 2 to 8192 (default 256)
+  --simulator-settings FILE
+                        (tx-simulator) reload active_accounts and target_tps from a JSON file.
+                        Overrides --tx-simulator-accounts and --txs-per-block. Zero pauses load
   --seed N              (tx-simulator) seed of the fabricated payments (default 2026)
   --data-dir DIR        keep the chain, the state and the pool in DIR and continue from them
                         on the next run; without it they are in memory and every run starts
@@ -117,12 +111,9 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
   --scheme NAME[,NAME]  signature schemes the network accepts, of SLH-DSA-SHA2-128s,
                         SLH-BLAKE2s-128s, SLH-BLAKE2s-128f and SLH-DSA-SHA2-128f (default
                         SLH-BLAKE2s-128s), separated by commas with no space, as in
-                        --scheme SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s. The funded accounts
+                        --scheme SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s. The simulator workers
                         take them in turn
   --network N           network id (default 1)
-  --funded-accounts N   accounts the genesis state funds and the transaction simulator pays
-                        from, 2 to 1024 (default 256). Every process derives their keys when
-                        it starts
   --metrics-listen ADDR answer GET /metrics on ADDR (ip:port) with the process's figures in
                         the Prometheus text format; without it there is no metrics endpoint.
                         Not authenticated: keep it inside the deployment
@@ -205,14 +196,6 @@ pub enum CliError {
     UnknownScheme(String),
     /// The value of `--scheme` names this scheme more than once.
     RepeatedScheme(SignatureScheme),
-    /// The transaction simulator's accounts (`--tx-simulator-first-account` and
-    /// `--tx-simulator-accounts`, end exclusive) reach past the accounts the network funds
-    /// (`--funded-accounts`, or its default). Without `--tx-simulator-accounts` the range is
-    /// the rest of the funded accounts, and two of them where fewer are left.
-    TxSimulatorAccountsPastFunded {
-        tx_simulator_accounts: Range<u64>,
-        funded_accounts: u64,
-    },
     /// `--replace-signatures` with `--no-proofs`: the node would verify no proof to replace a
     /// signature by.
     ReplaceSignaturesWithoutProofs,
@@ -266,15 +249,6 @@ impl fmt::Display for CliError {
             Self::RepeatedScheme(scheme) => {
                 write!(formatter, "`--scheme` names {scheme} more than once")
             }
-            Self::TxSimulatorAccountsPastFunded {
-                tx_simulator_accounts,
-                funded_accounts,
-            } => write!(
-                formatter,
-                "the transaction simulator's accounts {tx_simulator_accounts:?} \
-                 (`--tx-simulator-first-account`, `--tx-simulator-accounts`) reach past the \
-                 {funded_accounts} accounts the network funds"
-            ),
             Self::ReplaceSignaturesWithoutProofs => write!(
                 formatter,
                 "`--replace-signatures` needs a proof verifier, and `--no-proofs` gives none"
@@ -305,7 +279,6 @@ pub fn default_config() -> DevnetConfig {
             difficulty: DEFAULT_DIFFICULTY,
             min_price: NonZeroGasPrice::MIN,
             schemes: SchemeSet::single(DEFAULT_SCHEME),
-            num_funded_accounts: DEFAULT_NUM_FUNDED_ACCOUNTS,
             block_interval_secs: DEFAULT_BLOCK_INTERVAL_SECS,
             difficulty_period_blocks: Some(DIFFICULTY_PERIOD_BLOCKS),
         },
@@ -318,7 +291,7 @@ pub fn default_config() -> DevnetConfig {
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        tx_simulator_accounts: None,
+        simulator: SimulatorConfig::default(),
         status_interval: Duration::from_secs(DEFAULT_STATUS_SECS),
         run_for: None,
         verbose: false,
@@ -362,8 +335,6 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
         config.relay_txs = false;
     }
     let mut txs_per_block = DEFAULT_TX_SIMULATOR_TXS_PER_BLOCK;
-    let mut first_tx_simulator_account = None;
-    let mut num_tx_simulator_accounts = None;
     let mut mining_flags = MiningFlags::default();
     let producer = process == Process::Producer;
     let mut flags = flags.iter();
@@ -411,10 +382,10 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
             "--scheme" => RunFlag::Scheme,
             "--txs-per-block" if tx_simulator => RunFlag::TxsPerBlock,
             "--tx-simulator-accounts" if tx_simulator => RunFlag::TxSimulatorAccounts,
-            "--tx-simulator-first-account" if tx_simulator => RunFlag::TxSimulatorFirstAccount,
+            "--simulator-id" if tx_simulator => RunFlag::SimulatorId,
+            "--simulator-settings" if tx_simulator => RunFlag::SimulatorSettings,
             "--api-listen" => RunFlag::ApiListen,
             "--network" => RunFlag::Network,
-            "--funded-accounts" => RunFlag::FundedAccounts,
             "--block-interval-secs" => RunFlag::BlockIntervalSecs,
             "--seed" if tx_simulator => RunFlag::Seed,
             "--metrics-listen" => RunFlag::MetricsListen,
@@ -455,29 +426,20 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
             }
             RunFlag::Scheme => config.params.schemes = parse_schemes(value)?,
             RunFlag::TxsPerBlock => {
-                txs_per_block = parse_in_range(flag, value, 1, MAX_FUNDED_ACCOUNTS)?;
+                txs_per_block = parse_in_range(flag, value, 1, MAX_TXS_PER_INTERVAL)?;
             }
             RunFlag::TxSimulatorAccounts => {
-                num_tx_simulator_accounts = Some(parse_in_range(
-                    flag,
-                    value,
-                    MIN_FUNDED_ACCOUNTS,
-                    MAX_FUNDED_ACCOUNTS,
-                )?);
+                config.simulator.num_accounts =
+                    usize::try_from(parse_in_range(flag, value, 2, MAX_SIMULATOR_ACCOUNTS)?)
+                        .expect("the simulator account limit fits");
             }
-            RunFlag::TxSimulatorFirstAccount => {
-                first_tx_simulator_account = Some(parse_in_range(
-                    flag,
-                    value,
-                    0,
-                    MAX_FUNDED_ACCOUNTS - MIN_FUNDED_ACCOUNTS,
-                )?);
+            RunFlag::SimulatorId => {
+                config.simulator.id =
+                    u32::try_from(parse_in_range(flag, value, 0, u64::from(u32::MAX))?)
+                        .expect("checked against the simulator id limit");
             }
+            RunFlag::SimulatorSettings => config.simulator.settings = Some(PathBuf::from(value)),
             RunFlag::ApiListen => config.api_listen = Some(parse_addr(flag, value)?),
-            RunFlag::FundedAccounts => {
-                config.params.num_funded_accounts =
-                    parse_in_range(flag, value, MIN_FUNDED_ACCOUNTS, MAX_FUNDED_ACCOUNTS)?;
-            }
             RunFlag::BlockIntervalSecs => {
                 config.params.block_interval_secs =
                     parse_in_range(flag, value, 1, MAX_BLOCK_INTERVAL_SECS)?;
@@ -510,29 +472,6 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
     // After every flag: `--no-proofs` may follow on the command line.
     if config.replace_proven_signatures && config.proof_format.is_none() {
         return Err(CliError::ReplaceSignaturesWithoutProofs);
-    }
-    // After every flag: the number of funded accounts may follow on the command line.
-    if first_tx_simulator_account.is_some() || num_tx_simulator_accounts.is_some() {
-        let funded_accounts = config.params.num_funded_accounts;
-        let first = first_tx_simulator_account.unwrap_or(0);
-        // Without a count, the rest of the funded accounts; where fewer than two are left, the
-        // two a simulator needs, which the check below refuses.
-        let count = num_tx_simulator_accounts.unwrap_or_else(|| {
-            funded_accounts
-                .checked_sub(first)
-                .filter(|rest| *rest >= MIN_FUNDED_ACCOUNTS)
-                .unwrap_or(MIN_FUNDED_ACCOUNTS)
-        });
-        let end = first
-            .checked_add(count)
-            .expect("both are at most MAX_FUNDED_ACCOUNTS");
-        if end > funded_accounts {
-            return Err(CliError::TxSimulatorAccountsPastFunded {
-                tx_simulator_accounts: first..end,
-                funded_accounts,
-            });
-        }
-        config.tx_simulator_accounts = Some(first..end);
     }
     if tx_simulator {
         // After every flag: the block interval may follow the payments on the command line.
@@ -614,10 +553,10 @@ enum RunFlag {
     Scheme,
     TxsPerBlock,
     TxSimulatorAccounts,
-    TxSimulatorFirstAccount,
+    SimulatorId,
+    SimulatorSettings,
     ApiListen,
     Network,
-    FundedAccounts,
     BlockIntervalSecs,
     Seed,
     MetricsListen,

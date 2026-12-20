@@ -19,6 +19,8 @@ path = "src/bin/spq-miner.rs"
 workspace = true
 
 [dependencies]
+serde = { version = "1.0.219", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1.0.140", default-features = false, features = ["std"] }
 starknet-pq-metrics = { path = "../starknet-pq-metrics" }
 starknet-pq-api = { path = "../starknet-pq-api" }
 starknet-pq-miner = { path = "../starknet-pq-miner" }
@@ -41,5 +43,4 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 num-traits = { workspace = true }
 # The stored row of a proof of work is read as bytes, past the storage crate's decoder.
 redb = { version = "4.5.0", default-features = false, features = ["std"] }
-serde_json = { version = "1.0.140", default-features = false, features = ["std"] }
 tempfile = "3.27.0"

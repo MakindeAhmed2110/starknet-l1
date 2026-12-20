@@ -17,7 +17,7 @@ use std::process::Command as Process;
 use std::time::Duration;
 
 use starknet_pq_devnet::chain_params::reward_address;
-use starknet_pq_devnet::cli::{CliError, Command, parse_args};
+use starknet_pq_devnet::cli::{Command, parse_args};
 use starknet_pq_devnet::devnet_producer::DevnetConfig;
 use starknet_pq_devnet::rpc_miner_config::{
     RpcMinerCommand, RpcMinerConfig, RpcMinerCredential, parse_rpc_miner_args,
@@ -131,65 +131,34 @@ fn the_tx_simulator_pod_dials_every_producer_and_splits_its_accounts() {
 }
 
 #[test]
-fn the_tx_simulator_pod_leaves_the_accounts_above_its_own_to_people() {
-    // Unset, it pays between all the funded accounts.
-    assert_eq!(
-        parsed(&[("ROLE", "tx-simulator")]).tx_simulator_accounts,
-        None
-    );
-    let tx_simulator = parsed(&[
+fn test_simulator_pods_isolate_their_keys_and_mount_live_settings() {
+    let simulator = parsed(&[
         ("ROLE", "tx-simulator"),
-        ("FUNDED_ACCOUNTS", "512"),
-        ("TX_SIMULATOR_ACCOUNTS", "500"),
+        ("PRODUCER_NUMBER", "3"),
+        ("POD_NAME", "simulator-2"),
+        ("SIMULATOR_SETTINGS", "/load/settings.json"),
+        ("TXS_PER_BLOCK", "ignored"),
     ]);
-    assert_eq!(tx_simulator.tx_simulator_accounts, Some(0..500));
-    assert_eq!(tx_simulator.params.num_funded_accounts, 512);
-    // More than the genesis state funds: the binary refuses the command line, so the pod
-    // does not start.
-    let words = entrypoint(&[
-        ("ROLE", "tx-simulator"),
-        ("FUNDED_ACCOUNTS", "256"),
-        ("TX_SIMULATOR_ACCOUNTS", "500"),
-    ])
-    .unwrap();
+    assert_eq!(simulator.simulator.id, (3 << 16) | 2);
     assert_eq!(
-        parse_args(words.iter().map(Into::into)),
-        Err(CliError::TxSimulatorAccountsPastFunded {
-            tx_simulator_accounts: 0..500,
-            funded_accounts: 256,
-        })
+        simulator.simulator.settings,
+        Some(PathBuf::from("/load/settings.json"))
     );
-    // Its own range of the accounts, from TX_SIMULATOR_FIRST_ACCOUNT, beside other simulators'.
-    let tx_simulator = parsed(&[
-        ("ROLE", "tx-simulator"),
-        ("FUNDED_ACCOUNTS", "512"),
-        ("TX_SIMULATOR_FIRST_ACCOUNT", "166"),
-        ("TX_SIMULATOR_ACCOUNTS", "167"),
-    ]);
-    assert_eq!(tx_simulator.tx_simulator_accounts, Some(166..333));
-    let words = entrypoint(&[
-        ("ROLE", "tx-simulator"),
-        ("FUNDED_ACCOUNTS", "512"),
-        ("TX_SIMULATOR_FIRST_ACCOUNT", "400"),
-        ("TX_SIMULATOR_ACCOUNTS", "167"),
-    ])
-    .unwrap();
-    assert_eq!(
-        parse_args(words.iter().map(Into::into)),
-        Err(CliError::TxSimulatorAccountsPastFunded {
-            tx_simulator_accounts: 400..567,
-            funded_accounts: 512,
-        })
-    );
-    // No other pod reads it.
-    for role in [
-        &[("ROLE", "api")][..],
-        &[("ROLE", "producer"), ("POD_NAME", "producer-0")],
+    for (key, value) in [
+        ("PRODUCER_NUMBER", "65536"),
+        ("POD_NAME", "simulator-65536"),
+        ("POD_NAME", "simulator-bad"),
     ] {
-        let mut env = role.to_vec();
-        env.push(("TX_SIMULATOR_ACCOUNTS", "500"));
-        env.push(("TX_SIMULATOR_FIRST_ACCOUNT", "100"));
-        assert_eq!(parsed(&env).tx_simulator_accounts, None);
+        let result = entrypoint(&[
+            ("ROLE", "tx-simulator"),
+            ("PRODUCERS", "65536"),
+            ("PEERS", ""),
+            (key, value),
+        ]);
+        assert_eq!(
+            result.unwrap_err(),
+            "invalid simulator cluster or pod ordinal\n"
+        );
     }
 }
 
@@ -375,11 +344,10 @@ fn every_kind_of_pod_is_deployed_and_scraped() {
 }
 
 #[test]
-fn the_network_s_block_interval_accounts_and_start_difficulty_reach_every_pod() {
+fn test_the_network_s_block_interval_and_start_difficulty_reach_every_pod() {
     let settings = [
         ("BLOCK_INTERVAL_SECS", "60"),
         ("MIN_PRICE", "7"),
-        ("FUNDED_ACCOUNTS", "300"),
         ("TXS_PER_BLOCK", "141"),
     ];
     let mut producer_env = vec![("ROLE", "producer"), ("POD_NAME", "producer-1")];
@@ -391,7 +359,6 @@ fn the_network_s_block_interval_accounts_and_start_difficulty_reach_every_pod() 
     assert_eq!(producer.params, tx_simulator.params);
     assert_eq!(producer.params.block_interval_secs, 60);
     assert_eq!(producer.params.min_price.get().0, 7);
-    assert_eq!(producer.params.num_funded_accounts, 300);
     assert_eq!(producer.params.difficulty, 5000);
     // A pod's difficulty is adjusted: the entrypoint has no way to fix it.
     assert_eq!(producer.params.difficulty_period_blocks, Some(60));
@@ -405,7 +372,6 @@ fn the_network_s_block_interval_accounts_and_start_difficulty_reach_every_pod() 
     // What is not set is the binary's default.
     let default = parsed(&[("ROLE", "tx-simulator"), ("DIFFICULTY", "")]);
     assert_eq!(default.params.block_interval_secs, 10);
-    assert_eq!(default.params.num_funded_accounts, 256);
     assert_eq!(default.params.difficulty, 90_000_000);
     assert_eq!(default.payment_interval, Some(Duration::from_secs(2)));
 }
@@ -413,7 +379,7 @@ fn the_network_s_block_interval_accounts_and_start_difficulty_reach_every_pod() 
 /// `config.yaml` is the environment of every pod: with it the entrypoint starts the network
 /// its comments describe.
 #[test]
-fn the_shipped_configuration_is_a_minute_a_block_and_141_payments_per_block() {
+fn test_the_network_configuration_sets_a_minute_per_block_without_the_simulator_load() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../deploy/k8s/config.yaml");
     let config = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
@@ -435,15 +401,11 @@ fn the_shipped_configuration_is_a_minute_a_block_and_141_payments_per_block() {
             "BLOCK_INTERVAL_SECS",
             "DIFFICULTY",
             "MIN_PRICE",
-            "FUNDED_ACCOUNTS",
             "SCHEME",
             "PRODUCERS",
             "PORT",
             "STATUS_SECS",
             "METRICS_PORT",
-            "TXS_PER_BLOCK",
-            "SPLIT_ACCOUNTS",
-            "TX_SIMULATOR_ACCOUNTS",
             "API_PORT",
             "MINING_PORT",
             "PROOFS",
@@ -462,15 +424,6 @@ fn the_shipped_configuration_is_a_minute_a_block_and_141_payments_per_block() {
     assert_eq!(tx_simulator.params.block_interval_secs, 60);
     assert_eq!(tx_simulator.params.difficulty_period_blocks, Some(60));
     assert_eq!(tx_simulator.params.difficulty, 36_000_000);
-    assert_eq!(tx_simulator.params.num_funded_accounts, 512);
-    // 141 payments per block of a minute, each announced to one producer of the three.
-    assert_eq!(
-        tx_simulator.payment_interval,
-        Some(Duration::from_millis(425))
-    );
-    assert!(tx_simulator.split_accounts);
-    // The last twelve accounts are left to people.
-    assert_eq!(tx_simulator.tx_simulator_accounts, Some(0..500));
     assert_eq!(tx_simulator.api_listen, None);
     assert_eq!(tx_simulator.peer_names.len(), 3);
     assert_eq!(
@@ -489,7 +442,6 @@ fn the_shipped_configuration_is_a_minute_a_block_and_141_payments_per_block() {
     let api = parsed(&api_env);
     assert_eq!(api.params, tx_simulator.params);
     assert_eq!(api.api_listen, Some("0.0.0.0:9545".parse().unwrap()));
-    assert_eq!(api.tx_simulator_accounts, None);
     // Every node verifies proofs of the standard format, and drops the signatures they cover.
     for node in [&tx_simulator, &api] {
         assert_eq!(node.proof_format, Some(ProofFormat::Standard));

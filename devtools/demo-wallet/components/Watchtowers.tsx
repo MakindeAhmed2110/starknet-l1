@@ -36,7 +36,7 @@ export function Portrait({ address, known = true, small = false }: { address: st
 interface WatchtowerProps {
   watchers: string[];
   suggestions: string[];
-  numFundedAccounts: number;
+
   labelOf: (address: string) => string;
   resolveIndex: (index: number) => Promise<string>;
   query: string;
@@ -47,7 +47,7 @@ interface WatchtowerProps {
 export function Watchtowers({
   watchers,
   suggestions,
-  numFundedAccounts,
+
   labelOf,
   resolveIndex,
   query,
@@ -65,7 +65,7 @@ export function Watchtowers({
   const input = useRef<HTMLInputElement>(null);
   const full = watchers.length >= MAX_WATCHERS;
   const trimmed = query.trim();
-  const parsed = parseRecipient(trimmed.replace(/^account\s+/i, ""), numFundedAccounts);
+  const parsed = parseRecipient(trimmed.replace(/^account\s+/i, ""));
   const choices = suggestions.filter(
     (address) =>
       !watchers.includes(address) &&

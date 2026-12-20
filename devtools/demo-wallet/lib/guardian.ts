@@ -1,3 +1,4 @@
+import { DEMO_ACCOUNTS } from "./faucet";
 import {
   type ActiveAccount,
   type KeyRef,
@@ -64,12 +65,11 @@ export function signsFor(
   });
 }
 
-/** A funded index is a hint. Verify the derived address, including after a reload or key rotation. */
+/** A demo account number is a hint. Verify the derived address, including after a reload or key rotation. */
 export function guardianWallet(
   api: NodeApi,
   signer: SignerClient,
   network: NetworkInfo,
-  numFunded: number,
   funded: ReadonlyMap<string, number>,
   own: OwnAccount[],
   replacements: ReplacementKey[],
@@ -86,7 +86,7 @@ export function guardianWallet(
       .reverse()
       .map(({ scheme, seed }) => ({ kind: "seed", scheme, seed }));
     if (account) keys.push({ kind: "seed", scheme: account.scheme, seed: account.seed });
-    if (Number.isSafeInteger(guess) && guess >= 0 && guess < numFunded) {
+    if (Number.isSafeInteger(guess) && guess >= 0 && guess <= DEMO_ACCOUNTS.last) {
       const key = fundedKeyRef(network.networkId, network.schemes, guess);
       if ((await signer.loadKey(key)).address === address) {
         label = "Account " + guess;

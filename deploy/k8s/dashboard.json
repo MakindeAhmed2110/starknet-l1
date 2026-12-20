@@ -463,7 +463,7 @@
               },
               {
                 "timeSeriesQuery": {
-                  "prometheusQuery": "max(spq_block_interval_target_seconds) / max(spq_tx_simulator_payment_interval_seconds)"
+                  "prometheusQuery": "max(spq_block_interval_target_seconds) * (sum(1 / (spq_tx_simulator_payment_interval_seconds > 0)) or vector(0))"
                 },
                 "plotType": "LINE",
                 "targetAxis": "Y1",

@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use ledger_core::transaction::Transaction;
 use ledger_core::{Address, Nonce, TxHash};
@@ -14,7 +14,6 @@ use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::node::SubmitOutcome;
 use starknet_pq_p2p::units::PeerId;
-use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use crate::wallet::{Order, OrderError, TransferEnd, Wallet, WalletStats, WalletTimings};
@@ -69,124 +68,141 @@ pub fn timings(wallet: &SharedWallet) -> WalletTimings {
     lock(wallet).timings().clone()
 }
 
-/// Starts the wallet task. Every `interval`, it refreshes accounts if the head changed.
-/// With peers connected, it reannounces due transactions and sends at most one new order.
-/// The `routing` policy selects the peers. An increase in peer count makes all pending transactions
-/// due for reannouncement. The task ends when the node stops.
-pub fn spawn(
-    handle: NodeHandle,
+/// Drives wallet reconciliation independently of the pace of new orders.
+pub struct WalletLoop {
     wallet: SharedWallet,
-    mut orders: impl OrderSource,
-    interval: Duration,
     routing: Routing,
-) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        info!(
-            target: "wallet",
-            accounts = lock(&wallet).num_accounts(),
-            interval_ms = u64::try_from(interval.as_millis()).unwrap_or(u64::MAX),
-            "wallet started"
-        );
-        let mut ticker = tokio::time::interval(interval);
-        let mut next_account = 0usize;
-        let mut failed_at = vec![None; lock(&wallet).num_accounts()];
-        let mut num_peers = 0usize;
-        let mut refreshed_at_head = None;
-        loop {
-            ticker.tick().await;
-            match refresh(&handle, &wallet, &mut refreshed_at_head).await {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(_) => break,
-            }
-            let Ok(num_peers_now) = handle.num_peers().await else {
-                break;
-            };
-            let more_peers = num_peers_now > num_peers;
-            if num_peers_now == 0 && num_peers > 0 {
-                warn!(target: "wallet", "no peer: payments paused");
-            } else if num_peers_now > 0 && num_peers == 0 {
-                info!(target: "wallet", peers = num_peers_now, "connected: payments running");
-            }
-            num_peers = num_peers_now;
-            if num_peers == 0 {
-                continue;
-            }
-            if more_peers {
-                lock(&wallet).announce_pending_again();
-            }
-            let now = now_secs();
-            let due = lock(&wallet).due_rebroadcasts(now);
-            for (account, transaction) in due {
-                let tx_hash = transaction.tx_hash(lock(&wallet).network());
-                if announce(&handle, routing, account, tx_hash, transaction)
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-                info!(target: "wallet", tx_hash = %short(tx_hash), "transaction announced again");
-            }
+    next_account: usize,
+    failed_at: Vec<Option<Nonce>>,
+    num_peers: usize,
+    refreshed_at_head: Option<BlockHash>,
+}
 
-            // One order per round.
-            let sender = next_sender(&lock(&wallet), &orders, next_account, &failed_at);
-            let Some(sender) = sender else {
-                continue;
-            };
-            let account = sender.account;
-            if !sender.urgent {
-                next_account = (account + 1) % lock(&wallet).num_accounts();
+impl WalletLoop {
+    pub fn new(wallet: SharedWallet, routing: Routing) -> Self {
+        Self {
+            wallet,
+            routing,
+            next_account: 0,
+            failed_at: Vec::new(),
+            num_peers: 0,
+            refreshed_at_head: None,
+        }
+    }
+
+    /// Refresh all accounts and reannounce outstanding transactions, even when paused.
+    /// Returns the observed head when connected and ready to submit.
+    pub async fn refresh(
+        &mut self,
+        handle: &NodeHandle,
+    ) -> Result<Option<BlockHash>, ServiceStopped> {
+        let num_accounts = lock(&self.wallet).num_accounts();
+        if self.failed_at.len() != num_accounts {
+            self.failed_at.resize(num_accounts, None);
+            self.refreshed_at_head = None;
+        }
+        if !refresh(handle, &self.wallet, &mut self.refreshed_at_head).await? {
+            return Ok(None);
+        }
+        let sync = handle.sync_state().await?;
+        let num_peers_now = sync.num_peers;
+        let more_peers = num_peers_now > self.num_peers;
+        if num_peers_now == 0 && self.num_peers > 0 {
+            warn!(target: "wallet", "no peer: payments paused");
+        } else if num_peers_now > 0 && self.num_peers == 0 {
+            info!(target: "wallet", peers = num_peers_now, "connected: payments running");
+        }
+        self.num_peers = num_peers_now;
+        if more_peers {
+            lock(&self.wallet).announce_pending_again();
+        }
+        if self.num_peers == 0 || !sync.synced || !sync.head_is_best_stored_block {
+            return Ok(None);
+        }
+        let now = now_secs();
+        let due = lock(&self.wallet).due_rebroadcasts(now);
+        for (account, transaction) in due {
+            let tx_hash = transaction.tx_hash(lock(&self.wallet).network());
+            announce(handle, self.routing, account, tx_hash, transaction).await?;
+            info!(target: "wallet", tx_hash = %short(tx_hash), "transaction announced again");
+        }
+
+        Ok(self.refreshed_at_head)
+    }
+
+    /// Whether the node accepted a new order from the first `num_active_accounts` workers.
+    pub async fn send(
+        &mut self,
+        handle: &NodeHandle,
+        orders: &mut impl OrderSource,
+        num_active_accounts: usize,
+    ) -> Result<bool, ServiceStopped> {
+        let wallet = &self.wallet;
+        let sender = next_sender(
+            &lock(wallet),
+            orders,
+            self.next_account,
+            &self.failed_at[..num_active_accounts],
+        );
+        let Some(sender) = sender else {
+            return Ok(false);
+        };
+        let account = sender.account;
+        if !sender.urgent {
+            self.next_account = account
+                .checked_add(1)
+                .expect("account is below the active count")
+                % num_active_accounts;
+        }
+        let nonce = lock(wallet).record(account).nonce;
+        let order = orders.next_order(account, nonce);
+        let unsigned = match lock(wallet).prepare(account, order) {
+            Ok(unsigned) => unsigned,
+            Err(OrderError::Busy) => return Ok(false),
+            Err(error) => {
+                self.failed_at[account] = Some(nonce);
+                warn!(target: "wallet", account, %error, "order not sent");
+                return Ok(false);
             }
-            let nonce = lock(&wallet).record(account).nonce;
-            let order = orders.next_order(account, nonce);
-            let unsigned = match lock(&wallet).prepare(account, order) {
-                Ok(unsigned) => unsigned,
-                Err(OrderError::Busy) => continue,
-                Err(error) => {
-                    failed_at[account] = Some(nonce);
-                    warn!(target: "wallet", account, %error, "order not sent");
-                    continue;
-                }
-            };
-            // Signing takes long enough under the hash-based schemes to keep it off the async
-            // workers, and outside the wallet's lock, which the status reads take.
-            let signed = tokio::task::spawn_blocking(move || {
-                let started = Instant::now();
-                let signed = unsigned.sign();
-                (signed, started.elapsed())
-            });
-            let signed = match signed.await {
-                Ok((Ok(signed), signing_time)) => {
-                    lock(&wallet).record_signing(signing_time);
-                    signed
-                }
-                Ok((Err(error), _)) => {
-                    failed_at[account] = Some(nonce);
-                    warn!(target: "wallet", account, %error, "order not sent");
-                    continue;
-                }
-                Err(_) => break,
-            };
-            let transaction = signed.transaction.clone();
-            let tx_hash = transaction.tx_hash(lock(&wallet).network());
-            let tx_nonce = signed.nonce;
-            // Sent now, not at the start of the round: signing and the announcements before
-            // it took time that is not this transaction's wait for a block.
-            lock(&wallet).record_sent(account, signed, now_secs());
-            match announce(&handle, routing, account, tx_hash, transaction).await {
-                Ok(outcome) if node_holds(outcome) => {
-                    debug!(target: "wallet", account, %tx_hash, ?outcome, "transaction sent");
-                }
-                Ok(outcome) => {
-                    failed_at[account] = Some(nonce);
-                    lock(&wallet).forget(account, tx_nonce);
-                    warn!(target: "wallet", account, %tx_hash, ?outcome, "the node did not take the transaction");
-                }
-                Err(_) => break,
+        };
+        // Signing takes long enough under the hash-based schemes to keep it off the async
+        // workers, and outside the wallet's lock, which the status reads take.
+        let signed = tokio::task::spawn_blocking(move || {
+            let started = Instant::now();
+            let signed = unsigned.sign();
+            (signed, started.elapsed())
+        });
+        let signed = match signed.await {
+            Ok((Ok(signed), signing_time)) => {
+                lock(wallet).record_signing(signing_time);
+                signed
+            }
+            Ok((Err(error), _)) => {
+                self.failed_at[account] = Some(nonce);
+                warn!(target: "wallet", account, %error, "order not sent");
+                return Ok(false);
+            }
+            Err(_) => return Err(ServiceStopped),
+        };
+        let transaction = signed.transaction.clone();
+        let tx_hash = transaction.tx_hash(lock(wallet).network());
+        let tx_nonce = signed.nonce;
+        // Sent now, not at the start of the round: signing and the announcements before
+        // it took time that is not this transaction's wait for a block.
+        lock(wallet).record_sent(account, signed, now_secs());
+        match announce(handle, self.routing, account, tx_hash, transaction).await? {
+            outcome if node_holds(outcome) => {
+                debug!(target: "wallet", account, %tx_hash, ?outcome, "transaction sent");
+            }
+            outcome => {
+                self.failed_at[account] = Some(nonce);
+                lock(wallet).forget(account, tx_nonce);
+                warn!(target: "wallet", account, %tx_hash, ?outcome, "the node did not take the transaction");
+                return Ok(false);
             }
         }
-        info!(target: "wallet", "wallet stopped");
-    })
+        Ok(true)
+    }
 }
 
 /// Hands `transaction` of account `account` to the node and has it announced as `routing`
@@ -239,7 +255,7 @@ fn next_sender(
     next_account: usize,
     failed_at: &[Option<Nonce>],
 ) -> Option<Sender> {
-    let num_accounts = wallet.num_accounts();
+    let num_accounts = failed_at.len();
     let may_send = |account: &usize| wallet.may_send(*account);
     let urgent = (0..num_accounts).filter(may_send).find(|account| {
         let nonce = wallet.record(*account).nonce;

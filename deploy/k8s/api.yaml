@@ -93,7 +93,7 @@ spec:
               memory: 512Mi
             limits:
               memory: 2Gi
-          # The ports open once the node is up: it derives the funded accounts' keys and reads
+          # The ports open once the node is up: it derives the two genesis keys and reads
           # its chain back from its volume first, which takes minutes on a long chain (see
           # tx-simulator.yaml). After 15 minutes the kubelet restarts it.
           startupProbe:

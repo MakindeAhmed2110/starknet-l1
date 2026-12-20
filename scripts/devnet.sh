@@ -20,8 +20,8 @@
 # (default 60, 0 for none), TXS_PER_BLOCK (payments the transaction simulator sends per block
 # interval, default 5, 0 for no transaction simulator), TX_SIMULATOR_PEERS (producers the
 # simulator connects to, default 1), SPLIT_ACCOUNTS (1: the simulator announces each account's
-# payments to one of its producers only, default 0), TX_SIMULATOR_ACCOUNTS (the simulator pays
-# between the first that many funded accounts only and leaves the others to people; unset = all),
+# payments to one of its producers only, default 0), TX_SIMULATOR_ACCOUNTS (number of workers),
+# SIMULATOR_ID (stable instance number), SIMULATOR_SETTINGS (live JSON settings path),
 # API_PORT (the first producer serves the JSON-RPC API on 127.0.0.1:API_PORT; unset = no API), DATA_DIR (a directory
 # where every node keeps its chain and state, in a subdirectory of its own, and continues
 # from them on the next run; unset = in memory, every run starts from genesis).
@@ -155,12 +155,18 @@ if [ "$txs_per_block" -gt 0 ]; then
     if [ -n "${TX_SIMULATOR_ACCOUNTS:-}" ]; then
         tx_simulator_args+=(--tx-simulator-accounts "$TX_SIMULATOR_ACCOUNTS")
     fi
+    tx_simulator_args+=(--simulator-id "${SIMULATOR_ID:-0}")
+    load="$txs_per_block payments per block"
+    if [ -n "${SIMULATOR_SETTINGS:-}" ]; then
+        load="load from $SIMULATOR_SETTINGS"
+        tx_simulator_args+=(--simulator-settings "$SIMULATOR_SETTINGS")
+    fi
     "$node_bin" tx-simulator --listen "127.0.0.1:$((base_port + 99))" --network "$network" \
         --difficulty "$difficulty" --min-price "$min_price" --block-interval-secs "$block_interval_secs" \
         --run-secs "$run_secs" --txs-per-block "$txs_per_block" \
         "${tx_simulator_args[@]}" >devnet-logs/tx-simulator.log 2>&1 &
     pids+=($!)
-    echo "tx-simulator: pid $! on 127.0.0.1:$((base_port + 99)), $txs_per_block payments per block" \
+    echo "tx-simulator: pid $! on 127.0.0.1:$((base_port + 99)), $load" \
         "to the first $tx_simulator_peer_count producer(s)"
 fi
 

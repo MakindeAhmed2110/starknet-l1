@@ -261,7 +261,7 @@ export function ChainPanel(props: PanelProps) {
           ) : !target ? (
             <p className="tx-empty">
               {mode === "Account"
-                ? "Enter a funded account number or a full address."
+                ? "Enter a demo account number or a full address."
                 : "Enter a full transaction hash."}
             </p>
           ) : !result ? (

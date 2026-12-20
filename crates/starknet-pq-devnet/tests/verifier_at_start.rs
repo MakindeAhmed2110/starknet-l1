@@ -31,8 +31,6 @@ fn config(peers: Vec<SocketAddr>) -> DevnetConfig {
             difficulty: 100_000,
             min_price: NonZeroGasPrice::MIN,
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-            // The fewest a network may fund: nothing here pays.
-            num_funded_accounts: 2,
             block_interval_secs: 10,
             difficulty_period_blocks: None,
         },
@@ -45,7 +43,7 @@ fn config(peers: Vec<SocketAddr>) -> DevnetConfig {
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        tx_simulator_accounts: None,
+        simulator: Default::default(),
         status_interval: Duration::from_secs(1),
         run_for: None,
         verbose: false,

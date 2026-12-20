@@ -18,12 +18,14 @@
 #
 # Environment:
 #   ROLE              producer | miner | tx-simulator | api | sync | prover | prover-worker
-#   POD_NAME          (producer, miner) the pod's name; its ordinal + 1 is the producer's
+#   POD_NAME          (producer, miner, tx-simulator) the pod's name; its ordinal + 1 is the producer's
 #                     number, and a miner takes the producer of its ordinal modulo PRODUCERS.
-#                     A miner without it is miner-0
-#   PRODUCER_NUMBER   (producer, miner) the producer's number, 1 to PRODUCERS, in place of the
+#                     A miner without it is miner-0. The simulator uses the unchanged pod
+#                     ordinal as the low 16 bits of its ID.
+#   PRODUCER_NUMBER   (producer, miner, tx-simulator) the producer's number, 1 to PRODUCERS, in place of the
 #                     one POD_NAME gives: the producer produces as it, and a miner mines on it
-#                     and pays its reward address by default. Producer 1 keeps its signatures
+#                     and pays its reward address by default. Producer 1 keeps its signatures.
+#                     A simulator uses the cluster number as the high 16 bits of its ID.
 #   PEERS             (every node) the peers to dial, space-separated host:port or IPv4:port, in
 #                     place of the producers' names. Set but empty: none. Unset: the names
 #   MINING_RPC_URL    (miner) the URL of the mining calls, in place of the one of the producer's
@@ -36,8 +38,6 @@
 #   DIFFICULTY        expected hashes per block at the start (default: the binary's), the
 #                     same in every process; the adjustment corrects it
 #   MIN_PRICE         minimum base units per unit of gas (default 1), the same in every process
-#   FUNDED_ACCOUNTS   accounts the genesis state funds (default: the binary's, 256), the same
-#                     in every process
 #   PRODUCER_PREFIX   the producers' StatefulSet name (default producer)
 #   PEER_DOMAIN       the producers' headless Service (default producers)
 #   PORT              the port every node listens on (default 9000)
@@ -56,16 +56,11 @@
 #                     the reward address of producer PRODUCER_NUMBER, or else of its pod's
 #                     ordinal modulo PRODUCERS + 1, whatever MINING_RPC_URL names)
 #   MINER_THREADS     (miner) hashing threads (default 1)
-#   TXS_PER_BLOCK     (tx-simulator) payments per block interval (default 5)
+#   TXS_PER_BLOCK     (tx-simulator) payments per block interval (default 5) only when
+#                     SIMULATOR_SETTINGS is unset
 #   SPLIT_ACCOUNTS    (tx-simulator) true: each account's payments go to one producer
 #                     (default true)
-#   TX_SIMULATOR_FIRST_ACCOUNT
-#                     (tx-simulator) pay only between the funded accounts from this index
-#                     (default 0). Simulators of one network each take a range of their own
-#   TX_SIMULATOR_ACCOUNTS
-#                     (tx-simulator) pay only between TX_SIMULATOR_ACCOUNTS funded accounts
-#                     from TX_SIMULATOR_FIRST_ACCOUNT and leave the others to people
-#                     (default: all of them from there)
+#   SIMULATOR_SETTINGS (tx-simulator) path of the live load file
 #   API_PORT          (api) the port that serves the JSON-RPC API, POST /v0, and GET /health
 #                     (default 9545)
 #   PROOFS            (every role but miner) the proof format: standard (the default),
@@ -104,10 +99,6 @@ args=(--listen "0.0.0.0:$port" --network "$network" --scheme "$scheme"
 if [ -n "${DIFFICULTY:-}" ]; then
     args+=(--difficulty "$DIFFICULTY")
 fi
-if [ -n "${FUNDED_ACCOUNTS:-}" ]; then
-    args+=(--funded-accounts "$FUNDED_ACCOUNTS")
-fi
-
 metrics_port=${METRICS_PORT:-9464}
 if [ "$metrics_port" != 0 ]; then
     args+=(--metrics-listen "0.0.0.0:$metrics_port")
@@ -267,15 +258,23 @@ tx-simulator)
     command=tx-simulator
     proof_format
     replace_signatures
-    args+=(--txs-per-block "${TXS_PER_BLOCK:-5}")
     if [ "${SPLIT_ACCOUNTS:-true}" = true ]; then
         args+=(--split-accounts)
     fi
-    if [ -n "${TX_SIMULATOR_FIRST_ACCOUNT:-}" ]; then
-        args+=(--tx-simulator-first-account "$TX_SIMULATOR_FIRST_ACCOUNT")
+    # Each cluster and StatefulSet ordinal owns a disjoint group of keys.
+    cluster=${PRODUCER_NUMBER:-1}
+    pod=${POD_NAME:-tx-simulator-0}
+    ordinal=${pod##*-}
+    if ! [[ "$cluster" =~ ^[1-9][0-9]{0,4}$ && "$ordinal" =~ ^(0|[1-9][0-9]{0,4})$ ]] \
+        || (( cluster > 65535 || ordinal > 65535 )); then
+        echo "invalid simulator cluster or pod ordinal" >&2
+        exit 1
     fi
-    if [ -n "${TX_SIMULATOR_ACCOUNTS:-}" ]; then
-        args+=(--tx-simulator-accounts "$TX_SIMULATOR_ACCOUNTS")
+    args+=(--simulator-id "$((cluster << 16 | ordinal))")
+    if [ -n "${SIMULATOR_SETTINGS:-}" ]; then
+        args+=(--simulator-settings "$SIMULATOR_SETTINGS")
+    elif [ -n "${TXS_PER_BLOCK:-}" ]; then
+        args+=(--txs-per-block "$TXS_PER_BLOCK")
     fi
     dial_peers 0 "$producers"
     ;;

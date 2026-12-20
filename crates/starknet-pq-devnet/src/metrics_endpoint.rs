@@ -93,7 +93,7 @@ pub struct ProcessInfo {
 /// The payments the transaction simulator sends: what it asks of the chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TxSimulatorLoad {
-    /// The time between two payments, to the millisecond.
+    /// Target interval between new orders, zero when paused.
     pub payment_interval: Duration,
     /// The gas of each payment.
     pub payment_gas: GasAmount,
@@ -623,12 +623,12 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
     if let Some(tx_simulator) = &snapshot.status.tx_simulator {
         out.gauge(
             "spq_tx_simulator_accounts",
-            "Accounts the transaction simulator holds keys of.",
+            "Requested number of active simulator workers.",
             tx_simulator.num_accounts,
         );
         out.gauge(
             "spq_tx_simulator_balance",
-            "Sum of the transaction simulator's balances at the head.",
+            "Total balance of all retained simulator workers at the head.",
             tx_simulator.balance,
         );
         out.counter(
@@ -677,8 +677,7 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
             u64::try_from(tx_simulator_load.payment_interval.as_millis()).unwrap_or(u64::MAX);
         out.gauge(
             "spq_tx_simulator_payment_interval_seconds",
-            "Time between two of the transaction simulator's payments: the block interval over \
-             it is the payments per block the simulator asks for.",
+            "Target interval between new simulator orders, zero when paused.",
             seconds_from_millis(payment_interval_ms),
         );
         out.gauge(

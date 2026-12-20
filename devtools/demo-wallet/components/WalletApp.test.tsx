@@ -8,8 +8,6 @@ import { WalletApp } from "./WalletApp";
 /** The fake chain's head hash. */
 let headHash = "0x" + "22".repeat(32);
 const watchedAddress = "0x" + "ab".repeat(32);
-/** How many accounts the fake node says it funds. */
-let fundedAccounts = 512;
 /** The transaction versions the fake node accepts. */
 let txVersions = [1];
 /** The schemes the fake node accepts, as it names them. */
@@ -315,7 +313,7 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         tx_versions: txVersions,
         block_interval_seconds: "60",
         max_future_timestamp_seconds: "60",
-        funded_accounts: String(fundedAccounts),
+        funded_accounts: "2",
         node_commit: null,
         delay_params: DELAY_PARAMS,
       };
@@ -365,7 +363,6 @@ describe("WalletApp", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.stubGlobal("Worker", SilentWorker);
     window.localStorage.clear();
-    fundedAccounts = 512;
     txVersions = [1];
     networkSchemes = ["slh_blake2s_128s"];
     seedSchemesLoaded = [];
@@ -444,16 +441,13 @@ describe("WalletApp", () => {
     expect(screen.queryByText("Cannot read the node: Failed to fetch")).toBeNull();
   });
 
-  it("offers funded accounts only once the node says how many it funds", async () => {
-    fundedAccounts = 256;
+  it("offers shared demo accounts after the network loads and reserves both genesis accounts", async () => {
     let releaseNetwork = () => {};
     const { fetchImpl } = fakeNode(new Promise<void>((resolve) => (releaseNetwork = resolve)));
     vi.stubGlobal("fetch", fetchImpl);
     render(<WalletApp />);
 
-    // Before the node answers, a range from the fallback of 512 would offer 500 to 510, which
-    // this devnet does not fund.
-    const picker = screen.getByLabelText("Or use an account funded at genesis") as HTMLSelectElement;
+    const picker = screen.getByLabelText("Or use a shared demo account") as HTMLSelectElement;
     expect(picker.disabled).toBe(true);
     expect([...picker.options].map((option) => option.value)).toEqual(["", "new"]);
 
@@ -462,16 +456,15 @@ describe("WalletApp", () => {
     expect(picker.disabled).toBe(false);
     expect([...picker.options].map((option) => option.value)).toEqual([
       "",
-      ...[244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 255].map((index) => `funded:${index}`),
+      ...[500, 501, 502, 503, 504, 505, 506, 507, 508, 509, 510, 511].map((index) => `funded:${index}`),
       "new",
     ]);
     expect(screen.getByLabelText("Account to watch")).toHaveProperty("placeholder", "Account # or address");
   });
 
   it("drops a stored choice of the faucet, which the devnet does not offer a person", async () => {
-    // 512 funded accounts: the faucet is the last even one, 510.
     const choiceKey = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`;
-    window.localStorage.setItem(choiceKey, JSON.stringify({ kind: "funded", index: 510 }));
+    window.localStorage.setItem(choiceKey, JSON.stringify({ kind: "funded", index: 0 }));
     vi.stubGlobal("fetch", fakeNode().fetchImpl);
     render(<WalletApp />);
 
@@ -1240,7 +1233,7 @@ describe("WalletApp", () => {
     expect(input).toHaveProperty("value", "503");
   });
 
-  it("inspects funded numbers and custom addresses without switching or watching accounts", async () => {
+  it("inspects demo account numbers and custom addresses without switching or watching accounts", async () => {
     const { node, fetchImpl } = fakeNode();
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
@@ -1254,7 +1247,7 @@ describe("WalletApp", () => {
       fireEvent.click(explorer.getByRole("button", { name: "Find account" }));
     };
     search("#512");
-    await explorer.findByText("The devnet funds accounts 0 to 511.");
+    await explorer.findByText("Demo account numbers range from 0 to 511.");
     expect(node.accountReads).toBe(0);
     search("#511");
     await explorer.findByText("0x" + (511).toString(16).padStart(64, "0"));
@@ -1265,7 +1258,7 @@ describe("WalletApp", () => {
     fireEvent.change(explorer.getByRole("textbox"), { target: { value: "503" } });
     fireEvent.click(screen.getByRole("button", { name: "Wallet" }));
     expect(screen.queryByRole("region", { name: "Chain" })).toBeNull();
-    expect(screen.getByLabelText("Or use an account funded at genesis")).toHaveProperty("value", "");
+    expect(screen.getByLabelText("Or use a shared demo account")).toHaveProperty("value", "");
     fireEvent.click(screen.getByRole("button", { name: "Explorer" }));
     expect(explorer.getByRole("textbox")).toHaveProperty("value", "503");
     expect(explorer.getByRole("button", { name: "Account", pressed: true })).toBeDefined();

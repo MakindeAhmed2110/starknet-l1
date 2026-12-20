@@ -13,7 +13,6 @@ data:
   BLOCK_INTERVAL_SECS: {{ .Values.network.blockIntervalSecs | quote }}
   DIFFICULTY: {{ .Values.network.difficulty | quote }}
   MIN_PRICE: {{ .Values.network.minPrice | quote }}
-  FUNDED_ACCOUNTS: {{ .Values.network.fundedAccounts | quote }}
   PROOFS: {{ .Values.network.proofs | quote }}
   REPLACE_SIGNATURES: {{ .Values.network.replaceSignatures | quote }}
   STATUS_SECS: {{ .Values.network.statusSecs | quote }}

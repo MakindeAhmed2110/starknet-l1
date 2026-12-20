@@ -1,5 +1,5 @@
 //! Fabricated payments for a development network's transaction simulator: small amounts
-//! between the accounts the devnet's genesis funds ([`crate::chain_params`]), and for the
+//! between this instance's funded workers, and for the
 //! accounts whose transfers wait long, policy changes that cancel their payments and overdrafts
 //! that can fail at release, and for the account with recovery on, one recovery by its
 //! guardian. They exercise relay, signature verification, the pool, templates, the executor
@@ -7,8 +7,6 @@
 //! The `MAX_PAYMENT_*` bounds and [`OVERDRAWN_AMOUNT`] shape the fabricated payments; they are
 //! not protocol values.
 
-use std::ops::Range;
-use std::sync::Arc;
 use std::time::Duration;
 
 use ledger_core::{
@@ -23,8 +21,7 @@ use starknet_pq_wallet::wallet::{Order, Payment};
 use starknet_pq_wallet::wallet_loop::OrderSource;
 
 use crate::chain_params::{
-    FUNDED_BALANCE, FundedAccounts, MAX_POLICY_CHANGE_TIP, RECOVERED_ACCOUNT_INDEX, account_index,
-    has_long_delay,
+    MAX_POLICY_CHANGE_TIP, RECOVERED_ACCOUNT_INDEX, WORKER_BALANCE, account_index, has_long_delay,
 };
 
 /// Amounts are drawn from `1..=MAX_PAYMENT_AMOUNT`.
@@ -75,41 +72,21 @@ fn sample_payment(price: GasPrice) -> TxBody {
     }
 }
 
-/// A deterministic source of fabricated orders: the order of an account at a nonce is a
-/// function of the seed, the account and the nonce.
-pub struct FakePayments {
-    accounts: Arc<FundedAccounts>,
-    /// The indexes of the accounts of `accounts` that pay each other; the rest are never paid.
-    /// A paying account's position is its index less the range's start.
-    paying_accounts: Range<usize>,
+/// Deterministic orders for a given seed, worker set, sender and nonce.
+pub(crate) struct FakePayments {
+    /// The ready prefix can be empty during funding. Sending requires two workers.
+    pub(crate) recipients: Vec<Address>,
     seed: u64,
     /// Twice the network's minimum, leaving room for the whole priority.
     max_base_price: GasPrice,
 }
 
 impl FakePayments {
-    /// Payments between the accounts of `accounts` whose indexes are in `paying_accounts`;
-    /// `seed` picks the amounts, priorities and recipients. Returns `None` if a fresh
-    /// funded account cannot cover the startup budget for the first cycle at `min_price`.
-    ///
-    /// # Panics
-    ///
-    /// If `paying_accounts` holds fewer than 2 indexes, or one past the last account: a
-    /// payment needs another funded account to go to.
-    pub fn new(
-        accounts: Arc<FundedAccounts>,
-        paying_accounts: Range<usize>,
-        seed: u64,
-        min_price: NonZeroGasPrice,
-    ) -> Option<Self> {
-        assert!(
-            paying_accounts.len() >= 2 && paying_accounts.end <= accounts.len(),
-            "paying accounts {paying_accounts:?} of {} funded",
-            accounts.len()
-        );
+    /// Returns `None` if a fresh worker cannot cover the first cycle at `min_price`.
+    pub(crate) fn new(seed: u64, min_price: NonZeroGasPrice) -> Option<Self> {
         let max_base_price = min_price.get().checked_add(min_price.get())?;
         let price = max_base_price.checked_add(MAX_PAYMENT_PRIORITY)?;
-        // Budget every range for the longest startup sequence. The guardian-signed transfer
+        // Budget for the longest startup sequence. The guardian-signed transfer
         // costs more gas than the simulator's single-key policy changes. Before the overdraft,
         // setup, payment, cancellation and the next payment have paid at most the fixed
         // price plus priority. The wallet reserves the full bid for the next fee.
@@ -119,22 +96,24 @@ impl FakePayments {
         let fee = gas.checked_mul(min_price.get().checked_add(body.priority)?)?;
         let previous_fees = Amount(fee.0.checked_mul(4)?);
         let budget = previous_fees.checked_add(action_max_cost(&body, gas)?)?;
-        if budget >= FUNDED_BALANCE {
+        if budget >= WORKER_BALANCE {
             return None;
         }
         Some(Self {
-            accounts,
-            paying_accounts,
+            recipients: Vec::new(),
             seed,
             max_base_price,
         })
     }
 
-    /// The payment of the paying account at position `account` at `nonce`: one transfer to
-    /// another paying account.
-    pub fn payment(&self, account: usize, nonce: Nonce) -> Payment {
-        let num_accounts = self.paying_accounts.len();
-        let sender = self.index(account);
+    /// A payment to another ready worker.
+    fn payment(&self, account: usize, nonce: Nonce) -> Payment {
+        let num_accounts = self.recipients.len();
+        assert!(
+            num_accounts >= 2 && account < num_accounts,
+            "a payment requires a ready sender and a distinct recipient"
+        );
+        let sender = account_index(account);
         let mut generator = SplitMix64(
             self.seed
                 ^ sender.wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -142,11 +121,14 @@ impl FakePayments {
         );
         let offset = generator.in_range(1, u128::from(account_index(num_accounts - 1)));
         let offset = usize::try_from(offset).expect("below the account count");
-        let recipient = self.paying_accounts.start + (account + offset) % num_accounts;
+        let recipient = account
+            .checked_add(offset)
+            .expect("two bounded worker indices fit")
+            % num_accounts;
         let priority = GasPrice(generator.in_range(1, MAX_PAYMENT_PRIORITY.0));
         Payment {
             transfers: Transfers::new(vec![Transfer {
-                recipient: self.accounts.address(recipient),
+                recipient: self.recipients[recipient],
                 amount: Amount(generator.in_range(1, *MAX_PAYMENT_AMOUNT)),
             }])
             .expect("one transfer is within the limit"),
@@ -180,10 +162,10 @@ impl FakePayments {
     ///
     /// `account` is a position among the paying accounts; what an account does follows from its
     /// index.
-    pub fn order(&self, account: usize, nonce: Nonce) -> Order {
+    fn order(&self, account: usize, nonce: Nonce) -> Order {
         let mut payment = self.payment(account, nonce);
         let (price, priority) = (payment.price, payment.priority);
-        let index = self.index(account);
+        let index = account_index(account);
         if *nonce == 0 && index % 2 == 1 {
             return Order::Configure { price, priority };
         }
@@ -215,11 +197,6 @@ impl FakePayments {
             },
         }
     }
-
-    /// The index among the funded accounts of the paying account at position `account`.
-    fn index(&self, account: usize) -> u64 {
-        account_index(self.paying_accounts.start + account)
-    }
 }
 
 impl OrderSource for FakePayments {
@@ -231,7 +208,7 @@ impl OrderSource for FakePayments {
     /// payment at the nonce before it is released, a long delay after that payment's block,
     /// and the account's turn may come later than that.
     fn is_urgent(&self, account: usize, nonce: Nonce) -> bool {
-        follows_a_payment(self.index(account), nonce)
+        follows_a_payment(account_index(account), nonce)
     }
 }
 

@@ -60,11 +60,9 @@ The pod is ready only while `GET /health` answers 200, which it does once the no
 and its head is the best block it stores, so the Service sends nothing to a node that is behind.
 `kubectl port-forward` to the Service picks a pod without asking whether it is ready.
 
-**People's accounts.** The transaction simulator pod signs for the funded accounts, and a
-transaction from anyone else on the same account would meet a nonce the transaction simulator
-already spent. `TX_SIMULATOR_ACCOUNTS` in `config.yaml` keeps the transaction simulator to the first 500
-of the 512, so accounts 500 to 511 move only by what people send through the API. Their keys are
-derived from the network id like the others, so anyone can sign for them.
+**Demo accounts.** Genesis funds the demo faucet at index 0 and the simulator source
+at 1. The demo wallet can mint from the faucet to shared accounts 500 to 511 or
+to your own address. The simulator derives a separate set of workers per instance.
 
 **An address outside the cluster.** `api-ingress.yaml` is a GKE Ingress with a certificate, a
 Service for it, a BackendConfig whose health check is `GET /health`, and a FrontendConfig that
@@ -142,7 +140,7 @@ which neither the producers nor the miner start, and set in `config.yaml` what f
 devnet that already runs the miners that were peers is moved first: "A devnet deployed before
 the miner was on the mining calls".
 
-- `BLOCK_INTERVAL_SECS` and `TXS_PER_BLOCK`: see "Tune" below.
+- See "Tune" below for `BLOCK_INTERVAL_SECS` and the separate simulator load file.
 - `MIN_PRICE` sets the fixed base price in base units per unit of gas. It defaults to 1.
   Set the same positive integer on every node. Changing it starts a different chain.
 - `DIFFICULTY`: where the difficulty starts, in expected hashes per block. The adjustment
@@ -260,7 +258,15 @@ of the old namespace goes with it at step 5.
 
 ## Tune
 
-Two values in `config.yaml` are what to tune. The rest follows from them.
+The block interval is a network setting in `config.yaml`. Simulator load is local.
+
+Edit `load.json` in the `spq-simulator-load` ConfigMap in `tx-simulator.yaml`.
+The default is `{"active_accounts":500,"target_tps":2.35}`. Apply the updated
+manifest. Once Kubernetes projects the file, the simulator picks it up on its
+next settings check without restarting. Set either value to zero to pause.
+See [simulator settings](../../docs/DEVNET.md#configure-a-simulator) for bounds
+and restart behavior. The simulator uses the cluster number and pod ordinal for
+its stable ID. Keep each pair unique on the network.
 
 - **`BLOCK_INTERVAL_SECS`**, the block interval. The network holds it: every 60 blocks the
   difficulty is set again, to what it was times the time those blocks took over the time they should
@@ -269,9 +275,6 @@ Two values in `config.yaml` are what to tune. The rest follows from them.
   at the next period. The pool's and the transaction simulator's timeouts are multiples of it: a
   transaction waits aside for 3 intervals, a pending block is forgotten after 6, the simulator
   announces a payment again after 6. Changing it makes another chain ("Start over").
-- **`TXS_PER_BLOCK`**, the payments the transaction simulator sends per block interval, spread
-  evenly over it. A block has room for about 565 payments, so this over 565 is how full the blocks
-  are. Changing it needs only a restart of the transaction simulator.
 
 What to expect:
 
@@ -283,30 +286,19 @@ What to expect:
 - The difficulty moves once per period, in a step. A period is an hour at a minute a block.
   After a change in hash rate the blocks are off pace until the period ends, and the
   difficulty itself wanders by about a tenth from one period to the next.
-- A block holds at most one payment per funded account, and a block that takes several intervals has
-  that many intervals' payments waiting. So `FUNDED_ACCOUNTS` (256 if unset, 1024 at most, another
-  chain when changed) should be a few times `TXS_PER_BLOCK`; where it is not, the transaction
-  simulator runs out of accounts free to pay in the long blocks and the blocks come out less full
-  than asked. Every node pod derives the accounts' keys before it listens, about 45 ms of one core
-  each under SLH-BLAKE2s-128s: 1024 take most of a minute on a full core. A pod has 15 minutes to
-  open its port (its startup probe) before the kubelet restarts it.
-- The payments are spread evenly: one every `BLOCK_INTERVAL_SECS / TXS_PER_BLOCK`, to the
-  millisecond, and no faster than one every 10 ms.
+- A sender has one pending nonce at a time. Allow enough active accounts for
+  several intervals of traffic so a slow block leaves room for new submissions.
 - The pool keeps a transaction for an hour, or for 60 block intervals where that is longer.
   The block-interval histogram's buckets end at 10 minutes and the dashboard turns "Last
   block age" red at 5: both suit intervals of a minute or two, not of an hour.
-- The transaction simulator signs one payment at a time. Under SLH-BLAKE2s-128s that is about 0.4
-  seconds each on one core, so it can send at most about 150 payments a minute, and the shipped 141
-  a minute keep its core over nine tenths busy. The pod asks for a core; with less, it keeps up only
-  while its node has a core to spare.
+- Each simulator signs one payment at a time. Signing speed limits the offered
+  load even when the simulator has spare accounts.
 - The adjustment reads header timestamps. A timestamp must be later than its parent's and not
   far ahead of a node's clock (`docs/agents/WORKING_DESIGN.md`, 6.3); within that a producer sets
   it, so this is a rule for a network whose producers are all yours.
 
-The shipped values are a minute a block and a quarter of a block's room in payments:
-`BLOCK_INTERVAL_SECS: "60"`, `TXS_PER_BLOCK: "141"` and `FUNDED_ACCOUNTS: "512"`. Expect the
-blocks a little under a quarter full, for the two reasons above: the accounts cover 3.6
-intervals, and 141 payments a minute are nearly all one core signs.
+At the shipped rate of 2.35 payments per second, a 60-second interval gives
+a target of 141 submissions per simulator. Funding transfers use block space too.
 
 ## Watch
 
@@ -389,8 +381,7 @@ Two of the numbers change colour at values that suit the shipped `config.yaml`, 
 them with it:
 
 - "Last block age" turns red at 5 minutes, for blocks a minute apart.
-- "Payments waiting" turns yellow at 423, three blocks of `TXS_PER_BLOCK`
-  141. One slow block alone leaves more than a block's worth waiting.
+- "Payments waiting" turns yellow at 423, three 60-second intervals at the default target. One slow block alone leaves more than a block's worth waiting.
 
 A threshold on a whole number sits half a step before it (`1.5` for red at 2 heads, `7.5` for red
 below 8 processes: three producers, the transaction simulator, the API node and three miners,
@@ -718,7 +709,7 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
   `i` modulo `PRODUCERS`. Blocks come faster until the period ends, then the difficulty
   takes the new miner in.
 - **Start over** with fresh volumes when changing `BLOCK_INTERVAL_SECS`, `DIFFICULTY`,
-  `MIN_PRICE`, `SCHEME`, `NETWORK`, `FUNDED_ACCOUNTS`, delay parameters, block limits or
+  `MIN_PRICE`, `SCHEME`, `NETWORK`, genesis accounts, delay parameters, block limits or
   storage format. Also start over if a build changes circuit keys under the same proof
   format tag. No pod detects that change (see "Deploy the prover").
   An incompatible volume puts a pod in a restart loop. A different genesis hash, including
@@ -752,7 +743,8 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
 - Peers are the fixed names above; discovery is not wired in.
 - The funded accounts' keys are derived from the network id: anyone who knows it can sign for
   them.
-- One transaction simulator per network.
+- Give each concurrent simulator a distinct, stable ID. Reusing an ID makes two
+  simulators sign competing orders for the same workers and nonces.
 - The API is not authenticated and not rate-limited beyond the size of a request and of a
   batch, and it allows calls from any web page: whoever reaches it can read every account and
   send transactions. Keep its Service inside the cluster, or put a load balancer that limits

@@ -8,7 +8,7 @@ installed once in each, with a values file per cluster. In one cluster it deploy
 | The block producer `producer.number` | A StatefulSet of one pod with its volume. Its P2P port is exposed to the other clusters by a Service of type LoadBalancer on `producer.p2pIP`, a reserved regional address. Its mining port is open only inside the cluster. |
 | A miner on that producer | A Deployment (`spq-miner`, no node), calling the producer's mining port in the cluster with the `cookie` key of the mining Secret. Its blocks pay the producer's reward address unless `miner.rewardAddress` is set. |
 | The API node | A StatefulSet serving the JSON-RPC API, behind a GKE Ingress on the reserved global address `api.globalStaticIPName`, over plain HTTP unless `api.tls` is on. Its BackendConfig checks `GET /health` and attaches the Cloud Armor policy `api.cloudArmorPolicy` when set. |
-| The transaction simulator (`simulator.enabled`) | A StatefulSet that signs payments between the funded accounts. |
+| The transaction simulator (`simulator.enabled`) | A StatefulSet that funds and signs payments between its own workers. |
 | The prover, its workers and a syncer (`prover.enabled`, off by default) | As `deploy/k8s/prover`; `prover.workers.spot` puts the workers on spot machines. |
 | A PodMonitoring (`metrics.podMonitoring`) | Google Managed Prometheus scrapes every pod that serves metrics. |
 | The network's ConfigMap | From `network` and `ports`. |
@@ -39,16 +39,22 @@ The images must have this chart's entrypoint, which reads `PRODUCER_NUMBER` and 
 image built before it dials names this chart does not make.
 
 **`network` and `ports` must be identical in the values of every cluster.** A node with
-another network id, scheme, block interval, difficulty, minimum price, funded accounts or
-proof format is on another chain. Changing any of the first six requires fresh volumes.
+a different network ID, scheme, block interval, difficulty, minimum price or genesis
+allocation starts another chain and needs fresh volumes. Keep the proof format consistent.
 `network.minPrice` sets the fixed base price in base units per unit of gas and defaults to `"1"`.
 
-**Each cluster's simulator pays between accounts of its own, and only one cluster runs the
-prover.** Two simulators of one account sign different transactions for the same nonces, and two
-provers prove the same ranges. Give every simulator its own `simulator.firstAccount` and
-`simulator.accounts` (accounts 0 to 165, 166 to 332 and 333 to 499 of three clusters keep the
-top twelve to people), or set `simulator.enabled: false`; leave `prover.enabled: false` in all
-clusters but one.
+**Simulators.** Give every cluster a distinct, stable `producer.number`. The
+simulator combines it with its StatefulSet ordinal to derive its own accounts.
+Genesis funds only the shared simulator source and the demo faucet. Start with
+fresh data when switching to this genesis.
+
+Change `simulator.accounts` or `simulator.targetTps` to adjust a running simulator.
+These values update a dedicated ConfigMap. Once Kubernetes projects the file,
+the simulator picks up the settings without a restart. Set either value to zero
+to pause. See [simulator settings](../../../docs/DEVNET.md#configure-a-simulator).
+
+Leave `prover.enabled: false` in all clusters but one so only one prover handles
+each range.
 
 The values files, with their addresses and names of cloud resources, belong in a private
 repository, not this one. `values.example.yaml` shows one with placeholders.

@@ -64,17 +64,14 @@ pub const BLOCK_REWARD: Amount = Amount(1_000_000);
 
 /// The timestamp of every devnet's genesis header, in seconds since the Unix epoch.
 pub const GENESIS_TIMESTAMP: u64 = 1_762_000_000;
-/// Accounts the genesis state funds when a network names no number, so that transactions can
-/// be sent from the first block.
-pub const DEFAULT_NUM_FUNDED_ACCOUNTS: u64 = 256;
-/// The fewest accounts a network funds: a payment goes from one funded account to another.
-pub const MIN_FUNDED_ACCOUNTS: u64 = 2;
-/// The most accounts a network funds: more than a block holds payments. Every process
-/// derives every key before it listens, about 45 ms of one core per key under
-/// SLH-BLAKE2s-128s, and a pod that takes minutes to listen fails its liveness probe.
-pub const MAX_FUNDED_ACCOUNTS: u64 = 1_024;
-/// What each funded account holds after genesis.
-pub const FUNDED_BALANCE: Amount = Amount(1_000_000_000_000_000);
+/// Genesis funds the demo faucet at index zero and the simulator at index one.
+pub const NUM_FUNDED_ACCOUNTS: usize = 2;
+pub const SIMULATOR_SOURCE: usize = 1;
+/// Each genesis source can fund many independent workloads.
+pub const FUNDED_BALANCE: Amount = Amount(1_000_000_000_000_000_000_000_000_000);
+/// Each simulator worker starts with this amount.
+pub const WORKER_BALANCE: Amount = Amount(1_000_000_000_000_000);
+const WORKER_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-WORKER/v0");
 /// Domain tag of the seed of the key a recovery of [`RECOVERED_ACCOUNT_INDEX`] installs,
 /// `H(tag, network id, index, counter)` as a funded account's key seed is under
 /// [`FUNDED_KEY_TAG`], so that anyone can derive it too.
@@ -114,7 +111,7 @@ const MATURITY_SECS: u64 = 0;
 const REBUILD_INTERVAL_SECS: u64 = 1;
 
 /// A development network's id, initial difficulty, minimum gas price, signature schemes,
-/// funded account count, block interval and difficulty adjustment.
+/// block interval and difficulty adjustment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainParams {
     pub network: NetworkId,
@@ -126,11 +123,6 @@ pub struct ChainParams {
     /// The signature schemes the network accepts. The funded accounts take them in turn
     /// ([`Self::funded_account`]).
     pub schemes: SchemeSet,
-    /// Accounts the genesis state funds, [`MIN_FUNDED_ACCOUNTS`] to [`MAX_FUNDED_ACCOUNTS`], of
-    /// all the schemes together. An account has one transaction waiting for a block at a time,
-    /// so this is also the most transactions of the network's transaction simulator a block
-    /// can hold.
-    pub num_funded_accounts: u64,
     /// The block interval, in seconds, at least 1. The timeouts are multiples of it: how long a
     /// transaction waits aside, when a pending block is forgotten, when the transaction simulator
     /// announces again. With a difficulty adjustment the network holds it; without one the
@@ -212,6 +204,18 @@ impl ChainParams {
     /// The key seed of funded account `scheme_index` of `scheme`, of the scheme's seed length.
     fn funded_seed(&self, scheme: SignatureScheme, scheme_index: u64) -> Vec<u8> {
         funded_seed(self.network.0, scheme_index, scheme)
+    }
+
+    /// The worker key for this network, stable instance and index.
+    pub fn worker_key(&self, id: u32, index: usize) -> SigningKey {
+        let (scheme, _) = self.funded_account(account_index(index));
+        let seed = devnet_seed(
+            WORKER_KEY_TAG,
+            self.network.0,
+            simulator_index(id, index),
+            scheme,
+        );
+        SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length")
     }
 
     /// How the target follows the block times; `None` for a fixed difficulty.
@@ -297,46 +301,54 @@ impl ChainParams {
     }
 }
 
-/// The accounts a devnet's genesis state funds, with their signing keys: a devnet account's
-/// key is derived from the network id, so anyone can sign for it. Deriving the keys takes a
-/// moment under the hash-based schemes, so this is built once and shared.
-///
-/// Each account starts at the hash of its public key. Every other account,
-/// those of odd index, has account 0 as its guardian and transfers that wait
-/// ten minutes, or thirty minutes for those of index 3
-/// modulo 4. Account [`RECOVERED_ACCOUNT_INDEX`] alone has recovery on, and a recovery key
-/// anyone can derive too. The transaction simulator installs non-default policies at nonce
-/// zero.
+/// Deterministic development keys, including the policies workers install at nonce zero.
+/// All of these keys are public test fixtures.
+#[derive(Default)]
 pub struct FundedAccounts {
     keys: Vec<Arc<SigningKey>>,
     /// The intended policy of each account, in account order.
     policies: Vec<AccountPolicy>,
-    /// The key a recovery of account [`RECOVERED_ACCOUNT_INDEX`] installs; `None` when the
-    /// network does not fund that account.
+    /// The replacement key when this set includes [`RECOVERED_ACCOUNT_INDEX`].
     recovery_key: Option<Arc<SigningKey>>,
 }
 
 impl FundedAccounts {
-    /// The `params.num_funded_accounts` accounts of `params`' network, account `index` being
-    /// [`ChainParams::funded_account`]`(index)`. An account is the same whatever the number of
-    /// accounts, and an account of a scheme and an index among that scheme's accounts is the
-    /// same whatever the other schemes of the network. The keys are derived on every core the
-    /// process may use: under the hash-based schemes one takes tens of milliseconds. The
-    /// recovery key is of the recovered account's scheme, and derived as a funded key is, from
-    /// `H(RECOVERY_KEY_TAG, network id, RECOVERED_ACCOUNT_INDEX, counter)`.
+    /// The demo faucet and transaction simulator funding source.
     pub fn new(params: &ChainParams) -> Self {
-        let key = |index: usize| {
+        Self::derive(params, NUM_FUNDED_ACCOUNTS, None)
+    }
+
+    pub(crate) fn derive(params: &ChainParams, count: usize, instance: Option<u32>) -> Self {
+        let mut accounts = Self::default();
+        accounts.extend(params, instance, count);
+        accounts
+    }
+
+    pub(crate) fn extend_workers(&mut self, params: &ChainParams, instance: u32, count: usize) {
+        self.extend(params, Some(instance), count);
+    }
+
+    fn extend(&mut self, params: &ChainParams, instance: Option<u32>, count: usize) {
+        let start = self.len();
+        let Some(num_accounts) = count.checked_sub(start).filter(|&num| num > 0) else {
+            return;
+        };
+        let key = |offset: usize| {
+            let index = start
+                .checked_add(offset)
+                .expect("below the requested count");
+            if let Some(id) = instance {
+                return Arc::new(params.worker_key(id, index));
+            }
             let (scheme, scheme_index) = params.funded_account(account_index(index));
             let seed = params.funded_seed(scheme, scheme_index);
-            let key =
-                SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length");
-            Arc::new(key)
+            Arc::new(
+                SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length"),
+            )
         };
-        let num_accounts = usize::try_from(params.num_funded_accounts)
-            .expect("the funded account limit fits in memory");
         let num_threads = std::thread::available_parallelism()
             .map_or(1, |parallelism| parallelism.get())
-            .min(num_accounts.max(1));
+            .min(num_accounts);
         // Thread `thread` derives the accounts `thread`, `thread + num_threads`, and so on.
         let per_thread: Vec<Vec<Arc<SigningKey>>> = std::thread::scope(|scope| {
             let derivations: Vec<_> = (0..num_threads)
@@ -355,36 +367,36 @@ impl FundedAccounts {
                 .map(|derivation| derivation.join().expect("deriving a key does not panic"))
                 .collect()
         });
-        let keys: Vec<Arc<SigningKey>> = (0..num_accounts)
-            .map(|index| {
-                let thread = index % num_threads;
-                let position = index / num_threads;
-                Arc::clone(&per_thread[thread][position])
-            })
-            .collect();
-        let mut policies: Vec<AccountPolicy> = Vec::with_capacity(keys.len());
-        for (index, key) in (0..params.num_funded_accounts).zip(&keys) {
-            let guardian = || keys[0].address();
-            let policy = funded_policy(index, key.public_key().clone(), guardian);
-            policies.push(policy);
-        }
-        let recovery_key = (RECOVERED_ACCOUNT_INDEX < params.num_funded_accounts).then(|| {
-            let (scheme, _) = params.funded_account(RECOVERED_ACCOUNT_INDEX);
-            let seed = devnet_seed(
-                RECOVERY_KEY_TAG,
-                params.network.0,
-                RECOVERED_ACCOUNT_INDEX,
-                scheme,
+        self.keys.extend(
+            (0..num_accounts)
+                .map(|offset| Arc::clone(&per_thread[offset % num_threads][offset / num_threads])),
+        );
+        for index in start..count {
+            let policy = funded_policy(
+                account_index(index),
+                self.key(index).public_key().clone(),
+                || self.address(0),
             );
-            let key =
-                SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length");
-            Arc::new(key)
-        });
-        Self {
-            keys,
-            policies,
-            recovery_key,
+            self.policies.push(policy);
         }
+        if (account_index(start)..account_index(count)).contains(&RECOVERED_ACCOUNT_INDEX) {
+            let (scheme, _) = params.funded_account(RECOVERED_ACCOUNT_INDEX);
+            let index = instance.map_or(RECOVERED_ACCOUNT_INDEX, |id| {
+                simulator_index(
+                    id,
+                    usize::try_from(RECOVERED_ACCOUNT_INDEX)
+                        .expect("the recovered account fits in memory"),
+                )
+            });
+            let seed = devnet_seed(RECOVERY_KEY_TAG, params.network.0, index, scheme);
+            self.recovery_key = Some(Arc::new(
+                SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length"),
+            ));
+        }
+    }
+
+    pub(crate) fn shared_key(&self, index: usize) -> Arc<SigningKey> {
+        Arc::clone(&self.keys[index])
     }
 
     pub fn len(&self) -> usize {
@@ -400,16 +412,14 @@ impl FundedAccounts {
         &self.keys[index]
     }
 
-    /// The key a recovery of account `index` installs: `None` but for
-    /// [`RECOVERED_ACCOUNT_INDEX`] when the network funds it.
+    /// The replacement key for [`RECOVERED_ACCOUNT_INDEX`], if present.
     pub fn recovery_key(&self, index: usize) -> Option<&SigningKey> {
         self.recovery_key
             .as_deref()
             .filter(|_| account_index(index) == RECOVERED_ACCOUNT_INDEX)
     }
 
-    /// The address funded at genesis, independent of the policy the transaction simulator
-    /// installs.
+    /// The original address, unchanged by setup or recovery.
     pub fn address(&self, index: usize) -> Address {
         self.keys[index].address()
     }
@@ -419,12 +429,16 @@ impl FundedAccounts {
         &self.policies[index]
     }
 
-    /// The accounts as a wallet of the `starknet-pq-wallet` library holds them, with their
-    /// intended policies, guardians and recovery keys.
-    pub fn wallet_accounts(&self) -> Vec<WalletAccount> {
-        let mut accounts: Vec<WalletAccount> = Vec::with_capacity(self.keys.len());
-        for (index, (key, policy)) in self.keys.iter().zip(&self.policies).enumerate() {
-            let account = match accounts.first() {
+    /// The suffix of new accounts with their intended policies, guardians and recovery keys.
+    pub(crate) fn wallet_accounts_from(&self, first: usize) -> Vec<WalletAccount> {
+        let independent = |index| {
+            WalletAccount::new(self.shared_key(index), self.policy(index).clone())
+                .expect("an independent worker signs alone")
+        };
+        let existing_guardian = (first > 0).then(|| independent(0));
+        let mut accounts = Vec::new();
+        for (index, (key, policy)) in self.keys.iter().zip(&self.policies).enumerate().skip(first) {
+            let account = match existing_guardian.as_ref().or_else(|| accounts.first()) {
                 Some(guardian) if PolicyRef::Stored(policy).guardian().is_some() => {
                     let account = WalletAccount::with_guardian(
                         Arc::clone(key),
@@ -444,10 +458,7 @@ impl FundedAccounts {
                         _ => account,
                     }
                 }
-                _ => WalletAccount::new(Arc::clone(key), policy.clone()).expect(
-                    "a funded account of even index lists its key alone, at a threshold of 1, \
-                     and names no guardian",
-                ),
+                _ => independent(index),
             };
             accounts.push(account);
         }
@@ -461,6 +472,12 @@ impl FundedAccounts {
             .map(|key| (key.address(), FUNDED_BALANCE))
             .collect()
     }
+}
+
+/// Each instance owns a separate range of worker and distributor keys.
+pub(crate) fn simulator_index(instance: u32, position: usize) -> u64 {
+    let position = u32::try_from(position).expect("the simulator account limit fits in u32");
+    (u64::from(instance) << 32) | u64::from(position)
 }
 
 /// A position in the funded accounts list, in the units used for key derivation.

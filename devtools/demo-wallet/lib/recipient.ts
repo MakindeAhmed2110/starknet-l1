@@ -1,24 +1,21 @@
-/** Who a person means by what they typed in the To field: a funded index, or an address. */
+import { DEMO_ACCOUNTS } from "./faucet";
 
 export type RecipientInput =
   | { kind: "index"; index: number }
   | { kind: "address"; address: string }
   | { kind: "invalid"; reason: string };
 
-/**
- * `text` read as a funded index (`451` or `#451`) or an address (`0x` and 64 hex digits). An
- * index may be any funded account of the devnet, not only the people's range.
- */
-export function parseRecipient(text: string, numFundedAccounts: number): RecipientInput {
+/** Parses a demo account number or a full address. */
+export function parseRecipient(text: string): RecipientInput {
   const trimmed = text.trim();
   if (trimmed === "") {
-    return { kind: "invalid", reason: "Enter a funded index such as 500, or an address." };
+    return { kind: "invalid", reason: "Enter a demo account number such as 500, or an address." };
   }
   const indexMatch = /^#?(\d{1,7})$/.exec(trimmed);
   if (indexMatch !== null) {
     const index = Number(indexMatch[1]);
-    if (index >= numFundedAccounts) {
-      return { kind: "invalid", reason: `The devnet funds accounts 0 to ${numFundedAccounts - 1}.` };
+    if (index > DEMO_ACCOUNTS.last) {
+      return { kind: "invalid", reason: `Demo account numbers range from 0 to ${DEMO_ACCOUNTS.last}.` };
     }
     return { kind: "index", index };
   }
@@ -28,7 +25,7 @@ export function parseRecipient(text: string, numFundedAccounts: number): Recipie
   if (trimmed.startsWith("0x")) {
     return { kind: "invalid", reason: "An address is 0x and 64 hex digits." };
   }
-  return { kind: "invalid", reason: "Enter a funded index such as 500, or an address." };
+  return { kind: "invalid", reason: "Enter a demo account number such as 500, or an address." };
 }
 
 /** `address` shortened for display: 0x and the first and last four digits. */

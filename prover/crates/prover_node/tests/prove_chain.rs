@@ -3,7 +3,7 @@
 //! of the chain's transactions.
 //!
 //! The network accepts SLH-BLAKE2s-128s, the scheme the proofs cover, and SLH-DSA-SHA2-128f,
-//! which they do not: its funded accounts take the two in turn. A producer and a miner make
+//! which they do not: its workers take the two in turn. A producer and a miner make
 //! blocks, and the transaction simulator sends a few payments from accounts of both and is then
 //! stopped, so the transactions are fixed while the chain goes on with empty blocks. The prover's
 //! node follows the chain, verifying signatures. A transaction with a signature of
@@ -43,6 +43,7 @@ use starknet_pq_authorization_proof::AuthorizationEntry;
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
+use starknet_pq_devnet::simulator::SimulatorConfig;
 use starknet_pq_net::service::NodeHandle;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::interval_size::IntervalSize;
@@ -60,10 +61,10 @@ const WAIT: Duration = Duration::from_secs(300);
 const FORMAT: ProofFormat = ProofFormat::InsecureTest;
 /// Slow enough that the transaction simulator is stopped after a few payments.
 const PAYMENT_INTERVAL: Duration = Duration::from_secs(2);
-/// Payments in blocks before the transaction simulator is stopped: more than the funded accounts,
+/// Payments in blocks before the transaction simulator is stopped: more than the workers,
 /// from each of which the transaction simulator pays in turn, so that a later transaction of an
 /// account is proven too, under the keys of its policy in force.
-const MIN_PAYMENTS: usize = 5;
+const MIN_PAYMENTS: u64 = 5;
 /// The scheme the network accepts beside [`PROVEN_SCHEME`], which the proofs do not cover.
 const UNPROVEN_SCHEME: SignatureScheme = SignatureScheme::SlhDsaSha2_128f;
 
@@ -73,7 +74,6 @@ fn params() -> ChainParams {
         difficulty: TEST_DIFFICULTY,
         min_price: NonZeroGasPrice::MIN,
         schemes: SchemeSet::new(&[PROVEN_SCHEME, UNPROVEN_SCHEME]).expect("two distinct schemes"),
-        num_funded_accounts: 4,
         block_interval_secs: 10,
         difficulty_period_blocks: None,
     }
@@ -102,7 +102,10 @@ fn config(
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        tx_simulator_accounts: None,
+        simulator: SimulatorConfig {
+            num_accounts: 4,
+            ..SimulatorConfig::default()
+        },
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
@@ -232,7 +235,14 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
         "payments of both schemes in blocks on the prover's node",
         || async {
             let blocks = blocks_with_txs(&handle).await;
-            let payments: usize = blocks.iter().map(|block| block.num_txs).sum();
+            // Exclude transfers that only bootstrap the simulator.
+            let payments = tx_simulator
+                .status()
+                .await
+                .unwrap()
+                .tx_simulator
+                .unwrap()
+                .confirmed;
             let covered_blocks = blocks.iter().filter(|block| block.has_covered_tx()).count();
             let uncovered_before_last_covered = blocks
                 .iter()
@@ -500,8 +510,9 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
             .signatures_verified,
         u64::try_from(num_uncovered_signatures).unwrap()
     );
-    for index in 0..node.accounts.len() {
-        let address = node.accounts.address(index);
+    let genesis = (0..node.accounts.len()).map(|index| node.accounts.address(index));
+    let workers = (0..4).map(|index| params().worker_key(0, index).address());
+    for (index, address) in genesis.chain(workers).enumerate() {
         assert_eq!(
             late_node.handle().account(address).await.unwrap(),
             handle.account(address).await.unwrap(),

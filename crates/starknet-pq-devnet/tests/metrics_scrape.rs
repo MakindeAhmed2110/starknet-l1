@@ -84,9 +84,6 @@ fn relay_config() -> DevnetConfig {
             // The scheme the devnet runs by default.
             min_price: NonZeroGasPrice::MIN,
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-            // The fewest a network may fund: nothing here pays, and every process derives the
-            // funded accounts' keys when it starts.
-            num_funded_accounts: 2,
             block_interval_secs: 10,
             difficulty_period_blocks: None,
         },
@@ -99,7 +96,7 @@ fn relay_config() -> DevnetConfig {
         metrics_listen: Some(SocketAddr::from(([127, 0, 0, 1], 0))),
         api_listen: None,
         mining_rpc: None,
-        tx_simulator_accounts: None,
+        simulator: Default::default(),
         status_interval: Duration::from_secs(1),
         run_for: None,
         verbose: false,
@@ -422,7 +419,7 @@ async fn a_taken_metrics_address_fails_the_start() {
         metrics_listen: Some(taken.local_addr().unwrap()),
         api_listen: None,
         mining_rpc: None,
-        tx_simulator_accounts: None,
+        simulator: Default::default(),
         ..relay_config()
     };
     let mut out = Vec::new();

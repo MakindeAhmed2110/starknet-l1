@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Exercise the built Wasm signer on a fresh local devnet. Keep the simulator off the faucet
-// (last even index) and the odd account beside it. Use fresh keys for the follower, the watcher,
-// the recovered account, the keys that replace its key, and the accounts of several keys.
+// Exercise the built Wasm signer on a fresh local devnet with the demo faucet.
 //   node scripts/verify-devnet.mjs [node API URL, default http://127.0.0.1:9545/v0]
 import { webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -286,7 +284,8 @@ const freshKey = (scheme = schemes[0]) => {
 
 // One of odd index has a guardian, which co-signs its transfers; the faucet is even, so its
 // owner signs alone.
-const faucetIndex = (network.funded_accounts - 1) & ~1;
+check(Number(network.funded_accounts) === 2, "expected the faucet and simulator source at genesis");
+const faucetIndex = 0;
 const fundedKey = (index) => WalletKey.funded(BigInt(network.network_id), index, schemes);
 const faucet = fundedKey(faucetIndex);
 const faucetState = await call("spq_getAccount", { address: faucet.address });
@@ -301,9 +300,10 @@ check(first.gas === second.gas, "first and second payments must cost the same");
 // 20,000 of gas for the record the mint creates, whatever nonce the faucet is at.
 check(mint.gas === second.gas + 20_000, "the mint costs a new record more than a payment");
 
-const oddIndex = faucetIndex + 1 < network.funded_accounts ? faucetIndex + 1 : faucetIndex - 1;
+const oddIndex = 501;
 const odd = fundedKey(oddIndex);
-const account0 = fundedKey(0);
+await pay("fund a shared demo account", network, faucet, odd.address, 10_000_000n);
+const account0 = faucet;
 check(odd.guardian === account0.address, `funded account ${oddIndex} names ${odd.guardian} as its guardian, not account 0`);
 const delayed = await coSignedPay(
   `funded account ${oddIndex}, co-signed by account 0`,

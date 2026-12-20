@@ -349,8 +349,9 @@ through them (`Executor::apply_kinds`, item 34):
       at most one signer per role among its first eight logical keys. The node
       fetches and verifies the entire signed copy when the record or the proof
       scheme cannot cover every signature (8.2–8.3).
-    - **Devnet.** Genesis funds addresses derived from their original keys.
-      The shared funded-account fixture keeps even accounts on the initial policy.
+    - **Devnet.** Genesis funds the demo faucet and one simulator source.
+      Each simulator funds its own worker accounts using transfers. Worker
+      indices start at zero in each instance. Even accounts keep the initial policy.
       Odd accounts install a policy with account 0 as guardian for transfers.
       The first transfer and change rows wait ten minutes at indices 1 modulo 4
       and thirty minutes at indices 3 modulo 4. The first change row requires
@@ -437,7 +438,7 @@ only when its nonce is used (a node still drops what it holds after a TTL); no L
 skipped transactions and no record of charges; the base price is computed from the parent's gas, since every included
 transaction executes.
 
-The devnet simulator uses the funded policies in item 34. It sends transfers, resubmits
+The devnet simulator uses the worker policies in item 34. It sends transfers, resubmits
 the active policy to cancel queued payments and exercises delayed payments that cannot be
 funded at release.
 
