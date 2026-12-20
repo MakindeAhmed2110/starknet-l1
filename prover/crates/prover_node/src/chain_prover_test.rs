@@ -81,10 +81,11 @@ async fn prover_on(rows: impl FnOnce(BlockHash) -> Vec<WriteOp>) -> ChainProver 
     let genesis = PARAMS.genesis_header(Vec::new()).hash();
     let config = PARAMS.node_config(Vec::new(), false, None);
     // The node writes genesis at its first start; the proven chain's rows go in after it.
-    let mut storage =
-        Node::new(config.clone(), MemoryStorage::new(), PARAMS.rules(), 0).into_storage();
+    let mut storage = Node::new(config.clone(), MemoryStorage::new(), PARAMS.rules(), 0)
+        .unwrap()
+        .into_storage();
     storage.write(rows(genesis));
-    let node = Node::new(config, storage, PARAMS.rules(), 0);
+    let node = Node::new(config, storage, PARAMS.rules(), 0).unwrap();
     let (handle, _service) = start(
         node,
         ServiceConfig::new(PARAMS.network, None),

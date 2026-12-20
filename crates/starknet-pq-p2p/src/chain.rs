@@ -3,6 +3,7 @@
 //! and fork choice by most work among the chains with no invalid block (§4.5 step 10, §4.6).
 
 use std::collections::HashMap;
+use std::fmt;
 
 use crate::block::BlockHeader;
 use crate::hash::BlockHash;
@@ -20,6 +21,35 @@ pub struct Reorg {
     /// Blocks joining the chain, oldest first; empty when the target is an ancestor of the head.
     pub connect: Vec<BlockHash>,
 }
+
+/// Inconsistent chain records found at startup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChainRecoveryError {
+    MissingHead,
+    MissingHeight(Height),
+    InvalidHeader(Height),
+    HeadMismatch(Height),
+}
+
+impl fmt::Display for ChainRecoveryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("inconsistent stored chain: ")?;
+        match self {
+            Self::MissingHead => formatter.write_str("missing head"),
+            Self::MissingHeight(height) => write!(formatter, "missing main_chain height {height}"),
+            Self::InvalidHeader(height) => write!(
+                formatter,
+                "missing or inconsistent header at height {height}"
+            ),
+            Self::HeadMismatch(height) => write!(
+                formatter,
+                "main_chain does not match the stored head at height {height}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ChainRecoveryError {}
 
 /// Every stored block (stateless validation passed), and which of them form the current chain.
 #[derive(Debug)]
@@ -52,19 +82,53 @@ impl ChainIndex {
         }
     }
 
-    /// Rebuilds from the tables (design §5.3 E9). `None` if the storage has no head yet.
-    pub fn from_storage(store: &impl Storage) -> Option<Self> {
-        let head = store.head()?;
-        let blocks: HashMap<BlockHash, StoredHeader> = store.headers().into_iter().collect();
-        let mut main_chain = Vec::with_capacity(usize::try_from(head.height.0).unwrap_or(0) + 1);
-        for height in 0..=head.height.0 {
-            main_chain.push(store.main_chain_at(Height(height))?);
+    /// Recovers the current chain (design §5.3 E9). Returns `None` only before the first block.
+    ///
+    /// # Errors
+    ///
+    /// The stored heights or headers have no recorded head, or do not form a chain matching it.
+    pub fn from_storage(store: &impl Storage) -> Result<Option<Self>, ChainRecoveryError> {
+        let headers = store.headers();
+        let mut rows = store.main_chain();
+        let Some(head) = store.head() else {
+            if !headers.is_empty() || rows.next().is_some() {
+                return Err(ChainRecoveryError::MissingHead);
+            }
+            return Ok(None);
+        };
+        let blocks: HashMap<BlockHash, StoredHeader> = headers.into_iter().collect();
+        let mut main_chain = Vec::new();
+        for height in (0..=head.height.0).map(Height) {
+            let (_, hash) = rows
+                .next()
+                .filter(|(found, _)| *found == height)
+                .ok_or(ChainRecoveryError::MissingHeight(height))?;
+            let stored = blocks
+                .get(&hash)
+                .ok_or(ChainRecoveryError::InvalidHeader(height))?;
+            if stored.height != height
+                || stored.header.height != height
+                || stored.status == BlockStatus::StateInvalid
+                || main_chain
+                    .last()
+                    .is_some_and(|parent| *parent != stored.header.parent_hash)
+            {
+                return Err(ChainRecoveryError::InvalidHeader(height));
+            }
+            if height == head.height
+                && (hash != head.hash
+                    || stored.total_work != head.total_work
+                    || rows.next().is_some())
+            {
+                return Err(ChainRecoveryError::HeadMismatch(height));
+            }
+            main_chain.push(hash);
         }
-        Some(Self {
+        Ok(Some(Self {
             blocks,
             main_chain,
             head,
-        })
+        }))
     }
 
     pub fn genesis_hash(&self) -> BlockHash {

@@ -234,9 +234,11 @@ fn extending_the_head_plans_a_pure_connect() {
 fn from_storage_rebuilds_blocks_and_main_chain() {
     let mut index = chain_of(3);
     let fork_parent = index.main_chain_at(Height(1)).unwrap();
-    let side = extend(&mut index, fork_parent, 1, 100, 1, false);
+    let [side_hash]: [_; 1] = extend(&mut index, fork_parent, 1, 100, 1, false)
+        .try_into()
+        .unwrap();
     let mut store = MemoryStorage::new();
-    assert!(ChainIndex::from_storage(&store).is_none());
+    assert!(ChainIndex::from_storage(&store).unwrap().is_none());
     let mut ops = Vec::new();
     for (hash, stored) in &index.blocks {
         ops.push(WriteOp::PutBlock {
@@ -246,6 +248,12 @@ fn from_storage_rebuilds_blocks_and_main_chain() {
             tx_list: vec![],
         });
     }
+    store.write(ops);
+    assert_eq!(
+        ChainIndex::from_storage(&store).unwrap_err(),
+        ChainRecoveryError::MissingHead
+    );
+    let mut ops = Vec::new();
     for (height, hash) in index.main_chain.iter().enumerate() {
         ops.push(WriteOp::ConnectHead {
             head: ChainHead {
@@ -256,10 +264,34 @@ fn from_storage_rebuilds_blocks_and_main_chain() {
         });
     }
     store.write(ops);
-    let rebuilt = ChainIndex::from_storage(&store).unwrap();
+    let rebuilt = ChainIndex::from_storage(&store).unwrap().unwrap();
     assert_eq!(rebuilt.head(), index.head());
     assert_eq!(rebuilt.main_chain, index.main_chain);
     assert_eq!(rebuilt.blocks, index.blocks);
-    assert!(rebuilt.contains(side[0]));
-    assert!(!rebuilt.is_on_main_chain(side[0]));
+    assert!(rebuilt.contains(side_hash));
+    assert!(!rebuilt.is_on_main_chain(side_hash));
+
+    // Point the head at a sibling without changing the height mapping.
+    let side_head = ChainHead {
+        hash: side_hash,
+        height: Height(2),
+        total_work: index.blocks[&side_hash].total_work,
+    };
+    store.write(vec![WriteOp::DisconnectHead {
+        new_head: side_head,
+    }]);
+    assert_eq!(
+        ChainIndex::from_storage(&store).unwrap_err(),
+        ChainRecoveryError::HeadMismatch(Height(2))
+    );
+
+    // The original tip cannot follow the sibling at height two.
+    store.write(vec![
+        WriteOp::ConnectHead { head: side_head },
+        WriteOp::ConnectHead { head: index.head() },
+    ]);
+    assert_eq!(
+        ChainIndex::from_storage(&store).unwrap_err(),
+        ChainRecoveryError::InvalidHeader(Height(3))
+    );
 }

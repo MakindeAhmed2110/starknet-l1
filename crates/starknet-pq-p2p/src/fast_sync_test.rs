@@ -747,7 +747,8 @@ fn a_listing_over_held_blocks_extends_the_proven_chain_and_is_then_served() {
     assert_eq!(node.proven_head().since_checkpoint.num_ranges, 3);
     // A node that restarts finds the same proven head in its rows.
     let proven_head = node.proven_head();
-    let restarted: TestNode = Node::new(node.config().clone(), node.into_storage(), rules(), NOW);
+    let restarted: TestNode =
+        Node::new(node.config().clone(), node.into_storage(), rules(), NOW).unwrap();
     assert_eq!(restarted.proven_head(), proven_head);
 }
 
@@ -1009,7 +1010,7 @@ fn a_node_set_to_replace_signatures_at_a_start_does_so_for_the_ranges_it_proved_
     // past the one in which it read the records of the transactions a tick allows: one here.
     let mut config = node.config().clone();
     config.replace_proven_signatures = true;
-    let mut node: TestNode = Node::new(config, node.into_storage(), rules(), NOW);
+    let mut node: TestNode = Node::new(config, node.into_storage(), rules(), NOW).unwrap();
     node.replace_signatures(1);
     assert!(held_as_body_alone(&node, &txs[0], hashes[0]));
     assert_eq!(
@@ -1253,7 +1254,8 @@ fn the_replaced_chain_proof_is_kept_as_a_checkpoint_when_its_interval_is_full() 
     );
 
     // A node that restarts counts its interval from its last checkpoint.
-    let restarted: TestNode = Node::new(node.config().clone(), node.into_storage(), rules(), NOW);
+    let restarted: TestNode =
+        Node::new(node.config().clone(), node.into_storage(), rules(), NOW).unwrap();
     assert_eq!(
         restarted.proven_head(),
         ProvenHead {
@@ -1295,7 +1297,8 @@ fn without_its_latest_chain_proof_a_node_folds_the_digests_onto_its_checkpoint()
     // the output there is the checkpoint's with the two digests folded on.
     node.storage.write(vec![WriteOp::DeleteChainProof]);
     let last = listing(&hashes, &[(6, &[SIGNED])], at_6);
-    let mut without_digest = Node::new(node.config().clone(), node.into_storage(), rules(), NOW);
+    let mut without_digest =
+        Node::new(node.config().clone(), node.into_storage(), rules(), NOW).unwrap();
     without_digest.set_proof_verifier(Box::new(HashingVerifier));
     assert_eq!(without_digest.proven_head().end, hashes[4]);
     assert_eq!(without_digest.extend_proven_chain(hashes[4], &last), Ok(()));

@@ -892,6 +892,15 @@ impl Storage for RedbStorage {
         or_abort("tx_blocks", self.try_blocks_including(tx_hash))
     }
 
+    fn main_chain(&self) -> impl Iterator<Item = (Height, BlockHash)> {
+        let read = or_abort("main_chain", self.database.begin_read());
+        let table = or_abort("main_chain", read.open_table(MAIN_CHAIN));
+        or_abort("main_chain", table.range::<u64>(..)).map(|row| {
+            let (height, hash) = or_abort("main_chain", row);
+            (Height(height.value()), BlockHash::from(*hash.value()))
+        })
+    }
+
     fn main_chain_at(&self, height: Height) -> Option<BlockHash> {
         or_abort("main_chain", self.try_main_chain_at(height))
     }

@@ -145,7 +145,8 @@ async fn spawn_node(relay_txs: bool, producer: bool) -> NodeHandle {
         MemoryStorage::new(),
         rules(),
         now_secs(),
-    );
+    )
+    .unwrap();
     serve(node).await
 }
 
@@ -457,7 +458,7 @@ async fn other_network_peers_are_dropped_after_the_handshake() {
         .as_secs();
     let mut stranger_config = node_config(true, false);
     stranger_config.network = NetworkId(8);
-    let stranger = Node::new(stranger_config, MemoryStorage::new(), rules(), now);
+    let stranger = Node::new(stranger_config, MemoryStorage::new(), rules(), now).unwrap();
     // The stranger speaks on our transport network id but claims another in its handshake.
     let (stranger_handle, _task) =
         start(stranger, ServiceConfig::new(NETWORK, None), NoSessionAuth)
@@ -1047,7 +1048,7 @@ async fn test_a_block_of_the_current_chain_without_its_list_of_releases_is_a_bro
     // A producer makes a block on genesis without its service, and stores the block's list
     // of releases, which is empty.
     let now = now_secs();
-    let mut node = Node::new(node_config(true, true), MemoryStorage::new(), rules(), now);
+    let mut node = Node::new(node_config(true, true), MemoryStorage::new(), rules(), now).unwrap();
     let candidate = node
         .candidate_for(Address::from([7; 32]), now)
         .expect("a synced producer has a template");
@@ -1061,7 +1062,7 @@ async fn test_a_block_of_the_current_chain_without_its_list_of_releases_is_a_bro
     // on the storage.
     let mut storage = node.into_storage();
     storage.write(vec![WriteOp::DeleteBlockReleases { block_hash }]);
-    let node = serve(Node::new(node_config(true, true), storage, rules(), now)).await;
+    let node = serve(Node::new(node_config(true, true), storage, rules(), now).unwrap()).await;
     assert_eq!(node.head().await.unwrap().hash, block_hash);
 
     // Not asked for, the list is not read; asked for, its absence is the typed error.

@@ -18,7 +18,7 @@ use ledger_core::{AccountPolicy, MAX_BLOCK_TIMESTAMP, PendingPolicyChange, Watch
 use crate::authorization_record::RecordSigners;
 use crate::block::BlockHeader;
 use crate::candidate_book::{Candidate, CandidateBook};
-use crate::chain::ChainIndex;
+use crate::chain::{ChainIndex, ChainRecoveryError};
 use crate::config::NodeConfig;
 use crate::executor::Executor;
 use crate::hash::{Address, AuthorizationDigest, BlockHash, Digest, TxHash};
@@ -605,12 +605,21 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// and the genesis accounts on an empty storage (design §6.6). `now` is seconds since the
     /// Unix epoch.
     ///
+    /// # Errors
+    ///
+    /// The stored chain is inconsistent.
+    ///
     /// # Panics
     ///
     /// If `config` fails [`NodeConfig::validate`].
-    pub fn new(config: NodeConfig, mut storage: S, rules: R, now: u64) -> Self {
+    pub fn new(
+        config: NodeConfig,
+        mut storage: S,
+        rules: R,
+        now: u64,
+    ) -> Result<Self, ChainRecoveryError> {
         config.validate().expect("invalid node config");
-        let chain = match ChainIndex::from_storage(&storage) {
+        let chain = match ChainIndex::from_storage(&storage)? {
             Some(chain) => chain,
             None => {
                 let genesis = config.genesis_header();
@@ -706,7 +715,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             replaced_signatures_to: genesis,
         };
         node.activate_best_chain(None, now);
-        node
+        Ok(node)
     }
 
     pub const fn config(&self) -> &NodeConfig {

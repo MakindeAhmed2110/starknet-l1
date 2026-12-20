@@ -81,7 +81,7 @@ impl ProvenHead {
                 break;
             }
             let num_records: usize = (end_height.0 + 1..=range.last_height.0)
-                .filter_map(|height| storage.main_chain_at(Height(height)))
+                .filter_map(|height| chain.main_chain_at(Height(height)))
                 .filter_map(|block_hash| storage.block_records(block_hash))
                 .map(|records| records.len())
                 .sum();

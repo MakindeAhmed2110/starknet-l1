@@ -144,8 +144,7 @@ impl fmt::Display for Status {
 /// Why a producer could not be launched or stopped early.
 #[derive(Debug)]
 pub enum RunError {
-    /// The listen socket could not be bound, a thread could not be started, or the status
-    /// could not be written.
+    /// Storage, network or runtime setup failed, or the status could not be written.
     Io(io::Error),
     /// The producer service stopped on its own.
     Stopped,
@@ -198,8 +197,8 @@ where
 ///
 /// # Errors
 ///
-/// The listen socket could not be bound, or the service stopped before the peers were offered
-/// to it.
+/// The stored chain is inconsistent, the listen socket could not be bound, or the service
+/// stopped before the peers were offered to it.
 pub async fn launch_on_storage<S, R>(
     config: NodeConfig,
     storage: S,
@@ -213,7 +212,8 @@ where
 {
     let reward_address = config.producer.map(|producer| producer.reward_address);
     let network = config.network;
-    let mut node = Node::new(config, storage, rules, now_secs());
+    let mut node = Node::new(config, storage, rules, now_secs())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     // Before the service starts: a handshake handled without the verifier syncs by signatures.
     if let Some(verifier) = proof_verifier {
         node.set_proof_verifier(verifier);

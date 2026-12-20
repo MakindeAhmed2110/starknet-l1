@@ -11,6 +11,7 @@ use redb::TableHandle;
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
 use starknet_pq_p2p::block::BlockHeader;
+use starknet_pq_p2p::chain::{ChainIndex, ChainRecoveryError};
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::executor::{Executor, SignedBody, StateFailure};
 use starknet_pq_p2p::proven_range::ProvenRange;
@@ -934,6 +935,44 @@ fn transactions_read_in_one_go_are_those_read_one_by_one_in_order() {
         vec![Some(other.clone()), None, Some(held), Some(other)]
     );
     assert_eq!(on_disk.txs(&[]), vec![]);
+}
+
+#[test]
+fn recovery_rejects_a_missing_height_and_a_mismatched_head() {
+    let directory = TempDir::new().unwrap();
+    let mut storage = open(&directory);
+    for ops in writes() {
+        storage.write(ops);
+        if storage.head().unwrap().height == Height(2) {
+            break;
+        }
+    }
+    let head = storage.head().unwrap();
+    assert_eq!(head.height, Height(2));
+    let transaction = storage.database.begin_write().unwrap();
+    transaction
+        .open_table(MAIN_CHAIN)
+        .unwrap()
+        .remove(1)
+        .unwrap();
+    transaction.commit().unwrap();
+    drop(storage);
+
+    let mut storage = open(&directory);
+    assert_eq!(
+        ChainIndex::from_storage(&storage).unwrap_err(),
+        ChainRecoveryError::MissingHeight(Height(1))
+    );
+    assert_eq!(storage.head(), Some(head));
+    assert_eq!(storage.account(sender_address(1)), account(900, 1));
+
+    let first = storage.header(head.hash).unwrap().header.parent_hash;
+    let first_head = head_of(first, &storage.header(first).unwrap());
+    storage.write(vec![WriteOp::ConnectHead { head: first_head }]);
+    assert_eq!(
+        ChainIndex::from_storage(&storage).unwrap_err(),
+        ChainRecoveryError::HeadMismatch(Height(1))
+    );
 }
 
 #[test]

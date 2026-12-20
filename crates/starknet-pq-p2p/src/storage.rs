@@ -431,6 +431,9 @@ pub trait Storage: StateStorage {
     /// Each stored block containing `tx_hash` and its zero-based position there, across forks.
     fn blocks_including(&self, tx_hash: TxHash) -> Vec<(BlockHash, u32)>;
 
+    /// Every entry of the current chain in ascending height order, including genesis.
+    fn main_chain(&self) -> impl Iterator<Item = (Height, BlockHash)>;
+
     fn main_chain_at(&self, height: Height) -> Option<BlockHash>;
 
     /// `None` before the first start wrote genesis.
@@ -811,6 +814,12 @@ impl Storage for MemoryStorage {
             .get(&tx_hash)
             .map(|blocks| blocks.iter().copied().collect())
             .unwrap_or_default()
+    }
+
+    fn main_chain(&self) -> impl Iterator<Item = (Height, BlockHash)> {
+        self.main_chain
+            .iter()
+            .map(|(&height, &hash)| (height, hash))
     }
 
     fn main_chain_at(&self, height: Height) -> Option<BlockHash> {

@@ -85,7 +85,7 @@ pub(super) fn funded(accounts: &[(u8, u128)]) -> NodeConfig {
 }
 
 pub(super) fn node_with(config: NodeConfig) -> TestNode {
-    let mut node = Node::new(config, MemoryStorage::new(), rules(), NOW);
+    let mut node = Node::new(config, MemoryStorage::new(), rules(), NOW).unwrap();
     node.drain_actions();
     node
 }
@@ -548,7 +548,7 @@ fn test_pooled_signatures_do_not_overwrite_a_proven_body_with_other_signers() {
             after,
         },
     ]);
-    let mut node = Node::new(funded(&[(2, FUNDS)]), storage, rules(), NOW);
+    let mut node = Node::new(funded(&[(2, FUNDS)]), storage, rules(), NOW).unwrap();
     node.drain_actions();
     let (first, second) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
 
@@ -635,7 +635,7 @@ fn a_row_held_as_its_body_alone_is_served_as_a_body_until_a_verified_copy_replac
         signers: RecordSigners::of_transaction(&tx),
         after: BlockHash::from([9; 32]),
     }]);
-    let mut node = Node::new(funded(&[(1, FUNDS), (2, FUNDS)]), storage, rules(), NOW);
+    let mut node = Node::new(funded(&[(1, FUNDS), (2, FUNDS)]), storage, rules(), NOW).unwrap();
     node.drain_actions();
     let (first, second) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
 
@@ -813,7 +813,8 @@ fn a_restarted_node_reports_the_bans_that_still_last_with_the_time_each_ends_at(
         node.into_storage(),
         rules(),
         first_ban_end,
-    );
+    )
+    .unwrap();
     assert_eq!(
         restarted.active_bans(first_ban_end),
         vec![(ip(2), second_ban_end)]
@@ -866,7 +867,8 @@ fn a_ban_that_ended_is_deleted_from_storage_by_a_tick_and_at_a_start() {
         node.into_storage(),
         rules(),
         second_ban_end,
-    );
+    )
+    .unwrap();
     assert_eq!(stored_bans(&restarted), vec![]);
     assert_eq!(restarted.num_bans(), 0);
     assert_eq!(restarted.active_bans(second_ban_end), vec![]);
@@ -986,7 +988,7 @@ fn a_bid_below_the_minimum_cannot_compete_or_trigger_signature_verification() {
         base_price: BasePriceRule::constant(NonZeroGasPrice::new(GasPrice(7)).unwrap()),
         ..rules()
     };
-    let mut node = Node::new(config, MemoryStorage::new(), rules, NOW);
+    let mut node = Node::new(config, MemoryStorage::new(), rules, NOW).unwrap();
     let incumbent = bid(1, 2, 7);
     let hash = incumbent.tx_hash(TEST_NETWORK);
     assert_eq!(node.submit_transaction(incumbent, NOW), SubmitOutcome::Pool);
@@ -1224,7 +1226,7 @@ fn a_block_that_lists_a_refused_transaction_is_fetched_and_applied() {
 fn test_admission_replacement_and_eviction_never_write_to_storage() {
     let mut config = funded(&[(1, FUNDS), (2, FUNDS)]);
     config.pool_limits.max_txs = 1;
-    let mut node = Node::new(config, CountingStorage::default(), rules(), NOW);
+    let mut node = Node::new(config, CountingStorage::default(), rules(), NOW).unwrap();
     for tx in [
         transaction(1, 0, 2, 2, 100),
         transaction(1, 0, 5, 2, 100),
@@ -1245,7 +1247,8 @@ fn test_rejected_replacements_do_not_read_the_incumbent_from_storage() {
         CountingStorage::default(),
         rules(),
         NOW,
-    );
+    )
+    .unwrap();
     node.drain_actions();
     let peer = pool_peer(&mut node, 1);
     deliver(&mut node, peer, &transaction(1, 0, 10, 2, 100));
@@ -2584,6 +2587,7 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
 #[derive(Default)]
 struct CountingStorage {
     inner: MemoryStorage,
+    read_only: bool,
     num_writes: usize,
     num_tx_reads: std::cell::Cell<usize>,
     num_account_reads: std::cell::Cell<usize>,
@@ -2619,6 +2623,7 @@ impl StateStorage for CountingStorage {
 
 impl Storage for CountingStorage {
     fn write(&mut self, ops: Vec<WriteOp>) {
+        assert!(!self.read_only, "unexpected storage write");
         self.num_writes += 1;
         self.inner.write(ops);
     }
@@ -2661,6 +2666,9 @@ impl Storage for CountingStorage {
     fn blocks_including(&self, tx_hash: TxHash) -> Vec<(BlockHash, u32)> {
         self.count_tx_read();
         self.inner.blocks_including(tx_hash)
+    }
+    fn main_chain(&self) -> impl Iterator<Item = (Height, BlockHash)> {
+        self.inner.main_chain()
     }
     fn main_chain_at(&self, height: Height) -> Option<BlockHash> {
         self.inner.main_chain_at(height)
@@ -2724,7 +2732,8 @@ fn an_announcement_reads_storage_only_for_what_memory_does_not_account_for() {
         CountingStorage::default(),
         rules(),
         NOW,
-    );
+    )
+    .unwrap();
     node.drain_actions();
     let (first, second) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
 
@@ -2790,7 +2799,8 @@ fn applying_a_block_reads_each_account_it_touches_once() {
         CountingStorage::default(),
         rules(),
         NOW,
-    );
+    )
+    .unwrap();
     node.drain_actions();
     let peer = pool_peer(&mut node, 1);
     // Two payments: one to an account that has a record, one that creates a record.
@@ -2828,7 +2838,8 @@ fn test_an_announcement_of_a_transaction_a_pending_block_misses_reads_its_inclus
         CountingStorage::default(),
         rules(),
         NOW,
-    );
+    )
+    .unwrap();
     let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let tx = transaction(1, 0, 2, 2, 100);
     let block = block_on(node.head().hash, &[&tx], 1);
@@ -2853,7 +2864,8 @@ fn test_rebuilding_templates_reads_pooled_transactions_from_memory() {
         CountingStorage::default(),
         rules(),
         NOW,
-    );
+    )
+    .unwrap();
     node.drain_actions();
     let peer = pool_peer(&mut node, 1);
     deliver(&mut node, peer, &transaction(1, 0, 2, 2, 100));
@@ -2906,7 +2918,8 @@ fn test_an_announced_block_reads_only_missing_transactions_from_storage() {
         CountingStorage::default(),
         rules(),
         NOW,
-    );
+    )
+    .unwrap();
     node.drain_actions();
     let peer = pool_peer(&mut node, 1);
     // One transaction the node holds, in its pool, and two it does not.
@@ -2932,7 +2945,8 @@ fn a_repeated_announcement_of_a_pending_block_reads_no_storage() {
         CountingStorage::default(),
         rules(),
         NOW,
-    );
+    )
+    .unwrap();
     node.drain_actions();
     let (first, second) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let (tx, other_tx) = (transaction(1, 0, 2, 2, 100), transaction(2, 0, 2, 1, 100));
@@ -4592,7 +4606,8 @@ fn a_header_missing_its_target_disconnects_the_relayer() {
             ..rules()
         },
         NOW,
-    );
+    )
+    .unwrap();
     let peer = pool_peer(&mut node, 1);
     let mut block = block_on(node.head().hash, &[], 1);
     block.header.difficulty_target = CompactTarget::HARDEST;
@@ -4647,7 +4662,8 @@ fn a_header_that_fails_is_refused_before_the_hash_list_is_looked_at() {
             MemoryStorage::new(),
             consensus_rules,
             NOW,
-        );
+        )
+        .unwrap();
         node.drain_actions();
         let peer = pool_peer(&mut node, 1);
         let header = BlockHeader {
@@ -5251,7 +5267,8 @@ fn fork_choice_searches_the_stored_blocks_only_at_startup() {
     assert_eq!(node.metrics().stored_block_scans, 1);
 
     // A restart finds the head immediately. Even a failed switch after that needs no scan.
-    let mut node: TestNode = Node::new(node.config().clone(), node.into_storage(), rules(), NOW);
+    let mut node: TestNode =
+        Node::new(node.config().clone(), node.into_storage(), rules(), NOW).unwrap();
     assert_eq!(node.metrics().stored_block_scans, 1);
     node.drain_actions();
     let peer = pool_peer(&mut node, 1);
@@ -5314,7 +5331,8 @@ fn after_a_restart_a_competitor_of_a_block_on_the_chain_is_not_forwarded() {
     assert_eq!(node.head().hash, on_chain.hash());
 
     // The restart forgets which block arrived first at each height; the chain still has one.
-    let mut node: TestNode = Node::new(node.config().clone(), node.into_storage(), rules(), NOW);
+    let mut node: TestNode =
+        Node::new(node.config().clone(), node.into_storage(), rules(), NOW).unwrap();
     node.drain_actions();
     assert_eq!(node.head().hash, on_chain.hash());
     let (first, second) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
@@ -5990,7 +6008,7 @@ fn headers_hash_lists_and_transactions_are_served_from_the_chain() {
 #[test]
 fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
     // An empty genesis state: nobody can pay, so block 1 holds no transaction.
-    let mut node = Node::new(with_producer(config()), MemoryStorage::new(), rules(), NOW);
+    let mut node = Node::new(with_producer(config()), MemoryStorage::new(), rules(), NOW).unwrap();
     let template = node.request_template(NOW + 1).unwrap().clone();
     assert_eq!(template.height, Height(1));
     assert!(template.tx_list.is_empty());
@@ -6135,7 +6153,8 @@ fn test_restart_restores_blocks_and_state_but_drops_local_and_relayed_bids() {
         node.into_storage(),
         rules(),
         NOW + 60,
-    );
+    )
+    .unwrap();
     let actions = restarted.drain_actions();
     assert_eq!(head_changes(&actions), vec![head]);
     assert_eq!(restarted.head(), head);
@@ -6154,6 +6173,31 @@ fn test_restart_restores_blocks_and_state_but_drops_local_and_relayed_bids() {
     assert!(
         restarted.storage().has_tx(bad.tx_hash(TEST_NETWORK)),
         "kept with its stored block"
+    );
+}
+
+#[test]
+fn a_restart_rejects_a_missing_height_before_writing_anything() {
+    let config = funded(&[(1, 500)]);
+    let node = node_with(config.clone());
+    let mut head = node.head();
+    head.height = Height(2);
+    let mut inner = node.into_storage();
+    inner.write(vec![
+        WriteOp::ConnectHead { head },
+        WriteOp::PutBan {
+            ip: ip(1),
+            banned_at: 0,
+        },
+    ]);
+    let storage = CountingStorage {
+        inner,
+        read_only: true,
+        ..CountingStorage::default()
+    };
+    assert_eq!(
+        Node::new(config, storage, rules(), NOW).err(),
+        Some(ChainRecoveryError::MissingHeight(Height(1)))
     );
 }
 
@@ -6179,7 +6223,7 @@ fn genesis_accounts_are_written_once() {
     assert_eq!(*node.storage().account(address(1)).balance, 500);
     // A restart with another genesis list keeps the stored state.
     let restarted: TestNode =
-        Node::new(funded(&[(1, 9), (2, 9)]), node.into_storage(), rules(), NOW);
+        Node::new(funded(&[(1, 9), (2, 9)]), node.into_storage(), rules(), NOW).unwrap();
     assert_eq!(balance(&restarted, 1), 500);
     assert_eq!(balance(&restarted, 2), 0);
 }
@@ -6286,7 +6330,7 @@ fn test_restart_discards_transactions_held_only_for_pending_blocks() {
     node.drain_actions();
     assert!(node.pending().holds(ahead.tx_hash(TEST_NETWORK)));
 
-    let restarted: TestNode = Node::new(config, node.into_storage(), rules(), NOW);
+    let restarted: TestNode = Node::new(config, node.into_storage(), rules(), NOW).unwrap();
     assert_eq!(
         restarted.storage().tx_hashes(),
         vec![included.tx_hash(TEST_NETWORK)]
@@ -6400,7 +6444,7 @@ mod held_for_pending_property {
                         node.tick(now);
                     }
                     Step::Restart => {
-                        node = Node::new(config.clone(), node.into_storage(), rules(), now);
+                        node = Node::new(config.clone(), node.into_storage(), rules(), now).unwrap();
                         pool_peer(&mut node, 1);
                     }
                 }
@@ -6849,7 +6893,7 @@ fn another_valid_aux_pow_of_a_held_block_changes_nothing() {
 
 #[test]
 fn an_own_block_needs_an_aux_pow_of_its_header_with_the_work() {
-    let mut node = Node::new(with_producer(config()), MemoryStorage::new(), rules(), NOW);
+    let mut node = Node::new(with_producer(config()), MemoryStorage::new(), rules(), NOW).unwrap();
     let genesis = node.head().hash;
     let candidate = node.candidate_for(address(PRODUCER), NOW + 1).unwrap();
     assert_eq!(candidate.header.timestamp, NOW + 1);
@@ -7113,7 +7157,8 @@ fn node_resuming_a_sync_past_forgotten_headers() -> (
         MemoryStorage::new(),
         ReadsTheParentsParent(rules()),
         NOW,
-    );
+    )
+    .unwrap();
     node.drain_actions();
     let genesis = node.head().hash;
     let peer = PeerId(1);
@@ -7267,7 +7312,8 @@ fn a_producer_whose_rule_knows_no_target_offers_no_template() {
         MemoryStorage::new(),
         KnowsNoTarget(rules()),
         NOW,
-    );
+    )
+    .unwrap();
     assert!(node.is_synced());
     assert!(node.template().is_none());
     assert_eq!(node.request_template(NOW + 1), None);
@@ -7377,13 +7423,14 @@ fn startup_connects_a_stored_block_before_publishing_the_head() {
     let second_block = block_on(first_block.hash(), &[], 2);
     let mut storage = node.into_storage();
     store_unconnected(&mut storage, &second_block);
-    let mut node: TestNode = Node::new(config.clone(), storage, rules(), NOW);
+    let mut node: TestNode = Node::new(config.clone(), storage, rules(), NOW).unwrap();
     assert_eq!(node.head().hash, second_block.hash());
     assert!(node.head_is_best_stored_block());
     assert_eq!(head_changes(&node.drain_actions()), [node.head()]);
     assert_eq!(node.metrics().blocks_connected, 1);
 
-    let mut restarted_node: TestNode = Node::new(config, node.into_storage(), rules(), NOW);
+    let mut restarted_node: TestNode =
+        Node::new(config, node.into_storage(), rules(), NOW).unwrap();
     assert_eq!(restarted_node.head().hash, second_block.hash());
     assert_eq!(restarted_node.metrics().blocks_connected, 0);
     assert_eq!(
@@ -7414,7 +7461,7 @@ fn startup_resumes_a_reorg_from_the_last_committed_block() {
     for block in [&old_head, &new_first, &new_second, &new_head] {
         store_unconnected(&mut storage, block);
     }
-    let mut node: TestNode = Node::new(config, storage, rules(), NOW);
+    let mut node: TestNode = Node::new(config, storage, rules(), NOW).unwrap();
     assert_eq!(node.head().hash, new_head.hash());
     assert_eq!(node.metrics().blocks_disconnected, 1);
     assert_eq!(node.metrics().blocks_connected, 3);
@@ -7431,7 +7478,7 @@ fn startup_searches_again_after_rejecting_the_heaviest_stored_branch() {
     let mut storage = node.into_storage();
     store_unconnected(&mut storage, &valid_block);
     store_unconnected(&mut storage, &invalid_block);
-    let mut node: TestNode = Node::new(config, storage, rules(), NOW);
+    let mut node: TestNode = Node::new(config, storage, rules(), NOW).unwrap();
     assert!(node.chain().is_invalid(invalid_block.hash()));
     assert_eq!(node.head().hash, valid_block.hash());
     assert_eq!(node.metrics().stored_block_scans, 2);
@@ -7494,7 +7541,8 @@ fn two_addresses_get_two_candidates_of_one_template_that_differ_in_the_address_a
         CountingStorage::default(),
         rules(),
         NOW,
-    );
+    )
+    .unwrap();
     let peer = pool_peer(&mut node, 1);
     // Both pay one new address: the first in the block creates its record, the second does
     // not, so the gas in the block is not the sum of the gas at the head.
@@ -7765,7 +7813,8 @@ fn a_candidate_whose_income_passes_the_largest_amount_is_refused() {
         MemoryStorage::new(),
         rules,
         NOW,
-    );
+    )
+    .unwrap();
     // The largest credit: the reward alone.
     assert_eq!(
         node.candidate_for(address(50), NOW)
@@ -8137,7 +8186,8 @@ fn a_proof_whose_header_lacks_the_work_fails_the_check() {
             ..rules()
         },
         NOW,
-    );
+    )
+    .unwrap();
     let genesis = node.head().hash;
     let candidate = node.candidate_for(address(50), NOW).unwrap();
     assert_eq!(candidate.header.difficulty_target, CompactTarget::HARDEST);
@@ -8492,7 +8542,8 @@ fn test_delayed_transfer_survives_restart_and_releases_in_a_later_block() {
         node.into_storage(),
         rules(),
         requested_at,
-    );
+    )
+    .unwrap();
     let peer = pool_peer(&mut node, 1);
     assert!(node.pool().is_empty());
     let due_time = requested_at + DELAY_SECS;

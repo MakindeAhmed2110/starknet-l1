@@ -116,7 +116,7 @@ async fn start_listening_with_localhost_banned_at(
         base_price: BasePriceRule::constant(NonZeroGasPrice::MIN),
         reward: Amount(1),
     };
-    let node = Node::new(node_config(), storage, rules, now_secs());
+    let node = Node::new(node_config(), storage, rules, now_secs()).unwrap();
     let mut config = ServiceConfig::new(NETWORK, listen);
     config.tick_interval = TICK_INTERVAL;
     let (handle, _service_task) = start(node, config, NoSessionAuth).await.unwrap();

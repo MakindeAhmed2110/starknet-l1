@@ -2020,7 +2020,10 @@ newest first).
 
 **E9. Restart.**
 
-1. Read `chain_meta.head`.
+1. Load the headers and scan `main_chain` once in height order. The entries must form a
+   continuous chain from genesis to the height, hash and total work in `chain_meta.head`. A gap or
+   mismatch stops startup before any genesis writes. Initialize genesis only when the head,
+   headers and height index are all absent. Recover proof progress using the loaded index.
 2. **State:** nothing to rebuild. Table `accounts` is the state after the head, since E4 and E5 write both in one
    batch; a crash in the middle of a fork switch leaves the head and the state at the same intermediate block, and
    fork choice continues from there. The account cache starts empty and fills as blocks are connected or disconnected.

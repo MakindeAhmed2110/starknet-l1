@@ -19,6 +19,13 @@ Set `DATA_DIR=<dir>` to retain node state between runs. The node checks the
 storage format and network settings when opening its database. Start each new
 chain with a fresh directory on every node.
 
+If startup reports `inconsistent stored chain`, stop the affected node and preserve its
+data directory for diagnosis. Restart only that node with an empty `--data-dir`, the same
+network settings and healthy peers that can serve the chain from genesis. Wait for it to
+catch up and compare the hash from `spq_getBlock` at a shared height with a healthy peer
+before restoring traffic. If the history is unavailable, restore a verified backup into
+a separate directory. Leave the other nodes running.
+
 Set the minimum price in base units per unit of gas with `MIN_PRICE=7 scripts/devnet.sh 3`
 or pass `--min-price 7` to every node, including the transaction simulator. The setting
 accepts a positive 64-bit integer and defaults to 1. It sets the genesis base price and
