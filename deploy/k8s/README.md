@@ -56,8 +56,8 @@ curl -s -H 'Content-Type: application/json' http://127.0.0.1:9545/v0 \
     -d '{"jsonrpc":"2.0","id":1,"method":"spq_getHead","params":{}}'
 ```
 
-The pod is ready only while `GET /health` answers 200, which it does once the node has synced
-and its head is the best block it stores, so the Service sends nothing to a node that is behind.
+The pod is ready when `GET /health` answers 200. The node must be synced at its best stored
+head and have a connected peer that accepts transaction announcements.
 `kubectl port-forward` to the Service picks a pod without asking whether it is ready.
 
 **Demo accounts.** Genesis funds the demo faucet at index 0 and the simulator source

@@ -459,7 +459,9 @@ share the same submission method. A submission first gets admission's checks bef
 that cannot pay, is answered without its signatures checked; a replacement the margin refuses is not,
 since that answer names the sender's pool transaction. One that passes them has its signatures
 checked off the loop, a few at a time, before the loop admits it. Reads take one turn of the loop.
-Clients poll for blocks.
+Clients poll for blocks. For load balancers, `GET /health` requires a synced node at its best
+stored head with at least one connected pool peer (§2.1). Direct RPC calls remain available
+without peers.
 
 The node still lacks a separate slot
 class for wallet connections (1.2); TLS and session authentication, and discovery wiring (section 1), so a

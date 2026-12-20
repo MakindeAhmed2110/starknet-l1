@@ -845,6 +845,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.peers.len()
     }
 
+    /// Whether a connected peer has requested transaction relay in its handshake.
+    pub fn has_pool_peer(&self) -> bool {
+        self.peers.values().any(Peer::is_pool_peer)
+    }
+
     /// The connected peers by who opened the connection; the two counts add up to
     /// [`Self::num_peers`].
     pub fn peer_counts(&self) -> PeerCounts {

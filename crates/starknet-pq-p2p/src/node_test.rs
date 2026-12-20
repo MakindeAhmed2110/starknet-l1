@@ -324,6 +324,21 @@ fn nonce(node: &TestNode, seed: u8) -> u64 {
 // Handshake (design §2.1).
 
 #[test]
+fn a_pool_peer_counts_from_its_relay_handshake_until_disconnect() {
+    let mut node = new_node();
+    plain_peer(&mut node, 1);
+    let peer = PeerId(2);
+    node.peer_connected(peer, ip(2), Direction::Inbound, NOW);
+    assert!(!node.has_pool_peer());
+    node.handle_message(peer, handshake(&node, true, Work::from(2)), NOW);
+    assert!(node.has_pool_peer());
+    node.peer_disconnected(peer, NOW);
+    assert!(!node.has_pool_peer());
+    pool_peer(&mut node, 3);
+    assert!(node.has_pool_peer());
+}
+
+#[test]
 fn handshake_is_sent_first_and_mismatches_disconnect() {
     let mut node = new_node();
     node.peer_connected(PeerId(1), ip(1), Direction::Inbound, NOW);

@@ -105,9 +105,7 @@ spec:
             tcpSocket:
               port: p2p
             periodSeconds: 30
-          # GET /health answers 200 only once the node has synced and its head is the best
-          # block it stores. Until then the pod is not ready, so the Service sends it nothing
-          # and a wallet does not read a stale balance.
+          # Readiness requires a synced node at its best stored head with a pool peer.
           readinessProbe:
             httpGet:
               path: /health

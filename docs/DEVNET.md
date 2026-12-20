@@ -184,13 +184,14 @@ The default 4 MiB response limit also covers the entire batch. If several
 `spq_getBlock` calls together exceed it (`-32011`), split the batch. If a single
 response is too large (`-32008`), request fewer optional fields.
 
-`GET /health` answers 200
-while no header sync or block download from a peer is under way and the head is the best block
-the node stores, and 503 otherwise, for a load balancer. Startup runs fork choice on the stored
-blocks before serving requests, even without peers. A node alone at its best head answers 200.
-The running node reports `"status"` as `"ok"` or `"syncing"`, alongside
-`"head_height"`, a decimal string like every height of this port, and `"peers"`. A node that is shutting down answers 503 with `{"status":"stopped"}`
-alone. The API is not authenticated, and it answers a browser's CORS preflight for any
+`GET /health` reports readiness for load balancers. It returns 200 (`ok`) when the node is
+synced, its head is the best block it stores and at least one connected peer has opted into
+transaction relay in its handshake. Otherwise it returns 503 with the first applicable
+`status` in that order (`syncing`, `head_behind`, `no_pool_peer`). The response includes
+`head_height` as a decimal string and `peers` counting all connections. A stopped node
+returns 503 with just `{"status":"stopped"}`. A standalone node still serves `POST /v0`.
+
+The API is not authenticated, and it answers a browser's CORS preflight for any
 origin, so a web page can call it: give it a public address only behind a load balancer that
 ends TLS and limits clients.
 
@@ -276,7 +277,11 @@ flag is independent.
   uses the little-endian network ID followed by the encoded body under
   `SNPQ/TX/v0`. Submission also needs the two authorization lists.
 
-An exact retry of a pooled transaction returns `pool`. The transaction hash covers the body alone.
+`pool` means local admission. A peer may disconnect before it fetches the signed bytes.
+Keep those bytes until the transaction is included, you replace it or the nonce is spent.
+Retry the same bytes through another healthy endpoint when possible. An exact retry on a
+node that still has the transaction in its pool returns `pool` without announcing it again.
+The transaction hash covers the body alone.
 If the authorization changes for a pooled transaction, the node checks
 the new copy and replaces a stale one when the new copy is valid and fits.
 If submission completes a block that joins the current chain, it returns `included`.

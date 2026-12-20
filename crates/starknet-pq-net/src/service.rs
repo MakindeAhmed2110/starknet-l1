@@ -267,6 +267,8 @@ pub struct SyncState {
     /// Whether the head is the best block the node stores
     /// ([`Node::head_is_best_stored_block`]). Startup runs fork choice before serving requests.
     pub head_is_best_stored_block: bool,
+    /// Whether at least one connected peer has opted into transaction relay.
+    pub has_pool_peer: bool,
     pub num_peers: usize,
 }
 
@@ -1180,6 +1182,7 @@ where
                     head_height: self.node.head().height,
                     synced: self.node.is_synced(),
                     head_is_best_stored_block: self.node.head_is_best_stored_block(),
+                    has_pool_peer: self.node.has_pool_peer(),
                     num_peers: self.node.num_peers(),
                 });
             }

@@ -22,7 +22,7 @@ kind: BackendConfig
 metadata:
   name: api
 spec:
-  # The load balancer sends requests only to pods whose node has synced (GET /health, 200).
+  # The load balancer uses the same readiness check as the API Service.
   healthCheck:
     type: HTTP
     requestPath: /health

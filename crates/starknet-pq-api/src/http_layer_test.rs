@@ -7,18 +7,22 @@ fn state(head_height: u64, synced: bool, num_peers: usize) -> SyncState {
         head_height: Height(head_height),
         synced,
         head_is_best_stored_block: true,
+        has_pool_peer: num_peers > 0,
         num_peers,
     }
 }
 
 #[test]
-fn a_node_is_healthy_exactly_while_no_sync_is_under_way_and_its_head_is_its_best_block() {
+fn readiness_requires_sync_the_best_stored_head_and_a_pool_peer() {
     assert!(is_healthy(&state(10, true, 3)));
     assert!(!is_healthy(&state(10, false, 3)));
-    // Neither the height nor the number of peers changes it: a node alone at its genesis
-    // knows of nothing to catch up with.
-    assert!(is_healthy(&state(0, true, 0)));
-    assert!(!is_healthy(&state(u64::MAX, false, 0)));
+    assert!(!is_healthy(&state(0, true, 0)));
+    let observers_only = SyncState {
+        has_pool_peer: false,
+        ..state(10, true, 3)
+    };
+    assert!(!is_healthy(&observers_only));
+    assert_eq!(HealthBody::new(&observers_only).status, "no_pool_peer");
     // A head behind local storage is unhealthy regardless of peer sync.
     for synced in [true, false] {
         let behind_its_storage = SyncState {

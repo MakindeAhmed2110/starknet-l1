@@ -602,6 +602,7 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
             head_height: Height::GENESIS,
             synced: true,
             head_is_best_stored_block: true,
+            has_pool_peer: false,
             num_peers: 0,
         }
     );

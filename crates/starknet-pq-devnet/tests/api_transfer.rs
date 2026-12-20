@@ -290,6 +290,13 @@ async fn refused(api_addr: SocketAddr, transaction: &Transaction) -> (i64, Strin
     )
 }
 
+async fn wait_for_api_ready(api: SocketAddr) {
+    wait_for("the API node to finish its relay handshake", || async {
+        (http(api, "GET", "/health", &[], None).await.status == 200).then_some(())
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code() {
     let producer = launch(&config(vec![], Some(1))).await.unwrap();
@@ -298,11 +305,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api_server = api_node.serve_api(&PARAMS, listener).unwrap();
     let api = api_server.local_addr();
-    // The submission is announced to the peers of that moment: the producer must be one.
-    wait_for("the API node to reach the producer", || async {
-        (api_node.handle().num_peers().await.unwrap() == 1).then_some(())
-    })
-    .await;
+    wait_for_api_ready(api).await;
 
     let genesis_hash = to_prefixed_hex(
         PARAMS
@@ -926,10 +929,7 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api_server = api_node.serve_api(&PARAMS, listener).unwrap();
     let api = api_server.local_addr();
-    wait_for("the API node to reach the producer", || async {
-        (api_node.handle().num_peers().await.unwrap() == 1).then_some(())
-    })
-    .await;
+    wait_for_api_ready(api).await;
 
     // A transfer whose sender says 32 bytes to whoever reads it, each byte another.
     let metadata_bytes: [u8; 32] =
@@ -1021,10 +1021,7 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api_server = api_node.serve_api(&PARAMS, listener).unwrap();
     let api = api_server.local_addr();
-    wait_for("the API node to reach the producer", || async {
-        (api_node.handle().num_peers().await.unwrap() == 1).then_some(())
-    })
-    .await;
+    wait_for_api_ready(api).await;
 
     // Install a watcher policy before sending an alert at the next nonce.
     let watchtower = 0;
@@ -1121,10 +1118,7 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api_server = api_node.serve_api(&PARAMS, listener).unwrap();
     let api = api_server.local_addr();
-    wait_for("the API node to reach the producer", || async {
-        (api_node.handle().num_peers().await.unwrap() == 1).then_some(())
-    })
-    .await;
+    wait_for_api_ready(api).await;
     let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
         .unwrap();
@@ -1259,12 +1253,12 @@ async fn the_api_port_answers_health_checks_and_preflights_and_nothing_else() {
     let api_server = node.serve_api(&PARAMS, listener).unwrap();
     let api = api_server.local_addr();
 
-    // A node alone at its genesis has nothing to catch up with.
+    // A standalone node still serves RPC despite being unready for routed traffic.
     let health = http(api, "GET", "/health", &[], None).await;
-    assert_eq!(health.status, 200, "{}", health.body);
+    assert_eq!(health.status, 503, "{}", health.body);
     assert_eq!(
         serde_json::from_str::<Value>(&health.body).unwrap(),
-        json!({"status": "ok", "head_height": "0", "peers": 0})
+        json!({"status": "no_pool_peer", "head_height": "0", "peers": 0})
     );
     assert_eq!(health.header("access-control-allow-origin"), Some("*"));
 

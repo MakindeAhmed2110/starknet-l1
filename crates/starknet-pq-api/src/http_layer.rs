@@ -2,8 +2,7 @@
 //! CORS headers that let a web page of any origin call the API.
 //!
 //! - `POST /v0`: JSON-RPC, passed on to the methods.
-//! - `GET /health`: 200 while no sync from a peer is under way and the head is the best block
-//!   the node stores, 503 otherwise, and 503 from a node that is shutting down.
+//! - `GET /health`: 200 when the API is ready for traffic, 503 otherwise.
 //! - `OPTIONS` on either: the answer to a browser's CORS preflight.
 //!
 //! Any origin is allowed: the API has no cookies and no credentials, so a page gains nothing
@@ -34,11 +33,9 @@ const PREFLIGHT_MAX_AGE_SECS: &str = "86400";
 const ANY_ORIGIN: HeaderValue = HeaderValue::from_static("*");
 const JSON: HeaderValue = HeaderValue::from_static("application/json; charset=utf-8");
 
-/// Whether a node in `state` is healthy: no header sync or block download from a peer is under
-/// way, which is what a producer waits for before it produces, and the head is the best block
-/// the node stores. Startup finishes fork choice before serving requests, even without peers.
+/// Whether the node is caught up and has a peer to announce submitted transactions to.
 pub const fn is_healthy(state: &SyncState) -> bool {
-    state.synced && state.head_is_best_stored_block
+    state.synced && state.head_is_best_stored_block && state.has_pool_peer
 }
 
 /// The health check's status when the node is healthy.
@@ -47,6 +44,8 @@ pub const STATUS_OK: &str = "ok";
 pub const STATUS_SYNCING: &str = "syncing";
 /// Its status while no sync runs and the head is behind a block the node stores.
 pub const STATUS_HEAD_BEHIND: &str = "head_behind";
+/// The node is caught up but has no peer accepting transaction announcements.
+pub const STATUS_NO_POOL_PEER: &str = "no_pool_peer";
 
 /// The whole body of a 503 from a node whose service has stopped, as it shuts down: there is
 /// no head or peer count left to read.
@@ -55,8 +54,7 @@ const STOPPED_BODY: &str = "{\"status\":\"stopped\"}";
 /// The body of the health check's answer from a running node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct HealthBody {
-    /// [`STATUS_OK`] with a 200; with a 503, [`STATUS_SYNCING`] or [`STATUS_HEAD_BEHIND`]. A
-    /// sync is named first: a node in both states is syncing.
+    /// The first unmet readiness condition or [`STATUS_OK`].
     pub status: &'static str,
     pub head_height: Height,
     pub peers: usize,
@@ -70,6 +68,8 @@ impl HealthBody {
             STATUS_SYNCING
         } else if !state.head_is_best_stored_block {
             STATUS_HEAD_BEHIND
+        } else if !state.has_pool_peer {
+            STATUS_NO_POOL_PEER
         } else {
             STATUS_OK
         };
