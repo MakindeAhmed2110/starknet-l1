@@ -1,0 +1,503 @@
+use ledger_core::{GasAmount, PublicKey, RoleLists, SignatureScheme};
+use starknet_pq_p2p::merkle::tx_list_root;
+use starknet_pq_p2p::message::{BlockTxHashes, BlockTxHashesReply, TxsReply};
+use starknet_pq_p2p::release_outcome::release_commitment;
+use starknet_pq_p2p::storage::MemoryStorage;
+use starknet_pq_pow::compact_target::CompactTarget;
+use tokio::io::AsyncWriteExt;
+
+use super::*;
+use crate::framing::write_message;
+
+const PEER: PeerId = PeerId(1);
+const WAIT: Duration = Duration::from_secs(5);
+/// Long enough for a task that could run to have run.
+const SETTLE: Duration = Duration::from_millis(100);
+
+#[test]
+fn a_known_header_without_its_transaction_list_fails_even_for_an_empty_block() {
+    let chain = ChainIndex::new(BlockHeader {
+        parent_hash: BlockHash::default(),
+        height: Height::GENESIS,
+        tx_list_commitment: tx_list_root(&[]),
+        release_commitment: release_commitment(&[]),
+        gas_used: GasAmount(0),
+        base_price: GasPrice(1),
+        reward_address: Address::default(),
+        timestamp: 1,
+        difficulty_target: CompactTarget::EASIEST,
+    });
+    let hash = chain.head().hash;
+    let storage = MemoryStorage::new();
+    for selector in [
+        BlockSelector::Head,
+        BlockSelector::Height(Height::GENESIS),
+        BlockSelector::Hash(hash),
+    ] {
+        assert_eq!(
+            BlockContents::read(&chain, &storage, selector, BlockParts::default()),
+            Err(BlockReadError::MissingTxList(hash)),
+            "{selector:?}"
+        );
+    }
+}
+
+fn tx_hash(byte: u8) -> TxHash {
+    TxHash::from([byte; 32])
+}
+
+/// A control message, which a node may answer with a bulk one.
+fn request() -> Message {
+    Message::GetTxs(vec![tx_hash(1)])
+}
+
+fn small_reply() -> Message {
+    Message::Txs(TxsReply {
+        txs: vec![],
+        not_found: vec![tx_hash(2)],
+    })
+}
+
+/// A message of a few hundred kilobytes: the transaction list of a block of 8,192
+/// transactions.
+fn big_reply() -> Message {
+    Message::BlockTxHashes(BlockTxHashesReply {
+        blocks: vec![BlockTxHashes {
+            block_hash: BlockHash::from([1; 32]),
+            tx_list: (0..=u8::MAX)
+                .cycle()
+                .take(8_192)
+                .map(|i| TxListEntry {
+                    tx_hash: tx_hash(i),
+                    keys: RoleLists::from_single_signers(
+                        Some(PublicKey::new(SignatureScheme::SlhBlake2s128s, &[0; 32]).unwrap()),
+                        None,
+                    ),
+                })
+                .collect(),
+        }],
+        not_found: vec![],
+    })
+}
+
+async fn next<T>(receiver: &mut mpsc::Receiver<T>) -> T {
+    tokio::time::timeout(WAIT, receiver.recv())
+        .await
+        .expect("timed out")
+        .expect("closed")
+}
+
+#[tokio::test(start_paused = true)]
+async fn delayed_batches_are_due_in_the_order_of_their_times_and_not_before() {
+    let start = tokio::time::Instant::now();
+    let mut delayed = BinaryHeap::new();
+    delayed.push(Reverse((start + Duration::from_millis(300), 7)));
+    delayed.push(Reverse((start + Duration::from_millis(100), 8)));
+
+    assert_eq!(next_due(&mut delayed).await, 8);
+    assert_eq!(start.elapsed(), Duration::from_millis(100));
+    assert_eq!(next_due(&mut delayed).await, 7);
+    assert_eq!(start.elapsed(), Duration::from_millis(300));
+    // With no batch it never completes.
+    assert!(
+        tokio::time::timeout(WAIT, next_due(&mut delayed))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn the_writer_keeps_the_order_queued_frees_the_load_and_counts_what_it_wrote() {
+    let (near, mut far) = tokio::io::duplex(1 << 20);
+    let (send_queue, queued) = mpsc::channel(8);
+    let (gate_tx, _gate_rx) = mpsc::unbounded_channel();
+    let send_load = Arc::new(SendLoad::default());
+    let stats = Arc::new(MessageStats::default());
+    let messages = [
+        request(),
+        big_reply(),
+        Message::TxAnnounce(vec![tx_hash(3)]),
+        small_reply(),
+        request(),
+    ];
+    let mut queued_bytes = 0;
+    for message in &messages {
+        let outgoing = Outgoing::new(message);
+        queued_bytes += outgoing.frame.len();
+        send_load.add(outgoing.frame.len());
+        send_queue.send(outgoing).await.unwrap();
+    }
+    assert_eq!(send_load.num_messages.load(Ordering::Relaxed), 5);
+    assert_eq!(send_load.num_bytes.load(Ordering::Relaxed), queued_bytes);
+    let writer = tokio::spawn(writer_task(
+        PEER,
+        near,
+        queued,
+        Arc::clone(&send_load),
+        gate_tx,
+        Arc::clone(&stats),
+    ));
+
+    let mut wire_bytes = 0;
+    for expected in &messages {
+        let (message, bytes) = read_message(&mut far).await.unwrap();
+        assert_eq!(&message, expected);
+        wire_bytes += bytes;
+    }
+    assert_eq!(wire_bytes, queued_bytes);
+    // Counted when a message is out, which can be after it is read.
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let sent: u64 = stats.snapshot().iter().map(|kind| kind.sent_bytes).sum();
+            if sent == u64::try_from(wire_bytes).unwrap() {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the writer counted the bytes it wrote");
+    assert_eq!(send_load.num_messages.load(Ordering::Relaxed), 0);
+    assert_eq!(send_load.num_bytes.load(Ordering::Relaxed), 0);
+    let snapshot = stats.snapshot();
+    assert_eq!(snapshot[request().kind()].num_sent, 2);
+    // Every message written is in one bucket of its kind's waits.
+    for kind in snapshot {
+        assert_eq!(kind.send_wait_counts.iter().sum::<u64>(), kind.num_sent);
+    }
+    writer.abort();
+}
+
+#[tokio::test]
+async fn a_message_waits_for_the_whole_of_the_one_queued_before_it() {
+    // A connection that holds less than the big message, so the writer is in the middle of
+    // it when the announcement is queued.
+    let (near, mut far) = tokio::io::duplex(16 << 10);
+    let (send_queue, queued) = mpsc::channel(8);
+    let (gate_tx, _gate_rx) = mpsc::unbounded_channel();
+    let writer = tokio::spawn(writer_task(
+        PEER,
+        near,
+        queued,
+        Arc::new(SendLoad::default()),
+        gate_tx,
+        Arc::new(MessageStats::default()),
+    ));
+    let announce = Message::TxAnnounce(vec![tx_hash(7)]);
+    send_queue.send(Outgoing::new(&big_reply())).await.unwrap();
+    send_queue.send(Outgoing::new(&announce)).await.unwrap();
+    assert_eq!(read_message(&mut far).await.unwrap().0, big_reply());
+    assert_eq!(read_message(&mut far).await.unwrap().0, announce);
+    writer.abort();
+}
+
+#[test]
+fn the_send_queue_is_busy_from_its_limit_of_bytes_or_of_messages() {
+    let send_load = SendLoad::default();
+    assert!(!send_load.is_busy());
+    send_load.add(SEND_QUEUE_BUSY_BYTES - 1);
+    assert!(!send_load.is_busy());
+    send_load.add(1);
+    assert!(send_load.is_busy());
+    send_load.remove(1);
+    assert!(!send_load.is_busy());
+    send_load.remove(SEND_QUEUE_BUSY_BYTES - 1);
+
+    // One message of any size is queued, and then the queue is busy until it is out.
+    send_load.add(SEND_QUEUE_BUSY_BYTES * 40);
+    assert!(send_load.is_busy());
+    send_load.remove(SEND_QUEUE_BUSY_BYTES * 40);
+    assert!(!send_load.is_busy());
+
+    for _ in 0..SEND_QUEUE_BUSY_MESSAGES - 1 {
+        send_load.add(1);
+    }
+    assert!(!send_load.is_busy());
+    send_load.add(1);
+    assert!(send_load.is_busy());
+    send_load.remove(1);
+    assert!(!send_load.is_busy());
+}
+
+/// The pieces of a peer's receive side, over a connection the test writes to: its reader
+/// and gate tasks, the service's inbound queue, and the load of the peer's send queue,
+/// which the test raises so that the gate has to wait.
+struct ReceiveSide {
+    peer_writes: tokio::io::DuplexStream,
+    inbound: mpsc::Receiver<Inbound>,
+    send_load: Arc<SendLoad>,
+    /// What a writer of this peer tells the gate through.
+    gate: mpsc::UnboundedSender<Backlogged>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl ReceiveSide {
+    async fn peer_sends(&mut self, message: &Message) {
+        write_message(&mut self.peer_writes, message).await.unwrap();
+    }
+
+    async fn next_inbound(&mut self) -> Inbound {
+        next(&mut self.inbound).await
+    }
+
+    /// Nothing reaches the service within [`SETTLE`]: a fixed wait, to show that the gate
+    /// holds back what it has.
+    async fn nothing_arrives(&mut self) {
+        assert!(
+            tokio::time::timeout(SETTLE, self.inbound.recv())
+                .await
+                .is_err(),
+            "a message went through"
+        );
+    }
+}
+
+impl Drop for ReceiveSide {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+fn receive_side() -> ReceiveSide {
+    let (peer_writes, reads) = tokio::io::duplex(1 << 20);
+    let (inbound_tx, inbound) = mpsc::channel(64);
+    let (gate_tx, gate_rx) = mpsc::unbounded_channel();
+    let send_load = Arc::new(SendLoad::default());
+    let backlog = Arc::new(Backlog::default());
+    let stats = Arc::new(MessageStats::default());
+    let tasks = vec![
+        tokio::spawn(reader_task(
+            PEER,
+            reads,
+            inbound_tx.clone(),
+            gate_tx.clone(),
+            Arc::clone(&backlog),
+            Arc::clone(&send_load),
+            stats,
+        )),
+        tokio::spawn(gate_task(
+            PEER,
+            gate_rx,
+            backlog,
+            inbound_tx,
+            Arc::clone(&send_load),
+        )),
+    ];
+    ReceiveSide {
+        peer_writes,
+        inbound,
+        send_load,
+        gate: gate_tx,
+        tasks,
+    }
+}
+
+/// The deadlock the shared connection would bring: a node whose send queue is busy must
+/// still read what the peer sends it, its replies above all, since the peer may be waiting
+/// to hand them over before it reads ours.
+#[tokio::test]
+async fn a_busy_send_queue_holds_up_control_messages_but_not_replies() {
+    let mut side = receive_side();
+    // A megabyte is queued to the peer, and nobody writes it.
+    side.send_load.add(SEND_QUEUE_BUSY_BYTES);
+
+    side.peer_sends(&request()).await;
+    side.peer_sends(&small_reply()).await;
+    // The reply passes the request, which waits.
+    match side.next_inbound().await {
+        Inbound::Message(PEER, message, None) => assert_eq!(*message, small_reply()),
+        _ => panic!("expected the reply first"),
+    }
+    side.nothing_arrives().await;
+
+    // One byte under the limit, and the request goes through.
+    side.send_load.remove(1);
+    match side.next_inbound().await {
+        Inbound::Message(PEER, message, Some(_being_handled)) => {
+            assert_eq!(*message, request());
+        }
+        _ => panic!("expected the request"),
+    }
+}
+
+/// What keeps the queue near its limit: the reply to a request is queued, and counted,
+/// before the gate looks at the load for the next request.
+#[tokio::test]
+async fn the_next_control_message_waits_until_the_one_before_is_handled() {
+    let mut side = receive_side();
+    let announce = Message::TxAnnounce(vec![tx_hash(5)]);
+    side.peer_sends(&request()).await;
+    side.peer_sends(&announce).await;
+    let being_handled = match side.next_inbound().await {
+        Inbound::Message(PEER, message, Some(being_handled)) => {
+            assert_eq!(*message, request());
+            being_handled
+        }
+        _ => panic!("expected the request"),
+    };
+    side.nothing_arrives().await;
+
+    // The service queues a reply that makes the queue busy, and is done with the request.
+    side.send_load.add(SEND_QUEUE_BUSY_BYTES);
+    drop(being_handled);
+    side.nothing_arrives().await;
+
+    // The writer has written the reply.
+    side.send_load.remove(SEND_QUEUE_BUSY_BYTES);
+    match side.next_inbound().await {
+        Inbound::Message(PEER, message, Some(_)) => assert_eq!(*message, announce),
+        _ => panic!("expected the announcement"),
+    }
+}
+
+#[tokio::test]
+async fn control_messages_reach_the_service_in_order_and_the_end_comes_after_them() {
+    let mut side = receive_side();
+    let announce = Message::TxAnnounce(vec![tx_hash(5)]);
+    side.peer_sends(&request()).await;
+    side.peer_sends(&announce).await;
+    side.peer_sends(&request()).await;
+    side.peer_writes.shutdown().await.unwrap();
+    for expected in [request(), announce, request()] {
+        match side.next_inbound().await {
+            Inbound::Message(PEER, message, Some(_)) => assert_eq!(*message, expected),
+            _ => panic!("expected a control message"),
+        }
+    }
+    assert!(matches!(side.next_inbound().await, Inbound::Gone(PEER)));
+}
+
+/// A peer that asks for much, stops reading and closes its side never reads the queue
+/// down: its end is not held back behind the request that waits for that.
+#[tokio::test]
+async fn the_end_of_a_connection_is_reported_at_once_when_its_send_queue_is_busy() {
+    let mut side = receive_side();
+    // A megabyte is queued to the peer, and nobody writes it.
+    side.send_load.add(SEND_QUEUE_BUSY_BYTES);
+    side.peer_sends(&request()).await;
+    side.nothing_arrives().await;
+
+    side.peer_writes.shutdown().await.unwrap();
+    // The end, and not the request, which the peer cannot be answered.
+    assert!(matches!(side.next_inbound().await, Inbound::Gone(PEER)));
+    assert!(side.inbound.try_recv().is_err());
+}
+
+/// The largest load that is not busy lets a message through after the end; the first busy
+/// one reports the end in its place.
+#[tokio::test]
+async fn after_the_end_a_message_goes_through_only_while_the_send_queue_is_not_busy() {
+    let send_load = SendLoad::default();
+    send_load.add(SEND_QUEUE_BUSY_BYTES - 1);
+    send_load.end();
+    assert!(send_load.wait_for_room().await);
+    send_load.add(1);
+    assert!(!send_load.wait_for_room().await);
+
+    // A writer that ended drops what was queued; the node's answers from then on count,
+    // so it answers a dead peer no more than a queue's worth.
+    send_load.forget_queued();
+    assert!(send_load.wait_for_room().await);
+    for _ in 0..SEND_QUEUE_BUSY_MESSAGES {
+        send_load.add(1);
+    }
+    assert!(!send_load.wait_for_room().await);
+}
+
+/// A write that fails does not overtake the control messages the reader has read: the
+/// peer's last announcement before it closed is handled, and then the end is reported.
+#[tokio::test]
+async fn a_failed_write_is_reported_after_the_control_messages_already_read() {
+    let mut side = receive_side();
+    let announce = Message::TxAnnounce(vec![tx_hash(5)]);
+    // The queue is busy when the write fails, as it is while a large reply goes out.
+    side.send_load.add(SEND_QUEUE_BUSY_BYTES);
+    side.peer_sends(&announce).await;
+    side.peer_sends(&request()).await;
+    side.nothing_arrives().await;
+
+    // The peer's end of the connection we write to is gone, so the write fails.
+    let (near, far) = tokio::io::duplex(64);
+    drop(far);
+    let (send_queue, queued) = mpsc::channel(8);
+    send_queue.send(Outgoing::new(&big_reply())).await.unwrap();
+    let writer = tokio::spawn(writer_task(
+        PEER,
+        near,
+        queued,
+        Arc::clone(&side.send_load),
+        side.gate.clone(),
+        Arc::new(MessageStats::default()),
+    ));
+    tokio::time::timeout(WAIT, writer)
+        .await
+        .expect("the writer ends on the failed write")
+        .unwrap();
+
+    for expected in [announce, request()] {
+        match side.next_inbound().await {
+            Inbound::Message(PEER, message, Some(_)) => assert_eq!(*message, expected),
+            _ => panic!("expected the messages read before the write failed"),
+        }
+    }
+    assert!(matches!(side.next_inbound().await, Inbound::Gone(PEER)));
+}
+
+#[tokio::test]
+async fn a_peer_is_stalled_when_its_send_queue_is_full_not_when_its_writer_has_ended() {
+    let connected = |send_queue| ConnectedPeer {
+        addr: SocketAddr::from(([127, 0, 0, 1], 1)),
+        send_queue,
+        send_load: Arc::new(SendLoad::default()),
+        tasks: Vec::new(),
+    };
+    // A queue of one message, which nobody writes: the second does not fit.
+    let (send_queue, _queued) = mpsc::channel(1);
+    let full = connected(send_queue);
+    assert!(full.queue(&request()));
+    assert!(!full.queue(&request()));
+
+    // The writer ended, and its end of the queue with it. The message goes nowhere, is
+    // counted, and the peer is left to its gate.
+    let (send_queue, queued) = mpsc::channel(1);
+    drop(queued);
+    let ended = connected(send_queue);
+    assert!(ended.queue(&request()));
+    assert_eq!(ended.send_load.num_messages.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn a_peer_far_ahead_of_what_it_reads_is_dropped() {
+    let mut side = receive_side();
+    side.send_load.add(SEND_QUEUE_BUSY_BYTES);
+    // Every request waits for the busy queue, which nobody writes.
+    for _ in 0..BACKLOG_MESSAGES + 2 {
+        side.peer_sends(&request()).await;
+    }
+    assert!(matches!(side.next_inbound().await, Inbound::Gone(PEER)));
+    // Not one of them went through.
+    assert!(side.inbound.try_recv().is_err());
+}
+
+#[test]
+fn the_backlog_admits_one_message_of_any_size_and_then_stops_at_its_limits() {
+    let backlog = Backlog::default();
+    assert!(backlog.try_add(BACKLOG_BYTES * 2));
+    assert!(!backlog.try_add(1));
+    backlog.remove(BACKLOG_BYTES * 2);
+    assert!(backlog.try_add(BACKLOG_BYTES - 1));
+    assert!(backlog.try_add(1));
+    assert!(!backlog.try_add(1));
+    backlog.remove(BACKLOG_BYTES);
+    backlog.remove(0);
+
+    let backlog = Backlog::default();
+    for _ in 0..BACKLOG_MESSAGES {
+        assert!(backlog.try_add(1));
+    }
+    assert!(!backlog.try_add(1));
+    backlog.remove(1);
+    assert!(backlog.try_add(1));
+}
