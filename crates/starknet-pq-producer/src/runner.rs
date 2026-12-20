@@ -433,8 +433,7 @@ fn spawn_event_log(
     })
 }
 
-/// Moves the chain watch to `head` and logs what the move did: whose block the head is and how
-/// many transactions it has, and for a reorg how many blocks left the chain.
+/// Updates the chain watch and logs the new head and any reorg.
 #[expect(
     clippy::await_holding_invalid_type,
     reason = "a head move reads headers between its steps, and two moves must not interleave"
@@ -463,11 +462,6 @@ async fn log_head(
     if switch.added == 0 && switch.dropped == 0 {
         return;
     }
-    let txs = handle
-        .num_block_txs(head.hash)
-        .await
-        .unwrap_or(None)
-        .unwrap_or(0);
     let producer = match handle.header(head.hash).await.unwrap_or(None) {
         Some(stored) if Some(stored.header.reward_address) == reward_address => "own".to_string(),
         Some(stored) => short_address(stored.header.reward_address),
@@ -477,10 +471,10 @@ async fn log_head(
     if switch.dropped > 0 {
         info!(
             target: "producer::chain",
-            height, %head, dropped = switch.dropped, added, txs, %producer, "reorg"
+            height, %head, dropped = switch.dropped, added, %producer, "reorg"
         );
     } else {
-        info!(target: "producer::chain", height, %head, added, txs, %producer, "new head");
+        info!(target: "producer::chain", height, %head, added, %producer, "new head");
     }
 }
 

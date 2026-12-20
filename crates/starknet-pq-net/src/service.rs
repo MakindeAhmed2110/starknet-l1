@@ -335,7 +335,6 @@ enum Command {
     SyncState(oneshot::Sender<SyncState>),
     Template(oneshot::Sender<Option<Template>>),
     Header(BlockHash, oneshot::Sender<Option<StoredHeader>>),
-    NumBlockTxs(BlockHash, oneshot::Sender<Option<usize>>),
     PoolSize(oneshot::Sender<usize>),
     MainChainAt(Height, oneshot::Sender<Option<BlockHash>>),
     BlockTransactions(BlockHash, oneshot::Sender<Option<Vec<Transaction>>>),
@@ -594,15 +593,6 @@ impl NodeHandle {
         block_hash: BlockHash,
     ) -> Result<Option<StoredHeader>, ServiceStopped> {
         self.ask(|reply| Command::Header(block_hash, reply)).await
-    }
-
-    /// The number of transactions in a stored block.
-    pub async fn num_block_txs(
-        &self,
-        block_hash: BlockHash,
-    ) -> Result<Option<usize>, ServiceStopped> {
-        self.ask(|reply| Command::NumBlockTxs(block_hash, reply))
-            .await
     }
 
     /// Transactions in the pool: valid on the head's state, one per sender.
@@ -1191,10 +1181,6 @@ where
             }
             Command::Header(block_hash, reply) => {
                 let _ = reply.send(self.node.chain().get(block_hash).copied());
-            }
-            Command::NumBlockTxs(block_hash, reply) => {
-                let num_txs = self.node.storage().block_txs(block_hash);
-                let _ = reply.send(num_txs.map(|tx_list| tx_list.len()));
             }
             Command::PoolSize(reply) => {
                 let _ = reply.send(self.node.pool().len());

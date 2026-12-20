@@ -468,7 +468,7 @@ mining RPC" above:
 | Line | Meaning |
 |---|---|
 | `block producer started … height=H` | the process is up; `H` > 0 means it continued from its data directory |
-| `new head height=H added=N txs=T producer=…` | the chain grew by `N` blocks (more than 1 after a sync); `producer=own` for its own block |
+| `new head height=H … added=N producer=…` | the chain grew by `N` blocks (more than 1 after a sync); `producer=own` for its own block |
 | `reorg … dropped=D added=N` | `D` blocks left the chain for a branch with more work |
 | `block production paused: no template` / `block production resumed` | the producer has no template to serve (for example, during sync), then has one again |
 | `peer connected` / `peer disconnected … peers=N` | a connection opened or closed, with the count after it |

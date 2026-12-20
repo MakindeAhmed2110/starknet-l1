@@ -44,7 +44,7 @@ use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_devnet::simulator::SimulatorConfig;
-use starknet_pq_net::service::NodeHandle;
+use starknet_pq_net::service::{BlockParts, BlockSelector, NodeHandle};
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::interval_size::IntervalSize;
 use starknet_pq_p2p::node::ProvenHead;
@@ -144,6 +144,20 @@ impl BlockWithTxs {
     /// Whether a proof covers one of its transactions: only such a block closes a range.
     fn has_covered_tx(&self) -> bool {
         self.num_txs > self.num_uncovered_txs
+    }
+
+    async fn assert_transaction_count(&self, handle: &NodeHandle) {
+        let block = handle
+            .block_contents(BlockSelector::Hash(self.block_hash), BlockParts::default())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            block.tx_list.len(),
+            self.num_txs,
+            "block at height {}",
+            self.height.0
+        );
     }
 }
 
@@ -439,14 +453,7 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
         );
     }
     for block in &all_blocks {
-        assert_eq!(
-            asking_node
-                .handle()
-                .num_block_txs(block.block_hash)
-                .await
-                .unwrap(),
-            Some(block.num_txs)
-        );
+        block.assert_transaction_count(asking_node.handle()).await;
     }
     asking_node.shutdown().await;
 
@@ -475,14 +482,7 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     for block in &all_blocks {
         // The block is there with its transactions. A block with a covered one holds that one
         // without its signatures; one whose transactions are all uncovered holds them whole.
-        assert_eq!(
-            late_node
-                .handle()
-                .num_block_txs(block.block_hash)
-                .await
-                .unwrap(),
-            Some(block.num_txs)
-        );
+        block.assert_transaction_count(late_node.handle()).await;
         let expected_transactions = if block.has_covered_tx() {
             None
         } else {
