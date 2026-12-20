@@ -14,8 +14,12 @@
 //! - [`fake_payments`]: fabricated payments between simulator workers, which the devnet's
 //!   transaction simulator signs and sends in place of real users.
 //! - [`devnet_producer`]: the block producer library composed with the above, or the
-//!   transaction simulator (the `starknet-pq-wallet` library on a node that produces no
-//!   blocks), and the run loop of the binary.
+//!   transaction simulator (the wallet below on a node that produces no blocks), and the run
+//!   loop of the binary.
+//! - [`wallet`]: the simulator's wallet, on a node that produces no blocks: the account keys
+//!   and the pending transactions, one per account until its nonce is used (design §4.4).
+//! - [`wallet_loop`]: reads the accounts' state from the node, sends orders, and announces
+//!   pending transactions to peers again until they are included.
 //! - [`metrics_endpoint`]: the process's figures in the Prometheus text format, served over
 //!   HTTP for a monitoring system.
 //! - [`mining_rpc_config`]: the mining calls' port as the command line asks for it, and the
@@ -46,3 +50,5 @@ pub mod rpc_miner;
 pub mod rpc_miner_config;
 pub mod simulator;
 mod simulator_funding;
+pub mod wallet;
+pub mod wallet_loop;

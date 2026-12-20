@@ -22,10 +22,10 @@ use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{NetworkId, ProtocolVersion};
 use starknet_pq_pow::aux_pow::ChainId;
 use starknet_pq_pow::compact_target::{CompactTarget, FULL_TARGET_BYTES, FullTarget};
-use starknet_pq_wallet::wallet::WalletAccount;
 
 use crate::devnet_rules::DevnetRules;
 use crate::difficulty_adjustment::DifficultyAdjustment;
+use crate::wallet::WalletAccount;
 
 // The rules of a devnet and the bounds of its parameters, which every node of a network holds
 // the same: in the order of the fields of `NodeConfig`, then of `DevnetRules`.

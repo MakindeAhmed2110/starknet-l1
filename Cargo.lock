@@ -3178,7 +3178,6 @@ dependencies = [
  "starknet-pq-producer",
  "starknet-pq-proof-verifier",
  "starknet-pq-storage",
- "starknet-pq-wallet",
  "tempfile",
  "tokio",
  "tracing",
@@ -3320,18 +3319,6 @@ name = "starknet-pq-test-utils"
 version = "0.1.0"
 dependencies = [
  "ledger_core",
-]
-
-[[package]]
-name = "starknet-pq-wallet"
-version = "0.1.0"
-dependencies = [
- "ledger_core",
- "starknet-pq-metrics",
- "starknet-pq-net",
- "starknet-pq-p2p",
- "tokio",
- "tracing",
 ]
 
 [[package]]

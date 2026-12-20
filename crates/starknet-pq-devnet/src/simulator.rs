@@ -9,8 +9,6 @@ use std::time::Duration;
 use ledger_core::{Digest, Transfer};
 use serde::Deserialize;
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
-use starknet_pq_wallet::wallet::{Wallet, WalletConfig, WalletStats};
-use starknet_pq_wallet::wallet_loop::{self, Routing, SharedWallet, WalletLoop};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::{info, warn};
@@ -19,6 +17,8 @@ use crate::chain_params::{ChainParams, FundedAccounts, SIMULATOR_SOURCE, WORKER_
 use crate::devnet_producer::DevnetConfig;
 use crate::fake_payments::{FakePayments, MIN_PAYMENT_INTERVAL, RECOVERY_NONCE};
 use crate::simulator_funding::{Funding, missing_credit};
+use crate::wallet::{Wallet, WalletConfig, WalletStats};
+use crate::wallet_loop::{self, Routing, SharedWallet, WalletLoop};
 
 /// A per-process bound on retained keys and wallet state.
 pub const MAX_SIMULATOR_ACCOUNTS: u64 = 8_192;

@@ -11,10 +11,9 @@ use std::sync::Arc;
 /// fee's balance change and the transfer's, and a body of 125 bytes at 16 gas a byte.
 const PINNED_GAS: u64 = 50_000 + 2 * 500 + 125 * 16;
 
-use starknet_pq_wallet::wallet::{Wallet, WalletConfig};
-
 use super::*;
 use crate::chain_params::{ChainParams, FundedAccounts, WORKER_BALANCE};
+use crate::wallet::{Wallet, WalletConfig};
 
 fn default_payments(accounts: Arc<FundedAccounts>, range: Range<usize>, seed: u64) -> FakePayments {
     let mut payments = FakePayments::new(seed, NonZeroGasPrice::MIN).unwrap();

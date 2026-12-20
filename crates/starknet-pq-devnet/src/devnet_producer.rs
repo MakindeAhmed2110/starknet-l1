@@ -27,8 +27,6 @@ use starknet_pq_producer::runner::{
 };
 use starknet_pq_proof_verifier::{FormatVerifier, ProofFormat};
 use starknet_pq_storage::redb_storage::RedbStorage;
-use starknet_pq_wallet::wallet::WalletStats;
-use starknet_pq_wallet::wallet_loop;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{MutexGuard, Semaphore};
@@ -47,6 +45,8 @@ use crate::metrics_endpoint::{
 };
 use crate::mining_rpc_config::MiningRpcConfig;
 use crate::simulator::{Simulator, SimulatorConfig, Workload};
+use crate::wallet::WalletStats;
+use crate::wallet_loop;
 
 /// The database file inside a process's data directory.
 pub const STORAGE_FILE_NAME: &str = "chain.redb";

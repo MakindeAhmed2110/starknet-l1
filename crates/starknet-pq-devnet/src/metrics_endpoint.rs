@@ -23,12 +23,12 @@ use starknet_pq_p2p::node::NodeMetrics;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_pow::work::Work;
-use starknet_pq_wallet::wallet::WalletTimings;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::devnet_producer::DevnetStatus;
 use crate::rpc_miner::RpcMinerStatus;
+use crate::wallet::WalletTimings;
 
 /// The path a scrape asks for.
 const METRICS_PATH: &str = "/metrics";
