@@ -2,9 +2,9 @@
 //! proving on several machines.
 //!
 //! A prover follows the chain and proves the authorizations of ranges of it with the recursive
-//! proofs of `circuit_proofs`, folded into one chain proof. It builds on the stable workspace's
-//! crates by path, and lives in this workspace because the proving stack needs its nightly
-//! toolchain.
+//! proofs of `starknet-pq-circuit-proofs`, folded into one chain proof. It builds on the stable
+//! workspace's crates by path, and lives in this workspace because the proving stack needs its
+//! nightly toolchain.
 //!
 //! - [`chain_prover`]: the loop that follows a node's chain, closes ranges, has them proven,
 //!   folds their proofs onto the chain proof and gives the node the result.

@@ -726,26 +726,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "circuit_proofs"
-version = "0.1.0"
-dependencies = [
- "blake2",
- "circuit-common",
- "circuit-prover",
- "circuit-serialize",
- "circuit-verifier",
- "circuits",
- "circuits-stark-verifier",
- "num-traits",
- "starknet-pq-authorization-proof",
- "starknet-pq-ledger-core",
- "starknet-pq-proof-verifier",
- "starknet-pq-test-utils",
- "stwo",
- "stwo-constraint-framework",
-]
-
-[[package]]
 name = "circuits"
 version = "2.4.0"
 source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
@@ -2273,26 +2253,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "prover_node"
-version = "0.1.0"
-dependencies = [
- "circuit-common",
- "circuit_proofs",
- "starknet-pq-authorization-proof",
- "starknet-pq-devnet",
- "starknet-pq-ledger-core",
- "starknet-pq-net",
- "starknet-pq-p2p",
- "starknet-pq-producer",
- "starknet-pq-proof-verifier",
- "starknet-pq-test-utils",
- "stwo",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "psm"
 version = "0.1.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3091,6 +3051,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "starknet-pq-circuit-proofs"
+version = "0.1.0"
+dependencies = [
+ "blake2",
+ "circuit-common",
+ "circuit-prover",
+ "circuit-serialize",
+ "circuit-verifier",
+ "circuits",
+ "circuits-stark-verifier",
+ "num-traits",
+ "starknet-pq-authorization-proof",
+ "starknet-pq-ledger-core",
+ "starknet-pq-proof-verifier",
+ "starknet-pq-test-utils",
+ "stwo",
+ "stwo-constraint-framework",
+]
+
+[[package]]
 name = "starknet-pq-devnet"
 version = "0.1.0"
 dependencies = [
@@ -3213,6 +3193,26 @@ dependencies = [
  "starknet-pq-ledger-core",
  "stwo",
  "stwo-constraint-framework",
+]
+
+[[package]]
+name = "starknet-pq-prover"
+version = "0.1.0"
+dependencies = [
+ "circuit-common",
+ "starknet-pq-authorization-proof",
+ "starknet-pq-circuit-proofs",
+ "starknet-pq-devnet",
+ "starknet-pq-ledger-core",
+ "starknet-pq-net",
+ "starknet-pq-p2p",
+ "starknet-pq-producer",
+ "starknet-pq-proof-verifier",
+ "starknet-pq-test-utils",
+ "stwo",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 //! The messages' exact bytes, their round trips, and what a reader refuses.
 
-use circuit_proofs::TxSignature;
+use starknet_pq_circuit_proofs::TxSignature;
 use starknet_pq_ledger_core::{DecodeError, Encode, SignatureScheme, decode_exact};
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
 

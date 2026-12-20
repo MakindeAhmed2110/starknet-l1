@@ -10,8 +10,8 @@
 
 use core::fmt;
 
-use circuit_proofs::TxSignature;
 use starknet_pq_authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
+use starknet_pq_circuit_proofs::TxSignature;
 use starknet_pq_ledger_core::{DIGEST_BYTES, MAX_AUTHORIZATION_BYTES, encode_len, encode_list};
 use starknet_pq_ledger_core::{Decode, DecodeError, Encode, Reader, decode_exact, decode_list};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};

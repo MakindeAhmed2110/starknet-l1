@@ -24,10 +24,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use prover_node::chain_prover::{ChainProver, PROVEN_SCHEME};
-use prover_node::range_policy::RangePolicy;
-use prover_node::worker_pool::WorkerPool;
-use prover_node::worker_process::{WorkerConfig, run_worker};
 use starknet_pq_authorization_proof::AuthorizationEntry;
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
@@ -40,6 +36,10 @@ use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::units::{Height, NetworkId};
 use starknet_pq_proof_verifier::{AuthorizationVerifier, ProofFormat};
+use starknet_pq_prover::chain_prover::{ChainProver, PROVEN_SCHEME};
+use starknet_pq_prover::range_policy::RangePolicy;
+use starknet_pq_prover::worker_pool::WorkerPool;
+use starknet_pq_prover::worker_process::{WorkerConfig, run_worker};
 
 /// Expected hashes per block: the miner is unoptimized in tests, so a block every few hundred
 /// milliseconds.

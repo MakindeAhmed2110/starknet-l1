@@ -42,9 +42,9 @@ trivially_copy_pass_by_ref = "deny"
 implicit_clone = "deny"
 
 [workspace.dependencies]
-circuit_proofs = { path = "crates/circuit_proofs" }
 # The peer protocol's constants for proofs: the stable workspace's crate, by path.
 starknet-pq-authorization-proof = { path = "../crates/starknet-pq-authorization-proof" }
+starknet-pq-circuit-proofs = { path = "crates/starknet-pq-circuit-proofs" }
 # A prover is a devnet node that does not mine: the stable workspace's node, by path.
 starknet-pq-devnet = { path = "../crates/starknet-pq-devnet" }
 starknet-pq-ledger-core = { path = "../crates/starknet-pq-ledger-core" }
@@ -106,7 +106,7 @@ debug = true
 # The leaf circuit is built gate by gate here, about 4,000 BLAKE2s compressions per signature:
 # optimized, a test that builds a circuit runs about twice as fast, and one that proves about a
 # fifth faster.
-[profile.dev.package.circuit_proofs]
+[profile.dev.package.starknet-pq-circuit-proofs]
 opt-level = 3
 
 # Proving is slow unoptimized; the proving repo builds these at opt-level 3 in tests too.

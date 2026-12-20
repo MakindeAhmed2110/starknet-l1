@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use circuit_proofs::{AuthorizationProver, ProveError, SetupError, TxSignature};
+use starknet_pq_circuit_proofs::{AuthorizationProver, ProveError, SetupError, TxSignature};
 use starknet_pq_ledger_core::Digest;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;

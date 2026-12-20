@@ -1,5 +1,5 @@
 [package]
-name = "prover_node"
+name = "starknet-pq-prover"
 description = "Starknet L1 prover: a devnet node that follows the chain, proves the authorizations of ranges of it on its proving workers and keeps the chain proof (design section 8)."
 version = "0.1.0"
 edition.workspace = true
@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 circuit-common.workspace = true
-circuit_proofs.workspace = true
+starknet-pq-circuit-proofs.workspace = true
 starknet-pq-ledger-core.workspace = true
 starknet-pq-authorization-proof.workspace = true
 starknet-pq-devnet.workspace = true

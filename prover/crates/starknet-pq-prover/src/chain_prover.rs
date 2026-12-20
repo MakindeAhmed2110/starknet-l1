@@ -11,8 +11,8 @@ use core::fmt;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use circuit_proofs::TxSignature;
 use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes};
+use starknet_pq_circuit_proofs::TxSignature;
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_p2p::authorization_record::AuthorizationRecord;
 use starknet_pq_p2p::hash::BlockHash;

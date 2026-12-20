@@ -485,8 +485,8 @@ to row encodings can keep version 1. The marker cannot detect such a change. Sta
 with fresh data directories when the encoding changes.
 
 The proof and its prover are in
-`prover/crates/circuit_proofs`, on the nightly toolchain, and its verifier in `crates/starknet-pq-proof-verifier`,
-on stable.
+`prover/crates/starknet-pq-circuit-proofs`, on the nightly toolchain, and its verifier in
+`crates/starknet-pq-proof-verifier`, on stable.
 
 Contents:
 1. Discovery

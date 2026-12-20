@@ -542,9 +542,9 @@ times of `authorization_proof_cost`.
 
 - **Proving.** A range's proof is a tree of leaves of 99 signatures, their leaf folds and folds.
   On an e2-standard-32 (Intel at 2.2 GHz), `authorization_proof_cost prove 99` (the example of
-  `circuit_proofs`) takes about 106 seconds and `prove 198` about 165, after a setup of about 33:
-  a leaf takes about 59 seconds whatever it holds, and a tree of full leaves costs a worker about
-  0.84 seconds per signature, against 1.65 at 22 a leaf on the same machine. Folding a range's
+  `starknet-pq-circuit-proofs`) takes about 106 seconds and `prove 198` about 165, after a setup of
+  about 33: a leaf takes about 59 seconds whatever it holds, and a tree of full leaves costs a
+  worker about 0.84 seconds per signature, against 1.65 at 22 a leaf on the same machine. Folding a range's
   proof onto the chain proof is one fold, about 24 seconds there. At 22 a leaf on the n2 workers,
   a worker spent 0.94 seconds per signature over 5,135 signatures in 30 ranges, and a fold onto
   the chain proof took 10.8 to 12.8 seconds.

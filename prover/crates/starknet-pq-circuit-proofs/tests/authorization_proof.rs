@@ -16,11 +16,11 @@
 //! (a list's last entry repeated gives the same tree, as within one list).
 
 use circuit_common::finalize::ComponentSizes;
-use circuit_proofs::{
+use starknet_pq_authorization_proof::AuthorizationEntry;
+use starknet_pq_circuit_proofs::{
     AuthorizationProofConfig, AuthorizationProver, AuthorizationVerifier, CombinedSide,
     ProofFormat, ProveError, TxSignature, VerifyError, circuit_keys,
 };
-use starknet_pq_authorization_proof::AuthorizationEntry;
 use starknet_pq_ledger_core::{Authorization, Digest, KeyHash, Signature, SignatureScheme, TxHash};
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator, proof_vector_inputs};
 

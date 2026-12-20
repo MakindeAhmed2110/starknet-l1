@@ -1,5 +1,5 @@
-use circuit_proofs::TxSignature;
 use starknet_pq_authorization_proof::AuthorizationEntry;
+use starknet_pq_circuit_proofs::TxSignature;
 use starknet_pq_ledger_core::{BoundedVec, PublicKey, RoleLists};
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
 use starknet_pq_p2p::transaction::{SignatureScheme, Transaction};

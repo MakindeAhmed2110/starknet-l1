@@ -2,7 +2,7 @@
 //! the signatures a proof covers. A transaction needs both a representable signer
 //! layout and signatures entirely under [`PROVEN_SCHEME`]. Other transactions travel whole.
 
-use circuit_proofs::TxSignature;
+use starknet_pq_circuit_proofs::TxSignature;
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, SignerKeys, record_of};
 use starknet_pq_p2p::transaction::Transaction;
 use starknet_pq_p2p::units::NetworkId;

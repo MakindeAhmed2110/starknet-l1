@@ -3,9 +3,9 @@
 
 use std::process::ExitCode;
 
-use prover_node::cli::{ProverCommand, USAGE, parse_args};
-use prover_node::prover_process;
-use prover_node::worker_process::run_worker;
+use starknet_pq_prover::cli::{ProverCommand, USAGE, parse_args};
+use starknet_pq_prover::prover_process;
+use starknet_pq_prover::worker_process::run_worker;
 use tracing::Level;
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::SubscriberExt;
