@@ -152,6 +152,17 @@ impl PeerManager {
         self.bans.get(&ip).is_some_and(|until| *until > now)
     }
 
+    /// Forgets the bans that ended by `now`, so that the table does not grow with the bans
+    /// ever made.
+    pub fn forget_ended_bans(&mut self, now: u64) {
+        self.bans.retain(|_, until| *until > now);
+    }
+
+    /// The number of bans held, ended or not.
+    pub fn num_bans(&self) -> usize {
+        self.bans.len()
+    }
+
     /// Offers a discovered address. Known, connected, dialing or banned addresses are ignored.
     pub fn add_candidate(&mut self, addr: SocketAddr, now: u64) {
         if !self.is_banned(addr.ip(), now) {
@@ -535,6 +546,20 @@ mod tests {
         manager.add_candidate(addr(3, 1), 50);
         manager.ban(addr(3, 1).ip(), 100);
         assert_eq!(manager.num_candidates(), 0);
+    }
+
+    #[test]
+    fn an_ended_ban_is_forgotten_and_one_in_force_is_kept() {
+        let mut manager = manager(8, 8);
+        manager.ban(addr(1, 1).ip(), 100);
+        manager.ban(addr(2, 1).ip(), 200);
+        manager.forget_ended_bans(99);
+        assert_eq!(manager.num_bans(), 2);
+        // A ban ends at its `until`, which is exclusive.
+        manager.forget_ended_bans(100);
+        assert_eq!(manager.num_bans(), 1);
+        assert!(!manager.is_banned(addr(1, 1).ip(), 100));
+        assert!(manager.is_banned(addr(2, 1).ip(), 100));
     }
 
     #[test]

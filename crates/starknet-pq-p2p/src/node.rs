@@ -651,11 +651,15 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             candidates: CandidateBook::new(producer_config.candidate_cap),
             candidate_txs: HashMap::new(),
         });
-        let bans = storage
+        // A ban that ended while the node was down is deleted here, as `tick` deletes one that
+        // ends while it runs: the table holds only the bans in force.
+        let (bans, ended_bans): (HashMap<IpAddr, u64>, HashMap<IpAddr, u64>) = storage
             .bans()
             .into_iter()
-            .filter(|(_, banned_at)| config.ban_end(*banned_at) > now)
-            .collect();
+            .partition(|(_, banned_at)| config.ban_end(*banned_at) > now);
+        if !ended_bans.is_empty() {
+            storage.write(delete_bans(ended_bans.into_keys().collect()));
+        }
         let proven_head = ProvenHead::from_storage(&storage, &chain);
         let genesis = (chain.genesis_hash(), Height::GENESIS);
         let mut node = Self {
@@ -873,6 +877,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .is_some_and(|banned_at| self.config.ban_end(*banned_at) > now)
     }
 
+    /// The number of bans the node holds in memory, ended or not: one that ended is dropped
+    /// at the next [`Self::tick`].
+    pub fn num_bans(&self) -> usize {
+        self.bans.len()
+    }
+
     /// The bans that last beyond `now`, sorted by IP, each with the time it ends at, in
     /// seconds since the Unix epoch and exclusive: the IP is banned at every time before it.
     /// After a start these are the bans loaded from storage (design §5.3 E9 step 4), which
@@ -970,8 +980,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.forget_past_held_cap(now);
     }
 
-    /// Runs timeouts, pool expiry and sync maintenance.
+    /// Runs timeouts, pool expiry, the end of bans and sync maintenance.
     pub fn tick(&mut self, now: u64) {
+        self.forget_ended_bans(now);
+
         // A peer that owes a sync reply keeps the node from producing blocks (design §3.7), so it is
         // given up on, in the order of the peer IDs.
         let mut overdue_peers: Vec<PeerId> = self
@@ -1169,6 +1181,20 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.actions.push(Action::Disconnect { peer, reason });
     }
 
+    /// Forgets the bans that ended by `now`, in memory and in storage, so that neither table
+    /// grows with the bans ever made (design §4.8).
+    fn forget_ended_bans(&mut self, now: u64) {
+        let config = &self.config;
+        let ended_bans: Vec<IpAddr> = self
+            .bans
+            .extract_if(|_, banned_at| config.ban_end(*banned_at) <= now)
+            .map(|(ip, _)| ip)
+            .collect();
+        if !ended_bans.is_empty() {
+            self.storage.write(delete_bans(ended_bans));
+        }
+    }
+
     /// Design §4.8, ban: only for an invalid authorization, and the peer that sent it. The
     /// node's policy, not a protocol rule.
     fn ban(&mut self, peer: PeerId, now: u64) {
@@ -1292,6 +1318,15 @@ fn check_tx_rules(header: &BlockHeader, body: &TxBody) -> Result<(), BlockRuleFa
         return Err(BlockRuleFailure::NonPositiveAmount);
     }
     Ok(())
+}
+
+/// The writes that delete the bans of `ips`, in the order of the addresses so that the write
+/// does not depend on the order of a hash map.
+fn delete_bans(mut ips: Vec<IpAddr>) -> Vec<WriteOp> {
+    ips.sort();
+    ips.into_iter()
+        .map(|ip| WriteOp::DeleteBan { ip })
+        .collect()
 }
 
 /// At E3 a verified transaction fills a missing row or a body-only row of the same

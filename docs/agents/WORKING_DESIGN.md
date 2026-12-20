@@ -1710,6 +1710,8 @@ The actions:
   policy. Only a failed signature check is independent of those policies. Write
   `bans[IP] = now` (the ban time) and ban the IP in discv5,
   disconnect, refuse its inbound connections and don't dial it until `ban time + ban_duration` (from the config).
+  A ban that ended is deleted, from memory and from `bans`, at the next clock tick or at
+  the next start, so the table holds only the bans in force.
 
 | Event | Action | Source |
 |---|---|---|
@@ -1823,7 +1825,7 @@ this and needs a new decision.
 | `block_signer_keys` | `block_hash` → `List[(owner bits, custody bits)]`, in block order | The keys that signed each transaction of a block of the current chain, as bits under the policies in force at the transaction's point in the block (8.2, 8.3, item 34): what a prover makes the block's records of, and what a listed record is checked against. On disk: a `u32` count, then four bytes a transaction. Written when the block is connected, deleted when it is disconnected, with the undo record; genesis, which holds no transaction, has none. | E4, E5 |
 | `block_releases` | `block_hash` → `List[(tx_hash, effect, release time if rescheduled)]` | Each row examined in order, including reschedules. The local row holds a `u32` count, then each 32-byte hash and its effect (0 released, 1 rescheduled, 2 dropped as canceled, 3 dropped for insufficient funds). A reschedule adds its new `u64` deadline. The queue holds the sender only while the transfer waits. Write on connect and delete on disconnect with the undo record for each canonical block above genesis. | E4, E5 |
 | `transfer_status` | `(tx_hash, block_hash)` → `requested(release time)` or `examined(effect, release time if rescheduled)` | The status index (`ACCOUNT_TX_DESIGN.md`, 4.4): what each block of the current chain did with the delayed transfer `tx_hash` requested. The request entry holds only the initial release time. Each examination records its effect. Reading entries by canonical height gives the latest schedule and any final outcome. A cancellation appears here only when the release phase drops the transfer. A local table, not state. On disk the key is the transaction's hash then the block's hash, so that one transfer's entries are one range. Written when the block is connected, deleted when it is disconnected, with the undo record: the revert deletes the entry of each of the block's transactions and of each transfer its `block_releases` row names, and a hash the block has none for deletes nothing. Every block of the current chain above genesis has its entries. | E4, E5 |
-| `bans` | IP → `banned_at` | Bans for invalid signatures. The ban ends at `banned_at + ban_duration`, with `ban_duration` from the config, so a change to the configuration applies to existing bans too. | E2 |
+| `bans` | IP → `banned_at` | Bans for invalid signatures. The ban ends at `banned_at + ban_duration`, with `ban_duration` from the config, so a change to the configuration applies to existing bans too. A row is deleted once its ban ended. | E2 (added); the clock tick and E9 (deleted) |
 | `proven_ranges` | `after` (block hash) → `(last, last_height, num_entries, digest or none)` | Fast sync (8.4): each range of the proven chain, keyed by the block before it. Ranges chain from genesis. | when the proven chain changes (8.4 to 8.6) |
 | `block_records` | `block_hash` → `List[record]`, in block order | Fast sync (8.2): which keys signed each transaction of a block of a proven range. | when the proven chain changes (8.4 to 8.6) |
 | `checkpoints` | `last_height` → `(format, last, output, proof bytes)` | Fast sync (8.4): every chain proof that is kept, by the height it ends at. They end on the current chain, so a height names one. | when the proven chain changes (8.4 to 8.6) |
@@ -2030,7 +2032,8 @@ newest first).
 3. Recheck stored pool entries against the admission rules and current state
    without repeating signature verification. Retain an unpooled transaction on disk
    only if a stored block references it.
-4. Load `bans`; a ban is active while `banned_at + ban_duration > now`. The connection manager is given the active
+4. Load `bans`; a ban is active while `banned_at + ban_duration > now`, and the rows of the others are deleted. The
+   connection manager is given the active
    bans before it dials or accepts anyone, so that a banned address is not dialed after a restart either (4.8).
 5. Run fork choice (4.5 step 10) from the stored head before serving requests. Search all stored branches
    again after each failed switch. Run E6 once for the final head, even if it did not change, so the node

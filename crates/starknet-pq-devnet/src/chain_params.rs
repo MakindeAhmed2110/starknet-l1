@@ -105,6 +105,8 @@ const ACCOUNT_CACHE_SIZE: usize = 100_000;
 /// An inbound peer is asked for a transaction this long after it announced it (design §2.2
 /// step 3). A placeholder: Bitcoin waits 2 seconds.
 const INBOUND_TX_REQUEST_DELAY_MS: u64 = 300;
+/// How long the IP of a peer that sent an invalid authorization is refused.
+const BAN_DURATION_SECS: u64 = 3_600;
 /// Transactions are eligible for the first template built after admission.
 const MATURITY_SECS: u64 = 0;
 /// Minimum interval between on-demand template refreshes, in seconds.
@@ -279,7 +281,7 @@ impl ChainParams {
                 .max(POOL_TX_TTL_SECS),
             replace_bump_percent: REPLACE_BUMP_PERCENT,
             account_cache_size: ACCOUNT_CACHE_SIZE,
-            ban_duration_secs: 3_600,
+            ban_duration_secs: BAN_DURATION_SECS,
             request_timeout_secs: 5,
             inbound_tx_request_delay_millis: INBOUND_TX_REQUEST_DELAY_MS,
             invalid_cache_size: 1_024,

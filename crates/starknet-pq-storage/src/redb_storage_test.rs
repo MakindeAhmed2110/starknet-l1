@@ -221,8 +221,19 @@ fn writes() -> Vec<Vec<WriteOp>> {
                 ip: "2001:db8::1".parse().unwrap(),
                 banned_at: 14,
             },
+            WriteOp::PutBan {
+                ip: "10.0.0.2".parse().unwrap(),
+                banned_at: 15,
+            },
         ],
         vec![
+            // A ban that ended is deleted, and deleting one that is not there changes nothing.
+            WriteOp::DeleteBan {
+                ip: "10.0.0.2".parse().unwrap(),
+            },
+            WriteOp::DeleteBan {
+                ip: "10.0.0.3".parse().unwrap(),
+            },
             WriteOp::PutBlock {
                 block_hash: first_hash,
                 stored: first,

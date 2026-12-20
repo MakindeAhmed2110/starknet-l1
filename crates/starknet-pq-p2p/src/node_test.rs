@@ -810,6 +810,50 @@ fn a_restarted_node_reports_the_bans_that_still_last_with_the_time_each_ends_at(
 }
 
 #[test]
+fn a_ban_that_ended_is_deleted_from_storage_by_a_tick_and_at_a_start() {
+    let mut node = new_node();
+    let ban_duration_secs = node.config().ban_duration_secs;
+    for (id, sender, banned_at) in [(1, 1, NOW), (2, 2, NOW + 100)] {
+        let liar = pool_peer(&mut node, id);
+        let tx = transaction(sender, 0, 2, 3, 100);
+        node.handle_message(
+            liar,
+            Message::TxAnnounce(vec![tx.tx_hash(TEST_NETWORK)]),
+            banned_at,
+        );
+        let forged = forged(sender, tx.body.clone());
+        node.handle_message(liar, txs_reply(&[&forged]), banned_at);
+    }
+    let (first_ban_end, second_ban_end) = (NOW + ban_duration_secs, NOW + 100 + ban_duration_secs);
+    let stored_bans = |node: &Node<MemoryStorage, FixedTargetRules>| {
+        let mut bans = node.storage().bans();
+        bans.sort();
+        bans
+    };
+
+    // A second before the first ban ends, the tick leaves both.
+    node.tick(first_ban_end - 1);
+    assert_eq!(stored_bans(&node), vec![(ip(1), NOW), (ip(2), NOW + 100)]);
+    assert_eq!(node.num_bans(), 2);
+    // The tick at the second it ends deletes it, and it alone, from storage and from memory.
+    node.tick(first_ban_end);
+    assert_eq!(stored_bans(&node), vec![(ip(2), NOW + 100)]);
+    assert_eq!(node.num_bans(), 1);
+    assert!(node.is_banned(ip(2), first_ban_end));
+
+    // The second ban ends while the node is down: the start deletes it.
+    let restarted = Node::new(
+        node.config().clone(),
+        node.into_storage(),
+        rules(),
+        second_ban_end,
+    );
+    assert_eq!(stored_bans(&restarted), vec![]);
+    assert_eq!(restarted.num_bans(), 0);
+    assert_eq!(restarted.active_bans(second_ban_end), vec![]);
+}
+
+#[test]
 fn the_rest_of_a_reply_from_a_banned_peer_is_ignored() {
     let mut node = new_node();
     let (liar, honest) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));

@@ -1005,7 +1005,9 @@ where
                     None
                 }
                 _ = ticker.tick() => {
-                    self.node.tick(now_secs());
+                    let now = now_secs();
+                    self.node.tick(now);
+                    self.manager.forget_ended_bans(now);
                     self.refill_dials();
                     None
                 }

@@ -492,6 +492,9 @@ impl RedbStorage {
                     WriteOp::PutBan { ip, banned_at } => {
                         bans.insert(ban_key(ip).as_str(), banned_at)?;
                     }
+                    WriteOp::DeleteBan { ip } => {
+                        bans.remove(ban_key(ip).as_str())?;
+                    }
                     WriteOp::PutProvenRange { range } => {
                         proven_ranges.insert(range.after.as_bytes(), range.encode().as_slice())?;
                     }
@@ -1032,7 +1035,8 @@ const fn must_survive_a_crash(op: &WriteOp) -> bool {
         | WriteOp::DeleteTx { .. }
         | WriteOp::PutPoolMember { .. }
         | WriteOp::DeletePoolMember { .. }
-        | WriteOp::PutBan { .. } => false,
+        | WriteOp::PutBan { .. }
+        | WriteOp::DeleteBan { .. } => false,
         WriteOp::PutBlock { .. }
         | WriteOp::SetBlockStatus { .. }
         | WriteOp::ConnectHead { .. }

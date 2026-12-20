@@ -280,6 +280,10 @@ pub enum WriteOp {
         ip: IpAddr,
         banned_at: u64,
     },
+    /// Deletes `bans[ip]`, if it is there: the ban ended.
+    DeleteBan {
+        ip: IpAddr,
+    },
     /// `proven_ranges[range.after] = range` (design §8.4): a range of the proven chain, keyed
     /// by the block before it.
     PutProvenRange {
@@ -795,6 +799,9 @@ impl Storage for MemoryStorage {
                 }
                 WriteOp::PutBan { ip, banned_at } => {
                     self.bans.insert(ip, banned_at);
+                }
+                WriteOp::DeleteBan { ip } => {
+                    self.bans.remove(&ip);
                 }
                 WriteOp::PutProvenRange { range } => {
                     self.proven_ranges.insert(range.after, range);

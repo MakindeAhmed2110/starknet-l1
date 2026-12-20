@@ -209,6 +209,8 @@ fn main_chain_head_accounts_and_bans() {
     let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
     storage.write(vec![WriteOp::PutBan { ip, banned_at: 99 }]);
     assert_eq!(storage.bans(), vec![(ip, 99)]);
+    storage.write(vec![WriteOp::DeleteBan { ip }]);
+    assert_eq!(storage.bans(), vec![]);
 }
 
 #[test]
