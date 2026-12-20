@@ -14,6 +14,7 @@ import {
   type SignedTransfer,
   type SignerRequest,
   type SignerResponse,
+  type SigningKeys,
   type TransactionView,
   type TransferPreview,
   type TransferRequest,
@@ -75,23 +76,22 @@ export class SignerClient {
   }
 
   /**
-   * Sign with the selected role's key and the guardian key when both roles participate.
+   * The action `request` asks for, signed by each key of `signers` in its role. Its sender is
+   * the request's, or else the account of `key`. With `approval`, a transaction a guardian in
+   * another wallet signed for `request`, the keys add their signatures to that one.
    */
-  signAction(key: KeyRef, request: ActionRequest, guardian?: KeyRef): Promise<SignedAction> {
+  signAction(key: KeyRef, request: ActionRequest, signers: SigningKeys, approval?: string): Promise<SignedAction> {
     return this.send({
       op: "signAction",
       key,
       request,
-      ...(guardian === undefined ? {} : { guardian }),
+      signers,
+      ...(approval === undefined ? {} : { approval }),
     }) as Promise<SignedAction>;
   }
 
   unsignedAction(key: KeyRef, request: ActionRequest): Promise<Pick<SignedAction, "raw" | "hash">> {
     return this.send({ op: "unsignedAction", key, request }) as Promise<Pick<SignedAction, "raw" | "hash">>;
-  }
-
-  signApproved(key: KeyRef, request: ActionRequest, approval: string): Promise<SignedAction> {
-    return this.send({ op: "signAction", key, request, approval }) as Promise<SignedAction>;
   }
 
   /** The ledger's reason for refusing to construct this policy, or null if it can be encoded. */
@@ -104,9 +104,9 @@ export class SignerClient {
     return this.send({ op: "previewAction", key, request, context }) as Promise<ActionPreview>;
   }
 
-  /** A payment the owner signs from the account of `key`. */
+  /** A payment the key `key` signs alone, as the owner of its own account. */
   signTransfer(key: KeyRef, request: TransferRequest): Promise<SignedTransfer> {
-    return this.signAction(key, paymentAction(request));
+    return this.signAction(key, paymentAction(request), { owners: [key], guardians: [] });
   }
 
   /**

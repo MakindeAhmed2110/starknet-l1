@@ -1,8 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
-import type { ActiveAccount, KeyRef } from "./accounts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ActiveAccount, KeyRef, ReplacementKey } from "./accounts";
 import { guardianWallet, prepareSigning, reviewRequest } from "./guardian";
 import { type AccountState, type NetworkInfo, type NodeApi, initialPolicy, withOwnerKey } from "./nodeApi";
-import { paymentAction, type TransactionView } from "./signer/protocol";
+import { type ActionRequest, paymentAction, type TransactionView } from "./signer/protocol";
 import type { SignerClient } from "./signer/signerClient";
 
 const hex = (byte: string) => "0x" + byte.repeat(32);
@@ -21,10 +21,11 @@ const network: NetworkInfo = {
 };
 const address = hex("ab");
 const key: KeyRef = { kind: "seed", scheme, seed: hex("aa") };
-const guardian = { label: "Guardian", address, key: undefined };
+const guardian = { label: "Guardian", address, keys: [] };
 const me: ActiveAccount = {
   address: hex("11"),
   key,
+  ownerKeys: [key],
   keySlot: { schemeType: 2, publicKey: hex("22") },
   label: "Sender",
   badge: "S",
@@ -80,21 +81,33 @@ function fixture() {
     guardianSigners: [sig],
     signaturesVerify: true,
   } as unknown as TransactionView;
-  const signApproved = vi.fn();
-  const signAction = vi.fn();
+  const signAction = vi.fn(async () => ({ hash, raw: "0x03" }));
   const decodeTransaction = vi.fn(async () => tx);
+  const previewAction = vi.fn(async () => ({ maxFee: "206000" }));
   const signer = {
     unsignedAction: async () => ({ hash, raw: "0x01" }),
     decodeTransaction,
-    signApproved,
     signAction,
-    loadKey: async () => ({ address, scheme, publicKey: sig.publicKey }),
-    previewAction: async () => ({ maxFee: "206000" }),
+    // A key made in this browser loads with its seed as its public key; any other as the guardian's.
+    loadKey: async (ref: KeyRef) =>
+      ref.kind === "seed" && ref.seed !== hex("aa")
+        ? { address: hex("ee"), scheme, publicKey: ref.seed }
+        : { address, scheme, publicKey: sig.publicKey },
+    previewAction,
   } as unknown as SignerClient;
   const guardians = guardianWallet(api, signer, network, 512, new Map(), [], []);
   const plan = () => prepareSigning({ me, signer, guardians }, sender, request);
-  return { sender, role, signer, guardians, plan, tx, signApproved, signAction, decodeTransaction };
+  return { api, sender, role, signer, guardians, plan, tx, signAction, decodeTransaction, previewAction };
 }
+
+/** Keys made in this browser for the guardian, oldest first, whose seeds are `seeds`. */
+const guardianKeys = (seeds: string[]): ReplacementKey[] =>
+  seeds.map((seed, index) => ({ address, scheme, seed, createdAt: index }));
+
+const seedKey = (seed: string): KeyRef => ({ kind: "seed", scheme, seed });
+
+/** A policy's keys, one slot each, of the public keys `publicKeys`. */
+const keysOf = (publicKeys: string[]) => publicKeys.map((publicKey) => ({ slots: [{ schemeType: 2, publicKey }] }));
 
 function file(genesis = network.genesisHash) {
   return new File([JSON.stringify({ network: 1, genesis, raw: "0x02" })], "reply.json");
@@ -102,20 +115,20 @@ function file(genesis = network.genesisHash) {
 
 describe("guardian approval", () => {
   it("checks the exact reply, then checks again before signing", async () => {
-    const { plan, signApproved, sender } = fixture();
+    const { plan, signAction, sender } = fixture();
     const review = await plan();
     const approval = await review.external!.verify(file());
-    expect(signApproved).not.toHaveBeenCalled();
+    expect(signAction).not.toHaveBeenCalled();
     sender.nonce++;
     await expect(review.sign(approval)).rejects.toThrow("nonce or policy changed");
-    expect(signApproved).not.toHaveBeenCalled();
+    expect(signAction).not.toHaveBeenCalled();
   });
 
   it("checks bounds and genesis before decoding", async () => {
     const { plan, decodeTransaction } = fixture();
     const review = await plan();
     await expect(review.external!.verify(file(hex("ee")))).rejects.toThrow("different network");
-    const limit = 256 * 1024;
+    const limit = 1024 * 1024;
     const text = await file().text();
     await expect(review.external!.verify(new File([text.padEnd(limit + 1)], "big"))).rejects.toThrow("too large");
     expect(decodeTransaction).not.toHaveBeenCalled();
@@ -139,8 +152,8 @@ describe("guardian approval", () => {
     expect(decodeTransaction).not.toHaveBeenCalled();
   });
 
-  it("rejects edits, extra signatures, wrong keys and disabled or multi-key guardian roles", async () => {
-    const { plan, tx, role, signApproved } = fixture();
+  it("rejects edits, a signature count other than the guardian's threshold, wrong keys and a changed guardian role", async () => {
+    const { plan, tx, role, signAction } = fixture();
     const review = await plan();
     for (const fields of [
       { hash: hex("99") },
@@ -158,19 +171,19 @@ describe("guardian approval", () => {
     role.policyState.inForce.thresholdAsGuardian = null;
     await expect(review.external!.verify(file())).rejects.toThrow("disabled");
     role.policyState.inForce.thresholdAsGuardian = 2;
-    await expect(review.external!.verify(file())).rejects.toThrow("multiple");
-    expect(signApproved).not.toHaveBeenCalled();
+    await expect(review.external!.verify(file())).rejects.toThrow("The guardian’s policy changed");
+    expect(signAction).not.toHaveBeenCalled();
   });
 
   it("uses the active replacement slot instead of the original key hash", async () => {
-    const { plan, role, signApproved, tx } = fixture();
+    const { plan, role, signAction, tx } = fixture();
     const review = await plan();
     const replacement = hex("88");
     role.policyState.inForce = withOwnerKey(initialPolicy(), { schemeType: 2, publicKey: replacement });
     await expect(review.external!.verify(file())).rejects.toThrow("current guardian");
     tx.guardianSigners = [{ ...sig, publicKey: replacement, keyHash: hex("66") }];
     await review.sign(await review.external!.verify(file()));
-    expect(signApproved).toHaveBeenCalledWith(key, request, "0x02");
+    expect(signAction).toHaveBeenCalledWith(key, request, { owners: [key], guardians: [] }, "0x02");
   });
 
   it("only accepts the first enabled slot of a logical key", async () => {
@@ -191,7 +204,10 @@ describe("guardian approval", () => {
     const review = await prepareSigning({ me, signer, guardians: wallet }, sender, request);
     expect(review.external).toBeUndefined();
     await review.sign();
-    expect(signAction).toHaveBeenCalledWith(key, request, expect.objectContaining({ index: 506 }));
+    expect(signAction).toHaveBeenCalledWith(key, request, {
+      owners: [key],
+      guardians: [expect.objectContaining({ index: 506 })],
+    });
     role.policyState.inForce = withOwnerKey(initialPolicy(), { schemeType: 2, publicKey: hex("88") });
     await expect(review.sign()).rejects.toThrow("guardian key changed");
     expect(signAction).toHaveBeenCalledTimes(1);
@@ -210,5 +226,90 @@ describe("guardian approval", () => {
     await expect(review.approve()).rejects.toThrow("policy changed");
     await expect(reviewRequest(wallet, file(), selected)).rejects.toThrow("does not support");
     expect(signAction).not.toHaveBeenCalled();
+  });
+});
+
+describe("several keys per role", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const ownerKeys = ["a1", "a2", "a3"].map((byte) => seedKey(hex(byte)));
+  const ownerRequest: ActionRequest = { ...request, signingMode: "owner" };
+  const ownerRule = (ownerThreshold: number) => ({ guardianRequired: false, ownerThreshold, delay: 0 });
+
+  it("signs with as many owner keys as the rule asks, and refuses with fewer held", async () => {
+    const { sender, signer, signAction } = fixture();
+    sender.policyState.inForce = { ...sender.policyState.inForce, transferTriplets: [ownerRule(2)] };
+    const plan = await prepareSigning({ me: { ...me, ownerKeys }, signer }, sender, ownerRequest);
+    expect(plan.counts).toEqual({ numOwnerSignatures: 2, numGuardianSignatures: 0 });
+    await plan.sign();
+    expect(signAction).toHaveBeenCalledWith(key, ownerRequest, { owners: ownerKeys.slice(0, 2), guardians: [] });
+    const oneKeyAccount = { ...me, ownerKeys: ownerKeys.slice(0, 1) };
+    await expect(prepareSigning({ me: oneKeyAccount, signer }, sender, ownerRequest)).rejects.toThrow(
+      "This rule needs 2 owner keys. This wallet holds 1 of the account’s keys.",
+    );
+  });
+
+  it("signs an alert with the watcher threshold's owner keys, refuses it with fewer held, and signs with one key a rule the policy lacks", async () => {
+    const { sender, signer } = fixture();
+    const alert: ActionRequest = { ...ownerRequest, action: { kind: "alert", level: 3 } };
+    sender.policyState.inForce = { ...sender.policyState.inForce, thresholdAsWatcher: 3 };
+    const plan = (action: ActionRequest) => prepareSigning({ me: { ...me, ownerKeys }, signer }, sender, action);
+    expect((await plan(alert)).counts.numOwnerSignatures).toBe(3);
+    await expect(prepareSigning({ me: { ...me, ownerKeys: ownerKeys.slice(0, 2) }, signer }, sender, alert)).rejects.toThrow(
+      "An alert from this account needs 3 owner keys. This wallet holds 2 of the account’s keys.",
+    );
+    sender.policyState.inForce = { ...sender.policyState.inForce, thresholdAsWatcher: null };
+    expect((await plan(alert)).counts.numOwnerSignatures).toBe(1);
+    const unknownRule = paymentAction({ ...ownerRequest, transfers: [] }, "owner", 5);
+    expect((await plan(unknownRule)).counts.numOwnerSignatures).toBe(1);
+  });
+
+  it("co-signs with the guardian's keys its threshold asks, newest first, and otherwise asks another wallet for them all", async () => {
+    const { api, sender, role, signer, signAction, tx } = fixture();
+    const seeds = [hex("c1"), hex("c2"), hex("c3")];
+    role.policyState.inForce = { ...initialPolicy(), keys: keysOf(seeds), thresholdAsGuardian: 2 };
+    const wallet = (held: string[]) => guardianWallet(api, signer, network, 512, new Map(), [], guardianKeys(held));
+    const localPlan = await prepareSigning({ me, signer, guardians: wallet(seeds) }, sender, request);
+    expect(localPlan.external).toBeUndefined();
+    expect(localPlan.counts).toEqual({ numOwnerSignatures: 1, numGuardianSignatures: 2 });
+    await localPlan.sign();
+    expect(signAction).toHaveBeenCalledWith(key, request, { owners: [key], guardians: [seedKey(seeds[2]!), seedKey(seeds[1]!)] });
+
+    const remotePlan = await prepareSigning({ me, signer, guardians: wallet(seeds.slice(0, 1)) }, sender, request);
+    expect(remotePlan.counts).toEqual({ numOwnerSignatures: 1, numGuardianSignatures: 2 });
+    const signature = (publicKey: string) => ({ ...sig, publicKey, keyHash: hex("ee") });
+    tx.guardianSigners = [signature(seeds[0]!)];
+    await expect(remotePlan.external!.verify(file())).rejects.toThrow("carries 1 guardian signatures, not the 2");
+    tx.guardianSigners = [signature(seeds[0]!), signature(hex("c9"))];
+    await expect(remotePlan.external!.verify(file())).rejects.toThrow("current guardian");
+    tx.guardianSigners = [signature(seeds[0]!), signature(seeds[1]!)];
+    await expect(remotePlan.sign(await remotePlan.external!.verify(file()))).resolves.toEqual({ hash, raw: "0x03" });
+    expect(signAction).toHaveBeenLastCalledWith(key, request, { owners: [key], guardians: [] }, "0x02");
+  });
+
+  it("approves as a guardian of several keys a request under a rule of several owner keys", async () => {
+    vi.stubGlobal("document", { createElement: () => ({ click: () => {} }) });
+    const { api, sender, role, signer, signAction, previewAction, tx } = fixture();
+    const seeds = [hex("c1"), hex("c2")];
+    role.policyState.inForce = { ...initialPolicy(), keys: keysOf(seeds), thresholdAsGuardian: 2 };
+    sender.policyState.inForce = {
+      ...sender.policyState.inForce,
+      transferTriplets: [{ guardianRequired: true, ownerThreshold: 3, delay: 0 }],
+    };
+    tx.guardianSigners = [];
+    const wallet = guardianWallet(api, signer, network, 512, new Map(), [], guardianKeys(seeds));
+    const review = await reviewRequest(wallet, file(), { ...me, address });
+    expect(review.numGuardianSignatures).toBe(2);
+    expect(previewAction.mock.calls[0]).toContainEqual(expect.objectContaining({ numOwnerSignatures: 3, numGuardianSignatures: 2 }));
+    await review.approve();
+    const keys = [seedKey(seeds[1]!), seedKey(seeds[0]!)];
+    const approval = { ...request, signingMode: "guardian", sender: me.address };
+    expect(signAction).toHaveBeenCalledWith(keys[0], approval, { owners: [], guardians: keys });
+    const oneKeyGuardianWallet = guardianWallet(api, signer, network, 512, new Map(), [], guardianKeys(seeds.slice(1)));
+    await expect(reviewRequest(oneKeyGuardianWallet, file(), { ...me, address })).rejects.toThrow(
+      "This wallet does not hold the 2 active keys the selected guardian signs with.",
+    );
   });
 });

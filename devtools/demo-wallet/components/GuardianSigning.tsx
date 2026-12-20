@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import type { ActiveAccount } from "@/lib/accounts";
+import { type ActiveAccount, signsWithDevnetKey } from "@/lib/accounts";
 import { formatAmount } from "@/lib/amounts";
 import { errorText } from "@/lib/errorText";
 import { type GuardianWallet, type SigningPlan, reviewRequest } from "@/lib/guardian";
@@ -62,8 +62,11 @@ export function SigningActions(props: {
   onBack: () => void;
   onConfirm: (approval?: string) => void;
 }) {
-  const { owner, guardian, request, external } = props.plan;
+  const { owner, guardian, request, external, counts } = props.plan;
   const alone = request.signingMode === "guardian";
+  const devnetGuardian = guardian !== undefined && signsWithDevnetKey(guardian);
+  const numKeys = counts.numOwnerSignatures + counts.numGuardianSignatures;
+  const withKeys = (role: string, count: number) => (count > 1 ? `${role} · ${count} keys` : role);
   const policy = request.action.kind === "changePolicy";
   const [hash, setHash] = useState<string>();
   const [approval, setApproval] = useState<string>();
@@ -87,23 +90,24 @@ export function SigningActions(props: {
     if (props.unchecked) return "Send unchecked";
     if (approval) return alone ? "Submit approval" : "Sign & send";
     if (alone) return "Sign as the guardian";
-    return guardian ? "Sign with both keys" : "Confirm";
+    if (numKeys === 1) return "Confirm";
+    return numKeys === 2 && guardian ? "Sign with both keys" : `Sign with ${numKeys} keys`;
   }
   return (
     <>
       {guardian && (
         <div className="signers">
           <h3>{policy ? "Who signs this change" : "Signatures"}</h3>
-          {!alone && <SignerLine account={owner} role="Owner" source="This wallet" />}
+          {!alone && <SignerLine account={owner} role={withKeys("Owner", counts.numOwnerSignatures)} source="This wallet" />}
           <SignerLine
             account={guardian}
-            role={policy ? "Current guardian" : "Guardian"}
+            role={withKeys(policy ? "Current guardian" : "Guardian", counts.numGuardianSignatures)}
             source={
               approval
                 ? "Verified"
                 : external
                   ? "Other wallet"
-                  : guardian.key?.kind === "funded"
+                  : devnetGuardian
                     ? "Devnet key"
                     : "This wallet"
             }
@@ -114,11 +118,18 @@ export function SigningActions(props: {
             </summary>
             <CopyFull value={guardian.address} what="guardian address" />
           </details>
-          {guardian.key?.kind === "funded" && <p className="small">Anyone can derive this funded devnet key.</p>}
+          {devnetGuardian && <p className="small">Anyone can derive this funded devnet key.</p>}
           {!external && !alone && (
-            <p className="small">One confirmation signs with both keys and sends the transaction.</p>
+            <p className="small">
+              One confirmation signs with {numKeys === 2 ? "both" : `all ${numKeys}`} keys and sends the transaction.
+            </p>
           )}
-          {alone && <p className="note warn">The guardian’s signature alone authorizes this transaction.</p>}
+          {alone && (
+            <p className="note warn">
+              The guardian’s {counts.numGuardianSignatures > 1 ? "signatures" : "signature"} alone{" "}
+              {counts.numGuardianSignatures > 1 ? "authorize" : "authorizes"} this transaction.
+            </p>
+          )}
         </div>
       )}
       {external && (
@@ -136,7 +147,7 @@ export function SigningActions(props: {
           </div>
           <p>
             {approval
-              ? "Approval verified against this transaction and the guardian’s active key."
+              ? "Approval verified against this transaction and the guardian’s keys in force."
               : "Send the request file to your guardian. Ask them to choose Approve as guardian in their wallet, then import their reply here. Keep this review open."}
           </p>
         </div>
@@ -263,6 +274,8 @@ export function GuardianApproval({
                   <dd>Delayed</dd>
                 </>
               )}
+              <dt>Guardian keys</dt>
+              <dd>{review.numGuardianSignatures}</dd>
               <dt>Maximum fee</dt>
               <dd>{formatAmount(review.fee)}</dd>
               <dt>Price · Priority</dt>

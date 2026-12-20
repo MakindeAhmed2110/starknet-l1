@@ -3,10 +3,12 @@
  * the guardian and no owner, which replaces the account's keys. The policy in force chooses
  * the wait.
  */
+import { randomSeedHex, type ReplacementKey } from "./accounts";
 import { type Expectation, expectActionAnswer, refused } from "./faults";
 import { brokenReplacementRule } from "./policyChange";
 import type { DelayParams, PendingChange } from "./nodeApi";
 import type { KeySlot, PolicyView, Triplet } from "./signer/protocol";
+import type { SignerClient } from "./signer/signerClient";
 
 /** Whether `row` lets the guardian alone change the policy. */
 export const isRecoveryRow = (row: Triplet): boolean => row.guardianRequired && row.ownerThreshold === 0;
@@ -30,32 +32,57 @@ export function withRecoveryRow(policy: PolicyView, on: boolean, delay: number):
   return { ...policy, changePolicyTriplets };
 }
 
-/** The line a change that replaces the account's keys with one new key of `scheme` shows for them. */
-export function newKeyLine(scheme: string): string {
-  return `Keys · one new ${scheme} key, made in this browser`;
-}
+/** A key a change makes in this browser: its scheme and the seed it derives from. */
+export type NewKey = Pick<ReplacementKey, "scheme" | "seed">;
 
-/** `policy` with `key` as its one key: what a recovery or a key rotation to `key` proposes. */
-export function withOneKey(policy: PolicyView, key: KeySlot): PolicyView {
-  return { ...policy, keys: [{ slots: [key] }] };
-}
-
-/** Whether `policy` names a key of `key`'s scheme and public key. */
-export function namesKey(policy: PolicyView, key: KeySlot): boolean {
-  return policy.keys.some((logical) =>
-    logical.slots.some((slot) => slot.schemeType === key.schemeType && slot.publicKey === key.publicKey),
-  );
+/**
+ * `count` keys of `scheme`, each from a fresh seed made in this browser: the new keys, which the
+ * wallet keeps before anyone can submit the change that names them, and their slots, in the same
+ * order, which that change proposes.
+ */
+export async function makeNewKeys(
+  signer: SignerClient,
+  scheme: string,
+  count: number,
+): Promise<{ newKeys: NewKey[]; slots: KeySlot[] }> {
+  const newKeys: NewKey[] = [];
+  const slots: KeySlot[] = [];
+  if (count === 0) return { newKeys, slots };
+  const seedLength = await signer.seedLength(scheme);
+  for (let index = 0; index < count; index++) {
+    const seed = randomSeedHex(seedLength);
+    newKeys.push({ scheme, seed });
+    slots.push((await signer.loadKey({ kind: "seed", scheme, seed })).keySlot);
+  }
+  return { newKeys, slots };
 }
 
 /**
- * The newest of `candidates` (oldest first) whose key `policy` names; `undefined` when it names
- * none of them.
+ * The line a change that makes `count` new keys of `scheme` shows for them: they replace the
+ * account's keys when `replaces`, and join them when not.
  */
-export function keyInForce<Candidate extends { keySlot: KeySlot }>(
-  policy: PolicyView,
-  candidates: readonly Candidate[],
-): Candidate | undefined {
-  return [...candidates].reverse().find((candidate) => namesKey(policy, candidate.keySlot));
+export function newKeysLine(scheme: string, count: number, replaces: boolean): string {
+  const keys = count === 1 ? `one new ${scheme} key` : `${count} new ${scheme} keys`;
+  return `Keys · ${keys}, made in this browser${replaces ? "" : ", beside the keys in force"}`;
+}
+
+/** "the new key" or "the new keys", as `count` asks. */
+export const theNewKeys = (count: number): string => (count === 1 ? "the new key" : "the new keys");
+
+/**
+ * `policy` with a key of one slot for each of `added`, in place of its keys when `replaces` and
+ * beside them when not, in the order the ledger requires: by first slot, which orders by scheme
+ * tag, then by public key.
+ */
+export function withNewKeys(policy: PolicyView, added: KeySlot[], replaces: boolean): PolicyView {
+  const keys = [...(replaces ? [] : policy.keys), ...added.map((slot) => ({ slots: [slot] }))];
+  keys.sort(({ slots: [first] }, { slots: [second] }) => {
+    // Every logical key has a first slot. Public keys of one scheme have one length, so their
+    // lowercase hex orders as their bytes do.
+    const [one, other] = [first!, second!];
+    return one.schemeType - other.schemeType || (one.publicKey < other.publicKey ? -1 : one.publicKey > other.publicKey ? 1 : 0);
+  });
+  return { ...policy, keys };
 }
 
 export interface RecoveryContext {

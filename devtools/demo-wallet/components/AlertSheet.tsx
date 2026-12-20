@@ -3,7 +3,8 @@
 import { errorText } from "@/lib/errorText";
 import { useState } from "react";
 
-import { type ActiveAccount, type KeyRef, withSender } from "@/lib/accounts";
+import { type ActiveAccount, withSender } from "@/lib/accounts";
+import { type SigningPlan, prepareSigning } from "@/lib/guardian";
 import { formatAmount, offeredPriceAtLeast } from "@/lib/amounts";
 import {
   ALERT_FAULTS,
@@ -52,11 +53,11 @@ interface Review {
   /** The request the review previewed, at the price it showed: Confirm signs this one. */
   request: ActionRequest;
   /**
-   * The key the request was built for, which Confirm signs with: the account's key may change
+   * The keys the request was built for, which Confirm signs with: the account's keys may change
    * before Confirm, as when a recovery comes into force, and the request names its sender for it.
    */
-  key: KeyRef;
-  /** The scheme of `key`, which the review and the sent line name. */
+  plan: SigningPlan;
+  /** The scheme of the account's key, which the review and the sent line name. */
   signingScheme: string;
   preview: ActionPreview;
   fault: AlertFaultId;
@@ -107,18 +108,20 @@ export function AlertSheet(props: AlertSheetProps) {
       if (unavailable !== undefined) return fail(unavailable);
       const draft = applyAlertFault(fault, built, read.nonce, nowActive, params);
       const request = withSender(props.me, actionOf(draft, props.networkId, props.nextBasePrice));
+      const plan = await prepareSigning(props, read, request);
       const preview = await props.signer.previewAction(props.me.key, request, {
         // A key that signs for an account not its own prices by that account's policy.
         ...(props.me.sender === undefined ? {} : { policy: withOwnerKey(read.policyState.inForce, props.me.keySlot) }),
         basePrice: props.nextBasePrice,
         balance: read.balance,
+        ...plan.counts,
       });
       setStep({
         kind: "review",
         review: {
           draft,
           request,
-          key: props.me.key,
+          plan,
           signingScheme: props.scheme,
           preview,
           fault,
@@ -136,7 +139,7 @@ export function AlertSheet(props: AlertSheetProps) {
   async function confirm(review: Review) {
     setStep({ kind: "signing", review });
     try {
-      const signed = await props.signer.signAction(review.key, review.request);
+      const signed = await review.plan.sign();
       const sentAt = Date.now();
       const answer = await props.api.submitSigned(tamperRaw(review.fault, signed.raw), signed.hash);
       const sent: SentTransaction = {

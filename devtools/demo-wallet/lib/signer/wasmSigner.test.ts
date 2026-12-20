@@ -26,9 +26,16 @@ beforeAll(async () => {
 
 type Key = import("../../signer-pkg/demo_wallet_signer.js").WalletKey;
 
+/** `request`, an action of the network `request.network`, signed by `key` alone in `role`. */
+function signAs(key: Key, request: { network?: number | undefined }, role = "owner"): string {
+  const unsigned = JSON.parse(key.unsignedAction(JSON.stringify(request)));
+  // The request names its network: unsignedAction refuses one that does not.
+  return key.addSignature(unsigned.raw, BigInt(request.network!), role);
+}
+
 /** `request`, a payment the owner signs, signed by `key`. */
 function signPayment(key: Key, request: Partial<TransferRequest>): string {
-  return key.signAction(JSON.stringify(paymentAction(request as TransferRequest)));
+  return signAs(key, paymentAction(request as TransferRequest));
 }
 
 /** What `request`, a payment the owner signs, costs `key`'s account. */
@@ -240,7 +247,7 @@ describe("the signer in WebAssembly", () => {
     key.free();
   });
 
-  it("co-signs a transfer of a funded account of odd index with its guardian, account 0", () => {
+  it("adds the signatures of a funded account of odd index and of its guardian, account 0, in either order", () => {
     const even = signer.WalletKey.funded(1n, 450, ["SLH-BLAKE2s-128s"]);
     const odd = signer.WalletKey.funded(1n, 451, ["SLH-BLAKE2s-128s"]);
     const account0 = signer.WalletKey.funded(1n, 0, ["SLH-BLAKE2s-128s"]);
@@ -254,30 +261,28 @@ describe("the signer in WebAssembly", () => {
       signingMode: "both",
       action: { kind: "transfers", tripletIndex: 0, transfers: [{ recipient: "0x" + "22".repeat(32), amount: "5" }] },
     };
-    expect(() => odd.signAction(JSON.stringify(request))).toThrow("the signing mode needs the guardian's key");
-    const signed = JSON.parse(odd.coSignAction(JSON.stringify(request), account0));
+    const unsigned = JSON.parse(odd.unsignedAction(JSON.stringify(request)));
+    expect(JSON.parse(signer.decodeTransaction(unsigned.raw, 1n))).toMatchObject({ senderSigners: [], guardianSigners: [] });
+    const ownerSigned = JSON.parse(odd.addSignature(unsigned.raw, 1n, "owner"));
+    const signed = JSON.parse(account0.addSignature(ownerSigned.raw, 1n, "guardian"));
     const view: TransactionView = JSON.parse(signer.decodeTransaction(signed.raw, 1n));
     expect(view).toMatchObject({ sender: odd.address, tripletIndex: 0, signaturesVerify: true });
-    expect(view.senderSigners[0]?.publicKey).toBe(odd.publicKey);
-    expect(view.guardianSigners[0]?.publicKey).toBe(account0.publicKey);
-    const unsigned = JSON.parse(odd.unsignedAction(JSON.stringify(request)));
-    expect(unsigned.hash).toBe(signed.hash);
-    const guardianRequest = { ...request, sender: odd.address, signingMode: "guardian" };
-    const reply = JSON.parse(account0.signAction(JSON.stringify(guardianRequest)));
+    expect(view.senderSigners.map((each) => each.publicKey)).toEqual([odd.publicKey]);
+    expect(view.guardianSigners.map((each) => each.publicKey)).toEqual([account0.publicKey]);
+    expect([ownerSigned.hash, signed.hash]).toEqual([unsigned.hash, unsigned.hash]);
+    // The guardian's approval first, as another wallet returns it: the same transaction.
+    const reply = JSON.parse(account0.addSignature(unsigned.raw, 1n, "guardian"));
+    expect(JSON.parse(odd.addSignature(reply.raw, 1n, "owner")).raw).toBe(signed.raw);
     for (const tx of [unsigned, reply]) {
       expect(() => signer.decodeTransaction(tx.raw.slice(0, -2), 1n)).toThrow();
       expect(() => signer.decodeTransaction(tx.raw + "00", 1n)).toThrow();
+      expect(() => odd.addSignature(tx.raw.slice(0, -2), 1n, "owner")).toThrow("input ended");
     }
-    expect(() => odd.signApproved(JSON.stringify(request), reply.raw.slice(0, -2))).toThrow("invalid guardian approval");
-    const combined = JSON.parse(odd.signApproved(JSON.stringify(request), reply.raw));
-    expect(JSON.parse(signer.decodeTransaction(combined.raw, 1n))).toEqual(view);
-    expect(() => odd.signApproved(JSON.stringify(request), signed.raw)).toThrow("invalid guardian approval");
-    expect(() => odd.signApproved(JSON.stringify(request), unsigned.raw)).toThrow("invalid guardian approval");
-    for (const fields of [{ network: 2 }, { nonce: 2 }, { signingMode: "owner" }]) {
-      expect(() => odd.signApproved(JSON.stringify({ ...request, ...fields }), reply.raw)).toThrow("invalid guardian approval");
-    }
-    // The guardian's key stays usable: coSignAction borrows it.
-    expect(account0.address).toMatch(/^0x[0-9a-f]{64}$/);
+    expect(() => odd.addSignature(signed.raw, 1n, "owner")).toThrow("the owner list already holds this key");
+    expect(() => odd.addSignature(unsigned.raw, 1n, "watcher")).toThrow("no signer role is named watcher");
+    // A signature over another network's hash does not verify on this one.
+    const elsewhere = JSON.parse(odd.addSignature(unsigned.raw, 2n, "owner"));
+    expect(JSON.parse(signer.decodeTransaction(elsewhere.raw, 1n)).signaturesVerify).toBe(false);
     for (const key of [even, odd, account0]) key.free();
   });
 
@@ -285,8 +290,9 @@ describe("the signer in WebAssembly", () => {
     const owner = signer.WalletKey.funded(1n, 5, ["SLH-BLAKE2s-128s"]);
     const account0 = signer.WalletKey.funded(1n, 0, ["SLH-BLAKE2s-128s"]);
     const base = { network: 1, nonce: 2, price: "2", priority: "1", signingMode: "owner" };
-    const read = (key: Key, fields: object) => {
-      const signed = JSON.parse(key.signAction(JSON.stringify({ ...base, ...fields })));
+    const read = (key: Key, fields: { signingMode?: string; [field: string]: unknown }) => {
+      const role = fields.signingMode === "guardian" ? "guardian" : "owner";
+      const signed = JSON.parse(signAs(key, { ...base, ...fields }, role));
       return JSON.parse(signer.decodeTransaction(signed.raw, 1n));
     };
     const proposedPolicy = JSON.parse(owner.setupChange());
@@ -323,6 +329,12 @@ describe("the signer in WebAssembly", () => {
     // Its row of the queue, and the record the row pays for its one new recipient.
     expect(waits).toBe(paysNow + 20_000);
     expect(gas({ basePrice: "1", balance: "1000000" })).toBe(paysNow);
+    // Three owner keys and two guardian keys: three signatures more than one of each.
+    const counted = { waits: false, basePrice: "1", balance: "1000000", numOwnerSignatures: 3, numGuardianSignatures: 2 };
+    expect(gas(counted)).toBe(paysNow + 3 * 50_000);
+    expect(gas({ ...counted, numOwnerSignatures: 12, numGuardianSignatures: 6 })).toBe(paysNow + 16 * 50_000);
+    expect(() => gas({ ...counted, numOwnerSignatures: 13 })).toThrow("13 owner signatures: a list that signs holds 1 to 12");
+    expect(() => gas({ ...counted, numGuardianSignatures: 7 })).toThrow("7 guardian signatures: a list that signs holds 1 to 6");
     const policy = JSON.parse(odd.setupChange());
     expect(policy).toMatchObject({ guardian: odd.guardian, transferTriplets: [{ delay: 2, guardianRequired: true }] });
     expect(gas({ policy, basePrice: "1", balance: "1000000" })).toBe(waits);

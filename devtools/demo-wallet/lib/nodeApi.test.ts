@@ -4,6 +4,7 @@ import {
   EDGE_REFUSED,
   type AccountState,
   MAX_BLOCK_RELEASES,
+  MAX_GUARDIAN_SIGNATURES,
   MAX_KEYS,
   MAX_NODE_TEXT,
   MAX_WATCHERS,
@@ -316,6 +317,28 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     expect(parsePolicy({ ...policy, transfer_triplets: [{ ...row, delay: "one_week" }] }).transferTriplets).toEqual([
       { guardianRequired: false, ownerThreshold: 1, delay: 8 },
     ]);
+  });
+
+  it("refuses an owner or watcher threshold above the policy's keys, and a guardian threshold above six signatures", () => {
+    const sevenKeys = ["01", "02", "03", "04", "05", "06", "07"].map((byte) => [{ ...slot, public_key: `0x${byte.repeat(32)}` }, null]);
+    const sevenKeyPolicy = { ...policy, keys: sevenKeys };
+    expect(parsePolicy({ ...sevenKeyPolicy, threshold_as_guardian: MAX_GUARDIAN_SIGNATURES }).thresholdAsGuardian).toBe(6);
+    expect(() => parsePolicy({ ...sevenKeyPolicy, threshold_as_guardian: MAX_GUARDIAN_SIGNATURES + 1 })).toThrow(
+      "invalid role threshold",
+    );
+    // With fewer keys than six signatures, the keys bound the guardian threshold.
+    expect(() => parsePolicy({ ...policy, threshold_as_guardian: 2 })).toThrow("invalid role threshold");
+    expect(parsePolicy({ ...sevenKeyPolicy, threshold_as_watcher: 7 }).thresholdAsWatcher).toBe(7);
+    expect(() => parsePolicy({ ...sevenKeyPolicy, threshold_as_watcher: 8 })).toThrow("invalid role threshold");
+    for (const [nodeName, walletName] of [
+      ["transfer_triplets", "transferTriplets"], ["change_policy_triplets", "changePolicyTriplets"],
+    ] as const) {
+      const withOwnerThreshold = (ownerThreshold: number) => ({
+        ...sevenKeyPolicy, [nodeName]: [{ ...row, owner_threshold: ownerThreshold }],
+      });
+      expect(parsePolicy(withOwnerThreshold(7))[walletName]).toEqual([{ guardianRequired: false, ownerThreshold: 7, delay: 0 }]);
+      expect(() => parsePolicy(withOwnerThreshold(8))).toThrow("invalid policy keys or signing rules");
+    }
   });
 
   it("read a logical key as one slot when its second is null and two when it is set, each scheme as its tag", () => {

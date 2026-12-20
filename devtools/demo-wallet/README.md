@@ -29,8 +29,10 @@ encoding, hashes, signatures and gas are the node's.
 
 The wallet signs version 1 transactions. It warns that it needs an update if the node's
 `spq_getNetwork.tx_versions` list omits 1. When several transfer rules are active, choose one in Send.
-The wallet signs with at most one key per role. A required guardian can sign here or in a second wallet.
-It cannot send when the owner or guardian threshold exceeds one.
+The wallet signs with as many of the account's keys as the rule asks (for an alert, as its watcher
+threshold asks) and as many of the guardian's keys as the guardian's threshold, up to the ledger's
+twelve owner and six guardian signatures, when this browser holds them. A required guardian can
+sign here or in a second wallet.
 
 ## Accounts and Mint
 
@@ -41,22 +43,27 @@ It cannot send when the owner or guardian threshold exceeds one.
   and stores it in this browser, with the address the seed gives. When the network accepts
   several signature schemes, the key is of the one picked beside **Create an account**, or in
   the Node card for the accounts after. **Export accounts**
-  writes these accounts, the watch list and the replacement keys of recoveries and key
-  rotations to a JSON file, seeds included; **Import accounts** adds a file's accounts to
-  those the browser holds, and refuses the file if an account's seed gives another address
-  or a replacement key's seed does not load. What the browser holds wins over the file.
+  writes these accounts, the watch list and the keys this browser made for recoveries, key
+  rotations and added keys to a JSON file, seeds included; **Import accounts** adds a file's
+  accounts to those the browser holds, and refuses the file if an account's seed gives another
+  address or the seed of one of those keys does not load. What the browser holds wins over the file.
 - **Guardians.** Every account can send immediately under its initial policy. In **Policy → Security**,
   enter a funded account number or a full address. Choose which actions require co-signing.
   Use **Rules** to configure individual triplets. Odd funded accounts also offer an optional
   Account 0 preset with the original ten or thirty minute delays. It replaces both lists of rules.
   The current policy determines who signs a change, even when replacing the guardian.
-- **Co-signing.** One confirmation uses both keys if this browser has them. Funded devnet keys
-  are public. Otherwise choose **Request approval**, keep the review open and share the JSON file.
+- **Co-signing.** One confirmation uses every key the action needs if this browser has them:
+  as many of the account's keys as the rule's owner threshold, and as many of the guardian's keys
+  as its guardian threshold. Funded devnet keys are public. Otherwise choose **Request approval**,
+  keep the review open and share the JSON file.
   In the other wallet, select the guardian account and choose **Approve as guardian → Open request**.
-  Verify the sender, action, fee and rule before choosing **Sign & return**. Import the signed reply
-  in the original review and confirm. These files contain transaction data, never seeds.
+  Verify the sender, action, fee and rule before choosing **Sign & return**, which signs with as
+  many of the guardian's keys as its threshold asks. Import the signed reply
+  in the original review and confirm; the wallet refuses a reply with another number of guardian
+  signatures, or one from a key the guardian's policy in force does not name. These files contain
+  transaction data, never seeds.
   A guardian-only approval can be submitted by anyone with the file. For external recovery,
-  the wallet keeps the replacement key before sharing the request for that reason.
+  the wallet keeps the replacement keys before sharing the request for that reason.
 - **Delayed transfers.** Inclusion
   charges the fee. Release attempts the payment from the then-current balance.
   The wallet reads `effect` beside the block entry's body to identify immediate
@@ -84,9 +91,13 @@ It cannot send when the owner or guardian threshold exceeds one.
   signatures, whether a guardian signs and the delay. Authorize the proposal with a rule
   already in force. In **Watchtowers**, choose suggestions or enter a funded account
   number or a full `0x` address. Follow up to six distinct addresses. **Security** controls
-  alert signing, guardian recovery and key rotation. Rotation creates one key in this
-  browser using a scheme the network accepts. Once the change takes effect the wallet uses
-  that key and keeps the same address.
+  alert signing, guardian recovery and the account's keys. Rotation replaces the account's keys by
+  one made in this browser. **Add keys made in this browser** (**More new keys, beside the new
+  key** while rotating), under **Alerts & signing keys**, adds more beside the keys in force or the
+  rotated one, up to the twelve a policy holds. New keys are of a scheme the network accepts. With
+  more than one key the rules and the watcher threshold offer values up to the number of keys, and
+  the guardian threshold up to six of them. Once the change takes effect the wallet signs with the
+  keys this browser holds and keeps the same address.
   **Review changes** compares the current policy with the proposal before signing. A key
   rotation shows each current and proposed public key and its scheme. Expand **Watchtowers**
   to check full addresses, or select **Full policy** to see the entire proposal.
@@ -94,14 +105,15 @@ It cannot send when the owner or guardian threshold exceeds one.
   change blocks outgoing transfers until activation. A shorter base delay
   can replace it immediately and an equal one after five minutes.
 - **Recovery.** Turning recovery on adds a change rule that the guardian signs
-  alone. It starts with the first change rule’s delay and can be edited independently. **Recover** makes a new key, of any scheme
-  the network accepts, in this browser and has the guardian sign a change alone that makes it
-  the account's one key. The account pays the fee. The wallet keeps the new key's
-  seed before sharing or submitting a recovery. For a locally signed recovery,
-  it marks the key refused if submission fails definitively. Once the account's policy in force
-  names that key, the wallet signs for the account with it. Each action then
-  names the account as its sender, since the key's own address is another. Until
-  then, or if an owner's change replaces the recovery, the current key keeps
+  alone. It starts with the first change rule’s delay and can be edited independently. **Recover** makes in this
+  browser a new key for each of the account's keys, of any scheme the network accepts, and has
+  the guardian sign a change alone that makes them the account's keys, so that its rules and
+  thresholds still hold. The account pays the fee. The wallet keeps the new keys'
+  seeds before sharing or submitting a recovery. For a locally signed recovery,
+  it marks the keys refused if submission fails definitively. Once the account's policy in force
+  names those keys, the wallet signs for the account with them. Each action then
+  names the account as its sender, since a key's own address is another. Until
+  then, or if an owner's change replaces the recovery, the current keys keep
   signing. With the checks off, Recover on an account without a recovery
   rule signs for its owner rule, and the node refuses it.
 - **Alerts.** Enable the account's watcher threshold to issue alerts. A strict
@@ -169,7 +181,7 @@ when it gets a 403.
 | `signer/` | Rust compiled to WebAssembly with wasm-bindgen. The signer uses [the shared devnet key derivation](../../crates/fakes/src/funded_account.rs) and `ledger_core` to build, price, sign and decode transactions. It also derives accounts from browser-generated seeds. The mnemonic reference implementation in `mnemonic_account.rs` follows [the derivation guide](../../docs/WALLET_KEY_DERIVATION.md). The wallet pages do not use it yet. |
 | `lib/` | The TypeScript side: the node API client (`nodeApi.ts`), the chain panel's figures (`chain.ts`), the faults and the answers they should get (`faults.ts`), accounts and the faucet, the file of exported accounts (`cast.ts`), the signer worker (`signer/`), amounts, balance tracking and the log of sent transactions. |
 | `components/`, `app/` | The Next.js app: the wallet screen (`WalletApp`), its activity rows (`ActivityList`), the status line and chain panel (`ChainPanel`), the copy chips (`Copy`), and the Send and Mint flows. |
-| `scripts/` | `build-signer.sh` builds `signer/` into `signer-pkg/` and `public/signer/`; `vercel-build.sh` is Vercel's build; `verify-devnet.mjs` sends payments, policy changes, an alert, a recovery and a key rotation signed by the built signer to a running devnet. |
+| `scripts/` | `build-signer.sh` builds `signer/` into `signer-pkg/` and `public/signer/`; `vercel-build.sh` is Vercel's build; `verify-devnet.mjs` sends payments, policy changes, an alert, a recovery, a key rotation and a payment of eighteen signatures signed by the built signer to a running devnet. |
 
 ## Run it locally
 
@@ -235,8 +247,10 @@ co-signed one queues the largest possible amount while paying just the fee.
 Resubmitting the active policy cancels it.
 The new account follows a fresh account that opts into watcher authority.
 The script raises a two-hour alert and checks that the follower's payment
-is scheduled for exactly two hours after inclusion. Pass the node API URL
-as the script argument for a different endpoint.
+is scheduled for exactly two hours after inclusion. Last, an account of twelve keys whose transfer
+rule asks all twelve and a guardian of six keys that approves with all six pay, and the script
+checks the payment's gas against the preview for those counts.
+Pass the node API URL as the script argument for a different endpoint.
 
 ## Deploy on Vercel
 

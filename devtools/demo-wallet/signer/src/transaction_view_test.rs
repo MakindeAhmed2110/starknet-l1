@@ -1,8 +1,6 @@
 use super::{SignerView, TransactionView, TransferView, policy_view, view_transaction};
-use crate::action::{
-    ActionKindRequest, ActionRequest, SigningMode, TransferLine, sign_action, tx_body,
-};
-use crate::hex_bytes::{from_hex, to_hex};
+use crate::action::{ActionKindRequest, ActionRequest, SigningMode, TransferLine, tx_body};
+use crate::hex_bytes::to_hex;
 use crate::wallet_account::WalletAccount;
 use ledger_core::transaction::Transaction;
 use ledger_core::{
@@ -45,23 +43,12 @@ fn payment_body(nonce: u64) -> TxBody {
 
 /// A signed payment of [`account`] at `nonce`: its raw bytes and its hash.
 fn signed_payment(nonce: u64) -> (Vec<u8>, String) {
-    let signed = sign_action(
-        payment_body(nonce),
-        NETWORK,
-        SigningMode::Owner,
-        Some(account().signing_key()),
-        None,
-    )
-    .unwrap();
-    (from_hex(&signed.raw).unwrap(), signed.hash)
+    signed_body(payment_body(nonce), account().signing_key())
 }
 
-/// `body` signed by [`account`]'s key alone: its raw bytes and its hash.
-fn signed_body(body: TxBody) -> (Vec<u8>, String) {
-    let owner = account()
-        .signing_key()
-        .authorize_tx(&body.tx_hash(NETWORK))
-        .unwrap();
+/// `body` signed by `key` alone, as the owner: its raw bytes and its hash.
+fn signed_body(body: TxBody, key: &SigningKey) -> (Vec<u8>, String) {
+    let owner = key.authorize_tx(&body.tx_hash(NETWORK)).unwrap();
     let hash = to_hex(body.tx_hash(NETWORK).as_bytes());
     let raw = Transaction {
         body,
@@ -127,10 +114,13 @@ fn test_shows_every_field_of_a_signed_payment() {
 fn test_shows_the_metadata_of_a_body_that_carries_some() {
     let metadata_bytes: [u8; 32] =
         core::array::from_fn(|index| 0x40 + u8::try_from(index).unwrap());
-    let (raw, hash) = signed_body(TxBody {
-        metadata: Some(Metadata(metadata_bytes)),
-        ..payment_body(7)
-    });
+    let (raw, hash) = signed_body(
+        TxBody {
+            metadata: Some(Metadata(metadata_bytes)),
+            ..payment_body(7)
+        },
+        account().signing_key(),
+    );
     let view = view_transaction(&raw, NETWORK).unwrap();
     assert_eq!(
         view,
@@ -145,10 +135,13 @@ fn test_shows_the_metadata_of_a_body_that_carries_some() {
     // 32 more bytes than the same payment with none.
     assert_eq!(view.body_bytes, payment_body(7).encoded_len() + 32);
     // 32 zero bytes are shown as metadata, not as none.
-    let (raw, _) = signed_body(TxBody {
-        metadata: Some(Metadata([0; 32])),
-        ..payment_body(7)
-    });
+    let (raw, _) = signed_body(
+        TxBody {
+            metadata: Some(Metadata([0; 32])),
+            ..payment_body(7)
+        },
+        account().signing_key(),
+    );
     assert_eq!(
         view_transaction(&raw, NETWORK).unwrap().metadata,
         Some(format!("0x{}", "00".repeat(32)))
@@ -157,12 +150,15 @@ fn test_shows_the_metadata_of_a_body_that_carries_some() {
 
 #[test]
 fn test_names_an_alert_and_its_level() {
-    let (raw, _) = signed_body(TxBody {
-        action: Action::Alert {
-            level: Delay::TwoHours,
+    let (raw, _) = signed_body(
+        TxBody {
+            action: Action::Alert {
+                level: Delay::TwoHours,
+            },
+            ..payment_body(7)
         },
-        ..payment_body(7)
-    });
+        account().signing_key(),
+    );
     let result = view_transaction(&raw, NETWORK).unwrap();
     assert_eq!(result.action, "alert");
     assert_eq!(result.alert_level, Some(3));
@@ -174,13 +170,16 @@ fn test_names_an_alert_and_its_level() {
 #[test]
 fn test_displays_a_policy_change_in_full() {
     let policy = WalletAccount::funded(45, 5, &[SCHEME]).policy().clone();
-    let (raw, _) = signed_body(TxBody {
-        action: Action::ChangePolicy {
-            triplet_index: TripletIndex::new(1).unwrap(),
-            proposed_policy: policy.clone(),
+    let (raw, _) = signed_body(
+        TxBody {
+            action: Action::ChangePolicy {
+                triplet_index: TripletIndex::new(1).unwrap(),
+                proposed_policy: policy.clone(),
+            },
+            ..payment_body(7)
         },
-        ..payment_body(7)
-    });
+        account().signing_key(),
+    );
     let result = view_transaction(&raw, NETWORK).unwrap();
     assert_eq!(result.action, "change_policy");
     assert_eq!(result.triplet_index, Some(1));
@@ -207,15 +206,8 @@ fn test_says_a_tampered_signature_does_not_verify() {
 #[test]
 fn test_signature_verification_leaves_key_membership_to_state() {
     let other_key = SigningKey::from_seed(SCHEME, &[4; 48]).expect("48 bytes is SLH-DSA's seed");
-    let signed = sign_action(
-        payment_body(0),
-        NETWORK,
-        SigningMode::Owner,
-        Some(&other_key),
-        None,
-    )
-    .unwrap();
-    let view = view_transaction(&from_hex(&signed.raw).unwrap(), NETWORK).unwrap();
+    let (raw, _) = signed_body(payment_body(0), &other_key);
+    let view = view_transaction(&raw, NETWORK).unwrap();
     assert!(view.signatures_verify);
     assert_ne!(view.sender, to_hex(other_key.address().as_bytes()));
     assert_eq!(

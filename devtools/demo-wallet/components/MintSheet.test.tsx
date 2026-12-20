@@ -20,6 +20,7 @@ const me: ActiveAccount = {
   badge: "M1",
   address: "0x" + "aa".repeat(32),
   key: { kind: "seed", scheme, seed: "0x" + "09".repeat(48) },
+  ownerKeys: [{ kind: "seed", scheme, seed: "0x" + "09".repeat(48) }],
 };
 const faucetKey: KeyInfo = { address: faucetAddress, publicKey: "0x00", keySlot: { schemeType: 2, publicKey: "0x" + "ab".repeat(32) }, scheme, guardian: null, setup: null, loadMs: 0 };
 const faucetState: AccountState = {

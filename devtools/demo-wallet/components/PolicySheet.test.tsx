@@ -24,8 +24,9 @@ const alone: ActiveAccount = {
   address: ME,
   keySlot: { schemeType: 2, publicKey: ME },
   key: { kind: "seed", scheme, seed: "0x" + "09".repeat(48) },
+  ownerKeys: [{ kind: "seed", scheme, seed: "0x" + "09".repeat(48) }],
 };
-const guarded: ActiveAccount = { ...alone, guardian: { address: GUARDIAN, label: "Account 0", key: guardianKey } };
+const guarded: ActiveAccount = { ...alone, guardian: { address: GUARDIAN, label: "Account 0", keys: [guardianKey] } };
 
 const PARAMS: DelayParams = {
   maxPolicyChangeTip: "10",
@@ -41,7 +42,7 @@ function policyJson(guardian: string | null, delay: number) {
     keys: [[{ scheme: "slh_blake2s_128s", public_key: ME }, null] as [NodeKey, NodeKey | null]],
     transfer_triplets: [{ guardian_required: guardian !== null, owner_threshold: 1, delay: DELAY_NAMES[delay] }],
     change_policy_triplets: [{ guardian_required: guardian !== null, owner_threshold: 1, delay: DELAY_NAMES[delay] }],
-    threshold_as_guardian: 1, threshold_as_watcher: null, watchers: [] as string[],
+    threshold_as_guardian: 1, threshold_as_watcher: null as number | null, watchers: [] as string[],
     guardian,
   };
 }
@@ -235,7 +236,7 @@ describe("PolicySheet", () => {
     click("Review changes");
     fireEvent.click(await screen.findByRole("button", { name: "Sign with both keys" }));
     await waitFor(() => expect(signer.signAction).toHaveBeenCalledTimes(1));
-    expect(signer.signAction.mock.calls[0]?.[2]).toEqual(guardianKey);
+    expect(signer.signAction.mock.calls[0]?.[2]).toEqual({ owners: [guarded.key], guardians: [guardianKey] });
     expect(signer.signAction.mock.calls[0]?.[1].action).toMatchObject({ proposedPolicy: { guardian: TOWER } });
   });
 
@@ -322,6 +323,169 @@ describe("PolicySheet", () => {
     expect(keptAtSubmit).toBe(1);
     expect(props.onDropReplacementKey).not.toHaveBeenCalled();
     expect(props.onSent.mock.calls[0]![0].change).toContain("Keys · one new SLH-BLAKE2s-128s key, made in this browser");
+  });
+
+  it("adds keys made at Review beside the account's key, in the ledger's order, and offers thresholds up to the keys", async () => {
+    // Each seed gives the key of its first 32 bytes.
+    const loadKey = vi.fn<SignerClient["loadKey"]>(async (ref) => {
+      const publicKey = "0x" + (ref.kind === "seed" ? ref.seed : "").slice(2, 66);
+      return { address: "0x" + "ee".repeat(32), keySlot: { schemeType: 2, publicKey }, publicKey, scheme, guardian: null, setup: null, loadMs: 0 };
+    });
+    const signer = { ...signerMock(), seedLength: vi.fn<SignerClient["seedLength"]>().mockResolvedValue(48), loadKey };
+    const props = sheetProps(signer, alone, accountJson(null, 0));
+    let keptAtSubmit = 0;
+    props.api.submitSigned = vi.fn(async () => {
+      keptAtSubmit = props.onKeepReplacementKey.mock.calls.length;
+      return { kind: "accepted" as const, hash: signed.hash, where: "pool" as const };
+    });
+    render(<PolicySheet {...props} />);
+    click("Security");
+    expect(screen.queryByLabelText("Guardian threshold")).toBeNull();
+    const added = screen.getByLabelText("Add keys made in this browser") as HTMLSelectElement;
+    // The account's one key leaves room for eleven more.
+    expect([...added.options].map((option) => option.value)).toEqual(Array.from({ length: 12 }, (_, count) => String(count)));
+    select("Add keys made in this browser", "2");
+    const options = (label: string) => [...(screen.getByLabelText(label) as HTMLSelectElement).options].map((option) => option.value);
+    expect(options("Guardian threshold")).toEqual(["", "1", "2", "3"]);
+    expect(options("Watcher threshold")).toEqual(["", "1", "2", "3"]);
+    select("Guardian threshold", "3");
+    expect(screen.getByLabelText("Scheme of the new keys")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    const confirm = await screen.findByRole("button", { name: "Confirm" });
+    const newKeys = loadKey.mock.calls.map(([ref]) => ref);
+    const publicKeys = [ME, ...newKeys.map((ref) => "0x" + (ref.kind === "seed" ? ref.seed : "").slice(2, 66))].sort();
+    expect(signer.previewAction.mock.calls[0]?.[1].action).toMatchObject({
+      kind: "changePolicy",
+      proposedPolicy: { keys: publicKeys.map((publicKey) => ({ slots: [{ schemeType: 2, publicKey }] })), thresholdAsGuardian: 3 },
+    });
+    fireEvent.click(confirm);
+    await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
+    expect(keptAtSubmit).toBe(2);
+    expect(props.onSent.mock.calls[0]![0].change).toContain(
+      "Keys · 2 new SLH-BLAKE2s-128s keys, made in this browser, beside the keys in force",
+    );
+    expect(props.onKeepReplacementKey.mock.calls.map(([key]) => key)).toEqual(
+      newKeys.map((ref) => expect.objectContaining({ address: ME, scheme, seed: ref.kind === "seed" ? ref.seed : "" })),
+    );
+    expect(props.onDropReplacementKey).not.toHaveBeenCalled();
+  });
+
+  it("holds Review while a threshold asks more keys than a rotation leaves, until it is lowered", async () => {
+    const signer = rotatingSignerMock();
+    const props = sheetProps(signer, alone, accountJson(null, 0));
+    render(<PolicySheet {...props} />);
+    click("Security");
+    select("Add keys made in this browser", "1");
+    select("Guardian threshold", "2");
+    fireEvent.click(screen.getByLabelText("Replace signing key"));
+    // A rotation to one key and one more: two keys in all, so the threshold of two stays offered.
+    expect((screen.getByLabelText("More new keys, beside the new key") as HTMLSelectElement).value).toBe("1");
+    const review = screen.getByRole("button", { name: "Review changes" }) as HTMLButtonElement;
+    expect(review.disabled).toBe(false);
+    select("More new keys, beside the new key", "0");
+    expect(screen.getByText("A threshold asks more keys than the proposed policy holds. Lower it, or keep more keys.")).toBeTruthy();
+    expect(review.disabled).toBe(true);
+    // The threshold the one key cannot meet shows as it is, offered no more.
+    const threshold = screen.getByLabelText("Guardian threshold") as HTMLSelectElement;
+    expect(threshold.value).toBe("2");
+    expect([...threshold.options].map((option) => [option.value, option.disabled])).toEqual([
+      ["", false],
+      ["1", false],
+      ["2", true],
+    ]);
+    select("Guardian threshold", "1");
+    expect(review.disabled).toBe(false);
+    fireEvent.click(review);
+    await screen.findByRole("button", { name: "Confirm" });
+    expect(signer.previewAction.mock.calls[0]![1].action).toMatchObject({
+      proposedPolicy: { thresholdAsGuardian: 1, keys: [{ slots: [{ publicKey: NEW_PUBLIC_KEY }] }] },
+    });
+  });
+
+  it("turns alerts back on at one signature when a rotation leaves one key", async () => {
+    const signer = rotatingSignerMock();
+    const account = accountJson(null, 0);
+    const inForce = account.policy_state.in_force;
+    inForce.keys.push([{ scheme: "slh_blake2s_128s", public_key: "0x" + "bb".repeat(32) }, null]);
+    inForce.threshold_as_watcher = 2;
+    renderSheet(signer, alone, account);
+    click("Security");
+    fireEvent.click(screen.getByLabelText("Replace signing key"));
+    select("Watcher threshold", "");
+    const sendAlerts = screen.getByLabelText("Send alerts");
+    expect(sendAlerts).toHaveProperty("checked", false);
+    fireEvent.click(sendAlerts);
+    expect(screen.getByLabelText("Send alerts")).toHaveProperty("checked", true);
+    expect(screen.queryByText("A threshold asks more keys than the proposed policy holds. Lower it, or keep more keys.")).toBeNull();
+    const review = screen.getByRole("button", { name: "Review changes" });
+    expect(review).toHaveProperty("disabled", false);
+    fireEvent.click(review);
+    await screen.findByRole("button", { name: "Confirm" });
+    expect(signer.previewAction.mock.calls[0]![1].action).toMatchObject({
+      proposedPolicy: { thresholdAsWatcher: 1, keys: [{ slots: [{ publicKey: NEW_PUBLIC_KEY }] }] },
+    });
+  });
+
+  it("signs a change under a rule of two owner keys with both keys held, and offers no rule of more", async () => {
+    const signer = signerMock();
+    const secondKey = { kind: "seed" as const, scheme, seed: "0x" + "0c".repeat(48) };
+    const account = accountJson(null, 0);
+    const inForce = account.policy_state.in_force;
+    inForce.keys.push(
+      [{ scheme: "slh_blake2s_128s", public_key: "0x" + "bb".repeat(32) }, null],
+      [{ scheme: "slh_blake2s_128s", public_key: "0x" + "cc".repeat(32) }, null],
+    );
+    inForce.change_policy_triplets = [
+      { guardian_required: false, owner_threshold: 3, delay: DELAY_NAMES[0]! },
+      { guardian_required: false, owner_threshold: 2, delay: DELAY_NAMES[0]! },
+    ];
+    const onSent = renderSheet(signer, { ...alone, ownerKeys: [alone.key, secondKey] }, account);
+    const rule = screen.getByLabelText("Authorize this change") as HTMLSelectElement;
+    expect([...rule.options].map((option) => option.disabled)).toEqual([true, false]);
+    expect(rule.value).toBe("1");
+    cancelAndReview();
+    fireEvent.click(await screen.findByRole("button", { name: "Sign with 2 keys" }));
+    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+    expect(signer.previewAction.mock.calls[0]?.[2]).toMatchObject({ numOwnerSignatures: 2, numGuardianSignatures: 0 });
+    expect(signer.signAction.mock.calls[0]?.[2]).toEqual({ owners: [alone.key, secondKey], guardians: [] });
+  });
+
+  it("offers co-signing for a rule of two owner keys and names how many guardian keys this browser holds", async () => {
+    const signer = signerMock();
+    const secondGuardianKey = { kind: "seed" as const, scheme, seed: "0x" + "02".repeat(48) };
+    const account = accountJson(GUARDIAN, 1);
+    const inForce = account.policy_state.in_force;
+    inForce.keys.push([{ scheme: "slh_blake2s_128s", public_key: "0x" + "bb".repeat(32) }, null]);
+    inForce.transfer_triplets[0]!.owner_threshold = 2;
+    const me = { ...alone, guardian: { address: GUARDIAN, label: "Account 0", keys: [guardianKey, secondGuardianKey] } };
+    renderSheet(signer, me, account);
+    click("Security");
+    expect(screen.getByText("2 keys in this browser")).toBeTruthy();
+    const coSign = screen.getByLabelText("Co-sign transfers");
+    expect(coSign).toHaveProperty("checked", true);
+    fireEvent.click(coSign);
+    click("Review changes");
+    await screen.findByRole("button", { name: "Sign with 3 keys" });
+    expect(signer.previewAction.mock.calls[0]![1].action).toMatchObject({
+      proposedPolicy: { transferTriplets: [{ ownerThreshold: 2, guardianRequired: false, delay: 1 }] },
+    });
+  });
+
+  it("warns that this wallet cannot sign future policy changes once a change rule asks more keys than it will hold", () => {
+    const warning = "With these rules this wallet cannot sign future policy changes as the owner.";
+    renderSheet({}, alone, accountJson(null, 0));
+    click("Security");
+    select("Add keys made in this browser", "1");
+    click("Rules");
+    click(/Policy changes/);
+    click(/Edit Policy changes rule 1/);
+    select("Owner signatures", "2");
+    click("Save rule");
+    // The account's key and the one added: two keys held, as the rule asks.
+    expect(screen.queryByText(warning)).toBeNull();
+    click("Security");
+    select("Add keys made in this browser", "0");
+    expect(screen.getByText(warning)).toBeTruthy();
   });
 
   it("shows no scheme picker for the new key on a network of one scheme", () => {
@@ -440,7 +604,7 @@ describe("PolicySheet", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
-    expect(signer.signAction).toHaveBeenCalledWith(alone.key, request, undefined);
+    expect(signer.signAction).toHaveBeenCalledWith(alone.key, request, { owners: [alone.key], guardians: [] });
   });
 
   it("signs the same request when the base price moves after review", async () => {
@@ -625,7 +789,7 @@ describe("PolicySheet", () => {
     const call = signer.signAction.mock.calls[0]!;
     expect(call[1].signingMode).toBe("both");
     expect(call[1].action).toMatchObject({ proposedPolicy: signer.previewAction.mock.calls[0]?.[2].policy });
-    expect(call[2]).toEqual(guardianKey);
+    expect(call[2]).toEqual({ owners: [guarded.key], guardians: [guardianKey] });
   });
 
   it("blocks an equal delay during the five minute spacing", async () => {

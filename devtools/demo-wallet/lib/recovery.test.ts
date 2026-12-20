@@ -1,14 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import type { KeyRef } from "./accounts";
 import {
   brokenRecoveryRule,
   expectRecoveryAnswer,
-  keyInForce,
-  withOneKey,
+  makeNewKeys,
+  newKeysLine,
+  withNewKeys,
   recoveryRowIndex,
   withRecoveryRow,
 } from "./recovery";
-import type { PolicyView } from "./signer/protocol";
+import type { KeyInfo, PolicyView } from "./signer/protocol";
+import type { SignerClient } from "./signer/signerClient";
 
 const OLD = { schemeType: 2, publicKey: "0x" + "aa".repeat(32) };
 const NEW = { schemeType: 2, publicKey: "0x" + "bb".repeat(32) };
@@ -41,19 +44,51 @@ describe("recovery rules", () => {
     expect(withRecoveryRow(policy, false, 1)).toBe(policy);
   });
 
-  it("proposes the policy with the new key as its one key", () => {
-    expect(withOneKey({ ...policy, keys: [{ slots: [OLD] }, { slots: [NEW] }] }, NEW)).toEqual({
+  it("proposes the policy with the new keys in place of its keys, or beside them, in the ledger's order", () => {
+    expect(withNewKeys({ ...policy, keys: [{ slots: [OLD] }, { slots: [NEW] }] }, [NEW], true)).toEqual({
       ...policy,
       keys: [{ slots: [NEW] }],
     });
+    // By scheme tag first, then by public key: a key of a lower tag sorts first whatever its bytes.
+    const lowTag = { schemeType: 1, publicKey: "0x" + "ff".repeat(32) };
+    const between = { schemeType: 2, publicKey: "0x" + "ab".repeat(32) };
+    const twoSlots = { slots: [OLD, { schemeType: 3, publicKey: "0x" + "00".repeat(32) }] };
+    expect(withNewKeys({ ...policy, keys: [twoSlots] }, [NEW, lowTag, between], false).keys).toEqual([
+      { slots: [lowTag] },
+      twoSlots,
+      { slots: [between] },
+      { slots: [NEW] },
+    ]);
+    expect(withNewKeys(policy, [], false)).toEqual(policy);
   });
 
-  it("chooses the newest candidate whose key the policy names", () => {
-    const first = { name: "first", keySlot: NEW };
-    const second = { name: "second", keySlot: NEW };
-    const other = { name: "other", keySlot: { ...NEW, schemeType: 3 } };
-    expect(keyInForce(policy, [first, second])).toBeUndefined();
-    expect(keyInForce(withOneKey(policy, NEW), [first, second, other])).toBe(second);
+  it("makes each new key from a fresh seed of the scheme's length, and asks the signer nothing for none", async () => {
+    const scheme = "SLH-BLAKE2s-128s";
+    const seedLength = vi.fn(async () => 48);
+    const loadKey = vi.fn(async (ref: KeyRef) => {
+      const publicKey = "0x" + (ref.kind === "seed" ? ref.seed : "").slice(2, 66);
+      return { keySlot: { schemeType: 2, publicKey } } as KeyInfo;
+    });
+    const signer = { seedLength, loadKey } as unknown as SignerClient;
+    expect(await makeNewKeys(signer, scheme, 0)).toEqual({ newKeys: [], slots: [] });
+    expect(seedLength).not.toHaveBeenCalled();
+    expect(loadKey).not.toHaveBeenCalled();
+    const { newKeys, slots } = await makeNewKeys(signer, scheme, 2);
+    expect(seedLength.mock.calls).toEqual([[scheme]]);
+    expect(newKeys).toEqual([
+      { scheme, seed: expect.stringMatching(/^0x[0-9a-f]{96}$/) },
+      { scheme, seed: expect.stringMatching(/^0x[0-9a-f]{96}$/) },
+    ]);
+    expect(new Set(newKeys.map(({ seed }) => seed)).size).toBe(2);
+    expect(loadKey.mock.calls).toEqual(newKeys.map((newKey) => [{ kind: "seed", ...newKey }]));
+    expect(slots).toEqual(newKeys.map(({ seed }) => ({ schemeType: 2, publicKey: "0x" + seed.slice(2, 66) })));
+  });
+
+  it("describes the new keys a change makes, in place of the keys or beside them", () => {
+    expect(newKeysLine("SLH-BLAKE2s-128s", 1, true)).toBe("Keys · one new SLH-BLAKE2s-128s key, made in this browser");
+    expect(newKeysLine("SLH-BLAKE2s-128f", 3, false)).toBe(
+      "Keys · 3 new SLH-BLAKE2s-128f keys, made in this browser, beside the keys in force",
+    );
   });
 
   it("names the rule a recovery breaks, in the node's order", () => {

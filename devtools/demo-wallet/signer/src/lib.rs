@@ -1,8 +1,9 @@
 //! The demo wallet's signer: `ledger_core` compiled to WebAssembly, so the browser derives a
 //! devnet's funded accounts and builds, prices, signs and decodes actions (transfers, policy
-//! changes and alerts, signed by the owner, by the owner and the guardian, or by the guardian
-//! alone) with the code the node runs. For development and testing on devnets only: keys live
-//! in the browser's memory, and anyone can derive a devnet's funded keys.
+//! changes and alerts, signed by the owner's keys, by the owner's and the guardian's, or by the
+//! guardian's alone, as many keys in each list as the account's rules ask) with the code the
+//! node runs. For development and testing on devnets only: keys live in the browser's memory,
+//! and anyone can derive a devnet's funded keys.
 //!
 //! Values cross to JavaScript as JSON strings, in the node API's conventions: amounts as
 //! decimal strings (a `u128` does not fit a JavaScript number), hashes, addresses and byte
@@ -24,7 +25,8 @@ mod wallet_account;
 
 pub use action::{
     ActionError, ActionKindRequest, ActionPreview, ActionRequest, PreviewContext, SignedAction,
-    SigningMode, TransferLine, preview_action, sign_action, tx_body,
+    SignerRole, SigningMode, TransferLine, add_signature, encode_action, preview_action, tx_body,
+    unsigned_transaction,
 };
 pub use decimal_amount::{AmountError, parse_amount};
 pub use fakes::funded_account::{FUNDED_KEY_TAG, funded_seed};

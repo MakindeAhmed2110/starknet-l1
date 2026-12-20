@@ -56,7 +56,10 @@ export function PolicyComparison({ account, cancelOnly, before, after, labelOf, 
             {!full && <PublicKeys keys={before.keys} side="Current" />}
             <PublicKeys keys={after.keys} side="Proposed" highlight={!full} />
             {keysChanged && (
-              <p className="small">The account address stays the same. The new key takes over when the policy activates.</p>
+              <p className="small">
+                The account address stays the same. The proposed {after.keys.length === 1 ? "key takes" : "keys take"} over
+                when the policy activates.
+              </p>
             )}
           </section>
         )}

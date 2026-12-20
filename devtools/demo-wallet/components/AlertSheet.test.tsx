@@ -20,6 +20,7 @@ const tower: ActiveAccount = {
   address: TOWER,
   keySlot: { schemeType: 2, publicKey: TOWER },
   key: { kind: "seed", scheme, seed: "0x" + "09".repeat(48) },
+  ownerKeys: [{ kind: "seed", scheme, seed: "0x" + "09".repeat(48) }],
 };
 
 const PARAMS: DelayParams = {
@@ -134,7 +135,7 @@ describe("AlertSheet", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
-    expect(signAction).toHaveBeenCalledWith(tower.key, request);
+    expect(signAction).toHaveBeenCalledWith(tower.key, request, { owners: [tower.key], guardians: [] });
     expect(onSent.mock.calls[0]?.[0]).toMatchObject({ kind: "alert", nonce: 4, alertLevel: 4, transfers: [], amount: "0" });
   });
 

@@ -1,13 +1,16 @@
 use ledger_core::transaction::Transaction;
 use ledger_core::{
-    Action, Address, Amount, BoundedVec, Delay, Digest, Encode, GasPrice, Metadata, NetworkId,
-    Nonce, RoleListError, RoleLists, SchemeSet, SignaturePosition, SignatureScheme, SigningKey,
-    TransactionVersion, Transfer, Transfers, TripletIndex, TxBody, TxBodyError, decode_exact,
+    AccountPolicy, Action, Address, Amount, BoundedVec, Delay, Digest, Encode, GasPrice,
+    LogicalKey, MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, Metadata, NetworkId, Nonce,
+    PolicyAction, PolicyRef, PublicKey, RoleListError, RoleLists, SchemeSet, SignaturePosition,
+    SignatureScheme, SigningKey, TransactionVersion, Transfer, Transfers, Triplet, TripletIndex,
+    TxBody, TxBodyError, decode_exact,
 };
 
 use super::{
-    ActionError, ActionKindRequest, ActionRequest, PreviewContext, SigningMode, TransferLine,
-    preview_action, sign_action, sign_approved, tx_body,
+    ActionError, ActionKindRequest, ActionRequest, PreviewContext, SignedAction, SignerRole,
+    SigningMode, TransferLine, add_signature, encode_action, preview_action, tx_body,
+    unsigned_transaction,
 };
 use crate::decimal_amount::AmountError;
 use crate::hex_bytes::{HexError, from_hex, to_hex};
@@ -91,6 +94,8 @@ fn context(new_recipients: &[Address], base_price: u128, balance: u128) -> Previ
         waits: Some(false),
         base_price: base_price.to_string(),
         balance: balance.to_string(),
+        num_owner_signatures: 1,
+        num_guardian_signatures: 1,
     }
 }
 
@@ -109,17 +114,34 @@ fn preview_transfer(
     )
 }
 
-fn sign_transfer(
-    signing_key: &SigningKey,
-    body: TxBody,
-) -> Result<super::SignedAction, ActionError> {
-    sign_action(
-        body,
-        NetworkId(NETWORK),
-        SigningMode::Owner,
-        Some(signing_key),
-        None,
-    )
+/// `body` signed by `signing_key` alone, as the owner.
+fn sign_transfer(signing_key: &SigningKey, body: TxBody) -> SignedAction {
+    let signed = signed_by(unsigned_transaction(body), SignerRole::Owner, [signing_key]);
+    encode_action(&signed, NetworkId(NETWORK))
+}
+
+/// `transaction` with the signature of each of `keys` added to the list of `role`, in turn.
+fn signed_by<'a>(
+    transaction: Transaction,
+    role: SignerRole,
+    keys: impl IntoIterator<Item = &'a SigningKey>,
+) -> Transaction {
+    keys.into_iter().fold(transaction, |partial, key| {
+        add_signature(partial, NetworkId(NETWORK), role, key).unwrap()
+    })
+}
+
+/// The public keys of `keys`, in the ledger's order.
+fn sorted<const MAX: u16>(keys: &[SigningKey]) -> BoundedVec<PublicKey, MAX> {
+    let mut public_keys: Vec<_> = keys.iter().map(|key| key.public_key().clone()).collect();
+    public_keys.sort();
+    BoundedVec::new(public_keys).unwrap()
+}
+
+/// A key of SLH-DSA-SHA2-128f, which signs fastest of the schemes, from a seed of `byte`.
+fn fast_key(byte: u8) -> SigningKey {
+    let scheme = SignatureScheme::SlhDsaSha2_128f;
+    SigningKey::from_seed(scheme, &vec![byte; scheme.seed_bytes()]).unwrap()
 }
 
 fn slh_sha2_account() -> WalletAccount {
@@ -295,7 +317,7 @@ fn test_a_request_carries_the_metadata_it_names_and_none_otherwise() {
     // It is signed with the rest of the body, and the node reads it back.
     let account = slh_sha2_account();
     let body = tx_body(account.address(), &with).unwrap();
-    let signed = sign_transfer(account.signing_key(), body.clone()).unwrap();
+    let signed = sign_transfer(account.signing_key(), body.clone());
     assert_eq!(
         signed.hash,
         to_hex(body.tx_hash(NetworkId(NETWORK)).as_bytes())
@@ -492,7 +514,7 @@ fn decoded(raw_hex: &str) -> Transaction {
 fn test_signs_a_first_payment_the_node_decodes_and_verifies() {
     let account = slh_sha2_account();
     let body = tx_body(account.address(), &request(0, &[(2, "250000")])).unwrap();
-    let signed = sign_transfer(account.signing_key(), body.clone()).unwrap();
+    let signed = sign_transfer(account.signing_key(), body.clone());
     assert_eq!(
         signed.hash,
         to_hex(body.tx_hash(NetworkId(NETWORK)).as_bytes())
@@ -527,7 +549,7 @@ fn test_signs_a_first_payment_the_node_decodes_and_verifies() {
 fn test_signs_a_later_payment_with_the_key_the_account_s_policy_lists() {
     let account = slh_sha2_account();
     let body = tx_body(account.address(), &request(LATER_NONCE, &[(2, "250000")])).unwrap();
-    let signed = sign_transfer(account.signing_key(), body.clone()).unwrap();
+    let signed = sign_transfer(account.signing_key(), body.clone());
     assert_eq!(signed.body_bytes, 125);
     let transaction = decoded(&signed.raw);
     assert_eq!(transaction.body, body);
@@ -540,7 +562,7 @@ fn test_signs_under_the_devnet_scheme() {
     let key = SigningKey::from_seed(scheme, &[9; 48]).expect("48 bytes is SLH-BLAKE2s-128s's seed");
     let account = WalletAccount::new(key);
     let body = tx_body(account.address(), &request(0, &[(2, "1")])).unwrap();
-    let signed = sign_transfer(account.signing_key(), body).unwrap();
+    let signed = sign_transfer(account.signing_key(), body);
     let transaction = decoded(&signed.raw);
     check_signatures(&transaction, Some(account.signing_key()), None);
     let signature = transaction
@@ -559,7 +581,7 @@ fn test_signature_verification_returns_the_key_for_execution_to_check() {
     let other_key = SigningKey::from_seed(SignatureScheme::SlhDsaSha2_128s, &[8; 48])
         .expect("48 bytes is SLH-DSA's seed");
     let later = tx_body(account.address(), &request(LATER_NONCE, &[(2, "1")])).unwrap();
-    let transaction = decoded(&sign_transfer(&other_key, later).unwrap().raw);
+    let transaction = decoded(&sign_transfer(&other_key, later).raw);
     check_signatures(&transaction, Some(&other_key), None);
     assert_eq!(
         account.policy().keys()[0].slots().next(),
@@ -615,12 +637,7 @@ fn test_reads_allow_zero_amounts_from_json_and_takes_its_absence_as_false() {
 fn test_owner_signature_precedes_the_guardian_count() {
     let account = slh_sha2_account();
     let body = tx_body(account.address(), &request(LATER_NONCE, &[(2, "1")])).unwrap();
-    let raw = from_hex(
-        &sign_transfer(account.signing_key(), body.clone())
-            .unwrap()
-            .raw,
-    )
-    .unwrap();
+    let raw = from_hex(&sign_transfer(account.signing_key(), body.clone()).raw).unwrap();
     assert_eq!(raw[body.encoded_len()], 1);
     assert_eq!(raw.last(), Some(&0));
     let mut flipped = raw.clone();
@@ -651,18 +668,6 @@ fn later_request(signing_mode: SigningMode, action: ActionKindRequest) -> Action
     }
 }
 
-fn payment(recipient: u8, amount: &str) -> ActionKindRequest {
-    ActionKindRequest::Transfers {
-        triplet_index: 0,
-        transfers: vec![TransferLine {
-            recipient: address_hex(recipient),
-            amount: amount.to_owned(),
-        }],
-        allow_zero_amounts: false,
-        allow_self_transfer: false,
-    }
-}
-
 #[test]
 fn test_counts_the_guardian_s_signature_beside_the_owner_s() {
     let body = body(LATER_NONCE, &[(2, "1")]);
@@ -679,98 +684,225 @@ fn test_counts_the_guardian_s_signature_beside_the_owner_s() {
 }
 
 #[test]
-fn test_signs_both_only_with_both_keys() {
-    let owner = slh_sha2_account();
-    let guardian_key = SigningKey::from_seed(SignatureScheme::SlhDsaSha2_128s, &[8; 48])
-        .expect("48 bytes is SLH-DSA's seed");
-    let body = tx_body(
-        owner.address(),
-        &later_request(SigningMode::Both, payment(2, "1")),
-    )
-    .unwrap();
+fn test_prices_each_signature_the_context_counts_in_the_lists_the_mode_names() {
+    let body = body(LATER_NONCE, &[(2, "1")]);
+    let preview = |mode, num_owner_signatures, num_guardian_signatures| {
+        let counted = PreviewContext {
+            num_owner_signatures,
+            num_guardian_signatures,
+            ..context(&[], 1, 1_000_000)
+        };
+        preview_action(sender(), &body, mode, &counted)
+    };
+    let gas =
+        |mode, num_owners, num_guardians| preview(mode, num_owners, num_guardians).unwrap().gas;
+    let max_gas =
+        |mode, num_owners, num_guardians| preview(mode, num_owners, num_guardians).unwrap().max_gas;
+    let one = gas(SigningMode::Owner, 1, 1);
+    assert_eq!(gas(SigningMode::Both, 3, 2), one + 4 * 50_000);
+    assert_eq!(gas(SigningMode::Guardian, 1, 6), one + 5 * 50_000);
     assert_eq!(
-        sign_action(
-            body.clone(),
-            NetworkId(NETWORK),
-            SigningMode::Both,
-            Some(owner.signing_key()),
-            None
-        ),
-        Err(ActionError::NoGuardianKey)
+        max_gas(SigningMode::Both, 12, 6),
+        max_gas(SigningMode::Owner, 1, 1) + 17 * 50_000
     );
+    // A count of a list the mode leaves out is not read, whatever it is.
+    assert_eq!(gas(SigningMode::Owner, 2, 0), one + 50_000);
+    assert_eq!(gas(SigningMode::Owner, 2, 7), one + 50_000);
+    assert_eq!(gas(SigningMode::Guardian, 0, 1), one);
+    assert_eq!(gas(SigningMode::Guardian, 13, 1), one);
+    // A list the mode names holds one key to its cap.
+    assert_eq!(gas(SigningMode::Owner, 12, 1), one + 11 * 50_000);
+    for (mode, num_owners, num_guardians, role, count) in [
+        (SigningMode::Owner, 0, 1, SignerRole::Owner, 0),
+        (SigningMode::Both, 13, 1, SignerRole::Owner, 13),
+        (SigningMode::Both, 1, 0, SignerRole::Guardian, 0),
+        (SigningMode::Guardian, 1, 7, SignerRole::Guardian, 7),
+    ] {
+        assert_eq!(
+            preview(mode, num_owners, num_guardians),
+            Err(ActionError::SignatureCount { role, count })
+        );
+    }
+}
+
+#[test]
+fn test_reads_the_signature_counts_of_the_context_and_counts_one_when_absent() {
+    let read = |json: &str| serde_json::from_str::<PreviewContext>(json).unwrap();
+    let absent = read(r#"{"basePrice":"1","balance":"2"}"#);
     assert_eq!(
-        sign_action(
-            body.clone(),
-            NetworkId(NETWORK),
-            SigningMode::Both,
-            None,
-            Some(&guardian_key)
-        ),
-        Err(ActionError::NoOwnerKey)
+        (absent.num_owner_signatures, absent.num_guardian_signatures),
+        (1, 1)
     );
-    let signed = sign_action(
-        body,
-        NetworkId(NETWORK),
-        SigningMode::Both,
-        Some(owner.signing_key()),
-        Some(&guardian_key),
-    )
-    .unwrap();
-    check_signatures(
-        &decoded(&signed.raw),
-        Some(owner.signing_key()),
-        Some(&guardian_key),
+    let counted =
+        read(r#"{"basePrice":"1","balance":"2","numOwnerSignatures":3,"numGuardianSignatures":2}"#);
+    assert_eq!(
+        (
+            counted.num_owner_signatures,
+            counted.num_guardian_signatures
+        ),
+        (3, 2)
     );
 }
 
 #[test]
-fn test_approval_requires_exactly_one_valid_guardian_signature() {
-    let owner = slh_sha2_account();
-    let body = body(LATER_NONCE, &[(2, "1")]);
-    let network = NetworkId(NETWORK);
-    let hash = body.tx_hash(network);
-    let approve = |byte| {
-        SigningKey::from_seed(SignatureScheme::SlhDsaSha2_128s, &[byte; 48])
-            .unwrap()
-            .authorize_tx(&hash)
-            .unwrap()
-    };
-    let first = approve(8);
-    let combine = |raw: &[u8]| {
-        sign_approved(
-            body.clone(),
-            network,
-            SigningMode::Both,
-            owner.signing_key(),
-            raw,
+fn test_adds_each_signature_where_the_ledger_orders_its_key_whatever_order_keys_sign_in() {
+    let owner_keys = [fast_key(1), fast_key(2), fast_key(3)];
+    let guardian_keys = [fast_key(4), fast_key(5)];
+    let unsigned = unsigned_transaction(body(LATER_NONCE, &[(2, "1")]));
+    let in_order = |order: [usize; 3]| {
+        let owners = order.map(|index| &owner_keys[index]);
+        let with_owners = signed_by(unsigned.clone(), SignerRole::Owner, owners);
+        signed_by(
+            with_owners,
+            SignerRole::Guardian,
+            [&guardian_keys[1], &guardian_keys[0]],
         )
     };
-    let mut raw = Transaction {
-        body: body.clone(),
-        authorization: RoleLists::from_single_signers(None, Some(first.clone())),
+    let forward = in_order([0, 1, 2]);
+    let backward = in_order([2, 1, 0]);
+    let expected = RoleLists::new(sorted(&owner_keys), sorted(&guardian_keys)).unwrap();
+    for transaction in [&forward, &backward] {
+        assert_eq!(transaction.authorization.signers(), expected);
+        assert_eq!(
+            transaction
+                .authorization
+                .verify_signatures(&transaction.tx_hash(NetworkId(NETWORK)), schemes()),
+            Ok(())
+        );
+        assert_eq!(transaction.body, unsigned.body);
+        // What the node decodes is what was signed.
+        assert_eq!(
+            &decode_exact::<Transaction>(&transaction.encode()).unwrap(),
+            transaction
+        );
     }
-    .encode();
-    assert!(combine(&raw).is_ok());
-    *raw.last_mut().unwrap() ^= 1;
-    // The encoding still parses, so it is signature verification that rejects the reply.
-    assert!(decode_exact::<Transaction>(&raw).is_ok());
-    assert_eq!(combine(&raw), Err(ActionError::InvalidApproval));
+}
 
-    let mut entries = vec![first, approve(9)];
-    entries.sort_by(|left, right| left.public_key().cmp(right.public_key()));
-    let two = Transaction {
-        body: body.clone(),
-        authorization: RoleLists::new(
-            BoundedVec::new(vec![]).unwrap(),
-            BoundedVec::new(entries).unwrap(),
-        )
-        .unwrap(),
-    };
+#[test]
+fn test_adds_the_owner_s_signatures_beside_those_an_approval_carries() {
+    let guardian_keys = [fast_key(4), fast_key(5)];
+    let owner_key = fast_key(1);
+    let unsigned = unsigned_transaction(body(LATER_NONCE, &[(2, "1")]));
+    let approval = signed_by(
+        unsigned,
+        SignerRole::Guardian,
+        [&guardian_keys[0], &guardian_keys[1]],
+    );
+    let signed = signed_by(approval.clone(), SignerRole::Owner, [&owner_key]);
     assert_eq!(
-        two.authorization.verify_signatures(&hash, schemes()),
+        signed.authorization.guardian(),
+        approval.authorization.guardian()
+    );
+    assert_eq!(
+        signed.authorization.signers().sender(),
+        [owner_key.public_key().clone()]
+    );
+}
+
+#[test]
+fn test_takes_every_signature_a_policy_can_ask_and_no_more() {
+    let owner_keys: Vec<SigningKey> = (1..=12).map(fast_key).collect();
+    let guardian_keys: Vec<SigningKey> = (21..=26).map(fast_key).collect();
+    assert_eq!(owner_keys.len(), usize::from(MAX_LOGICAL_KEYS));
+    assert_eq!(guardian_keys.len(), usize::from(MAX_GUARDIAN_SIGNATURES));
+    let body = body(LATER_NONCE, &[(2, "1")]);
+    let signed = signed_by(
+        signed_by(
+            unsigned_transaction(body.clone()),
+            SignerRole::Owner,
+            &owner_keys,
+        ),
+        SignerRole::Guardian,
+        &guardian_keys,
+    );
+    assert_eq!(signed.num_signatures(), 18);
+    let network = NetworkId(NETWORK);
+    let hash = signed.tx_hash(network);
+    assert_eq!(
+        signed.authorization.verify_signatures(&hash, schemes()),
         Ok(())
     );
-    assert_eq!(combine(&two.encode()), Err(ActionError::InvalidApproval));
+
+    // A node takes it under a rule that asks for all twelve keys of the account and for a
+    // guardian whose six keys all sign.
+    let policy_of = |keys: &[SigningKey], row: Triplet, guardian, threshold_as_guardian| {
+        let mut logical: Vec<LogicalKey> = keys
+            .iter()
+            .map(|key| LogicalKey::new(key.public_key().clone(), None).unwrap())
+            .collect();
+        logical.sort_by(|left, right| left.slots().next().cmp(&right.slots().next()));
+        AccountPolicy::new(
+            BoundedVec::new(logical).unwrap(),
+            BoundedVec::new(vec![row]).unwrap(),
+            BoundedVec::new(vec![row]).unwrap(),
+            guardian,
+            BoundedVec::new(vec![]).unwrap(),
+            threshold_as_guardian,
+            None,
+        )
+        .unwrap()
+    };
+    let guardian_address = address(0x47);
+    let account = policy_of(
+        &owner_keys,
+        Triplet::new(true, 12, Delay::Zero).unwrap(),
+        Some(guardian_address),
+        None,
+    );
+    let guardian = policy_of(&guardian_keys, Triplet::INITIAL, None, Some(6));
+    assert_eq!(
+        signed.authorization.signers().authorize(
+            PolicyAction::Transfer(TripletIndex::new(0).unwrap()),
+            (body.sender, PolicyRef::Stored(&account)),
+            || Some((guardian_address, PolicyRef::Stored(&guardian))),
+            schemes(),
+            &[],
+        ),
+        Ok(Delay::Zero)
+    );
+
+    // Each list is full: a thirteenth owner and a seventh guardian are refused, unsigned.
+    assert_eq!(
+        add_signature(signed.clone(), network, SignerRole::Owner, &fast_key(13)),
+        Err(ActionError::TooManySignatures {
+            role: SignerRole::Owner
+        })
+    );
+    assert_eq!(
+        add_signature(signed.clone(), network, SignerRole::Guardian, &fast_key(27)),
+        Err(ActionError::TooManySignatures {
+            role: SignerRole::Guardian
+        })
+    );
+}
+
+#[test]
+fn test_a_list_takes_a_key_once() {
+    let keys = [fast_key(1), fast_key(2), fast_key(3)];
+    let owners = signed_by(
+        unsigned_transaction(body(LATER_NONCE, &[(2, "1")])),
+        SignerRole::Owner,
+        &keys,
+    );
+    // The three keys hold the list's first, inner and last places, and each is refused again.
+    for key in &keys {
+        assert_eq!(
+            add_signature(owners.clone(), NetworkId(NETWORK), SignerRole::Owner, key),
+            Err(ActionError::DuplicateSigner {
+                role: SignerRole::Owner
+            })
+        );
+    }
+    // The same key may sign once in each list: whether it may sign as the guardian is the
+    // node's to say.
+    let both = signed_by(owners, SignerRole::Guardian, [&keys[0]]);
+    assert_eq!(both.num_signatures(), 4);
+    assert_eq!(
+        add_signature(both, NetworkId(NETWORK), SignerRole::Guardian, &keys[0]),
+        Err(ActionError::DuplicateSigner {
+            role: SignerRole::Guardian
+        })
+    );
 }
 
 #[test]
@@ -805,16 +937,6 @@ fn test_a_recovery_is_the_guardian_s_alone_for_the_account_it_names() {
     )
     .unwrap();
     assert_eq!(body.check(schemes()), Ok(()));
-    assert_eq!(
-        sign_action(
-            body.clone(),
-            NetworkId(NETWORK),
-            SigningMode::Guardian,
-            Some(guardian.signing_key()),
-            None
-        ),
-        Err(ActionError::NoGuardianKey)
-    );
     let mut recovery_context = context(&[], 1, 1_000_000);
     let preview = |ctx: &PreviewContext| {
         preview_action(guardian.address(), &body, SigningMode::Guardian, ctx)
@@ -822,15 +944,12 @@ fn test_a_recovery_is_the_guardian_s_alone_for_the_account_it_names() {
     assert_eq!(preview(&recovery_context), Err(ActionError::NoSenderPolicy));
     recovery_context.policy = Some(proposed_policy);
     preview(&recovery_context).unwrap();
-    let signed = sign_action(
-        body,
-        NetworkId(NETWORK),
-        SigningMode::Guardian,
-        None,
-        Some(guardian.signing_key()),
-    )
-    .unwrap();
-    check_signatures(&decoded(&signed.raw), None, Some(guardian.signing_key()));
+    let signed = signed_by(
+        unsigned_transaction(body),
+        SignerRole::Guardian,
+        [guardian.signing_key()],
+    );
+    check_signatures(&signed, None, Some(guardian.signing_key()));
 }
 
 #[test]

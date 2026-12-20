@@ -1,7 +1,7 @@
 import {
   type ActiveAccount,
-  type Guardian,
   type KeyRef,
+  type ResolvedGuardian,
   type OwnAccount,
   type ReplacementKey,
   fundedKeyRef,
@@ -20,36 +20,47 @@ import {
 } from "./nodeApi";
 import { shortAddress } from "./recipient";
 import { loadJson, networkKey, saveJson } from "./storage";
-import type { ActionRequest, PolicyView, SignedAction, SignerView, TransactionView } from "./signer/protocol";
+import type {
+  ActionRequest,
+  PolicyView,
+  PreviewContext,
+  SignedAction,
+  SignerView,
+  TransactionView,
+} from "./signer/protocol";
 import type { SignerClient } from "./signer/signerClient";
 
 export interface GuardianWallet {
   network: NetworkInfo;
   api: NodeApi;
   signer: SignerClient;
-  resolve: (address: string, index?: number) => Promise<Guardian>;
+  resolve: (address: string, index?: number) => Promise<ResolvedGuardian>;
 }
 
-function checkRole(policy: ActivePolicy) {
+/** The number of signatures `policy`'s account approves with as a guardian. */
+function guardianThreshold(policy: ActivePolicy): number {
   if (policy.thresholdAsGuardian === null) throw new Error("This account has disabled guardian signing.");
-  if (policy.thresholdAsGuardian !== 1) {
-    throw new Error("This guardian requires multiple signatures. The demo wallet supports one guardian key.");
-  }
+  return policy.thresholdAsGuardian;
 }
 
-function eligible(
-  network: NetworkInfo,
+/**
+ * Whether `key` signs for the account at `address` under `policy` on a network of `schemes`:
+ * under the initial policy, the key the address comes from; under another, the selected slot
+ * of one of the policy's keys.
+ */
+export function signsFor(
+  schemes: readonly string[],
   address: string,
   policy: ActivePolicy,
   key: Pick<SignerView, "scheme" | "publicKey" | "keyHash">,
-) {
-  if (!network.schemes.includes(key.scheme)) return false;
+): boolean {
+  if (!schemes.includes(key.scheme)) return false;
   if (policy.keys === null) return key.keyHash === address;
   // The devnet passes an empty unsafe-schemes list to LogicalKey::select. A later
   // slot cannot sign while an earlier enabled slot is selected.
   return policy.keys.some(({ slots }) => {
-    const selected = slots.find((slot) => network.schemes.includes(schemeName(slot.schemeType) ?? ""));
-    return selected && schemeName(selected.schemeType) === key.scheme && selected.publicKey === key.publicKey;
+    const selected = slots.find((slot) => schemes.includes(schemeName(slot.schemeType) ?? ""));
+    return selected !== undefined && schemeName(selected.schemeType) === key.scheme && selected.publicKey === key.publicKey;
   });
 }
 
@@ -63,9 +74,9 @@ export function guardianWallet(
   own: OwnAccount[],
   replacements: ReplacementKey[],
 ): GuardianWallet {
-  async function resolve(address: string, index?: number): Promise<Guardian> {
+  async function resolve(address: string, index?: number): Promise<ResolvedGuardian> {
     const policy = (await api.account(address)).policyState.inForce;
-    checkRole(policy);
+    const threshold = guardianThreshold(policy);
     const storage = networkKey(network.networkId, network.genesisHash, "guardian-" + address);
     const guess = index ?? funded.get(address) ?? loadJson<number>(storage, -1);
     const account = own.find((a) => a.address === address);
@@ -83,11 +94,13 @@ export function guardianWallet(
         if (index !== undefined) saveJson(storage, index);
       }
     }
+    const signingKeys: KeyRef[] = [];
     for (const key of keys) {
+      if (signingKeys.length === threshold) break;
       const info = await signer.loadKey(key);
-      if (eligible(network, address, policy, { ...info, keyHash: info.address })) return { address, label, key };
+      if (signsFor(network.schemes, address, policy, { ...info, keyHash: info.address })) signingKeys.push(key);
     }
-    return { address, label, key: undefined };
+    return { address, label, threshold, keys: signingKeys.length === threshold ? signingKeys : [] };
   }
   return { network, api, signer, resolve };
 }
@@ -106,9 +119,12 @@ function downloadTransaction(
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
+/** The largest guardian file read: any transaction the ledger takes fits in it as hex. */
+const MAX_GUARDIAN_FILE_BYTES = 1024 * 1024;
+
 async function readTransaction({ signer, network }: GuardianWallet, file: File) {
-  // Both files contain at most one SLH signature. The signer applies the ledger's exact cap.
-  if (file.size > 256 * 1024) throw new Error("Guardian file is too large.");
+  // The signer applies the ledger's exact cap to what this lets through.
+  if (file.size > MAX_GUARDIAN_FILE_BYTES) throw new Error("Guardian file is too large.");
   let data;
   try {
     data = JSON.parse(await file.text());
@@ -128,8 +144,10 @@ async function readTransaction({ signer, network }: GuardianWallet, file: File) 
 
 export interface SigningPlan {
   owner: ActiveAccount;
-  guardian: Guardian | undefined;
+  guardian: ResolvedGuardian | undefined;
   request: ActionRequest;
+  /** How many keys sign in each role, which the action's gas depends on; 0 for a role that does not sign. */
+  counts: Required<Pick<PreviewContext, "numOwnerSignatures" | "numGuardianSignatures">>;
   external?: {
     download: () => Promise<string>;
     verify: (file: File) => Promise<string>;
@@ -149,7 +167,41 @@ function senderCheck(api: NodeApi, account: AccountState) {
   };
 }
 
-/** Keep the current authorizing rule and signer separate from a proposed guardian. */
+/**
+ * How many owner keys sign `request` under `policy`: its rule's owner threshold, or for an alert
+ * the account's threshold as a watcher. A rule the policy lacks, or one that asks no owner key,
+ * which a test with the checks off sends for the node to refuse, gets one.
+ */
+function numOwnerSignatures(policy: ActivePolicy, request: ActionRequest): number {
+  const { action } = request;
+  const threshold =
+    action.kind === "alert"
+      ? policy.thresholdAsWatcher
+      : (action.kind === "transfers" ? policy.transferTriplets : policy.changePolicyTriplets)[action.tripletIndex]
+          ?.ownerThreshold;
+  return Math.max(1, threshold ?? 1);
+}
+
+/**
+ * The keys of `me` that sign `request` as its owner under `policy`: as many as its rule asks, or
+ * for an alert as the account's threshold as a watcher.
+ */
+function signingOwnerKeys(me: ActiveAccount, policy: ActivePolicy, request: ActionRequest): KeyRef[] {
+  if (request.signingMode === "guardian") return [];
+  const numSignatures = numOwnerSignatures(policy, request);
+  if (me.ownerKeys.length < numSignatures) {
+    const needs = request.action.kind === "alert" ? "An alert from this account needs" : "This rule needs";
+    throw new Error(
+      `${needs} ${numSignatures} owner keys. This wallet holds ${me.ownerKeys.length} of the account’s keys.`,
+    );
+  }
+  return me.ownerKeys.slice(0, numSignatures);
+}
+
+const sameKeys = (first: KeyRef[], second: KeyRef[]) =>
+  first.map(keyName).join("\n") === second.map(keyName).join("\n");
+
+/** Keep the current authorizing rule and signers separate from a proposed guardian. */
 export async function prepareSigning(
   { me, signer, guardians }: { me: ActiveAccount; signer: SignerClient; guardians?: GuardianWallet | undefined },
   mine: AccountState,
@@ -157,45 +209,55 @@ export async function prepareSigning(
 ): Promise<SigningPlan> {
   const owner = me;
   const mode = request.signingMode;
-  if (mode === "owner")
-    return { owner, guardian: undefined, request, sign: () => signer.signAction(me.key, request, undefined) };
   const policy = mine.policyState.inForce;
+  const owners = signingOwnerKeys(me, policy, request);
+  if (mode === "owner") {
+    return {
+      owner,
+      guardian: undefined,
+      request,
+      counts: { numOwnerSignatures: owners.length, numGuardianSignatures: 0 },
+      sign: () => signer.signAction(me.key, request, { owners, guardians: [] }),
+    };
+  }
   const address = policy.guardian;
   if (!address || address !== me.guardian?.address) throw new Error("The guardian changed. Review the current policy.");
   const fresh = guardians && senderCheck(guardians.api, mine);
-  const guardian = guardians ? await guardians.resolve(address) : me.guardian;
-  const key = guardian.key;
-  if (key) {
+  // Without a guardian wallet to read the guardian's policy, the keys the account carries for
+  // its guardian are as many as it approves with.
+  const guardian: ResolvedGuardian = guardians
+    ? await guardians.resolve(address)
+    : { ...me.guardian, threshold: me.guardian.keys.length };
+  const counts = { numOwnerSignatures: owners.length, numGuardianSignatures: guardian.threshold };
+  if (guardian.keys.length) {
     return {
       owner,
       guardian,
       request,
+      counts,
       async sign() {
         await fresh?.();
-        if (guardians) {
-          const next = await guardians.resolve(address);
-          if (!next.key || keyName(next.key) !== keyName(key))
-            throw new Error("The guardian key changed. Review again.");
-        }
-        return mode === "both" ? signer.signAction(me.key, request, key) : signer.signAction(key, request);
+        if (guardians && !sameKeys((await guardians.resolve(address)).keys, guardian.keys))
+          throw new Error("The guardian key changed. Review again.");
+        return signer.signAction(me.key, request, { owners, guardians: guardian.keys });
       },
     };
   }
   if (!guardians) throw new Error("This wallet cannot sign with the required guardian.");
   const unsigned = await signer.unsignedAction(me.key, request);
   const verify = async (tx: TransactionView) => {
-    const [signature] = tx.guardianSigners;
-    if (
-      tx.hash !== unsigned.hash ||
-      tx.senderSigners.length ||
-      tx.guardianSigners.length !== 1 ||
-      !tx.signaturesVerify ||
-      !signature
-    )
+    if (tx.hash !== unsigned.hash || tx.senderSigners.length || !tx.signaturesVerify)
       throw new Error("The approval does not sign this exact transaction.");
+    if (tx.guardianSigners.length !== guardian.threshold) {
+      throw new Error(
+        `The approval carries ${tx.guardianSigners.length} guardian signatures, not the ${guardian.threshold} the guardian signs with.`,
+      );
+    }
     const current = (await guardians.api.account(address)).policyState.inForce;
-    checkRole(current);
-    if (!eligible(guardians.network, address, current, signature))
+    if (guardianThreshold(current) !== guardian.threshold) {
+      throw new Error("The guardian’s policy changed. Start a new review.");
+    }
+    if (!tx.guardianSigners.every((signature) => signsFor(guardians.network.schemes, address, current, signature)))
       throw new Error("The signing key does not belong to the current guardian.");
     await fresh?.();
   };
@@ -203,6 +265,7 @@ export async function prepareSigning(
     owner,
     guardian,
     request,
+    counts,
     external: {
       async download() {
         await fresh?.();
@@ -218,7 +281,7 @@ export async function prepareSigning(
     async sign(approval) {
       if (!approval) throw new Error("Import the guardian’s approval first.");
       await verify(await signer.decodeTransaction(approval, guardians.network.networkId));
-      return signer.signApproved(me.key, request, approval);
+      return signer.signAction(me.key, request, { owners, guardians: [] }, approval);
     },
   };
 }
@@ -241,8 +304,7 @@ export async function reviewRequest(wallet: GuardianWallet, file: File, me: Acti
   const before: PolicyView = { ...current, keys: current.keys };
   const tripletIndex = tx.tripletIndex;
   const row = (tx.action === "transfer" ? current.transferTriplets : current.changePolicyTriplets)[tripletIndex];
-  if (!row?.guardianRequired || row.ownerThreshold > 1)
-    throw new Error("This rule does not support guardian approval.");
+  if (!row?.guardianRequired) throw new Error("This rule does not support guardian approval.");
   const request: ActionRequest = {
     network: network.networkId,
     nonce: tx.nonce,
@@ -255,8 +317,16 @@ export async function reviewRequest(wallet: GuardianWallet, file: File, me: Acti
       ? { kind: "changePolicy", tripletIndex, proposedPolicy: tx.proposedPolicy }
       : { kind: "transfers", tripletIndex, transfers: tx.transfers },
   };
-  const key = (await wallet.resolve(me.address)).key;
-  if (!key) throw new Error("This wallet has no active key for the selected guardian.");
+  const guardian = await wallet.resolve(me.address);
+  const keys = guardian.keys;
+  const [key] = keys;
+  if (!key) {
+    throw new Error(
+      guardian.threshold === 1
+        ? "This wallet has no active key for the selected guardian."
+        : `This wallet does not hold the ${guardian.threshold} active keys the selected guardian signs with.`,
+    );
+  }
   const recipients = tx.transfers.map((t) => t.recipient);
   const states = recipients.length ? await api.accounts(recipients) : new Map();
   const newRecipients = recipients.filter((address) => !accountIn(states, address).exists);
@@ -267,6 +337,8 @@ export async function reviewRequest(wallet: GuardianWallet, file: File, me: Acti
     balance: account.balance,
     newRecipients,
     ...(alert === undefined ? {} : { waits: true }),
+    numOwnerSignatures: row.ownerThreshold,
+    numGuardianSignatures: keys.length,
   });
   const approval = { ...request, signingMode: "guardian" as const };
   if ((await signer.unsignedAction(key, approval)).hash !== tx.hash) throw new Error("Cannot reproduce this request.");
@@ -274,13 +346,14 @@ export async function reviewRequest(wallet: GuardianWallet, file: File, me: Acti
     tx,
     row,
     before,
+    numGuardianSignatures: keys.length,
     fee: preview.maxFee,
     waits: preview.waits,
     async approve() {
       await fresh();
       const active = await wallet.resolve(me.address);
-      if (!active.key || keyName(active.key) !== keyName(key)) throw new Error("Guardian key changed. Review again.");
-      const signed = await signer.signAction(key, approval);
+      if (!sameKeys(active.keys, keys)) throw new Error("Guardian key changed. Review again.");
+      const signed = await signer.signAction(key, approval, { owners: [], guardians: keys });
       if (signed.hash !== tx.hash) throw new Error("The signature does not match the request.");
       downloadTransaction(network, signed, "approval");
     },

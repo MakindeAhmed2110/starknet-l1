@@ -1,15 +1,15 @@
 use fakes::funded_account::funded_seed;
-use ledger_core::transaction::Transaction;
 use ledger_core::{
     AccountPolicy, Delay, NetworkId, PolicyRef, RoleLists, SchemeSet, SignatureScheme, SigningKey,
-    Triplet, decode_exact,
+    Triplet,
 };
 
 use super::WalletAccount;
 use crate::action::{
-    ActionKindRequest, ActionRequest, SigningMode, TransferLine, sign_action, tx_body,
+    ActionKindRequest, ActionRequest, SignerRole, SigningMode, TransferLine, add_signature,
+    tx_body, unsigned_transaction,
 };
-use crate::hex_bytes::{HexError, from_hex, to_hex};
+use crate::hex_bytes::{HexError, to_hex};
 use crate::seed_key::SeedKeyError;
 
 const SLH_BLAKE2S: SignatureScheme = SignatureScheme::SlhBlake2s128s;
@@ -87,23 +87,29 @@ fn test_signs_a_transfer_of_an_odd_account_with_account_0_as_its_guardian() {
     let body = tx_body(odd.address(), &request).unwrap();
     let enabled = SchemeSet::single(SLH_BLAKE2S);
     assert_eq!(body.check(enabled), Ok(()));
-    let signed = sign_action(
-        body,
-        NetworkId(7),
-        SigningMode::Both,
-        Some(odd.signing_key()),
-        Some(account_0.signing_key()),
+    let network = NetworkId(7);
+    let owner_signed = add_signature(
+        unsigned_transaction(body),
+        network,
+        SignerRole::Owner,
+        odd.signing_key(),
     )
     .unwrap();
-    let transaction: Transaction = decode_exact(&from_hex(&signed.raw).unwrap()).unwrap();
+    let co_signed = add_signature(
+        owner_signed,
+        network,
+        SignerRole::Guardian,
+        account_0.signing_key(),
+    )
+    .unwrap();
     assert_eq!(
-        transaction
+        co_signed
             .authorization
-            .verify_signatures(&transaction.tx_hash(NetworkId(7)), enabled),
+            .verify_signatures(&co_signed.tx_hash(network), enabled),
         Ok(())
     );
     assert_eq!(
-        transaction.authorization.signers(),
+        co_signed.authorization.signers(),
         RoleLists::from_single_signers(
             Some(odd.signing_key().public_key().clone()),
             Some(account_0.signing_key().public_key().clone())

@@ -776,6 +776,8 @@ function asDecimal(value: unknown, what: string): string {
 const DIGEST_BYTES = 32;
 
 export const MAX_KEYS = 12;
+/** The most guardian signatures a transaction carries, so the highest threshold as a guardian. */
+export const MAX_GUARDIAN_SIGNATURES = 6;
 export const MAX_WATCHERS = 6;
 export const MAX_TRIPLETS = 6;
 
@@ -973,29 +975,34 @@ function parseTriplet(value: unknown): Triplet {
   return { guardianRequired, delay, ownerThreshold: asNumber(field(row, "ownerThreshold"), "owner threshold") };
 }
 
-/** A stored policy, which always lists its keys. */
+/**
+ * A stored policy, which always lists its keys. Its thresholds are refused outside the bounds of
+ * the ledger's `AccountPolicy::new`, since the wallet signs with as many keys as they count.
+ */
 export function parsePolicy(value: unknown): PolicyView {
   const record = asRecord(value, "account policy");
   const keys = cappedList(record.keys, "keys", MAX_KEYS, parseLogicalKey);
   const transferTriplets = cappedList(field(record, "transferTriplets"), "transfer rules", MAX_TRIPLETS, parseTriplet);
   const changePolicyTriplets = cappedList(field(record, "changePolicyTriplets"), "change rules", MAX_TRIPLETS, parseTriplet);
   if (!keys.length || !transferTriplets.length ||
-      transferTriplets.some((row) => row.delay > 8) || !changePolicyTriplets.length) {
+      transferTriplets.some((row) => row.delay > 8) || !changePolicyTriplets.length ||
+      [...transferTriplets, ...changePolicyTriplets].some((row) => row.ownerThreshold > keys.length)) {
     throw new NodeApiError(-32603, "invalid policy keys or signing rules", value);
   }
-  const threshold = (name: string) => {
+  /** The threshold `name`, `null` when the role is off, refused outside 1 to `max`. */
+  const threshold = (name: string, max: number) => {
     const value = field(record, name);
     if (value === null) return null;
     const n = asNumber(value, name);
-    if (n < 1 || n > keys.length) throw new NodeApiError(-32603, "invalid role threshold", n);
+    if (n < 1 || n > max) throw new NodeApiError(-32603, "invalid role threshold", n);
     return n;
   };
   return {
     keys, transferTriplets, changePolicyTriplets,
     guardian: record.guardian === null ? null : asHex(record.guardian, "guardian"),
     watchers: hexList(record.watchers, "watchers", MAX_WATCHERS),
-    thresholdAsGuardian: threshold("thresholdAsGuardian"),
-    thresholdAsWatcher: threshold("thresholdAsWatcher"),
+    thresholdAsGuardian: threshold("thresholdAsGuardian", Math.min(keys.length, MAX_GUARDIAN_SIGNATURES)),
+    thresholdAsWatcher: threshold("thresholdAsWatcher", keys.length),
   };
 }
 

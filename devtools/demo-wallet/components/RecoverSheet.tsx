@@ -5,7 +5,7 @@ import { SigningActions } from "./GuardianSigning";
 
 import { useState } from "react";
 
-import { type ActiveAccount, type ReplacementKey, randomSeedHex, submitKeepingKey } from "@/lib/accounts";
+import { type ActiveAccount, type ReplacementKey, submitKeepingKeys } from "@/lib/accounts";
 import { formatAmount, offeredPrice } from "@/lib/amounts";
 import { describeRule, sameRule } from "@/lib/policyChange";
 import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
@@ -13,13 +13,16 @@ import { errorText } from "@/lib/errorText";
 import { type Expectation, pendingStop } from "@/lib/faults";
 import { type AccountState, type DelayParams, type NodeApi, withOwnerKey } from "@/lib/nodeApi";
 import {
-  newKeyLine,
+  makeNewKeys,
+  type NewKey,
+  newKeysLine,
   type RecoveryContext,
   brokenRecoveryRule,
   expectRecoveryAnswer,
-  withOneKey,
+  withNewKeys,
   recoveryRowIndex,
   isRecoveryRow,
+  theNewKeys,
 } from "@/lib/recovery";
 import { type SentTransaction, describeSent, utcTime } from "@/lib/sentLog";
 import type { ActionPreview, ActionRequest } from "@/lib/signer/protocol";
@@ -33,9 +36,9 @@ interface RecoverSheetProps {
   api: NodeApi;
   signer: SignerClient;
   networkId: number;
-  /** The recovered account's scheme, which the new key is of unless another is picked. */
+  /** The recovered account's scheme, which the new keys are of unless another is picked. */
   scheme: string;
-  /** The schemes the network accepts, which the new key may be of. */
+  /** The schemes the network accepts, which the new keys may be of. */
   schemes: string[];
   delayParams: DelayParams;
   /** The account recovered: its guardian signs. */
@@ -65,8 +68,13 @@ interface Review {
   plan: SigningPlan;
   /** The request reviewed, which Confirm signs. */
   request: ActionRequest;
-  /** The new key's scheme and seed, which the wallet keeps once the recovery is sent. */
-  newKey: { scheme: string; seed: string };
+  /**
+   * The new keys, one for each of the account's keys, which the wallet keeps before it shares the
+   * request or submits the recovery.
+   */
+  newKeys: NewKey[];
+  /** The line the review and the sent log show for the new keys. */
+  keysLine: string;
   rule: string;
   /** How long it waits, in seconds, under the policy in force. */
   delaySeconds: number;
@@ -83,9 +91,16 @@ type Step =
   | { kind: "form"; error: string | undefined; busy: boolean }
   | { kind: "review"; review: Review }
   | { kind: "signing"; review: Review }
-  | { kind: "done"; sent: SentTransaction; external: boolean; expectation: Expectation | undefined };
+  | {
+      kind: "done";
+      sent: SentTransaction;
+      external: boolean;
+      expectation: Expectation | undefined;
+      /** How many keys the recovery made in this browser. */
+      numNewKeys: number;
+    };
 
-/** The guardian alone replaces the account's keys with a key made in this browser. */
+/** The guardian alone replaces the account's keys with as many keys made in this browser. */
 export function RecoverSheet(props: RecoverSheetProps) {
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined, busy: false });
   const [newScheme, setNewScheme] = useState(props.scheme);
@@ -94,6 +109,8 @@ export function RecoverSheet(props: RecoverSheetProps) {
   const [chosen, setChosen] = useState<number>();
   const recoveryRules = policy.changePolicyTriplets.map((row, i) => ({ row, i })).filter(({ row }) => isRecoveryRow(row));
   const index = recoveryRules.find(({ i }) => i === chosen)?.i ?? recoveryRowIndex(policy);
+  // The keys in force as last read: Review reads them again and makes a new key for each.
+  const numKeys = policy.keys.length;
 
   async function review() {
     const fail = (error: string) => setStep({ kind: "form", error, busy: false });
@@ -125,8 +142,9 @@ export function RecoverSheet(props: RecoverSheetProps) {
         if (!props.checksOff) return fail(broken.text);
         warnings.push(broken.text);
       }
-      const seed = randomSeedHex(await props.signer.seedLength(newScheme));
-      const newKey = await props.signer.loadKey({ kind: "seed", scheme: newScheme, seed });
+      // A new key for each of the account's keys: every threshold of a policy is at most its number
+      // of keys, so the recovered policy keeps the account's rules and thresholds as they are.
+      const { newKeys, slots } = await makeNewKeys(props.signer, newScheme, current.keys.length);
       const request: ActionRequest = {
         network: props.networkId,
         nonce: mine.nonce,
@@ -134,22 +152,24 @@ export function RecoverSheet(props: RecoverSheetProps) {
         priority: "1",
         signingMode: "guardian",
         sender: props.me.address,
-        action: { kind: "changePolicy", tripletIndex, proposedPolicy: withOneKey(current, newKey.keySlot) },
+        action: { kind: "changePolicy", tripletIndex, proposedPolicy: withNewKeys(current, slots, true) },
       };
       const plan = await prepareSigning(props, mine, request);
-      // A guardian-only reply is itself executable. Keep its key before sharing the request,
+      // A guardian-only reply is itself executable. Keep its keys before sharing the request,
       // even if the requester later closes the review or another wallet submits the reply.
       if (plan.external) {
         const { download } = plan.external;
         plan.external.download = () => {
-          props.onKeepReplacementKey({ address: props.me.address, scheme: newScheme, seed, createdAt: Date.now() });
+          const createdAt = Date.now();
+          for (const newKey of newKeys) props.onKeepReplacementKey({ address: props.me.address, ...newKey, createdAt });
           return download();
         };
       }
-      const preview = await props.signer.previewAction(plan.guardian?.key ?? props.me.key, request, {
+      const preview = await props.signer.previewAction(props.me.key, request, {
         policy: current,
         basePrice: props.nextBasePrice,
         balance: mine.balance,
+        ...plan.counts,
       });
       const row = current.changePolicyTriplets[tripletIndex];
       setStep({
@@ -157,7 +177,8 @@ export function RecoverSheet(props: RecoverSheetProps) {
         review: {
           plan,
           request,
-          newKey: { scheme: newScheme, seed },
+          newKeys,
+          keysLine: newKeysLine(newScheme, newKeys.length, true),
           rule: row === undefined ? "none" : describeRule(row),
           delaySeconds: DELAY_SECONDS[row?.delay ?? 0]!,
           now,
@@ -179,11 +200,11 @@ export function RecoverSheet(props: RecoverSheetProps) {
     try {
       const signed = await review.plan.sign(approval);
       const sentAt = Date.now();
-      const key = { address: props.me.address, ...review.newKey, createdAt: sentAt };
+      const keys = review.newKeys.map((newKey) => ({ address: props.me.address, ...newKey, createdAt: sentAt }));
       const submit = () => props.api.submitSigned(signed.raw, signed.hash);
       const answer = review.plan.external
         ? await submit()
-        : await submitKeepingKey(submit, key, props.onKeepReplacementKey, props.onDropReplacementKey);
+        : await submitKeepingKeys(submit, keys, props.onKeepReplacementKey, props.onDropReplacementKey);
       const sent: SentTransaction = {
         kind: "change",
         hash: signed.hash,
@@ -198,10 +219,12 @@ export function RecoverSheet(props: RecoverSheetProps) {
         signingMs: Math.round(signed.signingMs),
         answer,
         status: undefined,
-        change: [`Recovery · signed by the guardian alone, ${review.plan.guardian?.label}`, newKeyLine(review.newKey.scheme)],
+        change: [`Recovery · signed by the guardian alone, ${review.plan.guardian?.label}`, review.keysLine],
       };
       props.onSent(sent);
-      setStep({ kind: "done", sent, external: !!review.plan.external, expectation: review.expectation });
+      setStep({
+        kind: "done", sent, external: !!review.plan.external, expectation: review.expectation, numNewKeys: review.newKeys.length,
+      });
     } catch (error) {
       setStep({ kind: "form", error: errorText(error), busy: false });
     }
@@ -215,8 +238,18 @@ export function RecoverSheet(props: RecoverSheetProps) {
             <h2 id="recover-title">Recover</h2>
             <div className="step">Step 1 of 2</div>
             <p>
-              The guardian, {guardian?.label ?? "none"}, signs alone a change that makes a new key, made in this browser,
-              the account&apos;s one key. Use it when the owner&apos;s key is lost.
+              {numKeys === 1 ? (
+                <>
+                  The guardian, {guardian?.label ?? "none"}, signs alone a change that makes a new key, made in this
+                  browser, the account&apos;s one key. Use it when the owner&apos;s key is lost.
+                </>
+              ) : (
+                <>
+                  The guardian, {guardian?.label ?? "none"}, signs alone a change that replaces the account&apos;s{" "}
+                  {numKeys} keys with {numKeys} new keys, made in this browser, so that its rules keep their
+                  thresholds. Use it when the owner&apos;s keys are lost.
+                </>
+              )}
             </p>
             {recoveryRules.length > 1 && (
               <div className="field">
@@ -233,11 +266,11 @@ export function RecoverSheet(props: RecoverSheetProps) {
             ) : (
               <p className="note">
                 Recovery rule · {describeRule(policy.changePolicyTriplets[index]!)}. Once it is in force, the wallet signs
-                for this account with the new key.
+                for this account with {theNewKeys(numKeys)}.
               </p>
             )}
             {props.schemes.length > 1 && (
-              <SchemeSelect id="recover-new-scheme" label="Scheme of the new key" schemes={props.schemes}
+              <SchemeSelect id="recover-new-scheme" label={`Scheme of ${theNewKeys(numKeys)}`} schemes={props.schemes}
                 value={newScheme} onChange={setNewScheme} />
             )}
             {step.error !== undefined && <p className="error">{step.error}</p>}
@@ -272,16 +305,16 @@ export function RecoverSheet(props: RecoverSheetProps) {
             {step.sent.answer.kind === "accepted" && <p>{describeSent(step.sent)}. Activity shows it.</p>}
             {step.sent.answer.kind === "unconfirmed" && (
               <p className="note">
-                Submission is unconfirmed ({step.sent.answer.reason}). The wallet keeps the new key and asks for the
-                recovery&apos;s status; Activity shows whether it lands.
+                Submission is unconfirmed ({step.sent.answer.reason}). The wallet keeps {theNewKeys(step.numNewKeys)} and
+                asks for the recovery&apos;s status; Activity shows whether it lands.
               </p>
             )}
             {step.sent.answer.kind === "refused" && (
               <p className="error">
                 The node refused it: {step.sent.answer.reason}.{" "}
                 {step.external
-                  ? "The wallet keeps the new key in case another wallet submits the signed recovery."
-                  : "The wallet will not sign with the new key."}
+                  ? `The wallet keeps ${theNewKeys(step.numNewKeys)} in case another wallet submits the signed recovery.`
+                  : `The wallet will not sign with ${theNewKeys(step.numNewKeys)}.`}
               </p>
             )}
             {step.expectation !== undefined && <NodeAnswer expectation={step.expectation} answer={step.sent.answer} fault={undefined} />}
@@ -315,7 +348,7 @@ function RecoverReview(props: {
       <h2 id="recover-title">Review</h2>
       <div className="step">Step 2 of 2</div>
       <ul className="review-transfers">
-        <li>{newKeyLine(review.newKey.scheme)}</li>
+        <li>{review.keysLine}</li>
         <li>Rule · {review.rule}</li>
       </ul>
       <p className="note">

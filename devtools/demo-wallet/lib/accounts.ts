@@ -28,9 +28,9 @@ export interface OwnAccount {
 }
 
 /**
- * A key this browser made to replace the keys of the account at `address`, by a recovery or by a
- * key rotation: once that change is in force, the account's policy names this key, and it signs
- * for the account. For devnet use only.
+ * A key this browser made for the account at `address`, by a recovery, a key rotation or a change
+ * that adds keys beside the account's: once that change is in force, the account's policy names
+ * this key, and it signs for the account. For devnet use only.
  */
 export interface ReplacementKey {
   /** The account's address, which the key does not give. */
@@ -61,7 +61,7 @@ export function mergeReplacementKeys(stored: ReplacementKey[], held: Replacement
   return [...bySeed.values()].sort((first, second) => first.createdAt - second.createdAt);
 }
 
-/** The keys of `keys` whose recovery or key rotation was not refused, which the wallet may sign with. */
+/** The keys of `keys` whose change was not refused, which the wallet may sign with. */
 export const usableReplacementKeys = (keys: ReplacementKey[]): ReplacementKey[] => keys.filter((key) => !key.refused);
 
 /**
@@ -105,14 +105,24 @@ export interface ActiveAccount {
   /** One to three characters for the avatar. */
   badge: string;
   address: string;
+  /**
+   * The first of `ownerKeys`, which prices the account's actions. Its own account sends unless
+   * `sender` names another.
+   */
   key: KeyRef;
+  /**
+   * The keys this wallet holds that sign as the account's owner under its policy in force, as
+   * last read, `key` first: as many of them sign as a rule asks.
+   */
+  ownerKeys: KeyRef[];
   /** Its guardian, which co-signs its transfers; `undefined` for an account with none. */
   guardian?: Guardian;
   setup?: PolicyView;
   keySlot: KeySlot;
   /**
    * The account the key signs for when it is not the key's own: `address`, for an account a
-   * recovery or a key rotation gave this key. Every action of the account names it as its sender.
+   * change made in this browser gave this key (a `ReplacementKey`). Every action of the account
+   * names it as its sender.
    */
   sender?: string;
 }
@@ -122,12 +132,26 @@ export function withSender<Request extends object>(me: Pick<ActiveAccount, "send
   return me.sender === undefined ? request : { ...request, sender: me.sender };
 }
 
-/** An account's guardian: its address, and the key the wallet co-signs with, when it has it. */
+/** An account's guardian: its address, and the keys the wallet co-signs with, when it has them. */
 export interface Guardian {
   address: string;
   label: string;
-  /** `undefined` when the wallet cannot derive the guardian's key: it then cannot co-sign. */
-  key: KeyRef | undefined;
+  /**
+   * The guardian's keys the wallet signs with, as many as it approves with. Empty when the wallet
+   * does not hold that many: another wallet then approves.
+   */
+  keys: KeyRef[];
+}
+
+/** Whether the wallet signs for `guardian` with a funded devnet key, which anyone can derive. */
+export function signsWithDevnetKey(guardian: Guardian): boolean {
+  return guardian.keys.some((key) => key.kind === "funded");
+}
+
+/** A guardian as its policy in force reads. */
+export interface ResolvedGuardian extends Guardian {
+  /** How many signatures it approves with: its threshold as a guardian. */
+  threshold: number;
 }
 
 /** The funded key depends only on the network, enabled schemes and account index. */
@@ -188,25 +212,25 @@ export function withImportedKeys(held: ReplacementKey[], imported: ReplacementKe
 }
 
 /**
- * Submits by `submit` a change that installs `key`, keeping the key by `keep` before the node
+ * Submits by `submit` a change that installs `keys`, keeping each key by `keep` before the node
  * answers, and through an unconfirmed answer: the change may be in the pool, and once in force
- * this key is the account's only one. Only a refusal, by the node or by the network before any
- * node saw it (`submit` throws), marks it refused by `drop`.
+ * these keys may be the only ones the wallet holds for the account. Only a refusal, by the node
+ * or by the network before any node saw it (`submit` throws), marks them refused by `drop`.
  */
-export async function submitKeepingKey(
+export async function submitKeepingKeys(
   submit: () => Promise<SubmitOutcome>,
-  key: ReplacementKey,
+  keys: ReplacementKey[],
   keep: (key: ReplacementKey) => void,
   drop: (key: ReplacementKey) => void,
 ): Promise<SubmitOutcome> {
-  keep(key);
+  for (const key of keys) keep(key);
   let answer;
   try {
     answer = await submit();
   } catch (error) {
-    drop(key);
+    for (const key of keys) drop(key);
     throw error;
   }
-  if (answer.kind === "refused") drop(key);
+  if (answer.kind === "refused") for (const key of keys) drop(key);
   return answer;
 }

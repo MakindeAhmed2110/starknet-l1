@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ActiveAccount, Guardian } from "@/lib/accounts";
+import { type ActiveAccount, type Guardian, signsWithDevnetKey } from "@/lib/accounts";
 import { errorText } from "@/lib/errorText";
 import type { GuardianWallet } from "@/lib/guardian";
 import { type PolicyForm, delayText } from "@/lib/policyChange";
@@ -178,7 +178,7 @@ export function GuardianSettings(props: SettingsProps) {
   }
 
   const guardian = resolved?.address === address ? resolved : wallet ? undefined : me.guardian;
-  const external = !guardian?.key;
+  const external = !guardian?.keys.length;
   const label = guardian?.label ?? labelOf(address);
   const name = label === shortAddress(address) && external ? "External guardian" : label;
   const summary = [
@@ -191,7 +191,7 @@ export function GuardianSettings(props: SettingsProps) {
     const rows = form[kind];
     const editable = kind === "transferTriplets" ? rows : rows.filter((row) => !isRecoveryRow(row));
     const rule = editable[0];
-    if (editable.length !== 1 || rule?.ownerThreshold !== 1) return null;
+    if (editable.length !== 1 || !rule || rule.ownerThreshold === 0) return null;
     return (
       <label className="security-row">
         <span>
@@ -239,9 +239,11 @@ export function GuardianSettings(props: SettingsProps) {
             <Icon name={external ? "out" : "key"} size={14} />
             {external
               ? "Approval required"
-              : guardian.key?.kind === "funded"
+              : signsWithDevnetKey(guardian)
                 ? "Public devnet key"
-                : "Key in this browser"}
+                : guardian.keys.length === 1
+                  ? "Key in this browser"
+                  : `${guardian.keys.length} keys in this browser`}
           </span>
         )}
       </div>
@@ -258,8 +260,16 @@ export function GuardianSettings(props: SettingsProps) {
         </button>
       </div>
       <div className="security">
-        {toggle("transferTriplets", "Co-sign transfers", "Require both signatures to send transfers.")}
-        {toggle("changePolicyTriplets", "Co-sign policy changes", "Require both signatures to edit the policy.")}
+        {toggle(
+          "transferTriplets",
+          "Co-sign transfers",
+          "Require the guardian’s signatures as well to send transfers.",
+        )}
+        {toggle(
+          "changePolicyTriplets",
+          "Co-sign policy changes",
+          "Require the guardian’s signatures as well to edit the policy.",
+        )}
       </div>
     </>
   );

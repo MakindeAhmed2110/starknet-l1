@@ -56,6 +56,8 @@ let followedTowers: string[] = [];
 let alerts: Record<string, unknown> = {};
 /** The addresses whose account reads the fake node answers with an error. */
 let failingAccounts = new Set<string>();
+/** Each signAction message `FundedKeysWorker` was sent, in order. */
+let signRequests: unknown[] = [];
 const DELAY_PARAMS = {
   max_policy_change_tip: "10",
   max_alert_tip: "10",
@@ -67,8 +69,13 @@ const policy = {
   threshold_as_watcher: null, guardian: null, watchers: [],
 };
 let towers = new Set<string>();
-/** The public key an account's policy in force names, by address, in place of `policy`'s. */
-let keysInForce: Record<string, string> = {};
+/** The public keys an account's policy in force names, by address, in place of `policy`'s. */
+let keysInForce: Record<string, string[]> = {};
+/**
+ * How many owner keys the transfer rule of an account's policy in force asks for, by address, in
+ * place of `policy`'s.
+ */
+let transferOwnerThresholds: Record<string, number> = {};
 /** The scheme of the keys `keysInForce` names, as the node names it. */
 let schemeInForce = "slh_blake2s_128s";
 /** The wire IDs of the schemes the test worker makes keys of. */
@@ -192,9 +199,16 @@ class FundedKeysWorker extends SilentWorker {
       setTimeout(() => (this.onmessage as (event: { data: unknown }) => void)({ data }), 0);
     };
     if (message.op === "previewAction") {
-      return reply({ id: message.id, ok: true, value: { gas: 60_000, maxFee: "120000", balanceAfter: "130000" } });
+      return reply({
+        id: message.id, ok: true,
+        value: {
+          waits: false, bodyBytes: 120, gas: 60_000, leastGas: 60_000, maxGas: 80_000, totalAmount: "1", maxFee: "120000",
+          feeAtBasePrice: "60000", burnedAtBasePrice: "60000", tipAtBasePrice: "0", balanceAfter: "130000",
+        },
+      });
     }
     if (message.op === "signAction") {
+      signRequests.push(sent);
       return reply({ id: message.id, ok: true, value: { hash: delayedHash, raw: "0x01", signingMs: 25 } });
     }
     if (message.op === "loadKey" && message.key?.kind === "seed") {
@@ -321,7 +335,10 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
             ...policy,
             ...(keysInForce[String(params?.address)] === undefined
               ? {}
-              : { keys: [[{ scheme: schemeInForce, public_key: keysInForce[String(params?.address)] }, null]] }),
+              : { keys: keysInForce[String(params?.address)]!.map((public_key) => [{ scheme: schemeInForce, public_key }, null]) }),
+            transfer_triplets: [
+              { ...row, owner_threshold: transferOwnerThresholds[String(params?.address)] ?? row.owner_threshold },
+            ],
             watchers: followedTowers, threshold_as_watcher: towers.has(String(params?.address)) ? 1 : null },
         },
       };
@@ -370,11 +387,13 @@ describe("WalletApp", () => {
     missingHeights = new Set();
     towers = new Set();
     keysInForce = {};
+    transferOwnerThresholds = {};
     schemeInForce = "slh_blake2s_128s";
     pendingChange = null;
     followedTowers = [];
     alerts = {};
     failingAccounts = new Set();
+    signRequests = [];
   });
   afterEach(() => {
     cleanup();
@@ -908,7 +927,7 @@ describe("WalletApp", () => {
     await waitFor(() => expect(node.accountReads).toBeGreaterThan(0));
     expect(screen.queryByText("A replacement, made in this browser")).toBeNull();
 
-    keysInForce = { [recovered]: RECOVERY_PUBLIC_KEY };
+    keysInForce = { [recovered]: [RECOVERY_PUBLIC_KEY] };
     // The wallet reads accounts again on a new head.
     chainHead = 11;
     headHash = "0x" + chainHead.toString(16).padStart(64, "0");
@@ -941,7 +960,7 @@ describe("WalletApp", () => {
     await waitFor(() => expect(node.accountReads).toBeGreaterThan(0));
     expect(screen.queryByText("A replacement, made in this browser")).toBeNull();
 
-    keysInForce = { [mine]: "0x" + "0b".repeat(32) };
+    keysInForce = { [mine]: ["0x" + "0b".repeat(32)] };
     chainHead = 11;
     headHash = "0x" + chainHead.toString(16).padStart(64, "0");
     await act(async () => {
@@ -950,8 +969,64 @@ describe("WalletApp", () => {
     expect(await screen.findByText("A replacement, made in this browser")).toBeTruthy();
   });
 
+  it("signs with the account's own key and a key added in this browser once the policy in force names both", async () => {
+    vi.stubGlobal("Worker", BytesKeysWorker);
+    const network = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
+    const mine = "0x" + "0a".repeat(32);
+    window.localStorage.setItem(
+      `${network}:own-accounts`,
+      JSON.stringify([{ label: "My account 1", scheme: "SLH-BLAKE2s-128s", seed: "0x" + "0a".repeat(48), address: mine, createdAt: 1 }]),
+    );
+    window.localStorage.setItem(`${network}:choice`, JSON.stringify({ kind: "own", address: mine }));
+    window.localStorage.setItem(
+      `${network}:replacement-keys`,
+      JSON.stringify([{ address: mine, scheme: "SLH-BLAKE2s-128s", seed: "0x" + "0b".repeat(48), createdAt: 2 }]),
+    );
+    // The change that adds the key is not in force yet: the policy names the account's own key and
+    // one this browser does not hold.
+    keysInForce = { [mine]: [mine, "0x" + "0d".repeat(32)] };
+    transferOwnerThresholds = { [mine]: 2 };
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    render(<WalletApp />);
+    const send = await screen.findByRole("button", { name: "Send" });
+    await waitFor(() => expect(send).toHaveProperty("disabled", false));
+    fireEvent.click(send);
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "0x" + "0c".repeat(32) } });
+    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    expect(await screen.findByText("This rule needs 2 owner keys. This wallet holds 1 of the account’s keys.")).toBeTruthy();
+    expect(screen.queryByText("Owner keys")).toBeNull();
+
+    keysInForce = { [mine]: [mine, "0x" + "0b".repeat(32)] };
+    chainHead = 11;
+    headHash = "0x" + chainHead.toString(16).padStart(64, "0");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(await screen.findByText("2 in this browser")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign with 2 keys" }));
+    // The account's own key still signs first, for its own account: no replacement stands in for it.
+    expect(screen.queryByText("A replacement, made in this browser")).toBeNull();
+    await waitFor(() => expect(signRequests).toHaveLength(1));
+    expect(signRequests[0]).toMatchObject({
+      signers: {
+        owners: [
+          { kind: "seed", scheme: "SLH-BLAKE2s-128s", seed: "0x" + "0a".repeat(48) },
+          { kind: "seed", scheme: "SLH-BLAKE2s-128s", seed: "0x" + "0b".repeat(48) },
+        ],
+        guardians: [],
+      },
+    });
+    expect(signRequests[0]).not.toHaveProperty("request.sender");
+  });
+
   it("names the scheme of a replacement key of another scheme once the policy in force names it", async () => {
     vi.stubGlobal("Worker", BytesKeysWorker);
+    // A key signs only in a scheme the network accepts.
+    networkSchemes = ["slh_blake2s_128s", "slh_blake2s_128f"];
     const network = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
     const mine = "0x" + "0a".repeat(32);
     window.localStorage.setItem(
@@ -968,9 +1043,11 @@ describe("WalletApp", () => {
     vi.stubGlobal("fetch", fetchImpl);
     render(<WalletApp />);
     await waitFor(() => expect(node.accountReads).toBeGreaterThan(0));
-    expect(await screen.findByText("SLH-BLAKE2s-128s")).toBeTruthy();
+    // The network's schemes are offered for new accounts too: the scheme the wallet signs in is its fact's value.
+    const signingScheme = () => screen.getByText("Signature scheme").nextElementSibling?.textContent;
+    await waitFor(() => expect(signingScheme()).toBe("SLH-BLAKE2s-128s"));
 
-    keysInForce = { [mine]: "0x" + "0b".repeat(32) };
+    keysInForce = { [mine]: ["0x" + "0b".repeat(32)] };
     schemeInForce = "slh_blake2s_128f";
     chainHead = 11;
     headHash = "0x" + chainHead.toString(16).padStart(64, "0");
@@ -978,8 +1055,7 @@ describe("WalletApp", () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
     await screen.findByText("A replacement, made in this browser");
-    expect(screen.getByText("SLH-BLAKE2s-128f")).toBeTruthy();
-    expect(screen.queryByText("SLH-BLAKE2s-128s")).toBeNull();
+    expect(signingScheme()).toBe("SLH-BLAKE2s-128f");
   });
 
   it("names who sent a transfer that waited, from the block that includes it, once it is released", async () => {

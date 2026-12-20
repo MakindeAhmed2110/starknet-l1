@@ -11,11 +11,10 @@ import {
   type ActiveAccount,
   type ReplacementKey,
   fundedKeyRef,
-  randomSeedHex,
-  submitKeepingKey,
+  submitKeepingKeys,
   withSender,
 } from "@/lib/accounts";
-import { isRecoveryRow, withRecoveryRow, newKeyLine, withOneKey } from "@/lib/recovery";
+import { isRecoveryRow, makeNewKeys, type NewKey, newKeysLine, theNewKeys, withNewKeys, withRecoveryRow } from "@/lib/recovery";
 import { SchemeSelect } from "./SchemeSelect";
 import { formatAmount, offeredPriceAtLeast } from "@/lib/amounts";
 import {
@@ -37,9 +36,17 @@ import {
 } from "@/lib/policyChange";
 import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
 import { type Expectation, pendingStop, tamperRaw } from "@/lib/faults";
-import { type AccountState, type DelayParams, MAX_TRIPLETS, type NodeApi, withOwnerKey } from "@/lib/nodeApi";
+import {
+  type AccountState,
+  type DelayParams,
+  MAX_GUARDIAN_SIGNATURES,
+  MAX_KEYS,
+  MAX_TRIPLETS,
+  type NodeApi,
+  withOwnerKey,
+} from "@/lib/nodeApi";
 import { type SentTransaction, describeSent, utcTime } from "@/lib/sentLog";
-import type { ActionPreview, ActionRequest, PolicyView } from "@/lib/signer/protocol";
+import type { ActionPreview, ActionRequest, PolicyView, Triplet } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
 
 import { Icon, MiniButton, type IconName } from "./Icons";
@@ -108,8 +115,8 @@ interface Review {
   warnings: string[];
   /** The scheme of `key`, which the review and the sent line name. */
   signingScheme: string;
-  /** The key the change makes the account's one key, for a key rotation. */
-  newKey: { scheme: string; seed: string } | undefined;
+  /** The keys the change makes in this browser: the account's new keys once it is in force. */
+  newKeys: NewKey[];
 }
 
 type Step =
@@ -121,7 +128,8 @@ type Step =
       kind: "done";
       sent: SentTransaction;
       expectation: Expectation | undefined;
-      newKey: boolean;
+      /** How many keys the change made in this browser. */
+      numNewKeys: number;
       signingScheme: string;
     };
 
@@ -149,12 +157,15 @@ function PolicyEditor(props: PolicySheetProps) {
     return address;
   }
   const mode = section === "Cancel transfers" ? "cancel" : "change";
+  // A change rule the wallet signs as the owner asks at least one owner key and no more than it holds.
+  const signable = (row: Triplet, numKeys: number) => row.ownerThreshold >= 1 && row.ownerThreshold <= numKeys;
   const defaultIndex = Math.max(
     0,
-    inForce.changePolicyTriplets.findIndex((row) => row.ownerThreshold === 1),
+    inForce.changePolicyTriplets.findIndex((row) => signable(row, props.me.ownerKeys.length)),
   );
   const [form, setForm] = useState(() => formOf(inForce));
   const [rotate, setRotate] = useState(false);
+  const [numAddedKeys, setNumAddedKeys] = useState(0);
   const [newScheme, setNewScheme] = useState(props.scheme);
   const [index, setIndex] = useState(defaultIndex);
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined, busy: false });
@@ -169,6 +180,7 @@ function PolicyEditor(props: PolicySheetProps) {
     setIndex(defaultIndex);
     setEditing(undefined);
     setRotate(false);
+    setNumAddedKeys(0);
     setQuery("");
     setGuardianQuery("");
     setPicking(false);
@@ -207,17 +219,26 @@ function PolicyEditor(props: PolicySheetProps) {
       ? "This change removes the recovery rule."
       : `Let ${guardian} change the policy alone, including replacing keys. Adds a policy rule with the first rule’s delay.`;
   }
-  // The new public key is generated only when the user reviews the draft.
-  const changes = comparePolicies(policy, edited).count + Number(mode === "change" && rotate);
-  const incomplete = mode === "change" && !!query.trim();
-  const unfinishedGuardian = mode === "change" && (picking || !!guardianQuery.trim());
-  const rotationConflict =
+  // The new keys are made only when the user reviews the draft: a rotation's one key, and those
+  // added beside the account's keys or the rotation's.
+  const numNewKeys = mode === "change" ? Number(rotate) + numAddedKeys : 0;
+  const numProposedKeys = (rotate ? 0 : policy.keys.length) + numNewKeys;
+  // The keys this wallet signs with once the change is in force.
+  const numHeldKeys = (rotate ? 0 : props.me.ownerKeys.length) + numNewKeys;
+  // How many keys the form can add beside the keys in force, or beside a rotation's one key.
+  const maxAddedKeysWhen = (rotating: boolean) => MAX_KEYS - (rotating ? 1 : policy.keys.length);
+  const maxAddedKeys = maxAddedKeysWhen(rotate);
+  const changes = comparePolicies(policy, edited).count + Number(numNewKeys > 0);
+  // A threshold above the proposed keys, such as one a rotation to fewer keys leaves, is for the
+  // user to lower before Review. With the checks off, Review shows the ledger's refusal of it.
+  const thresholdAboveKeys =
     !props.checksOff &&
     mode === "change" &&
-    rotate &&
-    ([...form.transferTriplets, ...form.changePolicyTriplets].some((row) => row.ownerThreshold > 1) ||
-      (edited.thresholdAsGuardian ?? 0) > 1 ||
-      (edited.thresholdAsWatcher ?? 0) > 1);
+    ([...form.transferTriplets, ...form.changePolicyTriplets].some((row) => row.ownerThreshold > numProposedKeys) ||
+      (edited.thresholdAsGuardian ?? 0) > numProposedKeys ||
+      (edited.thresholdAsWatcher ?? 0) > numProposedKeys);
+  const incomplete = mode === "change" && !!query.trim();
+  const unfinishedGuardian = mode === "change" && (picking || !!guardianQuery.trim());
   function navigate(next: Section) {
     setSection(next);
     setInfo(false);
@@ -237,15 +258,9 @@ function PolicyEditor(props: PolicySheetProps) {
       const hasPending = props.submission?.nonce === mine.nonce;
       const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
       if (pendingError !== undefined) return fail(pendingError);
-      // A rotation's key is made at Review, so the preview signs over the policy that names it.
-      const newKey =
-        mode === "change" && rotate
-          ? { scheme: newScheme, seed: randomSeedHex(await props.signer.seedLength(newScheme)) }
-          : undefined;
-      const proposedPolicy =
-        newKey === undefined
-          ? edited
-          : withOneKey(edited, (await props.signer.loadKey({ kind: "seed", ...newKey })).keySlot);
+      // New keys are made at Review, so the preview signs over the policy that names them.
+      const { newKeys, slots: newSlots } = await makeNewKeys(props.signer, newScheme, numNewKeys);
+      const proposedPolicy = newKeys.length === 0 ? edited : withNewKeys(edited, newSlots, rotate);
       if (mode === "change" && changes === 0) {
         const text = "Nothing differs from the policy in force. To cancel the waiting transfers, pick that instead.";
         if (!props.checksOff) return fail(text);
@@ -290,6 +305,7 @@ function PolicyEditor(props: PolicySheetProps) {
         policy,
         basePrice: props.nextBasePrice,
         balance: mine.balance,
+        ...plan.counts,
       });
       setStep({
         kind: "review",
@@ -299,7 +315,7 @@ function PolicyEditor(props: PolicySheetProps) {
           cancelOnly: mode === "cancel",
           lines: [
             ...describeChange(draft.proposedPolicy, labelOf),
-            ...(newKey === undefined ? [] : [newKeyLine(newKey.scheme)]),
+            ...(newKeys.length === 0 ? [] : [newKeysLine(newScheme, newKeys.length, rotate)]),
           ],
           delaySeconds: DELAY_SECONDS[policy.changePolicyTriplets[draft.tripletIndex]?.delay ?? 0]!,
           now,
@@ -312,7 +328,7 @@ function PolicyEditor(props: PolicySheetProps) {
           warnings,
           plan,
           signingScheme: props.scheme,
-          newKey,
+          newKeys,
         },
       });
     } catch (error) {
@@ -327,11 +343,11 @@ function PolicyEditor(props: PolicySheetProps) {
       const sentAt = Date.now();
       const submit = () => props.api.submitSigned(tamperRaw(review.fault, signed.raw), signed.hash);
       const answer =
-        review.newKey === undefined
+        review.newKeys.length === 0
           ? await submit()
-          : await submitKeepingKey(
+          : await submitKeepingKeys(
               submit,
-              { address: props.me.address, ...review.newKey, createdAt: sentAt },
+              review.newKeys.map((newKey) => ({ address: props.me.address, ...newKey, createdAt: sentAt })),
               props.onKeepReplacementKey,
               props.onDropReplacementKey,
             );
@@ -358,7 +374,7 @@ function PolicyEditor(props: PolicySheetProps) {
         kind: "done",
         sent,
         expectation: review.expectation,
-        newKey: review.newKey !== undefined,
+        numNewKeys: review.newKeys.length,
         signingScheme: review.signingScheme,
       });
     } catch (error) {
@@ -443,7 +459,7 @@ function PolicyEditor(props: PolicySheetProps) {
                   kind={kind}
                   setKind={setKind}
                   guardian={guardian}
-                  ownerCount={policy.keys.length}
+                  ownerCount={numProposedKeys}
                   editing={editing}
                   setEditing={setEditing}
                   onChange={setForm}
@@ -495,22 +511,28 @@ function PolicyEditor(props: PolicySheetProps) {
                       />
                     </label>
                   </div>
-                  <details className="more" open={props.checksOff || rotate || !form.guardian}>
-                    <summary>Alerts &amp; signing key <Icon name="down" size={14} /></summary>
+                  <details className="more" open={props.checksOff || numNewKeys > 0 || !form.guardian}>
+                    <summary>Alerts &amp; signing keys <Icon name="down" size={14} /></summary>
                     <div className="security">
-                      {props.checksOff ? (
+                      {props.checksOff || numProposedKeys > 1 || thresholdAboveKeys ? (
                         <>
-                          <p className="hint">Off disables a role. Choose 0 to test a zero threshold.</p>
+                          {props.checksOff && <p className="hint">Off disables a role. Choose 0 to test a zero threshold.</p>}
                           <RoleThreshold
                             label="Watcher threshold"
                             hint="Signatures to send a watchtower alert."
                             value={form.thresholdAsWatcher}
+                            values={props.checksOff ? testThresholds : thresholdsUpTo(numProposedKeys)}
                             onChange={(thresholdAsWatcher) => setForm({ ...form, thresholdAsWatcher })}
                           />
                           <RoleThreshold
                             label="Guardian threshold"
                             hint="Signatures when this account guards another account."
                             value={form.thresholdAsGuardian}
+                            values={
+                              props.checksOff
+                                ? testThresholds
+                                : thresholdsUpTo(Math.min(numProposedKeys, MAX_GUARDIAN_SIGNATURES))
+                            }
                             onChange={(thresholdAsGuardian) => setForm({ ...form, thresholdAsGuardian })}
                           />
                         </>
@@ -526,7 +548,7 @@ function PolicyEditor(props: PolicySheetProps) {
                             aria-label="Send alerts"
                             checked={form.thresholdAsWatcher !== null}
                             onChange={(e) =>
-                              setForm({ ...form, thresholdAsWatcher: e.target.checked ? (policy.thresholdAsWatcher ?? 1) : null })
+                              setForm({ ...form, thresholdAsWatcher: e.target.checked ? 1 : null })
                             }
                           />
                         </label>
@@ -544,13 +566,32 @@ function PolicyEditor(props: PolicySheetProps) {
                           role="switch"
                           aria-label="Replace signing key"
                           checked={rotate}
-                          onChange={(e) => setRotate(e.target.checked)}
+                          onChange={(e) => {
+                            setRotate(e.target.checked);
+                            setNumAddedKeys((added) => Math.min(added, maxAddedKeysWhen(e.target.checked)));
+                          }}
                         />
                       </label>
-                      {rotate && props.schemes.length > 1 && (
+                      <div className="field">
+                        <label htmlFor="policy-added-keys">
+                          {rotate ? "More new keys, beside the new key" : "Add keys made in this browser"}
+                        </label>
+                        <select
+                          id="policy-added-keys"
+                          value={numAddedKeys}
+                          onChange={(e) => setNumAddedKeys(Number(e.target.value))}
+                        >
+                          {Array.from({ length: maxAddedKeys + 1 }, (_, count) => (
+                            <option key={count} value={count}>
+                              {count}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      {numNewKeys > 0 && props.schemes.length > 1 && (
                         <SchemeSelect
                           id="policy-new-scheme"
-                          label="Scheme of the new key"
+                          label={`Scheme of ${theNewKeys(numNewKeys)}`}
                           schemes={props.schemes}
                           value={newScheme}
                           onChange={setNewScheme}
@@ -577,7 +618,7 @@ function PolicyEditor(props: PolicySheetProps) {
                       <label htmlFor="authorize-change">Authorize this change</label>
                       <select id="authorize-change" value={index} onChange={(e) => setIndex(Number(e.target.value))}>
                         {policy.changePolicyTriplets.map((row, i) => (
-                          <option key={i} value={i} disabled={row.ownerThreshold !== 1}>
+                          <option key={i} value={i} disabled={!signable(row, props.me.ownerKeys.length)}>
                             {i + 1} · {describeRule(row)}
                           </option>
                         ))}
@@ -609,10 +650,12 @@ function PolicyEditor(props: PolicySheetProps) {
                       )}
                     </p>
                   )}
-                  {rotationConflict && (
-                    <p className="error">A single replacement key cannot meet a threshold above one.</p>
+                  {thresholdAboveKeys && (
+                    <p className="error">
+                      A threshold asks more keys than the proposed policy holds. Lower it, or keep more keys.
+                    </p>
                   )}
-                  {mode === "change" && !form.changePolicyTriplets.some((row) => row.ownerThreshold === 1) && (
+                  {mode === "change" && !form.changePolicyTriplets.some((row) => signable(row, numHeldKeys)) && (
                     <p className="note warn">
                       With these rules this wallet cannot sign future policy changes as the owner.
                     </p>
@@ -640,7 +683,12 @@ function PolicyEditor(props: PolicySheetProps) {
                 className="btn primary"
                 onClick={review}
                 disabled={
-                  step.busy || choosing || unfinishedGuardian || incomplete || rotationConflict || (mode === "change" && !changes && !props.checksOff)
+                  step.busy ||
+                  choosing ||
+                  unfinishedGuardian ||
+                  incomplete ||
+                  thresholdAboveKeys ||
+                  (mode === "change" && !changes && !props.checksOff)
                 }
               >
                 {step.busy ? "Checking…" : mode === "cancel" ? "Review cancellation" : "Review changes"}
@@ -702,7 +750,7 @@ function PolicyEditor(props: PolicySheetProps) {
           {step.sent.answer.kind === "refused" && (
             <p className="error">
               The node refused it: {step.sent.answer.reason}
-              {step.newKey && ". The wallet will not sign with the new key."}
+              {step.numNewKeys > 0 && `. The wallet will not sign with ${theNewKeys(step.numNewKeys)}.`}
             </p>
           )}
           {step.expectation !== undefined && (
@@ -720,12 +768,24 @@ function PolicyEditor(props: PolicySheetProps) {
   );
 }
 
+/** The thresholds a role offers beside Off with the checks off: 0 up to one past the key limit. */
+const testThresholds = Array.from({ length: MAX_TEST_THRESHOLD + 1 }, (_, threshold) => threshold);
+
+/** The thresholds from 1 to `max`, which a role offers with the checks on. */
+function thresholdsUpTo(max: number): number[] {
+  return Array.from({ length: max }, (_, index) => index + 1);
+}
+
 function RoleThreshold(props: {
   label: string;
   hint: string;
   value: number | null;
+  /** The thresholds offered beside Off. */
+  values: number[];
   onChange: (value: number | null) => void;
 }) {
+  // A value the role no longer offers, as when the keys drop below it, shows as it is, to lower.
+  const shown = props.value === null || props.values.includes(props.value) ? props.values : [...props.values, props.value];
   return (
     <label className="security-row">
       <span>
@@ -740,8 +800,10 @@ function RoleThreshold(props: {
             onChange={(event) => props.onChange(event.target.value === "" ? null : Number(event.target.value))}
           >
             <option value="">Off</option>
-            {Array.from({ length: MAX_TEST_THRESHOLD + 1 }, (_, index) => (
-              <option key={index} value={index}>{index}</option>
+            {shown.map((threshold) => (
+              <option key={threshold} value={threshold} disabled={!props.values.includes(threshold)}>
+                {threshold}
+              </option>
             ))}
           </select>
           <Icon name="down" size={15} />

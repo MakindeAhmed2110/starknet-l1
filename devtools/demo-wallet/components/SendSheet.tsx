@@ -38,6 +38,7 @@ import {
   type SigningMode,
   type TransferPreview,
   type TransferRequest,
+  type Triplet,
   paymentAction,
 } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
@@ -125,7 +126,9 @@ export function SendSheet(props: SendSheetProps) {
   const fault = props.checksOff ? pickedFault : "none";
   const rules = props.myAccount.policyState.inForce.transferTriplets;
   const [choice, setChoice] = useState<number>();
-  const index = choice !== undefined && rules[choice] ? choice : Math.max(0, rules.findIndex(row => row.ownerThreshold <= 1));
+  // A rule asks no more owner keys than the wallet holds for the account.
+  const signable = (row: Triplet) => row.ownerThreshold <= props.me.ownerKeys.length;
+  const index = choice !== undefined && rules[choice] ? choice : Math.max(0, rules.findIndex(signable));
   const polledContext: FaultContext = {
     nonce: props.myAccount.nonce,
     balance: props.myAccount.balance,
@@ -228,7 +231,6 @@ export function SendSheet(props: SendSheetProps) {
         && (!rules[index] || !sameRule(row, rules[index])))) {
         return fail("The transfer rule changed. Check the current rules and try again.");
       }
-      if (row.ownerThreshold > 1) return fail("This wallet can sign with only one owner key.");
       const signingMode: SigningMode = !row.guardianRequired || fault === "withoutGuardian"
         ? "owner" : row.ownerThreshold === 0 ? "guardian" : "both";
       const newRecipients = recipients.filter((address) => !read(address).exists);
@@ -261,13 +263,13 @@ export function SendSheet(props: SendSheetProps) {
       const payment = paymentAction(request, signingMode, index);
       const action = signingMode === "guardian" ? { ...payment, sender: props.me.address } : withSender(props.me, payment);
       const plan = await prepareSigning(props, mine, action);
-      const key = signingMode === "guardian" ? plan.guardian?.key ?? props.me.key : props.me.key;
-      const preview = await props.signer.previewAction(key, action, {
+      const preview = await props.signer.previewAction(props.me.key, action, {
         policy: withOwnerKey(mine.policyState.inForce, props.me.keySlot),
         newRecipients,
         ...(alertStepSeconds === undefined ? {} : { waits: true }),
         basePrice: props.nextBasePrice,
         balance: mine.balance,
+        ...plan.counts,
       });
 
       // The review shows the transfers as signed, the fault's amount included.
@@ -351,7 +353,7 @@ export function SendSheet(props: SendSheetProps) {
             {rules.length > 1 && <div className="field">
               <label htmlFor="transfer-rule">Transfer rule</label>
               <select id="transfer-rule" disabled={step.busy} value={index} onChange={e => setChoice(Number(e.target.value))}>
-                {rules.map((row, i) => <option key={i} value={i} disabled={row.ownerThreshold > 1}>
+                {rules.map((row, i) => <option key={i} value={i} disabled={!signable(row)}>
                   {i + 1} · {describeRule(row)}
                 </option>)}
               </select>

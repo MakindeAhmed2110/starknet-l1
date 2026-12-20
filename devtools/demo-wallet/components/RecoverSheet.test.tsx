@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ActiveAccount, ReplacementKey } from "@/lib/accounts";
+import type { ActiveAccount, KeyRef, ReplacementKey } from "@/lib/accounts";
 import { type DelayParams, NodeApi, parseAccount } from "@/lib/nodeApi";
 import type { SentTransaction } from "@/lib/sentLog";
 import type { ActionPreview, KeyInfo, SignedAction } from "@/lib/signer/protocol";
@@ -27,7 +27,8 @@ const guarded: ActiveAccount = {
   address: ME,
   keySlot: { schemeType: 2, publicKey: ME },
   key: { kind: "funded", network: 1, schemes: [scheme], index: 5 },
-  guardian: { address: GUARDIAN, label: "Account 0", key: guardianKey },
+  ownerKeys: [{ kind: "funded", network: 1, schemes: [scheme], index: 5 }],
+  guardian: { address: GUARDIAN, label: "Account 0", keys: [guardianKey] },
 };
 const OTHER_SCHEME = "SLH-BLAKE2s-128f";
 const PARAMS: DelayParams = { maxPolicyChangeTip: "10", maxAlertTip: "10" };
@@ -61,6 +62,21 @@ function accountJson(recovery: boolean) {
     },
   };
 }
+
+/** A policy in force of three keys whose transfer rule asks two and whose role thresholds are two and three. */
+const threeKeys = {
+  keys: ["0d", "0e", "0f"].map((byte) => [{ scheme: "slh_blake2s_128s", public_key: "0x" + byte.repeat(32) }, null]),
+  transfer_triplets: [{ guardian_required: true, owner_threshold: 2, delay: "ten_minutes" }],
+  threshold_as_guardian: 2,
+  threshold_as_watcher: 3,
+};
+/** The public key the test signer gives a key made from `seed`: its first 32 bytes. */
+const publicKeyOfSeed = (seed: string) => "0x" + seed.slice(2, 66);
+/** A key the test signer loads: one whose public key comes from its seed, so each new key differs. */
+const keyOfSeed = async (ref: KeyRef): Promise<KeyInfo> => {
+  const publicKey = publicKeyOfSeed(ref.kind === "seed" ? ref.seed : "");
+  return { ...newKey, publicKey, keySlot: { schemeType: 2, publicKey } };
+};
 
 const preview: ActionPreview = {
   waits: false, bodyBytes: 100, gas: 60_000, leastGas: 60_000, maxGas: 80_000, totalAmount: "0",
@@ -100,9 +116,12 @@ function renderSheet(
   recovery: boolean,
   options: {
     checksOff?: boolean; error?: { code: number; message: string }; edgeRefusesSubmit?: boolean; schemes?: string[]; secondRule?: boolean; external?: boolean;
+    /** Fields of the policy in force, as the node writes them, in place of `accountJson`'s. */
+    inForce?: Record<string, unknown>;
   } = {},
 ) {
   const nodeAccount = accountJson(recovery);
+  Object.assign(nodeAccount.policy_state.in_force, options.inForce);
   if (options.secondRule) nodeAccount.policy_state.in_force.change_policy_triplets.push({
     guardian_required: true, owner_threshold: 0, delay: "thirty_minutes",
   });
@@ -113,7 +132,6 @@ function renderSheet(
   const api = new NodeApi("https://node.test/v0", node(nodeAccount, options.error, options.edgeRefusesSubmit));
   const signer = {
     unsignedAction: async () => ({ hash: signed.hash, raw: "0x01" }),
-    signApproved: async () => signed,
     decodeTransaction: async () => ({
       version: 1, hash: signed.hash, signaturesVerify: true, senderSigners: [],
       guardianSigners: [{ scheme, publicKey: ME, keyHash: GUARDIAN }],
@@ -138,7 +156,7 @@ function renderSheet(
           blockIntervalSeconds: 2, maxFutureTimestampSeconds: 60, fundedAccounts: 512,
           delayParams: PARAMS, nodeCommit: undefined,
         },
-        resolve: async () => ({ address: GUARDIAN, label: "External", key: undefined }),
+        resolve: async () => ({ address: GUARDIAN, label: "External", keys: [], threshold: 1 }),
       } : undefined}
       signer={signer}
       networkId={1}
@@ -176,7 +194,9 @@ describe("RecoverSheet", () => {
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     await screen.findByText(/waits 10 min from the block that includes it/);
     const request = previewAction.mock.calls[0]![1];
-    expect(previewAction.mock.calls[0]![0]).toEqual(guardianKey);
+    // Priced for the recovered account, which the request names, with the guardian's one signature.
+    expect(previewAction.mock.calls[0]![0]).toEqual(guarded.key);
+    expect(previewAction.mock.calls[0]![2]).toMatchObject({ numOwnerSignatures: 0, numGuardianSignatures: 1 });
     expect(request).toEqual({
       network: 1,
       nonce: 4,
@@ -203,7 +223,7 @@ describe("RecoverSheet", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Sign as the guardian" }));
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
-    expect(signAction).toHaveBeenCalledWith(guardianKey, request);
+    expect(signAction).toHaveBeenCalledWith(guarded.key, request, { owners: [], guardians: [guardianKey] });
     expect(onKeepReplacementKey).toHaveBeenCalledTimes(1);
     const kept = onKeepReplacementKey.mock.calls[0]![0];
     // Kept before the node was asked: a tab closed while it answers keeps the key.
@@ -240,7 +260,7 @@ describe("RecoverSheet", () => {
     const confirm = await screen.findByRole("button", { name: "Sign as the guardian" });
     expect(confirm).toHaveProperty("disabled", false);
     // The guardian in force is now another account, whose key the wallet cannot derive.
-    rerender({ ...guarded, guardian: { address: "0x" + "0f".repeat(32), label: "0x0f0f…", key: undefined } });
+    rerender({ ...guarded, guardian: { address: "0x" + "0f".repeat(32), label: "0x0f0f…", keys: [] } });
     expect(screen.getByText(/The guardian in force changed: this wallet cannot sign as it/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Sign as the guardian" })).toHaveProperty("disabled", true);
     expect(signAction).not.toHaveBeenCalled();
@@ -280,6 +300,59 @@ describe("RecoverSheet", () => {
       expect(onSent.mock.calls[0]?.[0].answer.kind).toBe("refused");
     }
     expect(onDropReplacementKey).not.toHaveBeenCalled();
+  });
+
+  it("replaces each of the account's keys by a new one, so that its thresholds above one still hold", async () => {
+    const { previewAction, onSent, loadKey } = renderSheet(true, { inForce: threeKeys });
+    loadKey.mockImplementation(keyOfSeed);
+    expect(screen.getByText(/replaces the account's 3 keys with 3 new keys/)).toBeTruthy();
+    expect(screen.getByLabelText("Scheme of the new keys")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    expect(await screen.findByText("Keys · 3 new SLH-BLAKE2s-128s keys, made in this browser")).toBeTruthy();
+    const seeds = loadKey.mock.calls.map(([ref]) => (ref.kind === "seed" ? ref.seed : ""));
+    expect(seeds).toHaveLength(3);
+    // The account's rules and thresholds stay as they are, each met by the new keys.
+    expect(previewAction.mock.calls[0]![1].action).toEqual({
+      kind: "changePolicy",
+      tripletIndex: 1,
+      proposedPolicy: {
+        keys: seeds.map(publicKeyOfSeed).sort().map((publicKey) => ({ slots: [{ schemeType: 2, publicKey }] })),
+        transferTriplets: [{ guardianRequired: true, ownerThreshold: 2, delay: 1 }],
+        changePolicyTriplets: [
+          { guardianRequired: false, ownerThreshold: 1, delay: 1 },
+          { guardianRequired: true, ownerThreshold: 0, delay: 1 },
+        ],
+        guardian: GUARDIAN,
+        watchers: [],
+        thresholdAsGuardian: 2,
+        thresholdAsWatcher: 3,
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign as the guardian" }));
+    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+    // Every new key is kept before the node is asked.
+    expect(keptAtSubmit).toEqual(seeds.map((seed) => expect.objectContaining({ address: ME, scheme, seed })));
+    expect(onSent.mock.calls[0]![0].change).toEqual([
+      "Recovery · signed by the guardian alone, Account 0",
+      "Keys · 3 new SLH-BLAKE2s-128s keys, made in this browser",
+    ]);
+  });
+
+  it("keeps every new key of a recovery before sharing its request with another wallet", async () => {
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL() { return "blob:request"; }
+      static revokeObjectURL() {}
+    });
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const { onKeepReplacementKey, loadKey } = renderSheet(true, { external: true, inForce: threeKeys });
+    loadKey.mockImplementation(keyOfSeed);
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Request approval" }));
+    await screen.findByLabelText("Import approval file");
+    const seeds = loadKey.mock.calls.map(([ref]) => (ref.kind === "seed" ? ref.seed : ""));
+    expect(seeds).toHaveLength(3);
+    expect(onKeepReplacementKey.mock.calls.map(([key]) => key.seed)).toEqual(seeds);
+    expect(Math.max(...onKeepReplacementKey.mock.invocationCallOrder)).toBeLessThan(download.mock.invocationCallOrder[0]!);
   });
 
   it("stops a recovery of an account with no recovery rule", async () => {

@@ -1,5 +1,6 @@
-//! Wallet requests choose which local keys to use. The signed body selects a policy row.
-//! Sign each participating role over the same network-bound hash.
+//! A wallet request names the action and which lists sign it (its signing mode). The signed
+//! body selects a policy row. Each key signs the same network-bound hash and joins its role's
+//! list, one key at a time.
 
 use std::fmt;
 
@@ -7,10 +8,11 @@ use ledger_core::transaction::{
     MAX_RECIPIENTS, Transaction, TxBodyError, check_recipients, total_amount,
 };
 use ledger_core::{
-    Action, Address, Amount, BalanceError, Delay, DelayedTransfer, Encode, GasEffect, GasPrice,
-    Metadata, NetworkId, Nonce, PolicyRef, RoleLists, SigningError, SigningKey, TransactionVersion,
-    Transfer, Transfers, TripletIndex, TxBody, TxHash, action_gas, action_least_gas,
-    action_max_gas, balance_after, decode_exact, fee_in_block, max_fee, num_new_recipients,
+    Action, Address, Amount, BalanceError, BoundedVec, Delay, DelayedTransfer, Encode, GasEffect,
+    GasPrice, MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, Metadata, NetworkId, Nonce, PolicyRef,
+    PublicKey, RoleLists, SignatureScheme, SigningError, SigningKey, TransactionVersion, Transfer,
+    Transfers, TripletIndex, TxBody, TxHash, action_gas, action_least_gas, action_max_gas,
+    balance_after, decode_exact, fee_in_block, max_fee, num_new_recipients,
     num_required_signatures,
 };
 use serde::{Deserialize, Serialize};
@@ -48,13 +50,42 @@ pub struct ActionRequest {
     pub metadata: Option<String>,
 }
 
-/// Local signing instructions. The body carries the triplet index.
+/// Which lists of signatures an action carries: the owner's, both, or the guardian's alone.
+/// The body carries the triplet index.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SigningMode {
     Owner,
     Both,
     Guardian,
+}
+
+/// The list of a transaction's signatures a key signs in: the sender list for the account's
+/// own keys, the guardian list for its guardian's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignerRole {
+    Owner,
+    Guardian,
+}
+
+impl SignerRole {
+    /// The most keys that sign in this role's list: [`MAX_LOGICAL_KEYS`] of the account's,
+    /// [`MAX_GUARDIAN_SIGNATURES`] of its guardian's.
+    pub const fn max_signatures(self) -> u16 {
+        match self {
+            Self::Owner => MAX_LOGICAL_KEYS,
+            Self::Guardian => MAX_GUARDIAN_SIGNATURES,
+        }
+    }
+}
+
+impl fmt::Display for SignerRole {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Owner => "owner",
+            Self::Guardian => "guardian",
+        })
+    }
 }
 
 /// What an [`ActionRequest`] does, named by its `kind`.
@@ -133,12 +164,13 @@ pub enum ActionError {
     /// The total of the amounts, the most the fee can be (the gas times the price), or the
     /// two together do not fit a `u128`.
     Overflow,
-    /// The signing mode needs the owner's key, and none was given.
-    NoOwnerKey,
-    /// The signing mode needs the guardian's key, and none was given.
-    NoGuardianKey,
-    /// The supplied approval must sign exactly this body on this network, as guardian alone.
-    InvalidApproval,
+    /// The preview counts `count` signatures in the list of `role`, a list the signing mode
+    /// names: none, or more than [`SignerRole::max_signatures`].
+    SignatureCount { role: SignerRole, count: u8 },
+    /// The list of `role` already holds its most signatures.
+    TooManySignatures { role: SignerRole },
+    /// The list of `role` already holds this key's signature.
+    DuplicateSigner { role: SignerRole },
     /// The key could not sign.
     Signing,
 }
@@ -175,11 +207,19 @@ impl fmt::Display for ActionError {
             Self::AlertLevel { level } => write!(formatter, "invalid alert level {level}"),
             Self::Policy(error) => write!(formatter, "{error}"),
             Self::Overflow => write!(formatter, "an amount or a fee does not fit 128 bits"),
-            Self::NoOwnerKey => write!(formatter, "the signing mode needs the owner's key"),
-            Self::InvalidApproval => {
-                write!(formatter, "invalid guardian approval for this transaction")
+            Self::SignatureCount { role, count } => write!(
+                formatter,
+                "{count} {role} signatures: a list that signs holds 1 to {}",
+                role.max_signatures()
+            ),
+            Self::TooManySignatures { role } => write!(
+                formatter,
+                "the {role} list already holds its {} signatures",
+                role.max_signatures()
+            ),
+            Self::DuplicateSigner { role } => {
+                write!(formatter, "the {role} list already holds this key")
             }
-            Self::NoGuardianKey => write!(formatter, "the signing mode needs the guardian's key"),
             Self::Signing => write!(formatter, "the key could not sign"),
         }
     }
@@ -322,6 +362,18 @@ pub struct PreviewContext {
     pub base_price: String,
     /// The sender's balance, a decimal string.
     pub balance: String,
+    /// How many of the account's keys sign when the signing mode has the owner sign: the
+    /// owner threshold of the rule, or the watcher threshold of an alert. One when absent.
+    #[serde(default = "one_signature")]
+    pub num_owner_signatures: u8,
+    /// How many of the guardian's keys sign when the signing mode has the guardian sign: its
+    /// threshold as a guardian. One when absent.
+    #[serde(default = "one_signature")]
+    pub num_guardian_signatures: u8,
+}
+
+const fn one_signature() -> u8 {
+    1
 }
 
 /// What an action costs and leaves, as the node computes it. Amounts are decimal strings.
@@ -337,8 +389,8 @@ pub struct ActionPreview {
     pub gas: u64,
     /// The least gas any state charges ([`action_least_gas`]).
     pub least_gas: u64,
-    /// `ledger_core`'s bound on the gas in any state, at the number of signatures the signer
-    /// set counts ([`action_max_gas`]).
+    /// `ledger_core`'s bound on the gas in any state, at the number of signatures the context
+    /// counts in the lists the signing mode names ([`action_max_gas`]).
     pub max_gas: u64,
     /// The sum of the amounts; "0" for an action that is not one of transfers.
     pub total_amount: String,
@@ -357,11 +409,13 @@ pub struct ActionPreview {
 }
 
 /// The cost of sending `body` in the state `context` describes, where the sender's
-/// policy defaults to the initial policy only for the signing account.
+/// policy defaults to the initial policy only for the signing account, signed by as many keys
+/// in each list the signing mode names as the context counts.
 ///
 /// # Errors
 ///
-/// [`ActionError::Policy`] for a malformed policy in the context,
+/// [`ActionError::SignatureCount`] for a count of none or above its list's cap in a list the
+/// signing mode names, [`ActionError::Policy`] for a malformed policy in the context,
 /// [`ActionError::NoSenderPolicy`] for a sender other than `own_address`
 /// and a context without its policy, [`ActionError::TooManyNewRecipients`] for more new
 /// recipients than a body holds transfers,
@@ -386,12 +440,15 @@ pub fn preview_action(
     let active = policy
         .as_ref()
         .map_or(PolicyRef::Initial, PolicyRef::Stored);
-    // The demo signs with one key per participating role. Price exactly those signatures.
-    let signatures = RoleLists::from_single_signers(
-        (signing_mode != SigningMode::Guardian).then_some(()),
-        (signing_mode != SigningMode::Owner).then_some(()),
-    );
-    let num_signatures = num_required_signatures(&signatures);
+    let num_owner = match signing_mode {
+        SigningMode::Owner | SigningMode::Both => Some(context.num_owner_signatures),
+        SigningMode::Guardian => None,
+    };
+    let num_guardian = match signing_mode {
+        SigningMode::Both | SigningMode::Guardian => Some(context.num_guardian_signatures),
+        SigningMode::Owner => None,
+    };
+    let num_signatures = num_required_signatures(&counted_signers(num_owner, num_guardian)?);
     let num_listed = context.new_recipients.len();
     if num_listed > MAX_RECIPIENTS {
         return Err(ActionError::TooManyNewRecipients {
@@ -481,6 +538,41 @@ pub fn preview_action(
     })
 }
 
+/// Signer lists of `num_owner` and `num_guardian` keys, `None` for a list the signing mode
+/// leaves out. Gas counts a transaction's signatures and reads nothing else of them
+/// ([`num_required_signatures`]), so distinct placeholder keys stand for the keys that will
+/// sign, which a preview does not know.
+fn counted_signers(
+    num_owner: Option<u8>,
+    num_guardian: Option<u8>,
+) -> Result<RoleLists<PublicKey>, ActionError> {
+    fn placeholders<const MAX: u16>(
+        role: SignerRole,
+        count: Option<u8>,
+    ) -> Result<BoundedVec<PublicKey, MAX>, ActionError> {
+        let count = match count {
+            None => 0,
+            Some(count) if count == 0 || u16::from(count) > MAX => {
+                return Err(ActionError::SignatureCount { role, count });
+            }
+            Some(count) => count,
+        };
+        let [scheme, ..] = SignatureScheme::ALL;
+        let keys = (0..count)
+            .map(|index| {
+                PublicKey::new(scheme, &vec![index; scheme.public_key_bytes()])
+                    .expect("a key of the scheme's length")
+            })
+            .collect();
+        Ok(BoundedVec::new(keys).expect("at most MAX keys, checked above"))
+    }
+    Ok(RoleLists::new(
+        placeholders(SignerRole::Owner, num_owner)?,
+        placeholders(SignerRole::Guardian, num_guardian)?,
+    )
+    .expect("distinct placeholder keys, in increasing order"))
+}
+
 /// A signed transaction, ready for `spq_submitTransaction`.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -495,91 +587,68 @@ pub struct SignedAction {
     pub transaction_bytes: usize,
 }
 
-/// Sign with the selected local keys over the network-bound transaction hash.
+/// The transaction of `body` with no signature: what a wallet adds each key's signature to
+/// ([`add_signature`]), and what it asks a guardian in another wallet to sign.
+pub fn unsigned_transaction(body: TxBody) -> Transaction {
+    Transaction {
+        body,
+        authorization: RoleLists::from_single_signers(None, None),
+    }
+}
+
+/// `transaction` with the signature of `key` over its hash on `network` added to the list of
+/// `role`, where the ledger's order of public keys puts it, so that the lists are in the order a
+/// node requires whatever order the keys sign in. The signatures it already carries are kept
+/// as they are: whether they are valid, and whether the keys may sign for the account, is for
+/// the caller and the node to check.
 ///
 /// # Errors
 ///
-/// The requested key is missing or signing failed.
-pub fn sign_action(
-    body: TxBody,
+/// [`ActionError::TooManySignatures`] when the list of `role` is full,
+/// [`ActionError::DuplicateSigner`] when it already holds this key (found before the key
+/// signs), and [`ActionError::Signing`] when the key cannot sign.
+pub fn add_signature(
+    transaction: Transaction,
     network: NetworkId,
-    signing_mode: SigningMode,
-    owner_key: Option<&SigningKey>,
-    guardian_key: Option<&SigningKey>,
-) -> Result<SignedAction, ActionError> {
-    let tx_hash = body.tx_hash(network);
-    let sender = match signing_mode {
-        SigningMode::Guardian => None,
-        _ => Some(
-            owner_key
-                .ok_or(ActionError::NoOwnerKey)?
-                .authorize_tx(&tx_hash)?,
-        ),
+    role: SignerRole,
+    key: &SigningKey,
+) -> Result<Transaction, ActionError> {
+    let Transaction {
+        body,
+        authorization,
+    } = transaction;
+    let mut sender = authorization.sender().to_vec();
+    let mut guardian = authorization.guardian().to_vec();
+    let list = match role {
+        SignerRole::Owner => &mut sender,
+        SignerRole::Guardian => &mut guardian,
     };
-    let guardian = match signing_mode {
-        SigningMode::Owner => None,
-        _ => Some(
-            guardian_key
-                .ok_or(ActionError::NoGuardianKey)?
-                .authorize_tx(&tx_hash)?,
-        ),
-    };
-    Ok(encode_action(
-        Transaction {
-            body,
-            authorization: RoleLists::from_single_signers(sender, guardian),
-        },
-        network,
-    ))
-}
-
-/// Encode the body without either signature for the guardian to review.
-pub(crate) fn unsigned_action(body: TxBody, network: NetworkId) -> SignedAction {
-    encode_action(
-        Transaction {
-            body,
-            authorization: RoleLists::from_single_signers(None, None),
-        },
-        network,
-    )
-}
-
-/// Check the returned signature before using the owner's key. The wallet separately checks
-/// that the guardian's current policy authorizes this public key.
-pub(crate) fn sign_approved(
-    body: TxBody,
-    network: NetworkId,
-    mode: SigningMode,
-    owner: &SigningKey,
-    approval: &[u8],
-) -> Result<SignedAction, ActionError> {
-    let transaction: Transaction =
-        decode_exact(approval).map_err(|_| ActionError::InvalidApproval)?;
-    let [guardian] = transaction.authorization.guardian() else {
-        return Err(ActionError::InvalidApproval);
-    };
-    let hash = body.tx_hash(network);
-    if transaction.body != body
-        || !transaction.authorization.sender().is_empty()
-        || !guardian.is_valid_signature(&hash)
-    {
-        return Err(ActionError::InvalidApproval);
+    if list.len() >= usize::from(role.max_signatures()) {
+        return Err(ActionError::TooManySignatures { role });
     }
-    let sender = match mode {
-        SigningMode::Both => Some(owner.authorize_tx(&hash)?),
-        SigningMode::Guardian => None,
-        SigningMode::Owner => return Err(ActionError::InvalidApproval),
+    let Err(position) = list.binary_search_by(|entry| entry.public_key().cmp(key.public_key()))
+    else {
+        return Err(ActionError::DuplicateSigner { role });
     };
-    Ok(encode_action(
-        Transaction {
-            body,
-            authorization: RoleLists::from_single_signers(sender, Some(guardian.clone())),
-        },
-        network,
-    ))
+    list.insert(position, key.authorize_tx(&body.tx_hash(network))?);
+    let authorization = RoleLists::new(
+        BoundedVec::new(sender).expect(
+            "the owner list: as the transaction held it, or below its cap before one was added",
+        ),
+        BoundedVec::new(guardian).expect(
+            "the guardian list: as the transaction held it, or below its cap before one was added",
+        ),
+    )
+    .expect("each list was in order, and the new key goes where it sorts and is not in its list");
+    Ok(Transaction {
+        body,
+        authorization,
+    })
 }
 
-fn encode_action(transaction: Transaction, network: NetworkId) -> SignedAction {
+/// The encoding of `transaction`, with its hash on `network`: what a wallet submits, or shares
+/// with a guardian in another wallet.
+pub fn encode_action(transaction: &Transaction, network: NetworkId) -> SignedAction {
     let raw = transaction.encode();
     SignedAction {
         hash: to_hex(transaction.body.tx_hash(network).as_bytes()),

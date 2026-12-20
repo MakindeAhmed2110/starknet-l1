@@ -16,7 +16,7 @@ import init, {
   seedLength,
 } from "../../signer-pkg/demo_wallet_signer.js";
 import { type KeyRef, keyName } from "../accounts";
-import type { PolicyView, KeyInfo, SignerRequest, SignerResponse } from "./protocol";
+import type { KeyInfo, PolicyView, SignedAction, SignerRequest, SignerResponse, TransactionView } from "./protocol";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 const ready = init({ module_or_path: "/signer/demo_wallet_signer_bg.wasm" });
@@ -57,13 +57,26 @@ function handle(request: SignerRequest): unknown {
     case "unsignedAction":
       return JSON.parse(loadKey(request.key).key.unsignedAction(JSON.stringify(request.request)));
     case "signAction": {
-      const { key } = loadKey(request.key);
-      const guardian = request.guardian === undefined ? undefined : loadKey(request.guardian).key;
-      const json = JSON.stringify(request.request);
+      const { owners, guardians } = request.signers;
+      // Every key is derived before the clock starts: signingMs is the signatures alone.
+      const signers = [
+        ...owners.map((ref) => ({ key: loadKey(ref).key, role: "owner" })),
+        ...guardians.map((ref) => ({ key: loadKey(ref).key, role: "guardian" })),
+      ];
+      const network = BigInt(request.request.network);
+      let signed: Omit<SignedAction, "signingMs">;
+      if (request.approval === undefined) {
+        if (signers.length === 0) throw new Error("no key signs this action");
+        signed = JSON.parse(loadKey(request.key).key.unsignedAction(JSON.stringify(request.request)));
+      } else {
+        // A guardian's approval of an action it signs alone is the action, signed.
+        const { hash, bodyBytes, transactionBytes }: TransactionView = JSON.parse(decodeTransaction(request.approval, network));
+        signed = { hash, raw: request.approval, bodyBytes, transactionBytes };
+      }
       const started = performance.now();
-      const signed = JSON.parse(request.approval !== undefined
-        ? key.signApproved(json, request.approval)
-        : guardian === undefined ? key.signAction(json) : key.coSignAction(json, guardian));
+      for (const { key, role } of signers) {
+        signed = JSON.parse(key.addSignature(signed.raw, network, role));
+      }
       return { ...signed, signingMs: performance.now() - started };
     }
     case "checkPolicy":

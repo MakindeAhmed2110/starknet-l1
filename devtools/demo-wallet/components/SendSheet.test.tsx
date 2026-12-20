@@ -19,6 +19,7 @@ const me: ActiveAccount = {
   badge: "M1",
   address: "0x" + "aa".repeat(32),
   key: { kind: "seed", scheme, seed: "0x" + "09".repeat(48) },
+  ownerKeys: [{ kind: "seed", scheme, seed: "0x" + "09".repeat(48) }],
 };
 const recipient = "0x" + "bb".repeat(32);
 /** An account still on the network's initial policy, as `spq_getAccount` gives it. */
@@ -144,7 +145,10 @@ describe("SendSheet", () => {
     expect(previewAction.mock.calls[0]).toEqual([
       me.key,
       signAction.mock.calls[0]?.[1],
-      { policy: withOwnerKey(initialPolicy(), me.keySlot), newRecipients: [], basePrice: "1", balance: "999893903" },
+      {
+        policy: withOwnerKey(initialPolicy(), me.keySlot), newRecipients: [], basePrice: "1", balance: "999893903",
+        numOwnerSignatures: 1, numGuardianSignatures: 0,
+      },
     ]);
     expect(signAction.mock.calls[0]?.[0]).toEqual(me.key);
     expect(signAction.mock.calls[0]?.[1]).toEqual(
@@ -542,7 +546,8 @@ describe("SendSheet on an account with a guardian", () => {
     badge: "501",
     address: "0x" + "01f5".repeat(16),
     key: { kind: "funded", network: 1, schemes: [scheme], index: 501 },
-    guardian: { address: guardianAddress, label: "Account 0", key: guardianKey },
+    ownerKeys: [{ kind: "funded", network: 1, schemes: [scheme], index: 501 }],
+    guardian: { address: guardianAddress, label: "Account 0", keys: [guardianKey] },
   };
   const policy = (publicKey: string, delay: number, guardian: string | null) => ({
     keys: [[{ scheme: "slh_blake2s_128s", public_key: publicKey }, null]],
@@ -602,6 +607,37 @@ describe("SendSheet on an account with a guardian", () => {
     expect(screen.getByText("Select a transfer rule that requires a guardian signature.")).toBeTruthy();
   });
 
+  it("signs under a rule of two owner keys with both and the guardian's, and offers no rule of more keys than held", async () => {
+    const secondKey = { kind: "seed", scheme, seed: "0x" + "0c".repeat(48) } as const;
+    const otherKey = (byte: string) => [{ scheme: "slh_blake2s_128s", public_key: "0x" + byte.repeat(32) }, null];
+    const severalKeys = {
+      ...guardedPolicy,
+      keys: [...guardedPolicy.keys, otherKey("bb"), otherKey("cc")],
+      transfer_triplets: [
+        { guardian_required: true, owner_threshold: 3, delay: DELAY_NAMES[1] },
+        { guardian_required: true, owner_threshold: 2, delay: DELAY_NAMES[1] },
+      ],
+    };
+    const severalKeysAccount = { ...polled, policyState: { ...polled.policyState, inForce: parsePolicy(severalKeys) } };
+    const twoKeys = { ...guarded, ownerKeys: [guarded.key, secondKey] };
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
+    const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
+    const onSent = renderSheet(
+      { previewAction, signAction }, guardedNode({}, severalKeys), vi.fn(), false, severalKeysAccount, twoKeys,
+    );
+    const rule = screen.getByLabelText("Transfer rule") as HTMLSelectElement;
+    expect([...rule.options].map((option) => option.disabled)).toEqual([true, false]);
+    expect(rule.value).toBe("1");
+    fillAndReview();
+    const confirm = await screen.findByRole("button", { name: "Sign with 3 keys" });
+    expect(screen.getByText("Owner · 2 keys")).toBeTruthy();
+    expect(previewAction.mock.calls[0]?.[2]).toMatchObject({ numOwnerSignatures: 2, numGuardianSignatures: 1 });
+    fireEvent.click(confirm);
+    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+    expect(signAction.mock.calls[0]?.[1].action).toMatchObject({ tripletIndex: 1 });
+    expect(signAction.mock.calls[0]?.[2]).toEqual({ owners: [guarded.key, secondKey], guardians: [guardianKey] });
+  });
+
   it("prices and signs a non-first transfer rule with its own signer requirements", async () => {
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
     const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
@@ -612,7 +648,7 @@ describe("SendSheet on an account with a guardian", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
     const request = previewAction.mock.calls[0]?.[1];
     expect(request).toMatchObject({ signingMode: "owner", action: { tripletIndex: 1 } });
-    expect(signAction).toHaveBeenCalledWith(guarded.key, request, undefined);
+    expect(signAction).toHaveBeenCalledWith(guarded.key, request, { owners: [guarded.key], guardians: [] });
   });
 
   it("co-signs with the guardian's key, priced with both signatures, and says the transfer waits", async () => {
@@ -626,6 +662,7 @@ describe("SendSheet on an account with a guardian", () => {
     expect(screen.getByText("Account 0")).toBeDefined();
     const [, request, context] = previewAction.mock.calls[0] ?? [];
     expect(request?.signingMode).toBe("both");
+    expect(context).toMatchObject({ numOwnerSignatures: 1, numGuardianSignatures: 1 });
     expect(context?.policy?.transferTriplets[0]?.delay).toBe(1);
     expect(request?.action).toMatchObject({ kind: "transfers", tripletIndex: 0 });
 
@@ -633,7 +670,7 @@ describe("SendSheet on an account with a guardian", () => {
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
     expect(signAction.mock.calls[0]?.[0]).toEqual(guarded.key);
     expect(signAction.mock.calls[0]?.[1].signingMode).toBe("both");
-    expect(signAction.mock.calls[0]?.[2]).toEqual(guardianKey);
+    expect(signAction.mock.calls[0]?.[2]).toEqual({ owners: [guarded.key], guardians: [guardianKey] });
     const entry = onSent.mock.calls[0]?.[0] as SentTransaction;
     expect(entry).toMatchObject({ waits: true, coSignedBy: "Account 0", nonce: 4 });
   });
@@ -651,7 +688,7 @@ describe("SendSheet on an account with a guardian", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
     await screen.findByText("As expected");
     expect(signAction.mock.calls[0]?.[1].signingMode).toBe("owner");
-    expect(signAction.mock.calls[0]?.[2]).toBeUndefined();
+    expect(signAction.mock.calls[0]?.[2]).toEqual({ owners: [guarded.key], guardians: [] });
     expect((onSent.mock.calls[0]?.[0] as SentTransaction).coSignedBy).toBeUndefined();
   });
 });

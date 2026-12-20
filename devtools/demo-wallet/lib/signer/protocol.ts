@@ -23,7 +23,7 @@ export interface TransferRequest {
   metadata?: string;
 }
 
-/** Which local keys the wallet asks to sign. Only the signatures go on the wire. */
+/** Which roles sign: the owner's keys, the owner's and the guardian's, or the guardian's alone. */
 export type SigningMode = "owner" | "both" | "guardian";
 
 /** What an action does (the signer crate's `ActionKindRequest`). */
@@ -72,6 +72,10 @@ export interface PreviewContext {
   waits?: boolean;
   basePrice: string;
   balance: string;
+  /** How many owner keys sign, 1 to 12; absent for one. Counted only when the owner signs. */
+  numOwnerSignatures?: number;
+  /** How many guardian keys sign, 1 to 6; absent for one. Counted only when the guardian signs. */
+  numGuardianSignatures?: number;
 }
 
 /**
@@ -112,8 +116,14 @@ export interface SignedAction {
   raw: string;
   bodyBytes: number;
   transactionBytes: number;
-  /** How long the signature took, in milliseconds. */
+  /** How long the signatures took together, in milliseconds. */
   signingMs: number;
+}
+
+/** The keys that sign an action, by role. A role the signing mode leaves out has none. */
+export interface SigningKeys {
+  owners: KeyRef[];
+  guardians: KeyRef[];
 }
 
 /** What an action costs (the signer crate's `ActionPreview`). */
@@ -189,8 +199,9 @@ export interface TransactionView {
   alertLevel: number | null;
   /** The body's metadata, 32 bytes as `0x` hex; null for none. */
   metadata: string | null;
-  /** The owner's signature; null for a recovery, which the guardian signs alone. */
+  /** The owner keys' signatures; none for a recovery, which the guardian signs alone. */
   senderSigners: SignerView[];
+  /** The guardian keys' signatures; none when the rule asks no guardian. */
   guardianSigners: SignerView[];
   /** Whether the signatures are good as far as the transaction alone says. */
   signaturesVerify: boolean;
@@ -203,10 +214,14 @@ export type SignerRequest =
   | {
       id: number;
       op: "signAction";
+      /** The key whose account sends when the request names no sender. */
       key: KeyRef;
       request: ActionRequest;
-      /** The guardian key when the selected row requires a co-signature. */
-      guardian?: KeyRef;
+      signers: SigningKeys;
+      /**
+       * A transaction a guardian in another wallet signed, which the page checked against
+       * `request`: the owner keys add their signatures to it.
+       */
       approval?: string;
     }
   | { id: number; op: "unsignedAction"; key: KeyRef; request: ActionRequest }

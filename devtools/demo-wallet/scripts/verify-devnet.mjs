@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Exercise the built Wasm signer on a fresh local devnet. Keep the simulator off the faucet
 // (last even index) and the odd account beside it. Use fresh keys for the follower, the watcher,
-// the recovered account and the keys that replace its key.
+// the recovered account, the keys that replace its key, and the accounts of several keys.
 //   node scripts/verify-devnet.mjs [node API URL, default http://127.0.0.1:9545/v0]
 import { webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -39,6 +39,20 @@ function withNumbers(value) {
       return [name, read];
     }),
   );
+}
+
+/**
+ * `request` signed by each key of `owners` as the owner, then by each of `guardians` as the
+ * guardian, one signature at a time as the wallet's worker adds them: a `SignedAction`. The
+ * sender is the request's, or else the account of the first key.
+ */
+function signWith(request, owners, guardians = []) {
+  const [first] = [...owners, ...guardians];
+  let signed = JSON.parse(first.unsignedAction(JSON.stringify(request)));
+  for (const [keys, role] of [[owners, "owner"], [guardians, "guardian"]]) {
+    for (const key of keys) signed = JSON.parse(key.addSignature(signed.raw, BigInt(request.network), role));
+  }
+  return signed;
 }
 
 /** One JSON-RPC call; a refusal throws with its name and data. */
@@ -98,7 +112,7 @@ async function pay(what, network, key, recipient, amount) {
     ),
   );
   check(preview.balanceAfter !== null, `${what}: the balance ${sender.balance} does not cover the payment`);
-  const signed = JSON.parse(key.signAction(JSON.stringify(payment)));
+  const signed = signWith(payment, [key]);
   const { status, body } = await submitAndCheck(what, key, sender, request, signed, preview.gas, amount);
   check(body.action === "transfer" && Array.isArray(body.transfers), `${what}: the block shows an action of ${JSON.stringify(body.action)}`);
   console.log(`ok  ${what}: nonce ${request.nonce}, body ${preview.bodyBytes} bytes, gas ${preview.gas}, block ${status.inclusion.height}`);
@@ -138,7 +152,7 @@ async function coSignedPay(what, network, key, guardian, recipient, amount) {
     };
     const context = { basePrice: head.next_base_price, balance: initial.balance };
     const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify(context)));
-    const signed = JSON.parse(key.signAction(JSON.stringify(request)));
+    const signed = signWith(request, [key]);
     await submitAndCheck("install guardian", key, initial, request, signed, preview.gas, 0n);
   }
   const [head, sender] = await Promise.all([call("spq_getHead"), call("spq_getAccount", { address: key.address })]);
@@ -159,7 +173,7 @@ async function coSignedPay(what, network, key, guardian, recipient, amount) {
   check(preview.waits, `${what}: the signer prices a transfer that does not wait`);
   check(preview.balanceAfter !== null, `${what}: the balance does not cover the fee`);
   check(BigInt(preview.balanceAfter) === BigInt(sender.balance) - BigInt(preview.maxFee), "wrong delayed debit");
-  const signed = JSON.parse(key.coSignAction(JSON.stringify(request), guardian));
+  const signed = signWith(request, [key], [guardian]);
   // The block takes the fee alone: the amount moves at the release.
   const { status, block } = await submitAndCheck(what, key, sender, request, signed, preview.gas, 0n);
   check(status.delayed?.outcome === null, `${what}: its delayed transfer is ${JSON.stringify(status.delayed)}`);
@@ -176,12 +190,13 @@ async function coSignedPay(what, network, key, guardian, recipient, amount) {
 
 /**
  * Submits `signed`, the transaction of `request` from the account at `address` (read as `sender`
- * before), and waits for its block. Checks that the nonce moved by one and that the account paid
- * `amount` (0 when left out) and the fee of `gas`, the previewed gas, at the block's base price
- * and the priority fee: equal exactly when the node's gas is the previewed gas. Returns its
- * status, its block and the account after it. `inBlock`, if given, checks the block first.
+ * before), and waits for its block. Checks that the block carries the signatures `numSignatures`
+ * counts in each role (one for each role the signing mode names when left out), that the nonce
+ * moved by one and that the account paid `amount` (0 when left out) and the fee of `gas`, the
+ * previewed gas, at the block's base price and the priority fee: equal exactly when the node's gas
+ * is the previewed gas. Returns its status, its block and the account after it.
  */
-async function settleAction(what, address, sender, request, gas, signed, amount = 0n) {
+async function settleAction(what, address, sender, request, gas, signed, amount = 0n, numSignatures) {
   const submitted = await call("spq_submitTransaction", { transaction: signed.raw });
   check(submitted.hash === signed.hash, `${what}: the node names the transaction ${submitted.hash}, the signer ${signed.hash}`);
   const status = await included(signed.hash);
@@ -191,9 +206,16 @@ async function settleAction(what, address, sender, request, gas, signed, amount 
   const entry = block.tx_entries[status.inclusion.position];
   check(entry.tx_hash === signed.hash, "block entry names a different transaction");
   // A recovery carries the guardian's signature alone.
-  check(entry.sender_signers.length === (request.signingMode === "guardian" ? 0 : 1), "unexpected sender signature count");
   const guardianSigns = request.signingMode === "both" || request.signingMode === "guardian";
-  check(entry.guardian_signers.length === (guardianSigns ? 1 : 0), "unexpected guardian count");
+  const { numOwnerSignatures, numGuardianSignatures } = numSignatures ?? {
+    numOwnerSignatures: request.signingMode === "guardian" ? 0 : 1,
+    numGuardianSignatures: guardianSigns ? 1 : 0,
+  };
+  check(
+    entry.sender_signers.length === numOwnerSignatures && entry.guardian_signers.length === numGuardianSignatures,
+    `${what}: the block shows ${entry.sender_signers.length} owner and ${entry.guardian_signers.length} guardian ` +
+      `signatures, not ${numOwnerSignatures} and ${numGuardianSignatures}`,
+  );
   const aboveBase = BigInt(request.price) - BigInt(block.base_price);
   const priorityFee = aboveBase < BigInt(request.priority) ? aboveBase : BigInt(request.priority);
   const fee = BigInt(gas) * (BigInt(block.base_price) + priorityFee);
@@ -217,7 +239,7 @@ async function sendAction(what, key, request, context) {
   const sender = await call("spq_getAccount", { address: key.address });
   const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify(context)));
   check(preview.balanceAfter !== null, `${what}: the balance ${sender.balance} does not cover it`);
-  const signed = JSON.parse(key.signAction(JSON.stringify(request)));
+  const signed = signWith(request, [key]);
   const { status, block, after } = await settleAction(what, key.address, sender, request, preview.gas, signed, 0n);
   return { preview, status, block, after };
 }
@@ -256,6 +278,12 @@ const schemes = networkSchemes(network.schemes);
 check(schemes !== undefined, "expected supported signature scheme names in increasing wire order");
 console.log(`network ${network.network_id}, ${schemes.join(", ")}, ${network.funded_accounts} funded accounts, API ${network.api_version}`);
 
+/** A key of `scheme`, the network's first when left out, from a fresh random seed. */
+const freshKey = (scheme = schemes[0]) => {
+  const seed = webcrypto.getRandomValues(new Uint8Array(seedLength(scheme)));
+  return WalletKey.fromSeed(scheme, "0x" + Buffer.from(seed).toString("hex"));
+};
+
 // One of odd index has a guardian, which co-signs its transfers; the faucet is even, so its
 // owner signs alone.
 const faucetIndex = (network.funded_accounts - 1) & ~1;
@@ -265,8 +293,7 @@ const faucetState = await call("spq_getAccount", { address: faucet.address });
 check(faucetState.exists && BigInt(faucetState.balance) > 0n, `funded account ${faucetIndex} holds nothing at ${faucet.address}`);
 console.log(`ok  funded account ${faucetIndex} holds ${faucetState.balance} at ${faucet.address}`);
 
-const seed = webcrypto.getRandomValues(new Uint8Array(seedLength(schemes[0])));
-const own = WalletKey.fromSeed(schemes[0], `0x${Buffer.from(seed).toString("hex")}`);
+const own = freshKey();
 const mint = await pay("mint to a new account", network, faucet, own.address, 10_000_000n);
 const first = await pay("the account's first payment", network, own, faucet.address, 1_000n);
 const second = await pay("the account's second payment", network, own, faucet.address, 1_000n);
@@ -301,8 +328,7 @@ check(pendingCancel?.triplet_index === 0, "missing pending cancellation");
 const delay = oddIndex % 4 === 3 ? 1800 : 600;
 check(pendingCancel.own_due_at === cancel.block.timestamp + delay, "unexpected policy deadline");
 
-const watcherSeed = webcrypto.getRandomValues(new Uint8Array(seedLength(schemes[0])));
-const watcher = WalletKey.fromSeed(schemes[0], "0x" + Buffer.from(watcherSeed).toString("hex"));
+const watcher = freshKey();
 await pay("fund a watcher", network, faucet, watcher.address, 10_000_000n);
 const optedIn = await changePolicy("enable alerts", network, watcher, {
   ...JSON.parse(watcher.setupChange()), thresholdAsWatcher: 1,
@@ -333,8 +359,7 @@ console.log("ok  fees match the signer preview and the follower waits exactly tw
 // Recovery: a fresh account names account 0 its guardian, with a change rule the guardian signs
 // alone; account 0 then replaces the account's key with a new one, which pays for it. Every rule
 // is immediate, so nothing here waits for a delay.
-const recoveredSeed = webcrypto.getRandomValues(new Uint8Array(seedLength(schemes[0])));
-const lost = WalletKey.fromSeed(schemes[0], "0x" + Buffer.from(recoveredSeed).toString("hex"));
+const lost = freshKey();
 await pay("fund the account to recover", network, faucet, lost.address, 10_000_000n);
 const initial = JSON.parse(lost.setupChange());
 const owner = { guardianRequired: false, ownerThreshold: 1, delay: 0 };
@@ -347,8 +372,7 @@ const guarded = {
 const recoveryOn = await changePolicy("the account to recover takes account 0 as guardian, with recovery on", network, lost, guarded);
 check(recoveryOn.after.policy_state.in_force.guardian === account0.address, "the guardian is not in force");
 
-const newSeed = webcrypto.getRandomValues(new Uint8Array(seedLength(schemes[0])));
-const replacement = WalletKey.fromSeed(schemes[0], "0x" + Buffer.from(newSeed).toString("hex"));
+const replacement = freshKey();
 const recoveredPolicy = {
   ...guarded,
   keys: [{ slots: [{ schemeType: initial.keys[0].slots[0].schemeType, publicKey: replacement.publicKey }] }],
@@ -364,7 +388,7 @@ const recoveryPreview = JSON.parse(account0.previewAction(JSON.stringify(recover
 })));
 const recovered = await settleAction(
   "the guardian alone recovers the account", lost.address, recoveryOn.after, recovery, recoveryPreview.gas,
-  JSON.parse(account0.signAction(JSON.stringify(recovery))),
+  signWith(recovery, [], [account0]),
 );
 // A change with no delay takes effect in the block that includes it.
 check(
@@ -379,7 +403,7 @@ const withReplacement = {
   priority: "1", signingMode: "owner", sender: lost.address,
   action: { kind: "transfers", tripletIndex: 0, transfers: [{ recipient: faucet.address, amount: "1000" }] },
 };
-const lostKeyPays = JSON.parse(lost.signAction(JSON.stringify(withReplacement)));
+const lostKeyPays = signWith(withReplacement, [lost]);
 const lostRefusal = await call("spq_submitTransaction", { transaction: lostKeyPays.raw }).then(
   () => undefined,
   (error) => String(error.message),
@@ -394,7 +418,7 @@ const replacementPreview = JSON.parse(replacement.previewAction(JSON.stringify(w
 })));
 const paid = await settleAction(
   "the recovered account pays with its new key", lost.address, recovered.after, withReplacement, replacementPreview.gas,
-  JSON.parse(replacement.signAction(JSON.stringify(withReplacement))), 1000n,
+  signWith(withReplacement, [replacement]), 1000n,
 );
 console.log(`ok  the recovered account pays with its new key: nonce ${withReplacement.nonce}, block ${paid.status.inclusion.height}`);
 
@@ -403,8 +427,7 @@ console.log(`ok  the recovered account pays with its new key: nonce ${withReplac
 // The new key is of the network's last scheme: another than the account's when it accepts several,
 // as a wallet's rotation may pick.
 const rotatedScheme = schemes.length - 1;
-const rotatedSeed = webcrypto.getRandomValues(new Uint8Array(seedLength(schemes[rotatedScheme])));
-const rotated = WalletKey.fromSeed(schemes[rotatedScheme], "0x" + Buffer.from(rotatedSeed).toString("hex"));
+const rotated = freshKey(schemes[rotatedScheme]);
 const rotatedPolicy = {
   ...recoveredPolicy,
   keys: [{ slots: [{ schemeType: schemeTag(network.schemes[rotatedScheme]), publicKey: rotated.publicKey }] }],
@@ -420,7 +443,7 @@ const rotationPreview = JSON.parse(replacement.previewAction(JSON.stringify(rota
 })));
 const rotatedAccount = await settleAction(
   "the owner rotates the account's key", lost.address, paid.after, rotation, rotationPreview.gas,
-  JSON.parse(replacement.signAction(JSON.stringify(rotation))),
+  signWith(rotation, [replacement]),
 );
 check(
   rotatedAccount.after.policy_state.in_force.keys?.[0]?.[0]?.public_key === rotated.publicKey,
@@ -439,6 +462,61 @@ const rotatedPreview = JSON.parse(rotated.previewAction(JSON.stringify(withRotat
 })));
 const paidRotated = await settleAction(
   "the rotated key pays", lost.address, rotatedAccount.after, withRotated, rotatedPreview.gas,
-  JSON.parse(rotated.signAction(JSON.stringify(withRotated))), 1000n,
+  signWith(withRotated, [rotated]), 1000n,
 );
 console.log(`ok  the rotated key pays: nonce ${withRotated.nonce}, block ${paidRotated.status.inclusion.height}`);
+
+// The most signatures a transaction carries: an account of twelve keys whose transfer rule asks
+// all twelve and its guardian, an account of six keys that approves with all six. Each account
+// adds its keys by a change its first key signs alone, under the initial policy.
+const MAX_OWNER_SIGNATURES = 12;
+const MAX_GUARDIAN_SIGNATURES = 6;
+const freshKeys = (count) => Array.from({ length: count }, () => freshKey());
+/** The policy keys of `keys`, one slot each, in the order the ledger requires. */
+const policyKeys = (keys) => keys
+  .map((key) => ({ slots: [{ schemeType: schemeTag(network.schemes[0]), publicKey: key.publicKey }] }))
+  .sort((first, second) => (first.slots[0].publicKey < second.slots[0].publicKey ? -1 : 1));
+
+const guardianKeys = freshKeys(MAX_GUARDIAN_SIGNATURES);
+const [multiKeyGuardian] = guardianKeys;
+await pay("fund a guardian of six keys", network, faucet, multiKeyGuardian.address, 10_000_000n);
+const guardianInForce = await changePolicy("the guardian takes six keys and approves with all six", network, multiKeyGuardian, {
+  ...JSON.parse(multiKeyGuardian.setupChange()), keys: policyKeys(guardianKeys), thresholdAsGuardian: MAX_GUARDIAN_SIGNATURES,
+});
+check(
+  guardianInForce.after.policy_state.in_force.keys?.length === MAX_GUARDIAN_SIGNATURES &&
+    guardianInForce.after.policy_state.in_force.threshold_as_guardian === MAX_GUARDIAN_SIGNATURES,
+  `the guardian's policy in force is ${JSON.stringify(guardianInForce.after.policy_state.in_force)}`,
+);
+
+const multiKeys = freshKeys(MAX_OWNER_SIGNATURES);
+const [multiKeyAccount] = multiKeys;
+await pay("fund an account of twelve keys", network, faucet, multiKeyAccount.address, 10_000_000n);
+const multiPolicy = {
+  ...JSON.parse(multiKeyAccount.setupChange()),
+  keys: policyKeys(multiKeys),
+  transferTriplets: [{ guardianRequired: true, ownerThreshold: MAX_OWNER_SIGNATURES, delay: 0 }],
+  guardian: multiKeyGuardian.address,
+};
+const multiInForce = await changePolicy("the account takes twelve keys and the guardian of six", network, multiKeyAccount, multiPolicy);
+check(multiInForce.after.policy_state.in_force.keys?.length === MAX_OWNER_SIGNATURES, "the twelve keys are not in force");
+
+const beforeMulti = await call("spq_getHead");
+const multiPayment = {
+  network: network.network_id, nonce: multiInForce.after.nonce, price: offeredPrice(beforeMulti.next_base_price),
+  priority: "1", signingMode: "both", sender: multiKeyAccount.address,
+  action: { kind: "transfers", tripletIndex: 0, transfers: [{ recipient: faucet.address, amount: "1000" }] },
+};
+const multiPreview = JSON.parse(multiKeyAccount.previewAction(JSON.stringify(multiPayment), JSON.stringify({
+  policy: multiPolicy, basePrice: beforeMulti.next_base_price, balance: multiInForce.after.balance,
+  numOwnerSignatures: MAX_OWNER_SIGNATURES, numGuardianSignatures: MAX_GUARDIAN_SIGNATURES,
+})));
+const multiSigned = signWith(multiPayment, multiKeys, guardianKeys);
+const paidMulti = await settleAction(
+  "eighteen signatures pay", multiKeyAccount.address, multiInForce.after, multiPayment, multiPreview.gas, multiSigned, 1000n,
+  { numOwnerSignatures: MAX_OWNER_SIGNATURES, numGuardianSignatures: MAX_GUARDIAN_SIGNATURES },
+);
+console.log(
+  `ok  twelve owner keys and a guardian of six keys pay: gas ${multiPreview.gas}, ` +
+    `${multiSigned.transactionBytes} bytes, block ${paidMulti.status.inclusion.height}`,
+);

@@ -1,12 +1,12 @@
 //! What JavaScript calls: a key type, and free functions that take and return JSON strings.
 //! Each is a thin wrapper over the crate's Rust functions, which the native tests cover.
 
-use ledger_core::{NetworkId, SignatureScheme, Transaction};
+use ledger_core::{NetworkId, SignatureScheme, Transaction, decode_exact};
 use wasm_bindgen::prelude::*;
 
 use crate::action::{
-    ActionRequest, PreviewContext, SigningMode, preview_action, sign_action, sign_approved,
-    tx_body, unsigned_action,
+    ActionRequest, PreviewContext, SignerRole, add_signature, encode_action, preview_action,
+    tx_body, unsigned_transaction,
 };
 use crate::hex_bytes::{from_hex_capped, to_hex};
 use crate::policy_fields::policy_from_view;
@@ -93,51 +93,40 @@ impl WalletKey {
         self.account.signing_key().scheme().name().to_owned()
     }
 
-    /// The action `request_json` (an `ActionRequest`) asks for, signed by this key alone: a
-    /// `SignedAction` as JSON. The key signs as the owner of its own account for the signer
-    /// set `owner`, and as the guardian of the request's `sender` for `guardian`, a recovery.
-    /// The set `both` needs the guardian's key too ([`Self::co_sign_action`]).
-    #[wasm_bindgen(js_name = signAction)]
-    pub fn sign_action(&self, request_json: &str) -> Result<String, JsError> {
-        self.signed(request_json, None)
-    }
-
-    /// The action `request_json` asks for, signed by this key as the owner of its own account
-    /// and by `guardian`'s as its guardian: what the signing mode `both` carries. A request of
-    /// another set is signed as [`Self::sign_action`] signs it, without `guardian`.
-    #[wasm_bindgen(js_name = coSignAction)]
-    pub fn co_sign_action(
-        &self,
-        request_json: &str,
-        guardian: &WalletKey,
-    ) -> Result<String, JsError> {
-        self.signed(request_json, Some(guardian))
-    }
-
-    /// Encode an unsigned transaction to request guardian approval.
+    /// The action `request_json` (an `ActionRequest`) asks for, with no signature: a
+    /// `SignedAction` as JSON. The body's sender is the request's, or else this key's own
+    /// account. A wallet adds each key's signature to it ([`Self::add_signature`]), or shares
+    /// it with a guardian in another wallet.
     #[wasm_bindgen(js_name = unsignedAction)]
     pub fn unsigned_action(&self, request_json: &str) -> Result<String, JsError> {
         let request = parse_json::<ActionRequest>(request_json)?;
         let body = tx_body(self.account.address(), &request).map_err(to_js_error)?;
-        to_json(&unsigned_action(body, NetworkId(request.network)))
+        let network = NetworkId(request.network);
+        to_json(&encode_action(&unsigned_transaction(body), network))
     }
 
-    /// Verify the guardian's reply against the reviewed request and add any owner signature.
-    #[wasm_bindgen(js_name = signApproved)]
-    pub fn sign_approved(&self, request_json: &str, approval_hex: &str) -> Result<String, JsError> {
-        let request = parse_json::<ActionRequest>(request_json)?;
-        let body = tx_body(self.account.address(), &request).map_err(to_js_error)?;
-        let approval =
-            from_hex_capped(approval_hex, Transaction::MAX_ENCODED_BYTES).map_err(to_js_error)?;
-        let signed = sign_approved(
-            body,
-            NetworkId(request.network),
-            request.signing_mode,
-            self.account.signing_key(),
-            &approval,
-        )
-        .map_err(to_js_error)?;
-        to_json(&signed)
+    /// The transaction `raw_hex` encodes, with this key's signature over its hash on the network
+    /// with id `network` added to the list of `role` (`owner` or `guardian`), in the order the
+    /// ledger requires: a `SignedAction` as JSON. The signatures it carries are kept as they
+    /// are; the page checks an approval it imports before adding to it.
+    #[wasm_bindgen(js_name = addSignature)]
+    pub fn add_signature(
+        &self,
+        raw_hex: &str,
+        network: u64,
+        role: &str,
+    ) -> Result<String, JsError> {
+        let role = match role {
+            "owner" => SignerRole::Owner,
+            "guardian" => SignerRole::Guardian,
+            other => return Err(JsError::new(&format!("no signer role is named {other}"))),
+        };
+        let raw = from_hex_capped(raw_hex, Transaction::MAX_ENCODED_BYTES).map_err(to_js_error)?;
+        let transaction = decode_exact::<Transaction>(&raw).map_err(to_js_error)?;
+        let network = NetworkId(network);
+        let signed = add_signature(transaction, network, role, self.account.signing_key())
+            .map_err(to_js_error)?;
+        to_json(&encode_action(&signed, network))
     }
 
     /// The cost of the action `request_json` (an `ActionRequest`) asks for, in the state
@@ -156,31 +145,6 @@ impl WalletKey {
         let preview =
             preview_action(address, &body, request.signing_mode, &context).map_err(to_js_error)?;
         to_json(&preview)
-    }
-}
-
-impl WalletKey {
-    fn signed(&self, request_json: &str, guardian: Option<&WalletKey>) -> Result<String, JsError> {
-        let request = parse_json::<ActionRequest>(request_json)?;
-        let body = tx_body(self.account.address(), &request).map_err(to_js_error)?;
-        let own_key = self.account.signing_key();
-        let (owner_key, guardian_key) = match request.signing_mode {
-            SigningMode::Owner => (Some(own_key), None),
-            SigningMode::Both => (
-                Some(own_key),
-                guardian.map(|guardian| guardian.account.signing_key()),
-            ),
-            SigningMode::Guardian => (None, Some(own_key)),
-        };
-        let signed = sign_action(
-            body,
-            NetworkId(request.network),
-            request.signing_mode,
-            owner_key,
-            guardian_key,
-        )
-        .map_err(to_js_error)?;
-        to_json(&signed)
     }
 }
 

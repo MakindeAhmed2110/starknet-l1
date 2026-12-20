@@ -49,11 +49,9 @@ import {
   type Head,
   type TxStatus,
   WALLET_TX_VERSION,
-  withOwnerKey,
 } from "@/lib/nodeApi";
-import { keyInForce, namesKey } from "@/lib/recovery";
 import { levelText, longestActiveStep } from "@/lib/alerts";
-import { guardianWallet } from "@/lib/guardian";
+import { guardianWallet, signsFor } from "@/lib/guardian";
 import { GuardianApproval } from "./GuardianSigning";
 import { formatDuration } from "@/lib/duration";
 import { parseRecipient, shortAddress } from "@/lib/recipient";
@@ -298,9 +296,10 @@ export function WalletApp() {
     const key = storeKey("replacement-keys") ?? "";
     persist("replacement-keys", mergeReplacementKeys(loadJson<ReplacementKey[]>(key, []), replacementKeys));
   }, [persist, storeKey, replacementKeys]);
-  // A replacement key is written to storage at once, not on the next render, since the recovery or
-  // the key rotation that installs it is submitted right after. Dropping one marks it refused, in storage too, since the
-  // write above, here or in another tab, merges what storage holds back in.
+  // A replacement key is written to storage at once, not on the next render, since the change that
+  // installs it (a recovery, a key rotation or one that adds keys) is submitted right after. Dropping
+  // one marks it refused, in storage too, since the write above, here or in another tab, merges what
+  // storage holds back in.
   const keepReplacementKey = useCallback(
     (key: ReplacementKey) => {
       const name = storeKey("replacement-keys");
@@ -344,7 +343,7 @@ export function WalletApp() {
             if (!cancelled) setActive(undefined);
             return;
           }
-          next = { label: own.label, badge: `M${own.label.replace(/\D/g, "")}`, address: own.address, scheme: info.scheme, key, keySlot: info.keySlot };
+          next = { label: own.label, badge: `M${own.label.replace(/\D/g, "")}`, address: own.address, scheme: info.scheme, key, ownerKeys: [key], keySlot: info.keySlot };
         } else {
           // A stored choice the devnet no longer offers (the faucet, or an index past the
           // accounts it funds) is dropped, from storage too, or the next load of what the wallet
@@ -359,24 +358,32 @@ export function WalletApp() {
             fundedKeyRef(network.networkId, network.schemes, index);
           const key = keyOf(choice.index);
           const info = await signer.loadKey(key);
-          next = { label: `Account ${choice.index}`, badge: String(choice.index), address: info.address, scheme: info.scheme, key, keySlot: info.keySlot };
+          next = { label: `Account ${choice.index}`, badge: String(choice.index), address: info.address, scheme: info.scheme, key, ownerKeys: [key], keySlot: info.keySlot };
           if (info.setup) next.setup = info.setup;
         }
-        // After a recovery or a key rotation in force, the key the account's policy names signs for
-        // it in place of the key its address comes from; until then, and when none of these keys is
-        // named, that key does.
+        // After a change in force that gave the account keys made in this browser, by a recovery,
+        // a key rotation or added keys, each of those the account's policy names signs for it
+        // beside the key its address comes from, while the policy still names that one; until
+        // then, and when none of these keys signs, that key alone does.
         const policy = replacedPolicies.get(next.address);
         const candidates = usableReplacementKeys(replacementKeys).filter((each) => each.address === next.address);
-        if (policy !== undefined && candidates.length > 0 && !namesKey(withOwnerKey(policy, next.keySlot), next.keySlot)) {
-          const loaded = [];
-          for (const each of candidates) {
+        if (policy !== undefined && candidates.length > 0) {
+          const loadedKeys = [{ key: next.key, info: await signer.loadKey(next.key) }];
+          for (const each of [...candidates].reverse()) {
             const seedKey = { kind: "seed", scheme: each.scheme, seed: each.seed } as const;
-            loaded.push({ key: seedKey, ...(await signer.loadKey(seedKey)) });
+            loadedKeys.push({ key: seedKey, info: await signer.loadKey(seedKey) });
           }
-          const signing = keyInForce(withOwnerKey(policy, next.keySlot), loaded);
-          if (signing !== undefined) {
-            // The replacement may be of another scheme than the key the address comes from.
-            next = { ...next, key: signing.key, keySlot: signing.keySlot, scheme: signing.scheme, sender: next.address };
+          const signingKeys = loadedKeys.filter(({ info }) =>
+            signsFor(network.schemes, next.address, policy, { ...info, keyHash: info.address }));
+          const [first] = signingKeys;
+          if (first !== undefined) {
+            // The account's own key signs first; a replacement may be of another scheme than it.
+            next = first.key === next.key
+              ? { ...next, ownerKeys: signingKeys.map(({ key }) => key) }
+              : {
+                  ...next, key: first.key, keySlot: first.info.keySlot, scheme: first.info.scheme, sender: next.address,
+                  ownerKeys: signingKeys.map(({ key }) => key),
+                };
           }
         }
         if (!cancelled) {
@@ -857,7 +864,7 @@ export function WalletApp() {
   const [lookup, setLookup] = useState<{ hash: string; sequence: number }>();
   const address = myAccount?.policyState.inForce.guardian;
   const current = active && address ? {
-    ...active, guardian: { address, label: labelOf(address), key: undefined },
+    ...active, guardian: { address, label: labelOf(address), keys: [] },
   } : active;
   const guardians = useMemo(() => network && signer
     ? guardianWallet(api, signer, network, numFunded, fundedLabels, ownAccounts, replacementKeys)
@@ -1247,6 +1254,9 @@ export function WalletApp() {
               <Fact label="Network" value={network === undefined ? "…" : `${network.networkId} · ${NETWORK_LABEL}`} />
               <Fact label="Signature scheme" value={activeScheme} />
               {active?.sender !== undefined && <Fact label="Signing key" value="A replacement, made in this browser" />}
+              {active !== undefined && active.ownerKeys.length > 1 && (
+                <Fact label="Owner keys" value={`${active.ownerKeys.length} in this browser`} />
+              )}
               <Fact
                 label="Target block time"
                 value={network?.blockIntervalSeconds === undefined ? "–" : `${network.blockIntervalSeconds} s`}

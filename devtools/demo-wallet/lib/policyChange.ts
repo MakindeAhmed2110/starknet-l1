@@ -132,7 +132,7 @@ export interface ChangeDraft {
 export function brokenChangeRule(draft: ChangeDraft, context: ChangeContext) {
   const row = context.policy.changePolicyTriplets[draft.tripletIndex];
   if (!row) return { refusal: "INVALID_TRIPLET_INDEX", text: "This account has no such change rule." };
-  if (row.ownerThreshold !== 1 || row.guardianRequired !== (draft.signingMode === "both")) {
+  if (row.ownerThreshold === 0 || row.guardianRequired !== (draft.signingMode === "both")) {
     return { refusal: "SIGNATURE_COUNT_MISMATCH", text: "The selected rule requires different signatures." };
   }
   if (draft.proposedPolicy.guardian === context.address) {
