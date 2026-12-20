@@ -36,7 +36,7 @@ import {
   headHealth,
   withBlocks,
 } from "@/lib/chain";
-import { DEMO_ACCOUNTS, type PeopleAccounts } from "@/lib/faucet";
+import { DEMO_ACCOUNTS } from "@/lib/faucet";
 import {
   type AccountAlert,
   type AccountState,
@@ -137,6 +137,7 @@ export function WalletApp() {
   const [unavailable, setUnavailable] = useState<ReadonlySet<number>>(() => new Set());
   const [ownAccounts, setOwnAccounts] = useState<OwnAccount[]>([]);
   const [replacementKeys, setReplacementKeys] = useState<ReplacementKey[]>([]);
+  const [creatingAccount, setCreatingAccount] = useState(false);
   const [choice, setChoice] = useState<AccountChoice>();
   const [active, setActive] = useState<LoadedAccount>();
   const [watched, setWatched] = useState<WatchedEntry[]>([]);
@@ -159,11 +160,9 @@ export function WalletApp() {
   const [sheet, setSheet] = useState<"send" | "receive" | "mint" | "policy" | "alert" | "recover" | "approve">();
   // The alerts of the watchtowers the active account follows, by address, as last read.
   const [followedAlerts, setFollowedAlerts] = useState<ReadonlyMap<string, AccountAlert | undefined>>(new Map());
-  // The shared demo accounts that the policy sheet and the dashboard's pending
-  // change name, the watchtowers among them, by address; derived once the signer, the network
-  // and the people's range are known, whether or not the sheet is open.
+  // Resolve demo labels for policy suggestions and pending changes, even with the sheet closed.
   const [fundedLabels, setFundedLabels] = useState<ReadonlyMap<string, number>>(new Map());
-  const [theme, setTheme] = useState<Theme>("auto");
+
   // Off only until the page reloads: nobody keeps sending broken transactions by forgetting it.
   const [checksOff, setChecksOff] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -216,9 +215,9 @@ export function WalletApp() {
     };
   }, [signer, network, people]);
   const labelOf = useCallback(
-    (address: string) =>
+    (address: string, fallback?: string) =>
       fundedLabels.has(address) ? "Account " + fundedLabels.get(address)
-        : ownAccounts.find((a) => a.address === address)?.label ?? shortAddress(address),
+        : ownAccounts.find((a) => a.address === address)?.label ?? fallback ?? shortAddress(address),
     [fundedLabels, ownAccounts],
   );
   const storeKey = useCallback(
@@ -240,19 +239,6 @@ export function WalletApp() {
     const timer = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(timer);
   }, []);
-
-  // The theme is a per-viewer setting.
-  useEffect(() => {
-    setTheme(loadJson<Theme>(globalKey("theme"), "auto"));
-  }, []);
-  useEffect(() => {
-    if (theme === "auto") {
-      delete document.documentElement.dataset.theme;
-    } else {
-      document.documentElement.dataset.theme = theme;
-    }
-    saveJson(globalKey("theme"), theme);
-  }, [theme]);
 
   // What the wallet kept for this network, once it knows the network.
   useEffect(() => {
@@ -338,11 +324,10 @@ export function WalletApp() {
             if (!cancelled) setActive(undefined);
             return;
           }
-          next = { label: own.label, badge: `M${own.label.replace(/\D/g, "")}`, address: own.address, scheme: info.scheme, key, ownerKeys: [key], keySlot: info.keySlot };
+          next = { label: own.label, badge: accountBadge(own), address: own.address, scheme: info.scheme, key, ownerKeys: [key], keySlot: info.keySlot };
         } else {
-          // A stored choice the devnet no longer offers (the faucet, or an index past the
-          // accounts it funds) is dropped, from storage too, or the next load of what the wallet
-          // kept would choose it again.
+          // Keep a previously selected shared account active until the user switches away.
+          // Drop invalid choices, including the faucet, so the next load cannot reopen them.
           if (people !== undefined && !people.pickable.includes(choice.index)) {
             const choiceKey = storeKey("choice");
             if (choiceKey !== undefined) removeStored(choiceKey);
@@ -935,7 +920,8 @@ export function WalletApp() {
   const waiting = !checksOff && submitted !== undefined && holdsNonce(submitted);
 
   async function createAccount() {
-    if (signer === undefined) return;
+    if (!loaded || !signer || !network || creatingAccount) return;
+    setCreatingAccount(true);
     try {
       const seed = randomSeedHex(await signer.seedLength(newKeyScheme));
       const info = await signer.loadKey({ kind: "seed", scheme: newKeyScheme, seed });
@@ -954,6 +940,8 @@ export function WalletApp() {
       setAppError(undefined);
     } catch (error) {
       setAppError(`Could not make an account: ${errorText(error)}`);
+    } finally {
+      setCreatingAccount(false);
     }
   }
 
@@ -1027,7 +1015,11 @@ export function WalletApp() {
 
   async function addWatch(input: string): Promise<string | undefined> {
     try {
-      const entry = await resolveAccount(input);
+      if (!loaded) return "Wait for the wallet to finish loading.";
+      const text = input.trim();
+      if (text.includes("…") || text.includes("...")) return "Copy the full address using the copy button beside it.";
+      const entry = await resolveAccount(text.replace(/^(?:0x)?([0-9a-f]{64})$/i, "0x$1"));
+      if (withWatched(watched, entry) === watched) return "Already watching this account.";
       setWatched((previous) => withWatched(previous, entry));
       return undefined;
     } catch (error) {
@@ -1040,10 +1032,6 @@ export function WalletApp() {
   const summary = useMemo(() => summarize(windowBlocks, blockGasLimit), [windowBlocks, blockGasLimit]);
   const health = headHealth(head?.timestamp, now, network?.blockIntervalSeconds, nodeError === undefined);
   const myHashes = useMemo(() => new Set(sent.map((entry) => entry.hash)), [sent]);
-  const ownAddresses = useMemo(
-    () => new Set([...ownAccounts.map((account) => account.address), ...(active === undefined ? [] : [active.address])]),
-    [ownAccounts, active],
-  );
   const lookedUp = useMemo(
     () => new Set(lookedUpChanges.map((change) => `${change.height}:${change.seenAt}`)),
     [lookedUpChanges],
@@ -1055,7 +1043,6 @@ export function WalletApp() {
     return lookupIncoming(change, held, head.height, unavailable, active.address, ownRows, lookupOrigins);
   };
   const lastChange = myTracked?.changes[0];
-  const shownWatched = watched.filter((entry) => !ownAddresses.has(entry.address));
 
   return (
     <>
@@ -1090,15 +1077,7 @@ export function WalletApp() {
           <button className="checks" role="switch" aria-checked={!checksOff} onClick={() => setChecksOff(!checksOff)}>
             Checks
           </button>
-          <label className="theme" title={`Theme · ${theme}`}>
-            <Icon name={theme === "light" ? "sun" : "moon"} size={18} />
-            <select className="compact-theme" aria-label="Theme" value={theme}
-              onChange={(event) => setTheme(event.target.value as Theme)}>
-              <option value="auto">Auto</option>
-              <option value="light">Light</option>
-              <option value="dark">Dark</option>
-            </select>
-          </label>
+          <ThemeToggle />
         </div>
         {checksOff && (
           <div className="checks-band" role="status">
@@ -1156,10 +1135,10 @@ export function WalletApp() {
           <section className="account-panel" aria-label="Account">
             <AccountChooser
               ownAccounts={ownAccounts}
-              people={people}
               choice={choice}
               active={current}
-              canCreate={signer !== undefined && network !== undefined}
+              canCreate={loaded && signer !== undefined && network !== undefined}
+              creatingAccount={creatingAccount}
               schemes={network?.schemes ?? []}
               newKeyScheme={newKeyScheme}
               onNewKeyScheme={setPickedScheme}
@@ -1182,7 +1161,7 @@ export function WalletApp() {
                   {myAccount === undefined ? (
                     <span className="label">Reading the account…</span>
                   ) : !myAccount.exists ? (
-                    <span className="label">No record yet</span>
+                    <span className="label">No on-chain record yet. Use Mint to add tokens.</span>
                   ) : lastChange && (
                     <span className="label">
                       <span className="num">{formatDelta(BigInt(lastChange.delta))}</span>
@@ -1203,9 +1182,9 @@ export function WalletApp() {
                     labelOf={labelOf}
                   />
                 )}
-                {myAccount !== undefined && myAccount.balance === "0" && (
+                {myAccount?.exists && myAccount.balance === "0" && (
                   <p className="note" style={{ marginTop: 16, marginBottom: 0 }}>
-                    No tokens yet: mint some from the devnet&apos;s faucet.
+                    Use Mint to add tokens from the devnet&apos;s faucet.
                   </p>
                 )}
                 {submitted && (
@@ -1280,10 +1259,11 @@ export function WalletApp() {
             <section className="watching" aria-label="Watching">
               <div className="card-head">
                 <h2>Watching</h2>
-                <span className="watch-count">{shownWatched.length}</span>
+                <span className="watch-count">{watched.length}</span>
               </div>
               <WatchList
-                watched={shownWatched}
+                watched={watched}
+                labelOf={labelOf}
                 tracked={tracked}
                 onAdd={addWatch}
                 onRemove={(address) => setWatched((previous) => previous.filter((entry) => entry.address !== address))}
@@ -1502,6 +1482,41 @@ export function WalletApp() {
   );
 }
 
+function ThemeToggle() {
+  const [theme, setTheme] = useState<Theme>();
+  const [deviceDark, setDeviceDark] = useState(false);
+  useLayoutEffect(() => {
+    const saved = loadJson<Theme>(globalKey("theme"), "auto");
+    setTheme(saved === "light" || saved === "dark" ? saved : "auto");
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!media) return;
+    const syncDevice = () => setDeviceDark(media.matches);
+    syncDevice();
+    media.addEventListener("change", syncDevice);
+    return () => media.removeEventListener("change", syncDevice);
+  }, []);
+  useLayoutEffect(() => {
+    if (theme === undefined) return;
+    if (theme === "auto") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
+  if (theme === undefined) return <span className="theme" aria-hidden="true" />;
+  const dark = theme === "auto" ? deviceDark : theme === "dark";
+  const label = dark ? "Switch to light mode" : "Switch to dark mode";
+  function toggleTheme() {
+    // Switching back to the device's appearance resumes following its changes.
+    const next = dark !== deviceDark ? "auto" : dark ? "light" : "dark";
+    setTheme(next);
+    saveJson(globalKey("theme"), next);
+  }
+  return (
+    <button className="theme" type="button" title={label} aria-label={label} onClick={toggleTheme}>
+      <Icon name={dark ? "sun" : "moon"} size={18} />
+    </button>
+  );
+}
+
 function Fact(props: { label: string; value: string }) {
   return (
     <div>
@@ -1515,11 +1530,10 @@ function Fact(props: { label: string; value: string }) {
 
 function AccountChooser(props: {
   ownAccounts: OwnAccount[];
-  /** Public demo accounts available after the network loads. */
-  people: PeopleAccounts | undefined;
   choice: AccountChoice | undefined;
   active: ActiveAccount | undefined;
   canCreate: boolean;
+  creatingAccount: boolean;
   /** The schemes the network accepts; empty until the node says. */
   schemes: string[];
   /** The scheme a new account's key is of. */
@@ -1528,89 +1542,55 @@ function AccountChooser(props: {
   onCreate: () => void;
   onChoose: (choice: AccountChoice) => void;
 }) {
-  const choose = (value: string) => {
-    if (value === "new") {
-      props.onCreate();
-    } else if (value.startsWith("own:")) {
-      props.onChoose({ kind: "own", address: value.slice(4) });
-    } else if (value.startsWith("funded:")) {
-      props.onChoose({ kind: "funded", index: Number(value.slice(7)) });
-    }
-  };
-  const options = (
-    <>
-      {props.ownAccounts.length > 0 && (
-        <optgroup label="Made in this browser">
-          {props.ownAccounts.map((account) => (
-            <option key={account.address} value={`own:${account.address}`}>
-              {account.label}
-            </option>
-          ))}
-        </optgroup>
-      )}
-      {props.people !== undefined && (
-        <optgroup label={`Shared demo accounts (${props.people.first} to ${props.people.last})`}>
-          {props.people.pickable.map((index) => (
-            <option key={index} value={`funded:${index}`}>
-              Account {index}
-            </option>
-          ))}
-        </optgroup>
-      )}
-      <option value="new">New account</option>
-    </>
+  const createLabel = props.choice ? <span>New<span className="account-word"> account</span></span> : "Create an account";
+  const createButton = (
+    <button
+      type="button"
+      className={props.choice ? "btn new-account" : "btn primary new-account"}
+      onClick={props.onCreate}
+      disabled={!props.canCreate || props.creatingAccount}
+      aria-busy={props.creatingAccount}
+      aria-label={props.choice && !props.creatingAccount ? "New account" : undefined}
+    >
+      {!props.creatingAccount && <Icon name="plus" />}
+      {props.creatingAccount ? "Creating…" : createLabel}
+    </button>
+  );
+  const selectedAddress = props.choice?.kind === "own" ? props.choice.address : undefined;
+  const canSwitch = props.ownAccounts.some((account) => account.address !== selectedAddress);
+  const name = props.active?.label ?? "Loading…";
+  const picker = canSwitch && (
+    <AccountMenu
+      accounts={props.ownAccounts}
+      selected={selectedAddress}
+      name={props.choice ? name : undefined}
+      disabled={props.creatingAccount}
+      onChoose={(address) => props.onChoose({ kind: "own", address })}
+    />
   );
 
   if (props.choice === undefined) {
     return (
       <div className="chooser">
-        <h2>Start with an account</h2>
-        <p className="small">
-          A new key, made and kept in this browser. It starts empty: mint tokens into it from the devnet&apos;s faucet.
-        </p>
+        <div className="account">
+          <AccountTile badge="M1" />
+          <h2>Start with an account</h2>
+        </div>
+        <p>Your key stays in this browser. Use Mint to add tokens.</p>
         {props.schemes.length > 1 && (
           <SchemeSelect id="new-scheme" label="Signature scheme" schemes={props.schemes}
             value={props.newKeyScheme} onChange={props.onNewKeyScheme} />
         )}
-        <div className="actions">
-          <button className="btn primary big" onClick={props.onCreate} disabled={!props.canCreate}>
-            Create an account
-          </button>
-        </div>
-        <div className="field" style={{ marginTop: 20 }}>
-          <label htmlFor="account-pick">Or use a shared demo account</label>
-          <select
-            id="account-pick"
-            defaultValue=""
-            disabled={props.people === undefined}
-            onChange={(event) => choose(event.target.value)}
-          >
-            <option value="" disabled>
-              {props.people === undefined
-                ? "Reading the node…"
-                : `Account ${props.people.first} to ${props.people.last}`}
-            </option>
-            {options}
-          </select>
-          <span className="hint">
-            Pick an unused account. If its balance is zero, use Mint to get tokens.
-          </span>
-        </div>
+        {createButton}
+        {picker}
       </div>
     );
   }
-  const value = props.choice.kind === "own" ? `own:${props.choice.address}` : `funded:${props.choice.index}`;
   return (
     <div className="account">
       <AccountTile badge={props.active?.badge ?? ""} />
       <div className="account-id">
-        <div className="account-picker">
-          <span className="account-name">{props.active?.label ?? "Loading…"}</span>
-          <Icon name="down" size={14} />
-          <select aria-label="Switch account" value={value} onChange={(event) => choose(event.target.value)} className="account-switch">
-            {options}
-          </select>
-        </div>
+        {picker || <span className="account-picker account-name">{name}</span>}
         {props.active === undefined ? (
           <span className="label">Loading the key…</span>
         ) : (
@@ -1620,6 +1600,114 @@ function AccountChooser(props: {
           <span className="label">Guardian · <ExplorerLink kind="account" value={props.active.guardian.address}>{props.active.guardian.label}</ExplorerLink></span>
         )}
       </div>
+      {createButton}
+    </div>
+  );
+}
+
+function accountBadge(account: OwnAccount) {
+  return `M${account.label.replace(/\D/g, "")}`;
+}
+
+function AccountMenu(props: {
+  accounts: OwnAccount[];
+  selected: string | undefined;
+  name: string | undefined;
+  disabled: boolean;
+  onChoose: (address: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const welcome = props.name === undefined;
+  const label = welcome ? "Or open an existing account" : "Switch account";
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const panel = menu.current!;
+    const current = panel.querySelector<HTMLButtonElement>('[aria-checked="true"]');
+    (current ?? panel.querySelector("button"))?.focus();
+    function dismissOutside(event: Event) {
+      const target = event.target as Node;
+      if (!panel.contains(target) && !trigger.current?.contains(target)) setOpen(false);
+    }
+    document.addEventListener("pointerdown", dismissOutside);
+    document.addEventListener("focusin", dismissOutside);
+    return () => {
+      document.removeEventListener("pointerdown", dismissOutside);
+      document.removeEventListener("focusin", dismissOutside);
+    };
+  }, [open]);
+
+  function close() {
+    setOpen(false);
+    trigger.current?.focus();
+  }
+
+  return (
+    <div className={welcome ? "account-menu welcome-menu" : "account-menu"}>
+      <button
+        type="button"
+        className="account-picker"
+        ref={trigger}
+        aria-label={label}
+        aria-description={props.name}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        disabled={props.disabled}
+        onClick={() => setOpen(!open)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            setOpen(true);
+          }
+        }}
+      >
+        <span className="account-name">{props.name ?? label}</span>
+        <Icon name="down" size={15} />
+      </button>
+      {open && (
+        <div
+          className="account-options"
+          role="menu"
+          aria-label={label}
+          ref={menu}
+          onKeyDown={(event) => {
+            if (event.key === "Tab") {
+              close();
+              return;
+            }
+            const items = Array.from(event.currentTarget.querySelectorAll("button"));
+            const index = items.findIndex((item) => item === event.target);
+            if (event.key === "Escape") close();
+            else if (event.key === "ArrowDown") items[(index + 1) % items.length]?.focus();
+            else if (event.key === "ArrowUp") items.at(index - 1)?.focus();
+            else if (event.key === "Home") items[0]?.focus();
+            else if (event.key === "End") items.at(-1)?.focus();
+            else return;
+            event.preventDefault();
+          }}
+        >
+          {props.accounts.map((account) => (
+            <button
+              type="button"
+              role="menuitemradio"
+              title={account.address}
+              aria-checked={props.selected === account.address}
+              key={account.address}
+              tabIndex={-1}
+              onClick={() => {
+                close();
+                if (props.selected !== account.address) props.onChoose(account.address);
+              }}
+            >
+              <AccountTile badge={accountBadge(account)} />
+              <span>{account.label}<span className="mono">{shortAddress(account.address)}</span></span>
+              {props.selected === account.address && <Icon name="check" size={19} />}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -1641,14 +1729,19 @@ function AccountTile({ badge }: { badge: string }) {
 
 function WatchList(props: {
   watched: WatchedEntry[];
+  labelOf: (address: string, fallback: string) => string;
   tracked: Record<string, Tracked>;
   onAdd: (input: string) => Promise<string | undefined>;
   onRemove: (address: string) => void;
 }) {
   const [input, setInput] = useState("");
   const [error, setError] = useState<string>();
+  const [addingWatch, setAddingWatch] = useState(false);
   async function add() {
+    if (addingWatch) return;
+    setAddingWatch(true);
     const problem = await props.onAdd(input);
+    setAddingWatch(false);
     setError(problem);
     if (problem === undefined) setInput("");
   }
@@ -1659,7 +1752,9 @@ function WatchList(props: {
           {props.watched.map((entry) => {
             const info = props.tracked[entry.address];
             const last = info?.changes[0];
-            const name = entry.index === undefined ? "Address" : `Account ${entry.index}`;
+            const name = entry.index === undefined
+              ? props.labelOf(entry.address, "Address")
+              : `Account ${entry.index}`;
             return (
               <div key={entry.address} className="watch-row">
                 <div className="row-main">
@@ -1696,19 +1791,26 @@ function WatchList(props: {
       <div className="inline">
         <input
           aria-label="Account to watch"
-          placeholder="Account # or address"
+          placeholder="Address or account #"
+          autoComplete="off"
+          readOnly={addingWatch}
+          spellCheck={false}
+          autoCapitalize="none"
+          aria-invalid={error !== undefined}
           value={input}
-          onChange={(event) => setInput(event.target.value)}
+          onChange={(event) => {
+            setInput(event.target.value);
+            setError(undefined);
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter") void add();
           }}
         />
-        <button className="btn" onClick={() => void add()}>
+        <button className="btn" disabled={addingWatch} onClick={() => void add()}>
           Watch
         </button>
       </div>
-      {error !== undefined && <p className="error">{error}</p>}
-
+      {error !== undefined && <p role="alert" className="error">{error}</p>}
     </>
   );
 }

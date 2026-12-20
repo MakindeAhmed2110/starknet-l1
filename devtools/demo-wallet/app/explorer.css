@@ -793,7 +793,7 @@
   padding-inline: 15px;
 }
 .block-lookup .seg button[aria-pressed="true"] {
-  color: var(--panel);
+  color: var(--cta-text);
   background: var(--ink);
 }
 .result {

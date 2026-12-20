@@ -15,6 +15,8 @@ browser's storage, and must never touch anything of value.
   copies the value. Links in an open form use another tab so the draft stays in place.
   The live block in the header always opens the latest block. Expand **Node** below
   the watch list for connection details and the scheme for new accounts.
+- **Appearance.** The wallet follows your device by default. Click the sun or moon to switch
+  themes. Switching back to the device theme restores automatic changes.
 - **Activity.** In-progress transactions come first. **Awaiting block** means the
   transaction has no known inclusion yet. For a delayed transfer, the countdown
   starts once the node reports its earliest release. The progress bar measures
@@ -55,7 +57,9 @@ sign here or in a second wallet.
 - **Accounts made in the browser.** The wallet draws the seed with `crypto.getRandomValues`
   and stores it in this browser, with the address the seed gives. When the network accepts
   several signature schemes, pick one beside **Create an account** for the first account.
-  For later accounts, expand the **Node** section to choose a scheme. **Export accounts**
+  Choose **+ New account** beside the current account to create another and switch to it.
+  To change the scheme first, expand **Node**. The switcher lists accounts created or
+  imported in this browser. **Export accounts**
   writes these accounts, the watch list and the keys this browser made for recoveries, key
   rotations and added keys to a JSON file, seeds included; **Import accounts** adds a file's
   accounts to those the browser holds, and refuses the file if an account's seed gives another
@@ -136,9 +140,12 @@ sign here or in a second wallet.
 - **The faucet.** Account 0 pays for Mint and its fee. Only one mint can use the next
   nonce. A busy faucet retries in the next block, up to five attempts. Genesis also funds
   account 1, reserved for the transaction simulator.
-- **Shared demo accounts.** Accounts 500 through 511 have public keys that anyone can
-  derive and start empty. Choose an unused account and use Mint to fund it. The simulator
-  creates its own worker accounts and never needs these demo keys.
+- **Watching.** Paste a full address (64 hex digits, with or without `0x`) or enter
+  a demo number from 0 to 511. You can watch your own accounts, including the active one.
+  The copy button beside a shortened address copies its full value.
+- **Shared demo accounts.** Accounts 500 through 511 use public seeds. An existing
+  selection stays active until you switch away. You can still look up these numbers
+  in Explorer, watch them or use them as recipients.
 
 ## Checks off
 
@@ -218,7 +225,7 @@ API_PORT=9545 scripts/devnet.sh 1
 ```
 
 The faucet and the simulator use separate genesis accounts. Choose **Mint** to
-fund a new account or a shared demo account.
+fund your new account.
 
 | Variable | What | Default |
 | --- | --- | --- |

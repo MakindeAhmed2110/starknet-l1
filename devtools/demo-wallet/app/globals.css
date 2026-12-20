@@ -1,39 +1,45 @@
-/* Grid uses the same theme settings across the wallet, forms and explorer. */
+/* Cobalt colors are shared by the wallet, forms and explorer. */
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#fff, #101a19);
+  --bg: light-dark(#ffffff, #0c1325);
   --panel: var(--bg);
-  --panel2: light-dark(#edf3f0, #1b2a27);
-  --rail: light-dark(#f5faf7, #14221e);
-  --line: light-dark(#dce6e2, #2b3c37);
-  --line2: light-dark(#c1d3cd, #425b52);
+  --panel2: color-mix(in srgb, var(--fg) 6%, var(--bg));
+  --rail: light-dark(#f3f7ff, #111e36);
+  --line: color-mix(in srgb, var(--fg) 13%, var(--bg));
+  --line2: color-mix(in srgb, var(--fg) 24%, var(--bg));
   --row-line: var(--line);
-  --fg: light-dark(#11201e, #f3f9f6);
-  --fg2: light-dark(#304441, #c0d4cc);
-  --fg3: light-dark(#5d706c, #9eb2af);
-  --ink: light-dark(#102720, #eaf9f1);
-  --accent: light-dark(#007556, #73e6bd);
-  --accent-strong: light-dark(#02503d, #b6ffe2);
-  --accentbg: light-dark(#d8f6e9, #153c30);
-  --onaccent: light-dark(white, #042e22);
-  --now: light-dark(#0d7657, #6ad9ab);
-  --now-bg: light-dark(#def7ee, #153f34);
-  --wait: light-dark(#965009, #ffc67b);
-  --wait-bg: light-dark(#fff1da, #432c16);
-  --rel: light-dark(#0a6560, #6fd6cd);
-  --rel-bg: light-dark(#dbf1ef, #0e3231);
+  --fg: light-dark(#101e41, #f2f6ff);
+  --fg2: color-mix(in srgb, var(--fg) 86%, var(--bg));
+  --fg3: color-mix(in srgb, var(--fg) 70%, var(--bg));
+  --ink: light-dark(#244be5, #6394ff);
+  --wash: light-dark(#c7e7ff, #193c6c);
+  --cta-text: light-dark(#ffffff, #081229);
+  --tile: light-dark(#ffb16f, #ff9f5c);
+  --glyph: light-dark(#572504, #3c1604);
+  --pixel: light-dark(#288cff, #4a9aff);
+  --accent: light-dark(#2046ce, #91b7ff);
+  --accent-strong: color-mix(in srgb, var(--accent) 60%, var(--fg));
+  --accentbg: light-dark(#dceaff, #213963);
+  --onaccent: light-dark(#fff, var(--bg));
+  --now: light-dark(#036297, #60d7ff);
+  --now-bg: color-mix(in srgb, var(--now) 12%, var(--bg));
+  --wait: light-dark(#924600, #ffcc7e);
+  --wait-bg: light-dark(#fff1d6, #402d16);
+  --rel: light-dark(#7938af, #d9a1ff);
+  --rel-bg: color-mix(in srgb, var(--rel) 13%, var(--bg));
   --can: light-dark(#4a535f, #b8c1cc);
   --can-bg: light-dark(#eaedf0, #242c36);
   --bad: light-dark(#ae231c, #ff8f87);
   --bad-bg: light-dark(#fbe2e0, #3c1614);
   --pool: var(--fg3);
   --pool-bg: var(--panel2);
-  --shadow: 0 1px 3px #09161622;
+  --menu-shadow: 0 12px 32px light-dark(#101e4126, #0006), var(--shadow);
+  --shadow: 0 1px 3px #10122820;
   --mine: var(--accent);
   --mine-bg: var(--accentbg);
-  --bar: light-dark(#89c7b0, #408c79);
+  --bar: color-mix(in srgb, var(--accent) 61%, var(--rail));
   --spark: var(--accent);
-  --overlay: light-dark(#0b1c186b, #0009);
+  --overlay: light-dark(#15153173, #0009);
   --gutter: clamp(18px, 3.4vw, 40px);
   --rail-width: clamp(272px, 36%, 392px);
 }
@@ -266,6 +272,9 @@ input:focus-visible {
   gap: 7px;
 }
 .theme {
+  cursor: pointer;
+  padding: 0;
+  border: 0;
   flex: none;
   justify-content: center;
   width: 34px;
@@ -273,20 +282,9 @@ input:focus-visible {
   border-radius: 50%;
   background: var(--panel2);
 }
-.account-switch,
-.compact-theme {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  cursor: pointer;
-  opacity: 0;
-  font-size: 16px;
-}
-.theme:focus-within,
-.account-picker:focus-within {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+.theme:hover {
+  color: var(--accent);
+  background: var(--accentbg);
 }
 .strip {
   margin-left: auto;
@@ -446,7 +444,7 @@ input:focus-visible {
   overflow-wrap: anywhere;
 }
 .account-panel {
-  background: linear-gradient(152deg, var(--accentbg), var(--rail) 94%);
+  background: linear-gradient(152deg, var(--wash), var(--rail) 94%);
   position: relative;
   container-type: inline-size;
 }
@@ -537,7 +535,7 @@ input:focus-visible {
   pointer-events: none;
   width: 15px;
   height: 15px;
-  color: light-dark(#51bf99, #2e916f);
+  color: var(--pixel);
   opacity: 0.45;
   background: currentColor;
   box-shadow: -16px 0, -48px 0, -64px 0, -96px 0, -112px 0,
@@ -547,20 +545,150 @@ input:focus-visible {
 .account-panel::before {
   top: 0;
   right: 0;
-  opacity: 0.22;
+  opacity: 0.32;
 }
 .account {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 12px;
+}
+.chooser {
+  max-width: 380px;
+}
+.chooser h2 {
+  font-size: 20px;
+}
+.chooser p {
+  color: var(--fg2);
+  margin: 16px 0 20px;
+  line-height: 1.5;
+}
+.chooser .new-account {
+  width: 100%;
+}
+.account-menu {
+  max-width: 100%;
+}
+button.account-picker {
+  -webkit-tap-highlight-color: transparent;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+}
+button.account-picker:is(:hover, [aria-expanded="true"]) {
+  color: var(--accent);
+}
+.account-picker[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.welcome-menu {
+  position: relative;
+  margin-top: 12px;
+}
+.welcome-menu .account-picker {
+  width: 100%;
+  justify-content: center;
+  min-height: 44px;
+  font-size: 14px;
+}
+.account-options {
+  position: absolute;
+  z-index: 2;
+  inset: calc(100% + 8px) auto auto 0;
+  width: min(100%, 340px);
+  padding: 6px;
+  border-radius: 15px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: var(--menu-shadow);
+  max-height: min(360px, 55dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.account-options button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 11px;
+  padding: 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.account-options button:hover {
+  background: var(--panel2);
+}
+.account-options button[aria-checked="true"] {
+  color: var(--accent);
+  background: var(--accentbg);
+}
+.account-options .account-tile {
+  width: 34px;
+  height: 34px;
+}
+.account-options .mono {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--fg2);
+}
+.account-options svg:last-child {
+  margin-left: auto;
+  flex: none;
+}
+.account .new-account {
+  position: relative;
+  margin-left: auto;
+  flex: none;
+  gap: 4px;
+  padding-inline: 10px;
+  height: 38px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+@container (max-width: 318px) {
+  .new-account .account-word {
+    display: none;
+  }
+}
+@container (max-width: 260px) {
+  .account {
+    gap: 7px;
+  }
+  .account .account-tile {
+    width: 34px;
+    height: 34px;
+  }
+  .account .account-picker {
+    font-size: 15px;
+    gap: 3px;
+  }
+  .account .new-account {
+    padding-inline: 7px;
+    font-size: 12px;
+  }
+}
+@media (pointer: coarse) {
+  .account .new-account {
+    height: 44px;
+  }
 }
 .account-tile {
   flex: none;
   width: 40px;
   height: 40px;
   padding: 5px;
-  background: light-dark(#8eebc8, #255846);
-  color: light-dark(#07543d, #94f5cc);
+  background: var(--tile);
+  color: var(--glyph);
   border-radius: 9px;
 }
 .account-id {
@@ -644,9 +772,10 @@ input:focus-visible {
 .account-actions .btn.primary {
   background: var(--ink);
   border-color: var(--ink);
-  color: var(--panel);
+  color: var(--cta-text);
 }
 .account-actions .btn.primary:hover:not(:disabled) {
+  color: var(--onaccent);
   background: var(--accent-strong);
 }
 .actions {
@@ -738,6 +867,75 @@ input:focus-visible {
   border-radius: 10px;
   border: 1px solid var(--line2);
   background: var(--panel);
+}
+select:not(:disabled) {
+  cursor: pointer;
+}
+.field select:enabled:hover {
+  border-color: var(--accent);
+}
+/* Keep native keyboard, touch and form behavior while styling the popup where supported. */
+@supports (appearance: base-select) {
+  .field select,
+  select::picker(select) {
+    appearance: base-select;
+  }
+  .field select {
+    align-items: center;
+    min-width: 0;
+  }
+  select::picker-icon {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border: solid var(--fg2);
+    border-width: 0 1.5px 1.5px 0;
+    transform: translateY(-2px) rotate(45deg);
+    flex: none;
+    margin-inline: auto 3px;
+  }
+  .select-wrap select::picker-icon {
+    display: none;
+  }
+  select::picker(select) {
+    margin-block: 5px;
+    padding: 5px;
+    max-height: min(350px, 55dvh);
+    max-width: calc(100vw - 24px);
+    border-radius: 13px;
+    border: 1px solid var(--line);
+    color: var(--fg);
+    background: var(--panel);
+    box-shadow: var(--menu-shadow);
+    overscroll-behavior: contain;
+  }
+  option {
+    padding: 8px 10px;
+    min-height: 42px;
+    border-radius: 8px;
+    font: 500 14px/1.4 var(--font-body), sans-serif;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  option:enabled:hover {
+    background: var(--panel2);
+  }
+  option:checked {
+    color: var(--accent);
+    background: var(--accentbg);
+    font-weight: 620;
+  }
+  option::checkmark {
+    order: 1;
+    margin-inline-start: auto;
+  }
+  option:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  option:disabled {
+    opacity: 0.55;
+  }
 }
 .field .hint {
   font-size: 12px;
@@ -924,7 +1122,7 @@ input:focus-visible {
   border-radius: 2px;
   overflow: hidden;
   background: var(--panel2);
-  --elapsed: light-dark(#dd8a24, #ffbf67);
+  --elapsed: light-dark(#ed911d, #ffbe56);
 }
 .delay-progress progress::-webkit-progress-bar {
   background: var(--panel2);
@@ -1362,10 +1560,15 @@ input:focus-visible {
   .wallet-nav button {
     min-height: 44px;
   }
-  .compact-theme {
-    width: 44px;
-    height: 44px;
-    inset: -7px;
+  .theme::after {
+    content: "";
+    position: absolute;
+    inset: -5px;
+  }
+  @media (max-width: 720px) {
+    .theme::after {
+      inset: -7px;
+    }
   }
 }
 
@@ -1573,11 +1776,15 @@ input:focus-visible {
   display: flex;
 }
 .select-wrap select {
-  appearance: none;
   flex: 1;
   min-width: 0;
   padding-right: 32px;
   cursor: pointer;
+}
+@supports not (appearance: base-select) {
+  .select-wrap select {
+    appearance: none;
+  }
 }
 .select-wrap svg {
   position: absolute;

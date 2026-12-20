@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { NodeApi } from "@/lib/nodeApi";
@@ -358,6 +359,23 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
   }
 }
 
+/** Store two accounts whose addresses the byte-pattern worker can reproduce. */
+function storeBrowserAccounts() {
+  const network = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
+  const accounts = ["0a", "0b"].map((byte, index) => ({
+    label: `My account ${index + 1}`, scheme: "SLH-BLAKE2s-128s", seed: "0x" + byte.repeat(48),
+    address: "0x" + byte.repeat(32), createdAt: index + 1,
+  }));
+  window.localStorage.setItem(`${network}:own-accounts`, JSON.stringify(accounts));
+  vi.stubGlobal("Worker", BytesKeysWorker);
+  return [accounts[0]!.address, accounts[1]!.address] as const;
+}
+
+function switchAccount(address: string) {
+  fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
+  fireEvent.click(within(screen.getByRole("menu")).getByTitle(address));
+}
+
 describe("WalletApp", () => {
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -398,6 +416,37 @@ describe("WalletApp", () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it("offers no theme action in the static page before the browser reads preferences", () => {
+    const html = renderToString(<WalletApp />);
+    expect(html).not.toMatch(/Switch to (light|dark) mode/);
+  });
+
+  it("follows the device, remembers a one-click override and resumes following on the return click", async () => {
+    vi.stubGlobal("fetch", fakeNode().fetchImpl);
+    const media = Object.assign(new EventTarget(), { matches: true });
+    vi.stubGlobal("matchMedia", () => media);
+    const { unmount } = render(<WalletApp />);
+    const light = () => screen.getByRole("button", { name: "Switch to light mode" });
+    const dark = () => screen.getByRole("button", { name: "Switch to dark mode" });
+    expect(document.documentElement.dataset.theme).toBeUndefined();
+    fireEvent.click(light());
+    expect(document.documentElement.dataset.theme).toBe("light");
+    unmount();
+    render(<WalletApp />);
+    expect(document.documentElement.dataset.theme).toBe("light");
+    fireEvent.click(dark());
+    expect(document.documentElement.dataset.theme).toBeUndefined();
+    expect(light()).toBeDefined();
+    act(() => {
+      media.matches = false;
+      media.dispatchEvent(new Event("change"));
+    });
+    fireEvent.click(dark());
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    fireEvent.click(light());
+    expect(document.documentElement.dataset.theme).toBeUndefined();
   });
 
   it("turns the checks off until the page reloads, with a band that says so", async () => {
@@ -442,25 +491,47 @@ describe("WalletApp", () => {
     expect(screen.queryByText("Cannot read the node: Failed to fetch")).toBeNull();
   });
 
-  it("offers shared demo accounts after the network loads and reserves both genesis accounts", async () => {
+  it("offers creation without demo accounts before and after loading the network", async () => {
     let releaseNetwork = () => {};
     const { fetchImpl } = fakeNode(new Promise<void>((resolve) => (releaseNetwork = resolve)));
     vi.stubGlobal("fetch", fetchImpl);
     render(<WalletApp />);
 
-    const picker = screen.getByLabelText("Or use a shared demo account") as HTMLSelectElement;
-    expect(picker.disabled).toBe(true);
-    expect([...picker.options].map((option) => option.value)).toEqual(["", "new"]);
-
+    const panel = within(screen.getByRole("region", { name: "Account" }));
+    const create = panel.getByRole("button", { name: "Create an account" });
+    expect(create).toHaveProperty("disabled", true);
+    expect(panel.queryByRole("button", { name: "Or open an existing account" })).toBeNull();
     releaseNetwork();
     await screen.findByRole("button", { name: /Block 10/ });
-    expect(picker.disabled).toBe(false);
-    expect([...picker.options].map((option) => option.value)).toEqual([
-      "",
-      ...[500, 501, 502, 503, 504, 505, 506, 507, 508, 509, 510, 511].map((index) => `funded:${index}`),
-      "new",
-    ]);
-    expect(screen.getByLabelText("Account to watch")).toHaveProperty("placeholder", "Account # or address");
+    await waitFor(() => expect(create).toHaveProperty("disabled", false));
+    expect(panel.queryByRole("button", { name: "Or open an existing account" })).toBeNull();
+    expect(screen.getByLabelText("Account to watch")).toHaveProperty("placeholder", "Address or account #");
+  });
+
+  it("shows only browser accounts with their address and marks the active one", async () => {
+    const accounts = storeBrowserAccounts();
+    vi.stubGlobal("fetch", fakeNode().fetchImpl);
+    render(<WalletApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "Or open an existing account" }));
+    const options = () => screen.getAllByRole("menuitemradio");
+    expect(options().map((item) => item.title)).toEqual(accounts);
+    fireEvent.click(options()[1]!);
+    const button = await screen.findByRole("button", { name: "Switch account" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByRole("button", { name: "New account" })).toHaveProperty("disabled", false);
+    fireEvent.keyDown(button, { key: "ArrowDown" });
+    expect(options().map((item) => item.title)).toEqual(accounts);
+    expect(screen.getByRole("menuitemradio", { checked: true })).toBe(options()[1]);
+    expect(document.activeElement).toBe(options()[1]);
+    fireEvent.keyDown(options()[1]!, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(options()[0]);
+    fireEvent.keyDown(options()[0]!, { key: "Escape" });
+    expect(document.activeElement).toBe(button);
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(button);
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(await screen.findByTitle(accounts[1])).toHaveProperty("hash", "#account/" + accounts[1]);
   });
 
   it("drops a stored choice of the faucet, which the devnet does not offer a person", async () => {
@@ -783,11 +854,11 @@ describe("WalletApp", () => {
   });
 
   it("drops a review of one account's change when another account becomes the active one", async () => {
+    const [first, second] = storeBrowserAccounts();
     window.localStorage.setItem(
       `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
-      JSON.stringify({ kind: "funded", index: 502 }),
+      JSON.stringify({ kind: "own", address: first }),
     );
-    vi.stubGlobal("Worker", FundedKeysWorker);
     const { node, fetchImpl } = fakeNode();
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
@@ -799,9 +870,9 @@ describe("WalletApp", () => {
     };
     // Both accounts read once, so neither is missing its state when the other becomes active.
     await policyButton();
-    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:504" } });
+    switchAccount(second);
     await policyButton();
-    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:502" } });
+    switchAccount(first);
     fireEvent.click(await policyButton());
     fireEvent.click(await screen.findByRole("button", { name: /Policy changes/ }));
     fireEvent.click(screen.getByRole("button", { name: /Edit Policy changes rule 1/ }));
@@ -809,9 +880,9 @@ describe("WalletApp", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save rule" }));
     fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     await screen.findByRole("button", { name: "Confirm" });
-    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:504" } });
-    await waitFor(() => expect(screen.getByLabelText("Switch account")).toHaveProperty("value", "funded:504"));
-    // The review was of account 502's change: account 504 gets a form of its own, never 502's Confirm.
+    switchAccount(second);
+    await within(screen.getByRole("region", { name: "Account" })).findByTitle(second);
+    // The second account must not inherit the first account's review.
     await waitFor(() => expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull());
   });
 
@@ -867,16 +938,15 @@ describe("WalletApp", () => {
   });
 
   it("drops a review of one watchtower's alert when another account becomes the active one", async () => {
+    const [first, second] = storeBrowserAccounts();
     window.localStorage.setItem(
       `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
-      JSON.stringify({ kind: "funded", index: 502 }),
+      JSON.stringify({ kind: "own", address: first }),
     );
-    vi.stubGlobal("Worker", FundedKeysWorker);
     const { node, fetchImpl } = fakeNode();
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
-    const towerAt = (index: number) => "0x" + index.toString(16).padStart(64, "0");
-    towers = new Set([towerAt(502), towerAt(504)]);
+    towers = new Set([first, second]);
     render(<WalletApp />);
     const alertButton = async () => {
       const alert = (await screen.findByRole("button", { name: "Alert" })) as HTMLButtonElement;
@@ -885,15 +955,15 @@ describe("WalletApp", () => {
     };
     // Both watchtowers read once, so neither is missing its state when the other becomes active.
     await alertButton();
-    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:504" } });
+    switchAccount(second);
     await alertButton();
-    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:502" } });
+    switchAccount(first);
     fireEvent.click(await alertButton());
     fireEvent.click(await screen.findByRole("button", { name: "Review" }));
     await screen.findByRole("button", { name: "Confirm" });
-    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:504" } });
-    await waitFor(() => expect(screen.getByLabelText("Switch account")).toHaveProperty("value", "funded:504"));
-    // The review was of account 502's alert: account 504 gets a form of its own, never 502's Confirm.
+    switchAccount(second);
+    await within(screen.getByRole("region", { name: "Account" })).findByTitle(second);
+    // The second account must not inherit the first account's alert review.
     await waitFor(() => expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull());
   });
 
@@ -906,9 +976,9 @@ describe("WalletApp", () => {
     vi.stubGlobal("fetch", fakeNode().fetchImpl);
     render(<WalletApp />);
 
-    await screen.findByLabelText("Switch account");
+    await screen.findByText("Account 503");
     expect(screen.queryByText(/Guardian: Account 0/)).toBeNull();
-    expect(screen.getByLabelText("Switch account")).toHaveProperty("value", "funded:503");
+    expect(screen.getByTitle("0x" + (503).toString(16).padStart(64, "0"))).toBeDefined();
   });
 
   it("signs for a recovered account with its recovery key once the policy in force names it, and not before", async () => {
@@ -924,7 +994,7 @@ describe("WalletApp", () => {
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
     render(<WalletApp />);
-    await screen.findByLabelText("Switch account");
+    await screen.findByText("Account 503");
     expect(screen.queryByText(/Guardian: Account 0/)).toBeNull();
     // The recovery has not come into force: the account's policy names neither key the wallet holds.
     await waitFor(() => expect(node.accountReads).toBeGreaterThan(0));
@@ -938,7 +1008,7 @@ describe("WalletApp", () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
     expect(await screen.findByText("A replacement, made in this browser")).toBeTruthy();
-    expect(screen.getByLabelText("Switch account")).toHaveProperty("value", "funded:503");
+    expect(screen.getByTitle(recovered)).toHaveProperty("hash", "#account/" + recovered);
   });
 
   it("signs for an account made in this browser with its replacement key once the policy in force names it", async () => {
@@ -1215,10 +1285,13 @@ describe("WalletApp", () => {
       `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
       JSON.stringify({ kind: "funded", index: 504 }),
     );
+    vi.stubGlobal("Worker", FundedKeysWorker);
     vi.stubGlobal("fetch", fakeNode().fetchImpl);
     render(<WalletApp />);
 
-    expect(await screen.findByLabelText("Switch account")).toHaveProperty("value", "funded:504");
+    await screen.findByText("Account 504");
+    expect(screen.queryByLabelText("Switch account")).toBeNull();
+    expect(screen.getByRole("button", { name: "New account" })).toHaveProperty("disabled", false);
   });
 
   it("says why a funded account could not be watched, and keeps what was typed", async () => {
@@ -1259,7 +1332,8 @@ describe("WalletApp", () => {
     fireEvent.change(explorer.getByRole("textbox"), { target: { value: "503" } });
     fireEvent.click(screen.getByRole("button", { name: "Wallet" }));
     expect(screen.queryByRole("region", { name: "Chain" })).toBeNull();
-    expect(screen.getByLabelText("Or use a shared demo account")).toHaveProperty("value", "");
+    expect(screen.getByText("Start with an account")).toBeDefined();
+    expect(screen.queryByLabelText("Switch account")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Explorer" }));
     expect(explorer.getByRole("textbox")).toHaveProperty("value", "503");
     expect(explorer.getByRole("button", { name: "Account", pressed: true })).toBeDefined();
@@ -1403,30 +1477,77 @@ describe("WalletApp", () => {
     expect(JSON.parse(window.localStorage.getItem(`${network}:replacement-keys`) ?? "null")).toEqual([key]);
   });
 
-  it("leaves the accounts made in this browser out of Watching", async () => {
-    const genesis = "0x" + "11".repeat(32);
-    const mine = "0x" + "aa".repeat(32);
-    window.localStorage.setItem(
-      `spq-demo-wallet:1:${genesis}:own-accounts`,
-      JSON.stringify([{ label: "My account 1", scheme: "SLH-BLAKE2s-128s", seed: "0x" + "09".repeat(48), address: mine, createdAt: 1 }]),
-    );
-    window.localStorage.setItem(
-      `spq-demo-wallet:1:${genesis}:watched`,
-      JSON.stringify([
-        { address: mine, index: undefined },
-        { address: watchedAddress, index: undefined },
-      ]),
-    );
+  it("shows explicitly watched browser accounts, including the active one, across reload", async () => {
+    const [first, second] = storeBrowserAccounts();
+    const network = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
+    window.localStorage.setItem(`${network}:choice`, JSON.stringify({ kind: "own", address: first }));
     const { node, fetchImpl } = fakeNode();
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
+    const { unmount } = render(<WalletApp />);
+    await screen.findByTitle(first);
+    const watching = within(screen.getByRole("region", { name: "Watching" }));
+    expect(watching.queryByTitle(first)).toBeNull();
+    expect(watching.queryByTitle(second)).toBeNull();
+    const input = watching.getByLabelText("Account to watch");
+    for (const address of [first, second]) {
+      fireEvent.change(input, { target: { value: address } });
+      fireEvent.click(watching.getByRole("button", { name: "Watch" }));
+      expect(await watching.findByTitle(address)).toHaveProperty("hash", "#account/" + address);
+    }
+    expect(watching.getByText("My account 1")).toBeDefined();
+    expect(watching.getByText("My account 2")).toBeDefined();
+    expect(watching.getByText("2")).toBeDefined();
+    unmount();
     render(<WalletApp />);
+    const restored = within(await screen.findByRole("region", { name: "Watching" }));
+    await restored.findByTitle(first);
+    fireEvent.click(restored.getByRole("button", { name: "Stop watching My account 1" }));
+    expect(restored.queryByTitle(first)).toBeNull();
+    expect(restored.getByTitle(second)).toBeDefined();
+    const account = within(screen.getByRole("region", { name: "Account" }));
+    expect(await account.findByTitle(first)).toHaveProperty("hash", "#account/" + first);
+  });
 
-    const watching = await screen.findByRole("region", { name: "Watching" });
-    await within(watching).findByText("1");
-    expect(within(watching).getAllByRole("button", { name: /^Stop watching/ })).toHaveLength(1);
-    expect(within(watching).getByTitle(watchedAddress)).toBeDefined();
-    expect(within(watching).queryByTitle(mine)).toBeNull();
+  it("labels a shared demo account watched by its full address", async () => {
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    vi.stubGlobal("fetch", fakeNode().fetchImpl);
+    render(<WalletApp />);
+    await screen.findByRole("button", { name: /Block 10/ });
+    const watching = within(screen.getByRole("region", { name: "Watching" }));
+    const address = "0x" + (511).toString(16).padStart(64, "0");
+    fireEvent.change(watching.getByLabelText("Account to watch"), { target: { value: address } });
+    fireEvent.click(watching.getByRole("button", { name: "Watch" }));
+    await watching.findByText("Account 511");
+    expect(watching.getByTitle(address)).toHaveProperty("hash", "#account/" + address);
+  });
+
+  it("watches full hex addresses, explains duplicates and rejects shortened display text", async () => {
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    render(<WalletApp />);
+    await screen.findByRole("button", { name: /Block 10/ });
+    const watching = within(screen.getByRole("region", { name: "Watching" }));
+    const input = watching.getByLabelText("Account to watch");
+    const add = (value: string) => {
+      fireEvent.change(input, { target: { value } });
+      fireEvent.keyDown(input, { key: "Enter" });
+    };
+    add("0xabcd…1234");
+    await watching.findByText("Copy the full address using the copy button beside it.");
+    expect(input).toHaveProperty("value", "0xabcd…1234");
+    add("  " + watchedAddress.slice(2).toUpperCase() + " ");
+    await watching.findByTitle(watchedAddress);
+    expect(input).toHaveProperty("value", "");
+    add(watchedAddress.toUpperCase());
+    await watching.findByText("Already watching this account.");
+    expect(watching.getAllByRole("button", { name: /^Stop watching/ })).toHaveLength(1);
+    expect(input).toHaveProperty("value", watchedAddress.toUpperCase());
+    add("#511");
+    await watching.findByText("Account 511");
+    expect(watching.getByText("2")).toBeDefined();
   });
 
   it("acts as no account once one whose seed gives another address is chosen", async () => {
@@ -1450,7 +1571,7 @@ describe("WalletApp", () => {
     const accountName = () => container.querySelector(".account-name")?.textContent;
 
     await waitFor(() => expect(accountName()).toBe("Account 504"));
-    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: `own:${storedAddress}` } });
+    switchAccount(storedAddress);
     // Neither the account chosen nor the one the wallet acted as before.
     await waitFor(() => expect(accountName()).toBe("Loading…"));
     expect(JSON.parse(window.localStorage.getItem(`spq-demo-wallet:1:${genesis}:own-accounts`) ?? "null")).toEqual(stored);
@@ -1510,7 +1631,7 @@ describe("WalletApp", () => {
     render(<WalletApp />);
 
     const picker = (await screen.findByLabelText("Signature scheme")) as HTMLSelectElement;
-    // One picker before an account is chosen: the Node card's shows once one is.
+    // The Node section offers the same choice once an account is selected.
     expect(screen.queryByLabelText("Scheme of new accounts")).toBeNull();
     expect([...picker.options].map((option) => option.value)).toEqual(["SLH-BLAKE2s-128s", "SLH-BLAKE2s-128f"]);
     expect(picker.value).toBe("SLH-BLAKE2s-128s");
@@ -1522,7 +1643,7 @@ describe("WalletApp", () => {
     ]));
     // The signer made the key of that scheme: the first seed it loaded is the new account's.
     expect(seedSchemesLoaded[0]).toBe("SLH-BLAKE2s-128f");
-    // The pick stays for the next account, and the Node card can change it.
+    // The pick stays for the next account, and the Node section can change it.
     expect((screen.getByLabelText("Scheme of new accounts") as HTMLSelectElement).value).toBe("SLH-BLAKE2s-128f");
   });
 
@@ -1538,8 +1659,9 @@ describe("WalletApp", () => {
     render(<WalletApp />);
 
     await screen.findByText("The signer failed: no funded keys here");
-    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "new" } });
+    fireEvent.click(screen.getByRole("button", { name: "New account" }));
     await screen.findByText("My account 1");
+    expect(screen.queryByLabelText("Switch account")).toBeNull();
     expect(screen.queryByText("The signer failed: no funded keys here")).toBeNull();
   });
 

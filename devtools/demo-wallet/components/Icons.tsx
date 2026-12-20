@@ -84,6 +84,7 @@ const paths = {
       <path d="M12 17h.01" />
     </>
   ),
+  check: <path d="m5 12 4 4L19 6" />,
   down: <path d="m6 9 6 6 6-6" />,
   left: <path d="m15 18-6-6 6-6" />,
   right: <path d="m9 18 6-6-6-6" />,

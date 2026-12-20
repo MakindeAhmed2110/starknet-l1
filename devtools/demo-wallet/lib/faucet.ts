@@ -15,12 +15,10 @@ const last = 511;
 
 /** Demo keys are public fixtures. Only account zero and the simulator source at one start funded. */
 export const DEMO_ACCOUNTS = {
-  first,
   last,
   faucet: 0,
   pickable: Array.from({ length: last - first + 1 }, (_, offset) => first + offset),
 };
-export type PeopleAccounts = typeof DEMO_ACCOUNTS;
 
 /** What Mint sends when the person changes nothing: enough for thousands of transfers' fees. */
 export const DEFAULT_MINT_AMOUNT = "1000000000";
