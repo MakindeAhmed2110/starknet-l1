@@ -21,7 +21,7 @@ use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::{
-    AccountAtHead, BlockContents, BlockParts, BlockSelector, HeadWithHeader, MissingReleaseList,
+    AccountAtHead, BlockContents, BlockParts, BlockReadError, BlockSelector, HeadWithHeader,
     NodeEvent, NodeHandle, ServiceConfig, SubmitReport, SyncState, TxStatus, start,
 };
 use starknet_pq_net::transport::{NoSessionAuth, dial};
@@ -669,7 +669,7 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
         stored: node.header(genesis_head.hash).await.unwrap().unwrap(),
         tx_list: vec![],
         bodies: None,
-        releases: Ok(None),
+        releases: None,
     };
     for selector in [
         BlockSelector::Head,
@@ -712,7 +712,7 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
             .await
             .unwrap(),
             Some(BlockContents {
-                releases: Ok(Some(vec![])),
+                releases: Some(vec![]),
                 ..genesis_block.clone()
             }),
             "{selector:?} with releases"
@@ -1069,10 +1069,10 @@ async fn test_a_block_of_the_current_chain_without_its_list_of_releases_is_a_bro
         .await
         .unwrap()
         .expect("the head is stored");
-    assert_eq!(without.releases, Ok(None));
+    assert_eq!(without.releases, None);
     assert_eq!(
         releases_of(&node, block_hash).await,
-        Err(MissingReleaseList { block_hash })
+        Err(BlockReadError::MissingReleaseList(block_hash))
     );
 }
 
@@ -1128,7 +1128,7 @@ async fn mine_a_block(node: &NodeHandle, reward_address: Address) -> BlockHash {
 async fn releases_of(
     node: &NodeHandle,
     block_hash: BlockHash,
-) -> Result<Option<Vec<ReleaseListEntry>>, MissingReleaseList> {
+) -> Result<Option<Vec<ReleaseListEntry>>, BlockReadError> {
     node.block_contents(
         BlockSelector::Hash(block_hash),
         BlockParts {
@@ -1138,7 +1138,5 @@ async fn releases_of(
         },
     )
     .await
-    .unwrap()
-    .expect("a stored block")
-    .releases
+    .map(|block| block.expect("a stored block").releases)
 }

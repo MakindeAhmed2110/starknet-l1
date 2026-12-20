@@ -9,7 +9,6 @@ use ledger_core::{Decode, decode_exact};
 use ledger_core::{LedgerHash, LedgerHasher};
 use proptest::prelude::*;
 use serde_json::{Value, json};
-use starknet_pq_net::service::MissingReleaseList;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::{BlockHash, Digest};
 use starknet_pq_p2p::node::{PolicyStateAtHead, TxInclusion};
@@ -376,7 +375,7 @@ fn a_block_gives_its_difficulty_target_as_eight_hex_digits_of_the_compact_form()
     ] {
         let mut contents = block_contents(Vec::new());
         contents.stored.header.difficulty_target = difficulty_target;
-        let result = BlockResult::new(&contents, BlockParts::default()).unwrap();
+        let result = BlockResult::new(&contents, BlockParts::default());
         assert_eq!(json!(result.difficulty_target), json!(expected));
     }
 }
@@ -413,8 +412,7 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         }],
     });
     assert_eq!(
-        serde_json::to_value(BlockResult::new(&contents(None), BlockParts::default()).unwrap())
-            .unwrap(),
+        serde_json::to_value(BlockResult::new(&contents(None), BlockParts::default())).unwrap(),
         without
     );
     // Asked for, and held.
@@ -437,16 +435,13 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         "metadata": null,
     });
     assert_eq!(
-        serde_json::to_value(
-            BlockResult::new(
-                &contents(Some(vec![Some(BlockBody {
-                    body: body.clone(),
-                    effect: None
-                })])),
-                BODIES
-            )
-            .unwrap()
-        )
+        serde_json::to_value(BlockResult::new(
+            &contents(Some(vec![Some(BlockBody {
+                body: body.clone(),
+                effect: None
+            })])),
+            BODIES
+        ))
         .unwrap(),
         with
     );
@@ -454,7 +449,7 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
     let mut not_held = with;
     not_held["tx_entries"][0]["body"] = json!(null);
     assert_eq!(
-        serde_json::to_value(BlockResult::new(&contents(None), BODIES).unwrap()).unwrap(),
+        serde_json::to_value(BlockResult::new(&contents(None), BODIES)).unwrap(),
         not_held
     );
 }
@@ -471,7 +466,6 @@ fn test_partial_bodies_keep_their_positions_in_both_forms() {
     slots[2].as_mut().unwrap().effect = Some(TransferEffect::Delayed);
     let value = serde_json::to_value(
         BlockResult::new(&block, BODIES)
-            .unwrap()
             .with_raw(&block, Some(&aux_pow_of(&block)))
             .unwrap(),
     )
@@ -518,9 +512,10 @@ fn test_a_block_lists_only_final_releases_in_commitment_order_when_asked() {
         releases,
         ..block_contents(Vec::new())
     };
-    let without = serde_json::to_value(
-        BlockResult::new(&contents(Ok(Some(releases.clone()))), BlockParts::default()).unwrap(),
-    )
+    let without = serde_json::to_value(BlockResult::new(
+        &contents(Some(releases.clone())),
+        BlockParts::default(),
+    ))
     .unwrap();
     assert_eq!(without.get("releases"), None);
     // Asked for, and held: each in order, with what became of it.
@@ -531,72 +526,47 @@ fn test_a_block_lists_only_final_releases_in_commitment_order_when_asked() {
         {"tx_hash": hex_of(0xd4), "outcome": "dropped"},
     ]);
     assert_eq!(
-        serde_json::to_value(BlockResult::new(&contents(Ok(Some(releases))), RELEASES).unwrap())
-            .unwrap(),
+        serde_json::to_value(BlockResult::new(&contents(Some(releases)), RELEASES)).unwrap(),
         with
     );
     // A block that examined no row has an empty list.
     let mut empty = without.clone();
     empty["releases"] = json!([]);
     assert_eq!(
-        serde_json::to_value(BlockResult::new(&contents(Ok(Some(Vec::new()))), RELEASES).unwrap())
-            .unwrap(),
+        serde_json::to_value(BlockResult::new(&contents(Some(Vec::new())), RELEASES)).unwrap(),
         empty
     );
     // Asked for, and not held: the field is there, and null.
     let mut not_held = without.clone();
     not_held["releases"] = json!(null);
     assert_eq!(
-        serde_json::to_value(BlockResult::new(&contents(Ok(None)), RELEASES).unwrap()).unwrap(),
+        serde_json::to_value(BlockResult::new(&contents(None), RELEASES)).unwrap(),
         not_held
     );
     // Both parts asked for: each has its field.
     let mut both = without;
     both["releases"] = json!([]);
     assert_eq!(
-        serde_json::to_value(
-            BlockResult::new(
-                &BlockContents {
-                    bodies: Some(Vec::new()),
-                    ..contents(Ok(Some(Vec::new())))
-                },
-                BlockParts {
-                    bodies: true,
-                    raw: false,
-                    releases: true,
-                },
-            )
-            .unwrap()
-        )
+        serde_json::to_value(BlockResult::new(
+            &BlockContents {
+                bodies: Some(Vec::new()),
+                ..contents(Some(Vec::new()))
+            },
+            BlockParts {
+                bodies: true,
+                raw: false,
+                releases: true,
+            },
+        ))
         .unwrap(),
         both
     );
 }
 
 #[test]
-fn test_a_block_of_the_current_chain_without_its_list_of_releases_is_a_broken_state() {
-    let block_hash = BlockHash(Digest([0xbb; 32]));
-    assert_eq!(
-        BlockResult::new(
-            &BlockContents {
-                releases: Err(MissingReleaseList { block_hash }),
-                ..block_contents(Vec::new())
-            },
-            RELEASES,
-        ),
-        Err(ApiError::Internal {
-            reason: format!(
-                "block {} of the current chain has no stored list of releases",
-                hex_of(0xbb)
-            ),
-        })
-    );
-}
-
-#[test]
 fn test_unrequested_raw_fields_are_absent() {
     let contents = BlockContents {
-        releases: Ok(Some(Vec::new())),
+        releases: Some(Vec::new()),
         ..block_contents(vec![TxListEntry {
             tx_hash: TxHash(Digest([0xd1; 32])),
             keys: RoleLists::from_single_signers(Some(block_key(0xc1)), None),
@@ -608,7 +578,7 @@ fn test_unrequested_raw_fields_are_absent() {
         releases: true,
     };
     // The whole result as text, every field in its order, with nothing of the raw form.
-    let value = serde_json::to_value(BlockResult::new(&contents, parts).unwrap()).unwrap();
+    let value = serde_json::to_value(BlockResult::new(&contents, parts)).unwrap();
     for field in ["raw_header", "raw_bodies", "raw_aux_pow"] {
         assert!(value.get(field).is_none());
     }
@@ -639,7 +609,7 @@ fn the_raw_form_is_the_header_and_every_body_encoded_beside_the_decoded_fields()
         }),
     ];
     let contents = block_of(header(), bodies.clone());
-    let decoded = BlockResult::new(&contents, BODIES).unwrap();
+    let decoded = BlockResult::new(&contents, BODIES);
     let mut with_raw = serde_json::to_value(
         decoded
             .clone()
@@ -668,7 +638,6 @@ fn the_raw_form_alone_has_the_bodies_bytes_and_no_decoded_transactions() {
     };
     let raw_alone = serde_json::to_value(
         BlockResult::new(&contents, parts)
-            .unwrap()
             .with_raw(&contents, Some(&aux_pow_of(&contents)))
             .unwrap(),
     )
@@ -686,7 +655,6 @@ fn the_raw_form_alone_has_the_bodies_bytes_and_no_decoded_transactions() {
     assert_eq!(
         serde_json::to_value(
             BlockResult::new(&empty, parts)
-                .unwrap()
                 .with_raw(&empty, Some(&aux_pow_of(&empty)))
                 .unwrap()
         )
@@ -704,7 +672,6 @@ fn the_raw_bodies_are_null_and_the_raw_header_is_there_when_the_node_holds_no_bo
     };
     let result = serde_json::to_value(
         BlockResult::new(&not_held, BODIES)
-            .unwrap()
             .with_raw(&not_held, Some(&aux_pow_of(&not_held)))
             .unwrap(),
     )
@@ -725,7 +692,6 @@ fn the_raw_aux_pow_is_the_stored_one_and_null_for_genesis() {
     let aux_pow = aux_pow_of(&contents);
     let result = serde_json::to_value(
         BlockResult::new(&contents, BlockParts::default())
-            .unwrap()
             .with_raw(&contents, Some(&aux_pow))
             .unwrap(),
     )
@@ -738,7 +704,6 @@ fn the_raw_aux_pow_is_the_stored_one_and_null_for_genesis() {
     let genesis = genesis_of(contents);
     let of_genesis = serde_json::to_value(
         BlockResult::new(&genesis, BlockParts::default())
-            .unwrap()
             .with_raw(&genesis, None)
             .unwrap(),
     )
@@ -750,7 +715,7 @@ fn the_raw_aux_pow_is_the_stored_one_and_null_for_genesis() {
 #[test]
 fn a_block_past_genesis_stored_without_an_aux_pow_is_a_broken_state() {
     let contents = block_of(header(), vec![body()]);
-    let result = BlockResult::new(&contents, BlockParts::default()).unwrap();
+    let result = BlockResult::new(&contents, BlockParts::default());
     assert_eq!(
         result.with_raw(&contents, None),
         Err(ApiError::Internal {
@@ -765,7 +730,7 @@ fn a_block_past_genesis_stored_without_an_aux_pow_is_a_broken_state() {
 #[test]
 fn a_genesis_block_stored_with_an_aux_pow_is_a_broken_state() {
     let genesis = genesis_of(block_of(header(), vec![body()]));
-    let result = BlockResult::new(&genesis, BlockParts::default()).unwrap();
+    let result = BlockResult::new(&genesis, BlockParts::default());
     assert_eq!(
         result.with_raw(&genesis, Some(&aux_pow_of(&genesis))),
         Err(ApiError::Internal {
@@ -786,7 +751,6 @@ proptest! {
         let contents = block_of(header, bodies.clone());
         let result = serde_json::to_value(
             BlockResult::new(&contents, BlockParts::default())
-                .unwrap()
                 .with_raw(&contents, Some(&aux_pow_of(&contents)))
 .unwrap(),
         )
@@ -1162,7 +1126,7 @@ fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
         serde_json::to_value(pending_change).unwrap(),
         serde_json::to_value(TxStatusResult::new(TxHash(Digest([5; 32])), status).unwrap())
             .unwrap(),
-        serde_json::to_value(BlockResult::new(&block, BODIES).unwrap()).unwrap(),
+        serde_json::to_value(BlockResult::new(&block, BODIES)).unwrap(),
     ];
     results.extend(errors.iter().map(|error| error.data().unwrap()));
 
@@ -1207,7 +1171,7 @@ fn block_contents(tx_list: Vec<TxListEntry>) -> BlockContents {
         },
         tx_list,
         bodies: None,
-        releases: Ok(None),
+        releases: None,
     }
 }
 

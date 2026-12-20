@@ -209,14 +209,34 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
         ),
         (ApiError::PriceBelowMinimum, 33, "PRICE_BELOW_MINIMUM", None),
         (
-            ApiError::Internal {
-                reason: "a policy row".to_owned(),
-            },
+            ApiError::from(BlockReadError::MissingTxList(head_ref().hash)),
             -32603,
             "Internal error",
             None,
         ),
     ]
+}
+
+#[test]
+fn missing_block_lists_identify_the_block_in_the_internal_reason() {
+    let hash = head_ref().hash;
+    for (error, detail) in [
+        (
+            BlockReadError::MissingTxList(hash),
+            "has no stored transaction list",
+        ),
+        (
+            BlockReadError::MissingReleaseList(hash),
+            "of the current chain has no stored list of releases",
+        ),
+    ] {
+        assert_eq!(
+            ApiError::from(error),
+            ApiError::Internal {
+                reason: format!("block 0x{hash} {detail}")
+            }
+        );
+    }
 }
 
 #[test]

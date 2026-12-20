@@ -250,7 +250,10 @@ includes eligible watcher raises known at this head. Once active, the proposal
 appears in `in_force` and `pending_change` is null. The account's own `alert` is
 null or contains `level` and `level_set_at`.
 
-**Block.** By default each entry gives `tx_hash` and `signer_keys_hash`.
+**Block.** A known block with no stored transaction list returns an internal error
+(`-32603`). A block with no transactions has an empty list.
+
+By default each entry gives `tx_hash` and `signer_keys_hash`.
 These two 32-byte values let a client reconstruct `tx_list_commitment`
 ([working design, item 35](agents/WORKING_DESIGN.md)). With `bodies=true` or
 `raw=true`, the ordered arrays `sender_signers` and `guardian_signers` replace

@@ -15,6 +15,7 @@ use ledger_core::GasPrice;
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_p2p::authorization_record::SignerKeys;
 use starknet_pq_p2p::block::BlockHeader;
+use starknet_pq_p2p::chain::ChainIndex;
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::message::{Channel, Message};
@@ -172,33 +173,89 @@ pub struct BlockContents {
     pub tx_list: Vec<TxListEntry>,
     /// Keep a slot for every transaction even if some bodies are unavailable.
     pub bodies: Option<Vec<Option<BlockBody>>>,
-
-    /// Each delayed transfer the block's release phase examined, in order, with its hash and
-    /// local effect (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): `Ok(None)` when not asked for,
-    /// or for a block off the current chain, whose list the node does not hold. Empty for
-    /// genesis, which has no release phase. [`MissingReleaseList`] for a block of the current
-    /// chain above genesis whose list is not stored.
-    pub releases: Result<Option<Vec<ReleaseListEntry>>, MissingReleaseList>,
+    /// Each transfer examined in queue order, with its hash and local effect. Only final
+    /// outcomes appear in the RPC (ACCOUNT_TX_DESIGN.md §4.4). Absent off chain or when unrequested.
+    pub releases: Option<Vec<ReleaseListEntry>>,
 }
 
-/// A block of the current chain above genesis whose list of releases is not stored: a broken
-/// invariant of what the node wrote, since the write that connects a block stores its list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MissingReleaseList {
-    pub block_hash: BlockHash,
-}
-
-impl fmt::Display for MissingReleaseList {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "block 0x{} of the current chain has no stored list of releases",
-            self.block_hash
-        )
+impl BlockContents {
+    fn read(
+        chain: &ChainIndex,
+        storage: &impl Storage,
+        selector: BlockSelector,
+        parts: BlockParts,
+    ) -> Result<Option<Self>, BlockReadError> {
+        let hash = match selector {
+            BlockSelector::Head => chain.head().hash,
+            BlockSelector::Hash(hash) => hash,
+            BlockSelector::Height(height) => {
+                let Some(hash) = chain.main_chain_at(height) else {
+                    return Ok(None);
+                };
+                hash
+            }
+        };
+        let Some(&stored) = chain.get(hash) else {
+            return Ok(None);
+        };
+        let tx_list = storage
+            .block_txs(hash)
+            .ok_or(BlockReadError::MissingTxList(hash))?;
+        let read_chain_state = (parts.bodies || parts.releases) && chain.is_on_main_chain(hash);
+        let releases = if !parts.releases || !read_chain_state {
+            None
+        } else if stored.height == Height::GENESIS {
+            // Genesis has no release phase. Its header commits to the empty list.
+            Some(Vec::new())
+        } else {
+            Some(
+                storage
+                    .block_releases(hash)
+                    .ok_or(BlockReadError::MissingReleaseList(hash))?,
+            )
+        };
+        let bodies = (parts.bodies || parts.raw).then(|| {
+            storage.block_bodies(
+                &listed_tx_hashes(&tx_list),
+                (parts.bodies && read_chain_state).then_some(hash),
+            )
+        });
+        Ok(Some(Self {
+            hash,
+            stored,
+            tx_list,
+            bodies,
+            releases,
+        }))
     }
 }
 
-impl std::error::Error for MissingReleaseList {}
+/// A failed read of a known block or a stopped node service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockReadError {
+    ServiceStopped,
+    /// Every stored header has a transaction list, even on a side chain.
+    MissingTxList(BlockHash),
+    /// Connecting a block above genesis stores its release list. Disconnecting it deletes the list.
+    MissingReleaseList(BlockHash),
+}
+
+impl fmt::Display for BlockReadError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ServiceStopped => ServiceStopped.fmt(formatter),
+            Self::MissingTxList(hash) => {
+                write!(formatter, "block 0x{hash} has no stored transaction list")
+            }
+            Self::MissingReleaseList(hash) => write!(
+                formatter,
+                "block 0x{hash} of the current chain has no stored list of releases"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for BlockReadError {}
 
 /// Whether the node has caught up with its peers, for a health check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,7 +328,7 @@ enum Command {
     BlockContents(
         BlockSelector,
         BlockParts,
-        oneshot::Sender<Option<BlockContents>>,
+        oneshot::Sender<Result<Option<BlockContents>, BlockReadError>>,
     ),
     SyncState(oneshot::Sender<SyncState>),
     Template(oneshot::Sender<Option<Template>>),
@@ -507,15 +564,16 @@ impl NodeHandle {
             .await
     }
 
-    /// The selected stored block with its transaction list, and the `parts` asked for;
-    /// `None` for a block the node does not store, or a height above the head.
+    /// Returns the selected block with the requested parts, or `None` for an unknown block.
+    /// A missing required list in a known block is a read error.
     pub async fn block_contents(
         &self,
         selector: BlockSelector,
         parts: BlockParts,
-    ) -> Result<Option<BlockContents>, ServiceStopped> {
+    ) -> Result<Option<BlockContents>, BlockReadError> {
         self.ask(|reply| Command::BlockContents(selector, parts, reply))
             .await
+            .map_err(|_| BlockReadError::ServiceStopped)?
     }
 
     /// Whether the node has caught up with its peers, and how many it has.
@@ -984,46 +1042,6 @@ where
         }
     }
 
-    /// The stored block `selector` names, for [`NodeHandle::block_contents`].
-    fn block_contents(&self, selector: BlockSelector, parts: BlockParts) -> Option<BlockContents> {
-        let chain = self.node.chain();
-        let hash = match selector {
-            BlockSelector::Head => chain.head().hash,
-            BlockSelector::Hash(hash) => hash,
-            BlockSelector::Height(height) => chain.main_chain_at(height)?,
-        };
-        let stored = *chain.get(hash)?;
-        let storage = self.node.storage();
-        let tx_list = storage.block_txs(hash)?;
-        let bodies = (parts.bodies || parts.raw).then(|| {
-            let canonical = (parts.bodies && chain.is_on_main_chain(hash)).then_some(hash);
-            storage.block_bodies(&listed_tx_hashes(&tx_list), canonical)
-        });
-        let releases = if !parts.releases {
-            Ok(None)
-        } else if stored.height == Height::GENESIS {
-            // The rule, not a substitute: genesis has no release phase, and its header commits
-            // to the empty list.
-            Ok(Some(Vec::new()))
-        } else if !chain.is_on_main_chain(hash) {
-            // The node keeps the list of a block of the current chain alone: the write that
-            // disconnects a block deletes it.
-            Ok(None)
-        } else {
-            storage
-                .block_releases(hash)
-                .map(Some)
-                .ok_or(MissingReleaseList { block_hash: hash })
-        };
-        Some(BlockContents {
-            hash,
-            stored,
-            tx_list,
-            bodies,
-            releases,
-        })
-    }
-
     /// Returns `false` on shutdown.
     fn handle_command(&mut self, command: Command) -> bool {
         let now = now_secs();
@@ -1148,7 +1166,12 @@ where
                 let _ = reply.send(statuses);
             }
             Command::BlockContents(selector, parts, reply) => {
-                let _ = reply.send(self.block_contents(selector, parts));
+                let _ = reply.send(BlockContents::read(
+                    self.node.chain(),
+                    self.node.storage(),
+                    selector,
+                    parts,
+                ));
             }
             Command::SyncState(reply) => {
                 let _ = reply.send(SyncState {
@@ -1626,8 +1649,12 @@ async fn writer_task<W: AsyncWrite + Unpin>(
 
 #[cfg(test)]
 mod tests {
-    use ledger_core::{PublicKey, RoleLists, SignatureScheme};
+    use ledger_core::{GasAmount, PublicKey, RoleLists, SignatureScheme};
+    use starknet_pq_p2p::merkle::tx_list_root;
     use starknet_pq_p2p::message::{BlockTxHashes, BlockTxHashesReply, TxsReply};
+    use starknet_pq_p2p::release_outcome::release_commitment;
+    use starknet_pq_p2p::storage::MemoryStorage;
+    use starknet_pq_pow::compact_target::CompactTarget;
     use tokio::io::AsyncWriteExt;
 
     use super::*;
@@ -1637,6 +1664,34 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(5);
     /// Long enough for a task that could run to have run.
     const SETTLE: Duration = Duration::from_millis(100);
+
+    #[test]
+    fn a_known_header_without_its_transaction_list_fails_even_for_an_empty_block() {
+        let chain = ChainIndex::new(BlockHeader {
+            parent_hash: BlockHash::default(),
+            height: Height::GENESIS,
+            tx_list_commitment: tx_list_root(&[]),
+            release_commitment: release_commitment(&[]),
+            gas_used: GasAmount(0),
+            base_price: GasPrice(1),
+            reward_address: Address::default(),
+            timestamp: 1,
+            difficulty_target: CompactTarget::EASIEST,
+        });
+        let hash = chain.head().hash;
+        let storage = MemoryStorage::new();
+        for selector in [
+            BlockSelector::Head,
+            BlockSelector::Height(Height::GENESIS),
+            BlockSelector::Hash(hash),
+        ] {
+            assert_eq!(
+                BlockContents::read(&chain, &storage, selector, BlockParts::default()),
+                Err(BlockReadError::MissingTxList(hash)),
+                "{selector:?}"
+            );
+        }
+    }
 
     fn tx_hash(byte: u8) -> TxHash {
         TxHash::from([byte; 32])

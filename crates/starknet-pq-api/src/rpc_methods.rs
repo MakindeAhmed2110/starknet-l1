@@ -165,7 +165,7 @@ async fn get_block(
     let Some(block) = block else {
         return Ok(None);
     };
-    let result = BlockResult::new(&block, parts)?;
+    let result = BlockResult::new(&block, parts);
     if !params.raw {
         return Ok(Some(result));
     }

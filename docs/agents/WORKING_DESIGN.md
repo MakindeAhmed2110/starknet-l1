@@ -366,7 +366,9 @@ through them (`Executor::apply_kinds`, item 34):
       network reports no preference or safety flags. Funded accounts cycle
       through the list, using their index within a scheme for key derivation.
     - **API.** `spq_getNetwork.tx_versions` lists accepted versions, currently
-      `[1]`. `spq_getBlock` returns ordered transaction entries. Decoded bodies
+      `[1]`. `spq_getBlock` returns ordered transaction entries. An unknown
+      block returns `null`. A known block missing its transaction list returns
+      `-32603` (internal error). Decoded bodies
       carry their version and action, with a triplet index for a transfer or
       change and a level for an alert. A change carries the complete proposal.
       A decoded canonical transfer has a sibling `effect` field, `paid` or

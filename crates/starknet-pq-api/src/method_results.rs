@@ -419,20 +419,9 @@ pub struct BlockResult {
 
 impl BlockResult {
     /// `block` as the node read it, with the `parts` that were asked for.
-    ///
-    /// # Errors
-    ///
-    /// [`ApiError::Internal`] for a block of the current chain whose list of releases,
-    /// which was asked for, is not stored.
-    pub fn new(block: &BlockContents, parts: BlockParts) -> Result<Self, ApiError> {
-        let releases = block
-            .releases
-            .as_ref()
-            .map_err(|error| ApiError::Internal {
-                reason: error.to_string(),
-            })?;
+    pub fn new(block: &BlockContents, parts: BlockParts) -> Self {
         let header = &block.stored.header;
-        Ok(Self {
+        Self {
             hash: block.hash,
             height: block.stored.height,
             parent_hash: header.parent_hash,
@@ -457,7 +446,7 @@ impl BlockResult {
                 })
                 .collect(),
             releases: parts.releases.then(|| {
-                releases.as_ref().map(|releases| {
+                block.releases.as_ref().map(|releases| {
                     outcomes_of(releases)
                         .into_iter()
                         .map(ReleaseResult::from)
@@ -467,7 +456,7 @@ impl BlockResult {
             raw_header: None,
             raw_bodies: None,
             raw_aux_pow: None,
-        })
+        }
     }
 
     /// Adds the encoded header, transaction bodies and AuxPoW for `block`.
