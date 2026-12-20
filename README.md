@@ -102,7 +102,8 @@ See [`docs/DEVNET.md`](docs/DEVNET.md) for more on running a devnet.
 | `crates/starknet-pq-authorization-proof` | Authorization proof values and the verifier trait, shared by the protocol, the prover and the verifier. |
 | `crates/starknet-pq-proof-verifier` | Verifier for authorization proofs. |
 | `crates/starknet-pq-devnet` | The `spq-devnet` binary, a node, and the `spq-miner` binary, a miner. |
-| `crates/fakes`, `crates/starknet-pq-metrics` | Test fixtures and shared metric types. |
+| `crates/starknet-pq-devnet-accounts` | The accounts a devnet funds at genesis, shared with the demo wallet's signer. |
+| `crates/starknet-pq-test-utils`, `crates/starknet-pq-metrics` | Test fixtures and shared metric types. |
 | `prover/` | Separate workspace (nightly toolchain): authorization proofs and the `spq-prover` binary. |
 | `docs/` | Devnet guide, wallet key derivation, transaction vectors and design notes. |
 | `deploy/` | Kubernetes manifests, dashboard and runbook. |

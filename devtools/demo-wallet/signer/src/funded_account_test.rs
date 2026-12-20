@@ -1,7 +1,7 @@
 use ledger_core::{Delay, PolicyRef, SignatureScheme};
 
 use crate::wallet_account::WalletAccount;
-use fakes::funded_account::funded_seed;
+use starknet_pq_devnet_accounts::funded_seed;
 
 const SLH_SHA2: SignatureScheme = SignatureScheme::SlhDsaSha2_128s;
 const SLH_SHA2_128F: SignatureScheme = SignatureScheme::SlhDsaSha2_128f;

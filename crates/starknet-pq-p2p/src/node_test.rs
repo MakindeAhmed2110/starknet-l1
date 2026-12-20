@@ -1,12 +1,12 @@
 //! Scenario tests for the node state machine, one per flow of the design.
 
-use fakes::{FAKE_NETWORK, FakeTxGenerator};
 use ledger_core::{
     AccountPolicy, AccountPolicyState, BoundedVec, DELAYED_ROW_GAS, DecodeError, Delay,
     Encode as _, GasAmount, GasPrice, LogicalKey, Metadata, NetworkId, NonZeroGasPrice,
     PreparationError, RoleLists, SignaturePosition, SignatureScheme, SignerError, SigningKey,
     Triplet, TripletIndex, TxBodyError, decode_exact,
 };
+use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr};
 

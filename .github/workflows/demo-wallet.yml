@@ -1,13 +1,14 @@
 name: Demo wallet
 
-# The WebAssembly signer builds ledger_core and the funded account helper in fakes
-# by path. The signer's tests also read the devnet addresses and derivation vectors.
+# The WebAssembly signer builds ledger_core and the devnet's funded accounts
+# (starknet-pq-devnet-accounts) by path. The signer's tests also read the devnet addresses and
+# derivation vectors.
 on:
   push:
     branches: [main]
-    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/ledger_core/**", "crates/fakes/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml"]
+    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/ledger_core/**", "crates/starknet-pq-devnet-accounts/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml"]
   pull_request:
-    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/ledger_core/**", "crates/fakes/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml"]
+    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/ledger_core/**", "crates/starknet-pq-devnet-accounts/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml"]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'PR' || github.sha }}

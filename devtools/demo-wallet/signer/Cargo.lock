@@ -179,13 +179,13 @@ dependencies = [
 name = "demo-wallet-signer"
 version = "0.0.0"
 dependencies = [
- "fakes",
  "hmac",
  "ledger_core",
  "proptest",
  "serde",
  "serde_json",
  "sha2",
+ "starknet-pq-devnet-accounts",
  "wasm-bindgen",
  "zeroize",
 ]
@@ -237,13 +237,6 @@ checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
  "windows-sys",
-]
-
-[[package]]
-name = "fakes"
-version = "0.1.0"
-dependencies = [
- "ledger_core",
 ]
 
 [[package]]
@@ -605,6 +598,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9"
 dependencies = [
  "der",
+]
+
+[[package]]
+name = "starknet-pq-devnet-accounts"
+version = "0.1.0"
+dependencies = [
+ "ledger_core",
 ]
 
 [[package]]

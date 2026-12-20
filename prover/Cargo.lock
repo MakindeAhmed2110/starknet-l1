@@ -754,11 +754,11 @@ dependencies = [
  "circuit-verifier",
  "circuits",
  "circuits-stark-verifier",
- "fakes",
  "ledger_core",
  "num-traits",
  "starknet-pq-authorization-proof",
  "starknet-pq-proof-verifier",
+ "starknet-pq-test-utils",
  "stwo",
  "stwo-constraint-framework",
 ]
@@ -1183,13 +1183,6 @@ checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
  "windows-sys",
-]
-
-[[package]]
-name = "fakes"
-version = "0.1.0"
-dependencies = [
- "ledger_core",
 ]
 
 [[package]]
@@ -2305,7 +2298,6 @@ version = "0.1.0"
 dependencies = [
  "circuit-common",
  "circuit_proofs",
- "fakes",
  "ledger_core",
  "starknet-pq-authorization-proof",
  "starknet-pq-devnet",
@@ -2313,6 +2305,7 @@ dependencies = [
  "starknet-pq-p2p",
  "starknet-pq-producer",
  "starknet-pq-proof-verifier",
+ "starknet-pq-test-utils",
  "stwo",
  "tokio",
  "tracing",
@@ -3167,11 +3160,11 @@ dependencies = [
 name = "starknet-pq-devnet"
 version = "0.1.0"
 dependencies = [
- "fakes",
  "ledger_core",
  "serde",
  "serde_json",
  "starknet-pq-api",
+ "starknet-pq-devnet-accounts",
  "starknet-pq-metrics",
  "starknet-pq-miner",
  "starknet-pq-net",
@@ -3185,6 +3178,13 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "zeroize",
+]
+
+[[package]]
+name = "starknet-pq-devnet-accounts"
+version = "0.1.0"
+dependencies = [
+ "ledger_core",
 ]
 
 [[package]]
@@ -3280,6 +3280,13 @@ dependencies = [
  "starknet-pq-p2p",
  "starknet-pq-pow",
  "tracing",
+]
+
+[[package]]
+name = "starknet-pq-test-utils"
+version = "0.1.0"
+dependencies = [
+ "ledger_core",
 ]
 
 [[package]]

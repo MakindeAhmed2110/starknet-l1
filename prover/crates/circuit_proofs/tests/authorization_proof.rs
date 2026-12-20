@@ -20,9 +20,9 @@ use circuit_proofs::{
     AuthorizationProofConfig, AuthorizationProver, AuthorizationVerifier, CombinedSide,
     ProofFormat, ProveError, TxSignature, VerifyError, circuit_keys,
 };
-use fakes::{FAKE_NETWORK, FakeTxGenerator, proof_vector_inputs};
 use ledger_core::{Authorization, Digest, KeyHash, Signature, SignatureScheme, TxHash};
 use starknet_pq_authorization_proof::AuthorizationEntry;
+use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator, proof_vector_inputs};
 
 /// The first byte after the 16-byte channel salt, where the serializer writes the trace
 /// commitment today. The tamper check does not depend on that layout: a flipped bit anywhere in

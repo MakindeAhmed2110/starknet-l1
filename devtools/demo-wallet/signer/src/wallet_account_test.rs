@@ -1,8 +1,8 @@
-use fakes::funded_account::funded_seed;
 use ledger_core::{
     AccountPolicy, Delay, NetworkId, PolicyRef, RoleLists, SchemeSet, SignatureScheme, SigningKey,
     Triplet,
 };
+use starknet_pq_devnet_accounts::funded_seed;
 
 use super::WalletAccount;
 use crate::action::{

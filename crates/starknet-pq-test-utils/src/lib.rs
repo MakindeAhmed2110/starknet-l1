@@ -1,4 +1,4 @@
-//! Deterministic fake data for tests, simulations and demos: fake accounts, signed fake
+//! Deterministic fake data for tests and examples: fake accounts, signed fake
 //! transactions with the account records that fund them, and the seeded byte stream behind them.
 //!
 //! Everything here is deterministic from a seed, so a failing test reproduces exactly. Signatures
@@ -6,7 +6,6 @@
 //! The randomness is not secret, so nothing here is fit for production keys.
 
 mod fake_account;
-pub mod funded_account;
 mod proof_vector;
 mod rng;
 mod tx_generator;

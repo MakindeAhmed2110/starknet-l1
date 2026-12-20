@@ -51,11 +51,11 @@ crate-type = ["cdylib", "rlib"]
 # HMAC-SHA512, of the mnemonic accounts' key derivation (docs/WALLET_KEY_DERIVATION.md). Both are
 # in the lockfile already, under `slh-dsa`.
 hmac = "0.13"
-fakes = { path = "../../../crates/fakes" }
 ledger_core = { path = "../../../crates/ledger_core" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"
+starknet-pq-devnet-accounts = { path = "../../../crates/starknet-pq-devnet-accounts" }
 wasm-bindgen = "=0.2.130"
 # `SigningKey::from_seed` leaves wiping the seed to its caller.
 zeroize = "1.8"

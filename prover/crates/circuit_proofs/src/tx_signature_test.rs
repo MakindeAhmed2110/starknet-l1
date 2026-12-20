@@ -1,6 +1,6 @@
-use fakes::{FAKE_NETWORK, FakeTxGenerator};
 use ledger_core::{Decode, DecodeError, Encode, SignatureScheme, decode_exact};
 use starknet_pq_authorization_proof::AuthorizationEntry;
+use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
 
 use crate::tx_signature::TxSignature;
 

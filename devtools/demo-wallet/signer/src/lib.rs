@@ -29,7 +29,6 @@ pub use action::{
     unsigned_transaction,
 };
 pub use decimal_amount::{AmountError, parse_amount};
-pub use fakes::funded_account::{FUNDED_KEY_TAG, funded_seed};
 pub use hex_bytes::{HexError, from_hex, from_hex_capped, parse_address, parse_digest, to_hex};
 pub use js_api::{WalletKey, block_gas_limit, check_policy, decode_transaction_json, seed_length};
 pub use mnemonic_account::{
@@ -37,6 +36,7 @@ pub use mnemonic_account::{
 };
 pub use policy_fields::{PolicyFieldError, policy_from_view};
 pub use seed_key::{SeedKeyError, key_from_seed_hex};
+pub use starknet_pq_devnet_accounts::{FUNDED_KEY_TAG, funded_seed};
 pub use transaction_view::{
     KeyView, LogicalKeyView, PolicyView, SignerView, TransactionView, TransferView, TripletView,
     policy_view, view_transaction,

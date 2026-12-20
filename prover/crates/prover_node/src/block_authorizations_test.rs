@@ -1,9 +1,9 @@
 use circuit_proofs::TxSignature;
-use fakes::{FAKE_NETWORK, FakeAccount, FakeTxGenerator};
 use ledger_core::{BoundedVec, PublicKey, RoleLists};
 use starknet_pq_authorization_proof::AuthorizationEntry;
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
 use starknet_pq_p2p::transaction::{SignatureScheme, Transaction};
+use starknet_pq_test_utils::{FAKE_NETWORK, FakeAccount, FakeTxGenerator};
 
 use crate::block_authorizations::{BlockAuthorizations, block_authorizations};
 use crate::chain_prover::PROVEN_SCHEME;

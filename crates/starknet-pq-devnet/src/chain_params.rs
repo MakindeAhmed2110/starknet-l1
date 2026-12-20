@@ -5,12 +5,12 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-pub use fakes::funded_account::{FUNDED_KEY_TAG, RECOVERED_ACCOUNT_INDEX, has_long_delay};
-use fakes::funded_account::{devnet_seed, funded_policy, funded_seed};
 use ledger_core::{
     AccountPolicy, Amount, BLOCK_GAS_LIMIT, DelayParams, GasPrice, NonZeroGasPrice, PolicyRef,
     SigningKey, TipCaps,
 };
+pub use starknet_pq_devnet_accounts::{FUNDED_KEY_TAG, RECOVERED_ACCOUNT_INDEX, has_long_delay};
+use starknet_pq_devnet_accounts::{devnet_seed, funded_policy, funded_seed};
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
 use starknet_pq_p2p::config::{GenesisParams, NodeConfig, ProducerConfig};

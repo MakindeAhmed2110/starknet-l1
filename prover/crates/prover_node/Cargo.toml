@@ -27,7 +27,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
-fakes.workspace = true
+starknet-pq-test-utils.workspace = true
 
 [lints]
 workspace = true

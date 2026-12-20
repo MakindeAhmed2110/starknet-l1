@@ -2,7 +2,8 @@
 //! `H("SNPQ/TESTKIT-RNG/v0", seed.to_le_bytes() || i.to_le_bytes())`, with the seed and the block
 //! index each as 8 little-endian bytes. The stream is the blocks back to back.
 //!
-//! Not for secrets. It exists so fakes need no RNG dependency and reproduce exactly from a seed.
+//! Not for secrets. It exists so the fake data needs no RNG dependency and reproduces exactly
+//! from a seed.
 
 use ledger_core::{DIGEST_BYTES, Digest, DomainTag, LedgerHash, LedgerHasher};
 

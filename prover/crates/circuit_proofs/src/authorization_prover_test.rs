@@ -1,8 +1,8 @@
 //! The prover refuses every list it cannot prove, naming the signature at fault, before it
 //! builds a circuit.
 
-use fakes::{FAKE_NETWORK, FakeTxGenerator};
 use ledger_core::{Authorization, Signature, SignatureScheme};
+use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
 
 use crate::authorization_prover::{ProveError, check_signatures};
 use crate::tx_signature::TxSignature;

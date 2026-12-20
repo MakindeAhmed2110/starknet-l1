@@ -4,7 +4,7 @@ use ledger_core::{AccountPolicy, Address, PolicyRef, SignatureScheme, SigningKey
 use zeroize::Zeroizing;
 
 use crate::seed_key::{SeedKeyError, key_from_seed_hex};
-use fakes::funded_account::{funded_policy, funded_seed};
+use starknet_pq_devnet_accounts::{funded_policy, funded_seed};
 
 pub struct WalletAccount {
     signing_key: SigningKey,

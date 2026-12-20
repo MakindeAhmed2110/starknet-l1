@@ -73,14 +73,14 @@ jobs:
         run: python3 -m unittest discover -s .github/scripts -p 'test_selection_test.py'
       - name: Rust files that build paths to read are declared in .github/test-inputs.txt
         run: python3 .github/scripts/test_selection.py check-inputs
-      # The block producer library is the real producer, and the miner library the real miner:
-      # neither links the fakes crate.
-      - name: No fakes in the block producer and miner libraries
+      # The block producer library is the real producer, the miner library the real miner and
+      # the devnet crate the node that runs: none links the test utilities.
+      - name: No test utilities in the producer, miner and devnet
         run: |
-          for package in starknet-pq-producer starknet-pq-miner; do
+          for package in starknet-pq-producer starknet-pq-miner starknet-pq-devnet; do
             dependencies=$(cargo tree -p "$package" -e normal,features --prefix none --format '{p} {f}' --locked)
-            if grep -E '^fakes ' <<<"$dependencies"; then
-              echo "$package links fakes" >&2
+            if grep -E '^starknet-pq-test-utils ' <<<"$dependencies"; then
+              echo "$package links starknet-pq-test-utils" >&2
               exit 1
             fi
           done

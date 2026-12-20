@@ -4,8 +4,8 @@
 use circuit_common::finalize::{ComponentSizes, raw_component_sizes};
 use circuits::context::FinalizedContext;
 use circuits::ivalue::IValue;
-use fakes::{FAKE_NETWORK, FakeAccount, FakeTxGenerator};
 use ledger_core::{SignatureScheme, Transaction};
+use starknet_pq_test_utils::{FAKE_NETWORK, FakeAccount, FakeTxGenerator};
 use stwo::core::fields::qm31::QM31;
 
 use crate::authorization_circuit::{AuthorizationWitness, leaf_shape, leaf_with_witness};

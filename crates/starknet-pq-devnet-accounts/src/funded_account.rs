@@ -1,4 +1,4 @@
-//! Deterministic devnet accounts shared by the node and WebAssembly demo.
+//! The key seeds and policies of the funded accounts.
 
 use ledger_core::{
     AccountPolicy, Address, BoundedVec, Delay, DomainTag, LedgerHash, LedgerHasher, LogicalKey,

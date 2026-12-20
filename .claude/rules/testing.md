@@ -69,4 +69,4 @@ they apply.
   (`three_producers.rs`, `restart_on_disk.rs`), never after a module, so no module has tests in
   two places.
 - A test double stays in the test that uses it; fake accounts and signed transactions live in
-  `fakes`.
+  `starknet-pq-test-utils`.

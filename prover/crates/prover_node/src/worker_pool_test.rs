@@ -5,8 +5,8 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use circuit_proofs::TxSignature;
-use fakes::{FAKE_NETWORK, FakeTxGenerator};
 use ledger_core::SignatureScheme;
+use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 

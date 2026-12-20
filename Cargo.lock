@@ -1223,13 +1223,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fakes"
-version = "0.1.0"
-dependencies = [
- "ledger_core",
-]
-
-[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3193,13 +3186,13 @@ dependencies = [
 name = "starknet-pq-devnet"
 version = "0.1.0"
 dependencies = [
- "fakes",
  "ledger_core",
  "num-traits",
  "redb",
  "serde",
  "serde_json",
  "starknet-pq-api",
+ "starknet-pq-devnet-accounts",
  "starknet-pq-metrics",
  "starknet-pq-miner",
  "starknet-pq-net",
@@ -3214,6 +3207,13 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "zeroize",
+]
+
+[[package]]
+name = "starknet-pq-devnet-accounts"
+version = "0.1.0"
+dependencies = [
+ "ledger_core",
 ]
 
 [[package]]
@@ -3272,13 +3272,13 @@ dependencies = [
 name = "starknet-pq-p2p"
 version = "0.1.0"
 dependencies = [
- "fakes",
  "hashlink",
  "ledger_core",
  "proptest",
  "ruint",
  "starknet-pq-authorization-proof",
  "starknet-pq-pow",
+ "starknet-pq-test-utils",
  "tracing",
 ]
 
@@ -3317,9 +3317,9 @@ dependencies = [
  "circuit-verifier",
  "circuits",
  "circuits-stark-verifier",
- "fakes",
  "ledger_core",
  "starknet-pq-authorization-proof",
+ "starknet-pq-test-utils",
  "stwo",
  "stwo-constraint-framework",
 ]
@@ -3336,6 +3336,13 @@ dependencies = [
  "starknet-pq-pow",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "starknet-pq-test-utils"
+version = "0.1.0"
+dependencies = [
+ "ledger_core",
 ]
 
 [[package]]

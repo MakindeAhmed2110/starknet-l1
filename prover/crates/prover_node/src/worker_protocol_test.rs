@@ -1,8 +1,8 @@
 //! The messages' exact bytes, their round trips, and what a reader refuses.
 
 use circuit_proofs::TxSignature;
-use fakes::{FAKE_NETWORK, FakeTxGenerator};
 use ledger_core::{DecodeError, Encode, SignatureScheme, decode_exact};
+use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
 
 use starknet_pq_authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
 

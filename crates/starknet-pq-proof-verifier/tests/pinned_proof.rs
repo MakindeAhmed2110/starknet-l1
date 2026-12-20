@@ -7,11 +7,11 @@
 //! (`test_the_committed_proof_vector_is_the_proof_of_its_signatures`). Both workspaces use
 //! the same fixed hashes and fake accounts, independent of the current transaction encoding.
 
-use fakes::proof_vector_inputs;
 use ledger_core::{Digest, KeyHash};
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
 use starknet_pq_proof_verifier::{AuthorizationVerifier, FormatVerifier, ProofFormat, VerifyError};
+use starknet_pq_test_utils::proof_vector_inputs;
 
 const VECTOR: &[u8] = include_bytes!("vectors/insecure_test_two_signatures.proof");
 

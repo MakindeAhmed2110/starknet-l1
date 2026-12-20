@@ -23,4 +23,4 @@ stwo.workspace = true
 stwo-constraint-framework.workspace = true
 
 [dev-dependencies]
-fakes = { path = "../fakes" }
+starknet-pq-test-utils = { path = "../starknet-pq-test-utils" }
