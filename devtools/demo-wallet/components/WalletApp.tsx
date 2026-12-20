@@ -1062,11 +1062,12 @@ export function WalletApp() {
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand">
-            <span className="brand-mark" aria-hidden="true">
-              PQ
-            </span>
+            <svg className="brand-mark" width="24" height="24" viewBox="0 0 32 32" aria-hidden="true">
+              <path fill="currentColor" fillRule="evenodd" d="M1 1h14v14H1ZM17 1h14v14H17ZM1 17h14v14H1ZM17 17h14v14H17ZM9 9h14v14H9Z" />
+            </svg>
             <span className="brand-name">Demo wallet</span>
-            <span className="pill wait">{NETWORK_LABEL}</span>
+            <span className="brand-short">PQ</span>
+            <span className="network-label">{NETWORK_LABEL}</span>
           </div>
           <nav className="wallet-nav" aria-label="Main">
             {(["Wallet", "Explorer"] as const).map((name) => (
@@ -1086,23 +1087,18 @@ export function WalletApp() {
               showView("Explorer");
             }}
           />
-          <span className="seg checks" role="group" aria-label="Checks">
-            <span className="seg-label" aria-hidden="true">
-              Checks
-            </span>
-            <button aria-pressed={!checksOff} onClick={() => setChecksOff(false)}>
-              On
-            </button>
-            <button aria-pressed={checksOff} className="off" onClick={() => setChecksOff(true)}>
-              Off
-            </button>
-          </span>
-          <select className="compact-theme" aria-label="Theme" value={theme}
-            onChange={(event) => setTheme(event.target.value as Theme)}>
-            <option value="auto">Auto</option>
-            <option value="light">Light</option>
-            <option value="dark">Dark</option>
-          </select>
+          <button className="checks" role="switch" aria-checked={!checksOff} onClick={() => setChecksOff(!checksOff)}>
+            Checks
+          </button>
+          <label className="theme" title={`Theme · ${theme}`}>
+            <Icon name={theme === "light" ? "sun" : "moon"} size={18} />
+            <select className="compact-theme" aria-label="Theme" value={theme}
+              onChange={(event) => setTheme(event.target.value as Theme)}>
+              <option value="auto">Auto</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </label>
         </div>
         {checksOff && (
           <div className="checks-band" role="status">
@@ -1156,8 +1152,8 @@ export function WalletApp() {
             myHashes={myHashes}
           />
         </Activity>
-        <div className="column main" hidden={view !== "Wallet"}>
-          <section className="card" aria-label="Account">
+        <div className="wallet-layout" hidden={view !== "Wallet"}>
+          <section className="account-panel" aria-label="Account">
             <AccountChooser
               ownAccounts={ownAccounts}
               people={people}
@@ -1173,32 +1169,26 @@ export function WalletApp() {
             {active !== undefined && (
               <>
                 <div className="balance-block">
-                  <span className="label large">
+                  <div className="balance-heading">
                     Balance
-                  </span>
+                    {myAccount && <span className="mono">Nonce {myAccount.nonce}</span>}
+                  </div>
                   <div className="balance-line">
-                    <span className="balance">{myAccount === undefined ? "…" : formatAmount(myAccount.balance)}</span>
+                    <span className={myAccount && myAccount.balance.length > 16 ? "balance long" : "balance"}>
+                      {myAccount === undefined ? "…" : formatAmount(myAccount.balance)}
+                    </span>
                     <span className="units">units</span>
                   </div>
-                  <span className="label large">
-                    {myAccount === undefined ? (
-                      "Reading the account…"
-                    ) : (
-                      <>
-                        Nonce {myAccount.nonce}
-                        {myAccount.exists ? "" : " · no record yet"}
-                        {lastChange !== undefined && (
-                          <>
-                            {" · "}
-                            <span className="num" style={{ color: "var(--fg2)" }}>
-                              {formatDelta(BigInt(lastChange.delta))}
-                            </span>
-                            {" in "}<BlockLink height={lastChange.height}>block {lastChange.height.toLocaleString("en-US")}</BlockLink>
-                          </>
-                        )}
-                      </>
-                    )}
-                  </span>
+                  {myAccount === undefined ? (
+                    <span className="label">Reading the account…</span>
+                  ) : !myAccount.exists ? (
+                    <span className="label">No record yet</span>
+                  ) : lastChange && (
+                    <span className="label">
+                      <span className="num">{formatDelta(BigInt(lastChange.delta))}</span>
+                      {" in "}<BlockLink height={lastChange.height}>block {lastChange.height.toLocaleString("en-US")}</BlockLink>
+                    </span>
+                  )}
                 </div>
                 {myAccount?.policyState.pendingChange !== undefined && (
                   <PendingNote now={now} pending={myAccount.policyState.pendingChange} labelOf={labelOf} />
@@ -1282,99 +1272,102 @@ export function WalletApp() {
               headHeight={head?.height}
               now={now}
               incoming={incoming}
+              labelOf={labelOf}
+              held={held}
             />
           )}
-        </div>
+          <aside className="side">
+            <section className="watching" aria-label="Watching">
+              <div className="card-head">
+                <h2>Watching</h2>
+                <span className="watch-count">{shownWatched.length}</span>
+              </div>
+              <WatchList
+                watched={shownWatched}
+                tracked={tracked}
+                onAdd={addWatch}
+                onRemove={(address) => setWatched((previous) => previous.filter((entry) => entry.address !== address))}
+              />
+            </section>
 
-        <aside className="column side" hidden={view !== "Wallet"}>
-          <section className="card" aria-label="Watching">
-            <div className="card-head">
-              <h2>Watching</h2>
-              <span className="label">
-                {shownWatched.length} {shownWatched.length === 1 ? "account" : "accounts"}
-              </span>
-            </div>
-            <WatchList
-              watched={shownWatched}
-              tracked={tracked}
-              onAdd={addWatch}
-              onRemove={(address) => setWatched((previous) => previous.filter((entry) => entry.address !== address))}
-            />
-          </section>
-
-          <section className="card" aria-label="Node">
-            <h2>Node</h2>
-            <div className="facts-list">
-              <Fact label="Endpoint" value={NODE_API_URL.replace(/^https?:\/\//, "")} />
-              <Fact label="Network" value={network === undefined ? "…" : `${network.networkId} · ${NETWORK_LABEL}`} />
-              <Fact label="Signature scheme" value={activeScheme} />
-              {active?.sender !== undefined && <Fact label="Signing key" value="A replacement, made in this browser" />}
-              {active !== undefined && active.ownerKeys.length > 1 && (
-                <Fact label="Owner keys" value={`${active.ownerKeys.length} in this browser`} />
+            <details className="node">
+              <summary>
+                <Icon name="layers" /> Node
+                <span>{NETWORK_LABEL}</span>
+                <Icon name="down" />
+              </summary>
+              <div className="facts-list">
+                <Fact label="Endpoint" value={NODE_API_URL.replace(/^https?:\/\//, "")} />
+                <Fact label="Network" value={network === undefined ? "…" : `${network.networkId} · ${NETWORK_LABEL}`} />
+                <Fact label="Signature scheme" value={activeScheme} />
+                {active?.sender !== undefined && <Fact label="Signing key" value="A replacement, made in this browser" />}
+                {active !== undefined && active.ownerKeys.length > 1 && (
+                  <Fact label="Owner keys" value={`${active.ownerKeys.length} in this browser`} />
+                )}
+                <Fact
+                  label="Target block time"
+                  value={network?.blockIntervalSeconds === undefined ? "–" : `${network.blockIntervalSeconds} s`}
+                />
+                <div>
+                  <span className="label large">
+                    Genesis
+                  </span>
+                  {network?.genesisHash === undefined ? (
+                    <span className="value">–</span>
+                  ) : (
+                    <CopyChip explore="block" value={network.genesisHash} what="genesis hash" />
+                  )}
+                </div>
+                <div>
+                  <span className="label large">
+                    Node commit
+                  </span>
+                  {network?.nodeCommit === undefined ? (
+                    <span className="value">not reported</span>
+                  ) : (
+                    <CopyChip value={network.nodeCommit} what="node commit" />
+                  )}
+                </div>
+              </div>
+              {/* Before an account is chosen, the picker beside Create an account sets the same scheme. */}
+              {choice !== undefined && network !== undefined && network.schemes.length > 1 && (
+                <SchemeSelect id="node-new-scheme" label="Scheme of new accounts" schemes={network.schemes}
+                  value={newKeyScheme} onChange={setPickedScheme} />
               )}
-              <Fact
-                label="Target block time"
-                value={network?.blockIntervalSeconds === undefined ? "–" : `${network.blockIntervalSeconds} s`}
-              />
-              <div>
-                <span className="label large">
-                  Genesis
-                </span>
-                {network?.genesisHash === undefined ? (
-                  <span className="value">–</span>
-                ) : (
-                  <CopyChip explore="block" value={network.genesisHash} what="genesis hash" />
-                )}
-              </div>
-              <div>
-                <span className="label large">
-                  Node commit
-                </span>
-                {network?.nodeCommit === undefined ? (
-                  <span className="value">not reported</span>
-                ) : (
-                  <CopyChip value={network.nodeCommit} what="node commit" />
-                )}
-              </div>
-            </div>
-            {/* Before an account is chosen, the picker beside Create an account sets the same scheme. */}
-            {choice !== undefined && network !== undefined && network.schemes.length > 1 && (
-              <SchemeSelect id="node-new-scheme" label="Scheme of new accounts" schemes={network.schemes}
-                value={newKeyScheme} onChange={setPickedScheme} />
-            )}
-          </section>
+            </details>
 
-          {current && guardians && (
-            <button className="btn link" onClick={() => setSheet("approve")}>Approve as guardian</button>
-          )}
-          <p className="footnote">
-            Devnet only. Signing happens in this browser. Clearing site data deletes local keys.
-            Funded accounts use public seeds. Never use them for anything of value.
-          </p>
-          <div className="footnote">
-            {/* Until storage is read, the lists are empty and so would the file be. */}
-            <button className="btn link" onClick={exportCast} disabled={!loaded}>
-              Export accounts
-            </button>
-            {" · "}
-            <label className="btn link">
-              Import accounts
-              <input
-                type="file"
-                accept="application/json,.json"
-                hidden
-                disabled={!loaded}
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  event.target.value = "";
-                  if (file !== undefined) void importCast(file);
-                }}
-              />
-            </label>
-            {" · "}Exports contain local account seeds.
-            {castNote !== undefined && <p>{castNote}</p>}
-          </div>
-        </aside>
+            {current && guardians && (
+              <button className="btn link" onClick={() => setSheet("approve")}>Approve as guardian</button>
+            )}
+            <p className="footnote">
+              Devnet only. Signing happens in this browser. Clearing site data deletes local keys.
+              Funded accounts use public seeds. Never use them for anything of value.
+            </p>
+            <div className="footnote">
+              {/* Until storage is read, the lists are empty and so would the file be. */}
+              <button className="btn link" onClick={exportCast} disabled={!loaded}>
+                Export accounts
+              </button>
+              {" · "}
+              <label className="btn link">
+                Import accounts
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  hidden
+                  disabled={!loaded}
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (file !== undefined) void importCast(file);
+                  }}
+                />
+              </label>
+              {" · "}Exports contain local account seeds.
+              {castNote !== undefined && <p>{castNote}</p>}
+            </div>
+          </aside>
+        </div>
       </main>
 
       <InWalletSheet.Provider value>
@@ -1609,11 +1602,15 @@ function AccountChooser(props: {
   const value = props.choice.kind === "own" ? `own:${props.choice.address}` : `funded:${props.choice.index}`;
   return (
     <div className="account">
-      <div className="avatar" aria-hidden="true">
-        {props.active?.badge ?? "…"}
-      </div>
+      <AccountTile badge={props.active?.badge ?? ""} />
       <div className="account-id">
-        <div className="account-name">{props.active?.label ?? "Loading…"}</div>
+        <div className="account-picker">
+          <span className="account-name">{props.active?.label ?? "Loading…"}</span>
+          <Icon name="down" size={14} />
+          <select aria-label="Switch account" value={value} onChange={(event) => choose(event.target.value)} className="account-switch">
+            {options}
+          </select>
+        </div>
         {props.active === undefined ? (
           <span className="label">Loading the key…</span>
         ) : (
@@ -1623,11 +1620,22 @@ function AccountChooser(props: {
           <span className="label">Guardian · <ExplorerLink kind="account" value={props.active.guardian.address}>{props.active.guardian.label}</ExplorerLink></span>
         )}
       </div>
-      <span className="spacer" />
-      <select aria-label="Switch account" value={value} onChange={(event) => choose(event.target.value)} className="account-switch">
-        {options}
-      </select>
     </div>
+  );
+}
+
+/** Mirror three columns of pixels to give each account badge a consistent tile. */
+function AccountTile({ badge }: { badge: string }) {
+  const pattern = Number.parseInt(badge, 36) * 23477;
+  return (
+    <svg className="account-tile" aria-hidden="true" viewBox="0 0 5 5" fill="currentColor">
+      {Array.from({ length: 25 }, (_, index) => {
+        const x = index % 5;
+        const y = Math.floor(index / 5);
+        const bit = y * 3 + Math.min(x, 4 - x);
+        return (pattern >> bit) & 1 ? <rect key={index} x={x} y={y} width="1" height="1" /> : null;
+      })}
+    </svg>
   );
 }
 
@@ -1654,12 +1662,9 @@ function WatchList(props: {
             const name = entry.index === undefined ? "Address" : `Account ${entry.index}`;
             return (
               <div key={entry.address} className="watch-row">
-                <span className="watch-avatar" aria-hidden="true">
-                  {entry.index === undefined ? "0x" : entry.index}
-                </span>
                 <div className="row-main">
                   <div className="watch-head">
-                    <span style={{ fontWeight: 500 }}>{name}</span>
+                    <span>{name}</span>
                     <span className="num" style={{ fontWeight: 600 }}>
                       {info?.account === undefined ? "" : formatAmount(info.account.balance)}
                     </span>
@@ -1671,7 +1676,7 @@ function WatchList(props: {
                     {info?.account === undefined
                       ? "Reading…"
                       : last === undefined
-                        ? `Nonce ${info.account.nonce} · ${info.incompleteThrough === undefined ? "no change seen yet" : "incomplete history"}`
+                        ? `Nonce ${info.account.nonce}${info.incompleteThrough === undefined ? "" : " · incomplete history"}`
                         : <>{formatDelta(BigInt(last.delta))} in block <BlockLink height={last.height} /> · nonce {info.account.nonce}</>}
                   </span>
                 </div>

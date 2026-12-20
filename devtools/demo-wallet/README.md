@@ -13,7 +13,12 @@ browser's storage, and must never touch anything of value.
 - **Wallet and Explorer.** Switch tabs to keep a search open alongside your wallet session.
   Follow a transaction hash, block or account address into Explorer. The adjacent icon
   copies the value. Links in an open form use another tab so the draft stays in place.
-  The live block in the header always opens the latest block.
+  The live block in the header always opens the latest block. Expand **Node** below
+  the watch list for connection details and the scheme for new accounts.
+- **Activity.** In-progress transactions come first. **Awaiting block** means the
+  transaction has no known inclusion yet. For a delayed transfer, the countdown
+  starts once the node reports its earliest release. The progress bar measures
+  time from the inclusion block when the wallet has that exact block available.
 - **Block explorer.** Choose **Block** to browse the last 20 blocks. Search by height
   (`42` or `#42`), a full `0x` block hash or `latest`. **Network stats** shows pace,
   throughput and fill. Open **Block details** for gas, timing and identifiers. Transactions
@@ -49,8 +54,8 @@ sign here or in a second wallet.
   recipient costs 53,000 gas without metadata and 53,512 with it.
 - **Accounts made in the browser.** The wallet draws the seed with `crypto.getRandomValues`
   and stores it in this browser, with the address the seed gives. When the network accepts
-  several signature schemes, the key is of the one picked beside **Create an account**, or in
-  the Node card for the accounts after. **Export accounts**
+  several signature schemes, pick one beside **Create an account** for the first account.
+  For later accounts, expand the **Node** section to choose a scheme. **Export accounts**
   writes these accounts, the watch list and the keys this browser made for recoveries, key
   rotations and added keys to a JSON file, seeds included; **Import accounts** adds a file's
   accounts to those the browser holds, and refuses the file if an account's seed gives another

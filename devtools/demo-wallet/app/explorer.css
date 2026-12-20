@@ -1,12 +1,8 @@
 .explore {
-  --gutter: 26px;
-  --blue-bar: color-mix(in srgb, var(--accent) 17%, var(--bar));
+  --block-bar: color-mix(in srgb, var(--accent) 17%, var(--bar));
   width: 100%;
   margin: 0 auto;
   background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
   container-type: inline-size;
 }
 .explore-head,
@@ -27,9 +23,21 @@
 }
 .explore-head {
   flex-wrap: wrap;
-  gap: 12px 14px;
-  padding: 15px var(--gutter);
-  min-height: 70px;
+  gap: 16px;
+  padding: 26px var(--gutter);
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+.explore-head h2 {
+  font-size: 26px;
+  letter-spacing: -0.045em;
+}
+.explore-head::before {
+  bottom: -14px;
+  opacity: 0.16;
+  right: 0;
+  transform: rotate(90deg);
 }
 .explore-head .icon-btn {
   margin-right: -5px;
@@ -179,7 +187,13 @@
   grid-template-rows: auto auto;
   gap: 2px 10px;
   font-size: 13px;
-  min-height: 68px;
+  min-height: 76px;
+}
+.value-cell,
+.height-cell,
+.count-cell {
+  font-family: var(--font-mono), monospace;
+  letter-spacing: -0.04em;
 }
 .value-cell {
   text-align: right;
@@ -219,7 +233,7 @@
   place-items: center;
   width: 26px;
   height: 26px;
-  border-radius: 50%;
+  border-radius: 8px;
   color: var(--fg2);
   background: var(--panel2);
   flex-shrink: 0;
@@ -233,7 +247,8 @@
   height: 19px;
   font-size: 11px;
   font-weight: 550;
-  background: var(--wait-bg);
+  color: var(--accent);
+  background: var(--accentbg);
 }
 .tx-id {
   color: var(--fg3);
@@ -355,14 +370,13 @@
 .recent-blocks {
   min-width: 0;
   border-right: 1px solid var(--line);
-  background: var(--muted);
-  border-radius: 0 0 0 var(--radius);
+  background: var(--rail);
 }
 .recent-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 20px 20px 15px;
+  padding: 22px 19px;
 }
 .recent-head .with-dot {
   font-size: 11px;
@@ -376,7 +390,7 @@
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--line2) transparent;
-  max-height: 454px;
+  max-height: 480px;
   padding: 0 10px 12px;
 }
 .block-option {
@@ -387,8 +401,8 @@
   grid-template-columns: max-content max-content 1fr max-content;
   gap: 6px;
   padding: 0 10px;
-  height: 46px;
-  border-radius: 8px;
+  height: 44px;
+  border-radius: 6px;
   color: var(--fg2);
   font-size: 12px;
 }
@@ -421,9 +435,9 @@
 }
 .mini-hist span {
   display: block;
-  height: 5px;
-  border-radius: 3px;
-  background: var(--blue-bar);
+  height: 7px;
+  border-radius: 1px;
+  background: var(--block-bar);
 }
 .block-option[aria-pressed="true"] .mini-hist span {
   background: var(--accent);
@@ -432,7 +446,8 @@
   padding-top: 22px;
 }
 .explore .block-title h3 {
-  font-size: 21px;
+  font-size: 24px;
+  letter-spacing: -0.045em;
 }
 .transactions .action-cell {
   display: contents;
@@ -486,7 +501,8 @@
   flex-wrap: wrap;
 }
 .block-lookup {
-  width: clamp(496px, 50%, 580px);
+  order: 1;
+  width: 100%;
   min-width: 0;
 }
 .block-lookup .inline {
@@ -495,9 +511,9 @@
   padding: 0;
 }
 .block-lookup .inline input {
-  height: 38px;
-  font-size: 13px;
-  padding: 0 40px 0 34px;
+  height: 44px;
+  font-size: 14px;
+  padding: 0 44px 0 40px;
   border-radius: 9px;
 }
 .block-lookup .inline .search-wrap > svg {
@@ -508,10 +524,10 @@
   display: grid;
   place-items: center;
   position: absolute;
-  top: 4px;
+  top: 5px;
   right: 5px;
-  width: 30px;
-  height: 30px;
+  width: 34px;
+  height: 34px;
   border-radius: 6px;
   background: var(--accent);
   color: var(--onaccent);
@@ -664,7 +680,7 @@
   }
 
   .explore-head h2 {
-    font-size: 17px;
+    font-size: 20px;
   }
   .network-toggle {
     padding: 6px;
@@ -679,7 +695,7 @@
     gap: 7px;
   }
   .explore .block-title h3 {
-    font-size: 17px;
+    font-size: 20px;
   }
   .block-title .hint {
     display: none;
@@ -724,7 +740,7 @@
     font-size: 11px;
   }
   .explore-head h2 {
-    font-size: 16px;
+    font-size: 17px;
   }
   .recent-head {
     display: none;
@@ -766,16 +782,31 @@
 }
 .block-lookup .seg {
   flex-shrink: 0;
+  border: 0;
+  border-radius: 8px;
+  padding: 4px;
 }
 .block-lookup .seg button {
-  font-size: 12.5px;
-  padding-inline: 11px;
+  height: 36px;
+  font-size: 13px;
+  font-weight: 550;
+  padding-inline: 15px;
 }
 .block-lookup .seg button[aria-pressed="true"] {
-  color: var(--accent);
+  color: var(--panel);
+  background: var(--ink);
 }
 .result {
+  width: 100%;
+  max-width: 840px;
+  margin-inline: auto;
   padding: 0 var(--gutter) 9px;
+}
+.result-section .countdown {
+  background: var(--wait-bg);
+  padding: 4px 9px;
+  border-radius: 6px;
+  font-size: 13px;
 }
 .explore .result .block-title {
   padding-inline: 0;
@@ -949,15 +980,6 @@
 .result .policy-review .policy-address .key-label {
   margin-bottom: 4px;
 }
-@container (max-width:1000px) {
-  .block-lookup {
-    order: 1;
-    width: 100%;
-  }
-  .explore-head {
-    padding-block: 13px 15px;
-  }
-}
 @container (min-width:631px) and (max-width:820px) {
   .result {
     padding-inline: 19px;
@@ -968,13 +990,20 @@
 }
 @container (max-width:630px) {
   .explore-head {
-    gap: 9px 6px;
+    gap: 10px 6px;
+    padding: 16px var(--gutter);
+  }
+  .explore-head::before {
+    display: none;
+  }
+  .transactions .tx-line {
+    min-height: 68px;
+  }
+  .block-lookup .seg button {
+    padding-inline: 9px;
   }
 }
 @container (max-width:540px) {
-  .explore-head {
-    padding-block: 9px 13px;
-  }
   .block-lookup .inline {
     display: grid;
     grid-template-columns: 100%;
@@ -984,12 +1013,7 @@
     flex: 1;
   }
   .block-lookup .inline input {
-    height: 42px;
     font-size: 16px;
-  }
-  .explore .lookup-go {
-    width: 34px;
-    height: 34px;
   }
   .explore .result .block-title {
     padding-top: 16px;
@@ -1060,7 +1084,7 @@
 }
 @media (pointer: coarse) {
   .block-lookup .seg button {
-    height: 40px;
+    height: 44px;
   }
   .result .jump {
     min-height: 38px;

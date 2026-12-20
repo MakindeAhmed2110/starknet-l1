@@ -404,17 +404,18 @@ describe("WalletApp", () => {
     vi.stubGlobal("fetch", fakeNode().fetchImpl);
     const band = /^Checks off\. Faults can be signed and submitted/;
     const { unmount } = render(<WalletApp />);
-    const checks = screen.getByRole("group", { name: "Checks" });
-    expect(within(checks).getByRole("button", { name: "On" })).toHaveProperty("ariaPressed", "true");
+    const checks = screen.getByRole("switch", { name: "Checks", checked: true });
     expect(screen.queryByText(band)).toBeNull();
 
-    fireEvent.click(within(checks).getByRole("button", { name: "Off" }));
+    fireEvent.click(checks);
+    expect(checks.getAttribute("aria-checked")).toBe("false");
     expect(screen.getByText(band)).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Turn on" }));
     expect(screen.queryByText(band)).toBeNull();
 
+    expect(checks.getAttribute("aria-checked")).toBe("true");
     // Off, then the page reloads: the checks are on again.
-    fireEvent.click(within(checks).getByRole("button", { name: "Off" }));
+    fireEvent.click(checks);
     unmount();
     render(<WalletApp />);
     expect(screen.queryByText(band)).toBeNull();
@@ -1422,7 +1423,7 @@ describe("WalletApp", () => {
     render(<WalletApp />);
 
     const watching = await screen.findByRole("region", { name: "Watching" });
-    await within(watching).findByText("1 account");
+    await within(watching).findByText("1");
     expect(within(watching).getAllByRole("button", { name: /^Stop watching/ })).toHaveLength(1);
     expect(within(watching).getByTitle(watchedAddress)).toBeDefined();
     expect(within(watching).queryByTitle(mine)).toBeNull();

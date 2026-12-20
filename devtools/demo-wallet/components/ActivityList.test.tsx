@@ -8,6 +8,7 @@ import type { SentTransaction } from "@/lib/sentLog";
 
 import type { IncomingLookup } from "@/lib/chain";
 
+import { shortAddress } from "@/lib/recipient";
 import { ActivityList } from "./ActivityList";
 
 afterEach(cleanup);
@@ -50,7 +51,7 @@ function sent({ to, ...overrides }: Partial<SentTransaction> & { to?: string }):
 
 function renderList(items: ActivityItem[], incoming: IncomingLookup) {
   render(
-    <ActivityList
+    <ActivityList held={new Map()} labelOf={shortAddress}
       items={items}
       sender={{ nonce: 2, headHash: "0xaa" }}
       headHeight={127}
@@ -217,7 +218,7 @@ describe("ActivityList", () => {
   it("shows no depth for a block above the head, as after a devnet restart to a shorter chain", () => {
     const included = sent({ status: { kind: "included", blockHash: "0xff", height: 119, position: 2, depth: 1 } });
     render(
-      <ActivityList
+      <ActivityList held={new Map()} labelOf={shortAddress}
         items={[{ kind: "sent", at: included.sentAt, entry: included }]}
         sender={{ nonce: 2, headHash: "0xaa" }}
         headHeight={40}
@@ -227,6 +228,35 @@ describe("ActivityList", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Show details" }));
     expect(screen.getByRole("link", { name: "119 · position 2" })).toBeDefined();
+  });
+
+  it("keeps an older pending transfer above completed activity and links its named recipient", () => {
+    const pending = sent({ to: sender, nonce: 2, status: { kind: "absent", headHash: "0xaa" } });
+    const done = sent({
+      hash: txHash, sentAt: now,
+      status: { kind: "included", blockHash: change.blockHash, height: 92, position: 0, depth: 1 },
+    });
+    render(
+      <ActivityList
+        items={[done, pending].map((entry) => ({ kind: "sent", at: entry.sentAt, entry }))}
+        sender={{ nonce: 2, headHash: "0xaa" }}
+        headHeight={92}
+        now={now}
+        incoming={() => []}
+        held={new Map()}
+        labelOf={(address) => address === sender ? "Account 504" : shortAddress(address)}
+      />,
+    );
+    const rows = screen.getAllByRole("listitem");
+    const first = within(rows[0]!);
+    expect(first.getByText("Awaiting block")).toBeDefined();
+    expect(first.getByRole("link", { name: "Account 504" }).getAttribute("href")).toBe("#account/" + sender);
+    expect(first.getByRole("button", { name: "Copy recipient address" })).toBeDefined();
+    expect(within(rows[1]!).getByText("Included")).toBeDefined();
+    fireEvent.click(first.getByRole("button", { name: "Show details" }));
+    expect(first.getByText("awaiting inclusion")).toBeDefined();
+    expect(first.getByText(/the countdown starts/)).toBeDefined();
+    expect(screen.queryByRole("progressbar")).toBeNull();
   });
 
   it("distinguishes a refused mint from one awaiting inclusion", () => {
@@ -257,13 +287,27 @@ it("counts down to eligibility without claiming release before the node confirms
       delayed: { state: "waiting", releaseAt: now / 1_000 + 3_665, reason: undefined },
     },
   });
-  function list(elapsed: number) {
-    return <ActivityList items={[{ kind: "sent", at: entry.sentAt, entry }]} now={now + elapsed}
-      headHeight={92} incoming={() => []} sender={undefined} />;
+  function list(elapsed: number, hash = change.blockHash) {
+    return (
+      <ActivityList
+        held={new Map([[92, { timestamp: now / 1000 - 35, hash }]])}
+        labelOf={shortAddress}
+        items={[{ kind: "sent", at: entry.sentAt, entry }]}
+        now={now + elapsed}
+        headHeight={92}
+        incoming={() => []}
+        sender={undefined}
+      />
+    );
   }
   const { rerender } = render(list(0));
+  const progress = screen.getByRole("progressbar", { name: "Elapsed transfer delay" }) as HTMLProgressElement;
+  expect([progress.value, progress.max]).toEqual([35, 3700]);
   expect(screen.getByText("Est. release in 1:01:05")).toBeDefined();
   expect(screen.getByTitle(entry.hash).getAttribute("href")).toBe("#tx/" + entry.hash);
+  rerender(list(0, "0x" + "ab".repeat(32)));
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  expect(screen.getByText("Est. release in 1:01:05")).toBeDefined();
   rerender(list(3_664_001));
   expect(screen.getByText("Est. release in 00:01")).toBeDefined();
   rerender(list(3_665_000));
@@ -274,4 +318,5 @@ it("counts down to eligibility without claiming release before the node confirms
   rerender(list(3_675_000));
   expect(screen.queryByText("Awaiting release block")).toBeNull();
   expect(screen.getByText("Released")).toBeDefined();
+  expect(screen.queryByRole("progressbar")).toBeNull();
 });

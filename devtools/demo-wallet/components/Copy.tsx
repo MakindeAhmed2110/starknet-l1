@@ -44,8 +44,8 @@ interface CopyProps {
   explore?: Reference;
 }
 
-function Identifier({ value, explore, short }: CopyProps & { short?: boolean }) {
-  const text = short ? shortAddress(value) : value;
+function Identifier({ value, explore, short, label }: CopyProps & { short?: boolean; label?: string }) {
+  const text = label ?? (short ? shortAddress(value) : value);
   return explore ? (
     <ExplorerLink className="mono" kind={explore} value={value}>{text}</ExplorerLink>
   ) : (
@@ -54,7 +54,7 @@ function Identifier({ value, explore, short }: CopyProps & { short?: boolean }) 
 }
 
 /** `value` shortened (0x0243…e541) in a chip, with its copy button. `plain` drops the chip's box. */
-export function CopyChip({ plain = false, ...props }: CopyProps & { plain?: boolean }) {
+export function CopyChip({ plain = false, ...props }: CopyProps & { plain?: boolean; label?: string }) {
   return (
     <span className={plain ? "chip plain" : "chip"}>
       <Identifier {...props} short />

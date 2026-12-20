@@ -1,6 +1,13 @@
 /** Stroke icons, drawn in the text color. Decorative: the control around one carries the label. */
 
 const paths = {
+  moon: <path d="M20.5 14.5A9 9 0 0 1 9.5 3.5a9 9 0 1 0 11 11Z" />,
+  sun: (
+    <>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
+    </>
+  ),
   shield: (
     <>
       <path d="M12 2 3.5 5.5v5c0 5.5 3.2 9.2 8.5 11.5 5.3-2.3 8.5-6 8.5-11.5v-5Z" />
