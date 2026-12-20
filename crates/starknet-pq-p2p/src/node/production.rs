@@ -4,6 +4,7 @@
 
 use ledger_core::{GasPrice, priority_fee_per_gas};
 use std::sync::Arc;
+use tracing::{debug, info};
 
 use crate::candidate_book::Candidate;
 use crate::executor::SignedBody;
@@ -19,8 +20,7 @@ use starknet_pq_pow::aux_pow::{AuxPow, AuxPowError};
 use starknet_pq_pow::submitted_aux_pow::{SubmittedAuxPowError, read_submitted_aux_pow};
 
 use crate::node::{
-    Action, AddressCandidate, AuxProofRefusal, CandidateRefusal, Node, NotStored, ProducerState,
-    Relay,
+    AddressCandidate, AuxProofRefusal, CandidateRefusal, Node, NotStored, ProducerState, Relay,
 };
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
@@ -298,10 +298,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         Some((built, failed))
     }
 
-    /// Publishes the next template, or a pause if production cannot continue.
-    /// The `repeat_pause` flag also announces a pause when already stopped.
+    /// Refreshes the template or pauses production. Head and sync changes reset the
+    /// refresh interval even if production remains paused.
     /// Transactions that fail in the block leave the pool (account design §4.5).
-    pub(super) fn rebuild_template(&mut self, now: u64, repeat_pause: bool) {
+    pub(super) fn rebuild_template(&mut self, now: u64, reset_interval_on_pause: bool) {
         let Some(producer_config) = self.config.producer else {
             return;
         };
@@ -363,7 +363,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 producer.built_block = Some(built_block);
                 (Some(shared), failed)
             }
-            None if producer.template.is_none() && !repeat_pause => return,
+            None if producer.template.is_none() && !reset_interval_on_pause => return,
             None => (None, Vec::new()),
         };
         let template = shared.as_ref().map(|shared| {
@@ -377,13 +377,27 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if template.is_none() || !on_the_same_head {
             producer.candidates.clear();
         }
+        match &template {
+            None if producer.template.is_some() => {
+                info!(target: "producer::chain", "block production paused: no template");
+            }
+            Some(template) if producer.template.is_none() && producer.last_shared.is_some() => {
+                info!(target: "producer::chain", height = %template.height, "block production resumed");
+            }
+            Some(template) => debug!(
+                target: "producer::chain",
+                height = %template.height,
+                txs = template.tx_list.len(),
+                "new template"
+            ),
+            None => {}
+        }
         if shared.is_some() {
             producer.last_shared = shared;
         }
-        producer.template = template.clone();
+        producer.template = template;
         producer.forget_unlisted_candidate_txs();
         producer.last_rebuild = now;
-        self.actions.push(Action::Template(template));
         for failed_tx in failed {
             if self.remove_from_pool(failed_tx).is_some() {
                 self.metrics.txs_dropped_in_template += 1;

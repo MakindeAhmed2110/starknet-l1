@@ -99,8 +99,6 @@ impl ServiceConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NodeEvent {
     HeadChanged(ChainHead),
-    /// The producer's template changed. `None` when block production stopped.
-    Template(Option<Template>),
     PeerConnected {
         peer: PeerId,
         addr: SocketAddr,
@@ -1404,9 +1402,6 @@ where
                     warn!(target: "net::service", %peer, %ip, until, "banning");
                     self.manager.ban(ip, until);
                     self.close_peer(peer);
-                }
-                Action::Template(template) => {
-                    let _ = self.events.send(NodeEvent::Template(template));
                 }
                 Action::HeadChanged(head) => {
                     let _ = self.events.send(NodeEvent::HeadChanged(head));

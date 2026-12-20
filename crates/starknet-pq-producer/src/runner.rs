@@ -16,14 +16,13 @@ use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::hash::{Address, BlockHash};
 use starknet_pq_p2p::node::Node;
-use starknet_pq_p2p::producer::Template;
 use starknet_pq_p2p::rules::ConsensusRules;
 use starknet_pq_p2p::storage::{ChainHead, MemoryStorage, Storage};
 use starknet_pq_p2p::units::Height;
 use tokio::sync::Mutex;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::task::JoinHandle;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 use crate::chain_watch::{ChainBlock, ChainWatch};
 
@@ -388,8 +387,6 @@ fn spawn_event_log(
 ) -> JoinHandle<()> {
     let mut events = handle.subscribe();
     tokio::spawn(async move {
-        // Whether the producer had a template to announce at the last template event.
-        let mut producing = true;
         // An event taken out of the channel while skipping through a burst of head changes.
         let mut taken = None;
         loop {
@@ -399,12 +396,9 @@ fn spawn_event_log(
             };
             match event {
                 Ok(NodeEvent::HeadChanged(mut head)) => {
-                    let mut template = None;
                     loop {
                         match events.try_recv() {
                             Ok(NodeEvent::HeadChanged(newer)) => head = newer,
-                            // Every head change comes with a template; only the last counts.
-                            Ok(NodeEvent::Template(newer)) => template = Some(newer),
                             Ok(other) => {
                                 taken = Some(Ok(other));
                                 break;
@@ -417,12 +411,6 @@ fn spawn_event_log(
                         }
                     }
                     log_head(&handle, &chain_watch, reward_address, head).await;
-                    if let Some(template) = template {
-                        log_template(template.as_ref(), &mut producing);
-                    }
-                }
-                Ok(NodeEvent::Template(template)) => {
-                    log_template(template.as_ref(), &mut producing);
                 }
                 Ok(NodeEvent::PeerConnected {
                     peer,
@@ -494,27 +482,6 @@ async fn log_head(
     } else {
         info!(target: "producer::chain", height, %head, added, txs, %producer, "new head");
     }
-}
-
-/// Logs when block production stops for lack of a template (the producer is syncing) and when
-/// it starts again, once each; `producing` is the state at the last call.
-fn log_template(template: Option<&Template>, producing: &mut bool) {
-    match template {
-        None if *producing => {
-            info!(target: "producer::chain", "block production paused: no template");
-        }
-        Some(template) if !*producing => {
-            info!(target: "producer::chain", height = %template.height, "block production resumed");
-        }
-        Some(template) => debug!(
-            target: "producer::chain",
-            height = %template.height,
-            txs = template.tx_list.len(),
-            "new template"
-        ),
-        None => {}
-    }
-    *producing = template.is_some();
 }
 
 #[cfg(test)]

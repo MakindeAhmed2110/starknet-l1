@@ -3278,6 +3278,7 @@ dependencies = [
  "ruint",
  "starknet-pq-authorization-proof",
  "starknet-pq-pow",
+ "tracing",
 ]
 
 [[package]]

@@ -148,7 +148,7 @@ pub enum DisconnectReason {
     },
 }
 
-/// What the transport must do (design §2: what a node sends; §4.8: penalties; §6.5: block production).
+/// What the transport must do (design §2: what a node sends; §4.8: penalties).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Send {
@@ -166,8 +166,6 @@ pub enum Action {
         ip: IpAddr,
         until: u64,
     },
-    /// The producer's template changed. `None` when block production stops.
-    Template(Option<Template>),
     HeadChanged(ChainHead),
     /// Call [`Node::delayed_tx_requests_due`] with `batch` once `delay_millis` have passed.
     /// The node's clock counts whole seconds, so the transport keeps this time.
@@ -475,18 +473,17 @@ struct Offer {
 #[derive(Debug)]
 struct ProducerState {
     template: Option<Template>,
-    /// What the candidates of the last template emitted share, kept while block production is
-    /// stopped too.
+    /// Shared contents of the last template, retained during pauses.
     last_shared: Option<Arc<SharedTemplate>>,
     /// The last block worked out for a template, kept across a stop of block production: the
     /// same head, the same selection and the same timestamp need
     /// the same block, and it is not executed again (`ACCOUNT_TX_DESIGN.md`, 4.5). None of
     /// the state is kept.
     built_block: Option<BuiltBlock>,
-    /// When the last template was emitted.
+    /// Time of the last refresh in Unix seconds.
     last_rebuild: u64,
     /// The candidates made for reward addresses on the current head ([`Node::candidate_for`]),
-    /// each a header of a shared template this producer emitted on it.
+    /// each derived from a template on that head.
     candidates: CandidateBook,
     /// Signed copies retained after pool removal for outstanding mining candidates.
     candidate_txs: HashMap<TxListEntry, Transaction>,
@@ -862,7 +859,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// The last template emitted, if production is active.
+    /// The current template while production is active.
     pub fn template(&self) -> Option<&Template> {
         self.producer
             .as_ref()

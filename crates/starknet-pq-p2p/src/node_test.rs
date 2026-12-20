@@ -186,16 +186,6 @@ fn bans(actions: &[Action]) -> Vec<PeerId> {
         .collect()
 }
 
-fn templates(actions: &[Action]) -> Vec<Option<Template>> {
-    actions
-        .iter()
-        .filter_map(|action| match action {
-            Action::Template(template) => Some(template.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
 fn head_changes(actions: &[Action]) -> Vec<ChainHead> {
     actions
         .iter()
@@ -2831,24 +2821,19 @@ fn test_a_template_is_built_from_storage_again_only_for_another_block_or_another
     };
 
     // One second can change a deadline, so execute both transactions again.
-    node.request_template(NOW + 2);
-    assert_eq!(templates(&node.drain_actions()), vec![at(NOW + 2)]);
+    assert_eq!(node.request_template(NOW + 2), at(NOW + 2).as_ref());
     assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads + 2);
     // The same time again: the same block, and nothing is read.
     let num_tx_reads = node.storage().num_tx_reads.get();
-    node.request_template(NOW + 2);
-    assert_eq!(templates(&node.drain_actions()), vec![]);
+    assert_eq!(node.request_template(NOW + 2), at(NOW + 2).as_ref());
     assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
 
     // Mining resumes on the same head at a later timestamp, so execute again.
     let timeout = node.config().request_timeout_secs;
-    let actions = connect_with_work(&mut node, 9, true, Work::from(u128::MAX));
-    assert_eq!(templates(&actions), vec![None]);
+    connect_with_work(&mut node, 9, true, Work::from(u128::MAX));
+    assert!(node.template().is_none());
     node.tick(NOW + 2 + timeout);
-    assert_eq!(
-        templates(&node.drain_actions()),
-        vec![at(NOW + 2 + timeout)]
-    );
+    assert_eq!(node.template(), at(NOW + 2 + timeout).as_ref());
     assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads + 2);
 
     // Another transaction changes the selection: the block is built anew, from storage.
@@ -4708,8 +4693,8 @@ fn a_peer_that_never_answers_a_header_request_is_dropped_and_mining_resumes() {
     assert!(node.template().is_some());
 
     // A handshake claiming more work than we have starts a header sync, and mining stops.
-    let actions = connect_with_work(&mut node, 1, true, Work::from(u128::MAX));
-    assert_eq!(templates(&actions), vec![None]);
+    connect_with_work(&mut node, 1, true, Work::from(u128::MAX));
+    assert!(node.template().is_none());
     assert!(!node.is_synced());
 
     // The peer says nothing. Until the request times out, the node waits for it.
@@ -4726,13 +4711,9 @@ fn a_peer_that_never_answers_a_header_request_is_dropped_and_mining_resumes() {
     );
     assert_eq!(node.num_peers(), 0);
     assert!(node.is_synced());
-    // Exactly one template is handed to the miner again.
     assert_eq!(
-        templates(&actions)
-            .iter()
-            .map(Option::is_some)
-            .collect::<Vec<_>>(),
-        vec![true]
+        node.template().unwrap().header.parent_hash,
+        node.head().hash
     );
 }
 
@@ -4757,7 +4738,6 @@ fn a_silent_peer_after_a_block_with_an_unknown_parent_is_dropped_and_mining_resu
     );
     assert!(!node.is_synced());
     assert!(node.template().is_none());
-    assert_eq!(templates(&actions), vec![None]);
 
     node.tick(NOW + timeout - 1);
     assert_eq!(disconnects(&node.drain_actions()), vec![]);
@@ -4935,11 +4915,8 @@ fn a_header_sync_paused_behind_blocks_the_peer_announced_resumes_and_then_times_
     );
     assert!(node.is_synced());
     assert_eq!(
-        templates(&actions)
-            .iter()
-            .map(Option::is_some)
-            .collect::<Vec<_>>(),
-        vec![true]
+        node.template().unwrap().header.parent_hash,
+        node.head().hash
     );
 }
 
@@ -5514,7 +5491,7 @@ fn a_new_node_syncs_headers_then_hash_lists_then_transactions() {
             stop_hash: None
         })]
     );
-    assert_eq!(templates(&actions), vec![None]);
+    assert!(node.template().is_none());
     assert!(!node.is_synced());
 
     // A full page (three headers): the next page is asked for, and the hash lists of this one.
@@ -5560,7 +5537,7 @@ fn a_new_node_syncs_headers_then_hash_lists_then_transactions() {
         vec![Message::BlockAnnounce(blocks[2].clone())]
     );
     // Mining resumes on the synced head.
-    let last = templates(&actions).pop().unwrap().unwrap();
+    let last = node.template().unwrap();
     assert_eq!(last.header.parent_hash, hashes[2]);
 }
 
@@ -5710,10 +5687,10 @@ fn a_template_on_a_head_stamped_ahead_of_the_clock_is_stamped_after_the_head() {
     let max_future = node.config().max_future_timestamp_secs;
     // A head as far ahead of this node's clock as the bound allows.
     let head = block_on(node.head().hash, &[], max_future);
-    let actions = announce(&mut node, peer, &head);
+    announce(&mut node, peer, &head);
     assert_eq!(node.head().hash, head.hash());
     // A block on it would be stamped past the bound: none is built yet.
-    assert_eq!(templates(&actions).last(), Some(&None));
+    assert!(node.template().is_none());
 
     let stamped = |node: &mut TestNode, now: u64| {
         node.request_template(now)
@@ -5991,7 +5968,7 @@ fn a_template_takes_pool_transactions_by_price_and_an_own_block_goes_to_all_peer
         REWARD + 5 * gas_creating() + 2 * gas()
     );
     // The bid at the minimum stays in the pool while the base price remains higher.
-    let next_template = templates(&actions).pop().unwrap().unwrap();
+    let next_template = node.template().unwrap();
     assert_eq!(next_template.header.parent_hash, block_hash);
     assert!(next_template.tx_list.is_empty());
     assert!(node.pool().contains(at_minimum.tx_hash(TEST_NETWORK)));
@@ -6017,9 +5994,7 @@ fn a_transaction_enters_a_template_only_once_mature() {
 fn a_node_that_is_not_a_producer_has_no_template() {
     let mut node = new_node();
     assert!(node.template().is_none());
-    assert_eq!(templates(&node.drain_actions()), vec![]);
     assert!(node.request_template(NOW + 1).is_none());
-    assert_eq!(templates(&node.drain_actions()), vec![]);
 }
 
 // Restart (design §5.3 E9).
@@ -6763,7 +6738,10 @@ fn a_header_sync_whose_blocks_age_out_ends_and_the_node_mines_again() {
     assert!(node.pending().is_empty());
     assert_eq!(disconnects(&actions), vec![]);
     assert!(node.is_synced());
-    assert!(templates(&actions).iter().any(Option::is_some));
+    assert_eq!(
+        node.template().unwrap().header.parent_hash,
+        node.head().hash
+    );
     assert!(
         !messages_to(&actions, source)
             .iter()
@@ -7403,9 +7381,8 @@ fn a_producer_whose_rule_knows_no_target_offers_no_template() {
         NOW,
     );
     assert!(node.is_synced());
-    assert_eq!(templates(&node.drain_actions()), vec![None]);
+    assert!(node.template().is_none());
     assert_eq!(node.request_template(NOW + 1), None);
-    assert_eq!(templates(&node.drain_actions()), vec![]);
 }
 
 // Where the node holds a transaction (the RPC API's status query).
@@ -7665,7 +7642,7 @@ fn two_addresses_get_two_candidates_of_one_template_that_differ_in_the_address_a
         }
     );
     assert_ne!(second.block_hash, first.block_hash);
-    // The candidate of the configured address is the block of the template the node emitted.
+    // The candidate of the configured address is the block of the template the node built.
     assert_eq!(of_the_config.header, template.header);
 
     // The credit is the reward and the priority fees: the transaction at priority 3 goes
@@ -7787,7 +7764,6 @@ fn a_candidate_whose_transaction_left_the_pool_is_replaced_at_once() {
     // yet, and the refresh time is far.
     let replacement = transaction(1, 0, 5, 2, 100);
     deliver(&mut node, peer, &replacement);
-    assert_eq!(templates(&node.drain_actions()), vec![]);
     assert_eq!(
         listed_tx_hashes(&node.template().unwrap().tx_list),
         vec![replaced.tx_hash(TEST_NETWORK)]
@@ -7812,14 +7788,9 @@ fn a_candidate_whose_transaction_left_the_pool_is_replaced_at_once() {
         }
     );
     assert_ne!(second.block_hash, first.block_hash);
-    // The rebuilt template is emitted as any other.
-    let rebuilt = templates(&node.drain_actions());
-    assert_eq!(rebuilt.len(), 1);
     assert_eq!(
-        rebuilt[0]
-            .as_ref()
-            .map(|template| listed_tx_hashes(&template.tx_list)),
-        Some(vec![replacement.tx_hash(TEST_NETWORK)])
+        listed_tx_hashes(&node.template().unwrap().tx_list),
+        vec![replacement.tx_hash(TEST_NETWORK)]
     );
     // The earlier candidate is still remembered, and the new one stands.
     assert_eq!(
@@ -7828,7 +7799,6 @@ fn a_candidate_whose_transaction_left_the_pool_is_replaced_at_once() {
         Some(&first.header)
     );
     assert_eq!(node.candidate_for(address(50), NOW + 1), Ok(second));
-    assert_eq!(templates(&node.drain_actions()), vec![]);
 
     // Another address's candidate holds the lost transaction too. The template is rebuilt
     // already, and the address still gets a new candidate at its next call.
@@ -8053,7 +8023,7 @@ fn a_proof_for_a_hash_that_is_of_no_candidate_is_refused_before_it_is_read() {
     let mut node = node_with(with_producer(config()));
     let genesis = node.head().hash;
     let held = node.candidate_for(address(50), NOW).unwrap();
-    // A header of the same template that no call answered with: the one the node emitted,
+    // A header of the same template that no call answered with: the one the node built,
     // which pays the configured address.
     let of_the_template = node.template().unwrap().header;
     assert_ne!(of_the_template.hash(), held.block_hash);
@@ -8770,9 +8740,10 @@ fn admission_keeps_the_transaction_until_the_producer_checks_releases() {
     );
     assert_eq!(node.pool().of_sender(first.body.sender), Some(hash));
 
+    let before_tick = node.template().cloned();
     node.tick(due_time);
     assert_eq!(node.pool().of_sender(first.body.sender), Some(hash));
-    assert_eq!(templates(&node.drain_actions()), vec![]);
+    assert_eq!(node.template(), before_tick.as_ref());
 
     let template = node.request_template(due_time).unwrap();
     assert_eq!(template.header.timestamp, due_time);
@@ -8899,12 +8870,11 @@ fn test_a_proof_for_a_candidate_many_templates_old_stores_its_block_with_a_dropp
     );
     node.drain_actions();
 
-    // Only the first request drops the transaction. Each one emits an empty template.
+    // Only the first request drops the transaction. Each one returns an empty template.
     for now in due_time..=due_time + NUM_LATER_TEMPLATES {
-        let template = node.request_template(now).unwrap().clone();
+        let template = node.request_template(now).unwrap();
         assert_eq!(template.header.timestamp, now);
         assert_eq!(template.tx_list, vec![]);
-        assert_eq!(templates(&node.drain_actions()), vec![Some(template)]);
     }
     assert!(!node.pool().contains(second.tx_hash(TEST_NETWORK)));
     assert!(!node.storage().has_tx(second.tx_hash(TEST_NETWORK)));

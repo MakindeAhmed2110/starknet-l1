@@ -306,7 +306,6 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
         SubmitOutcome::Refused(Refusal::ReplacementUnderpriced)
     );
 
-    let mut producer_events = producer.subscribe();
     wait_for("a template containing the payment", || async {
         producer
             .template()
@@ -315,13 +314,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
             .is_some_and(|template| listed_tx_hashes(&template.tx_list) == [tx_hash])
     })
     .await;
-    let NodeEvent::Template(Some(template)) = tokio::time::timeout(WAIT, producer_events.recv())
-        .await
-        .expect("the refresh emits a template")
-        .unwrap()
-    else {
-        panic!("expected a template for the payment");
-    };
+    let template = producer.template().await.unwrap().unwrap();
     assert_eq!(listed_tx_hashes(&template.tx_list), vec![tx_hash]);
 
     // The candidate that pays the configured address is the template's block, as the template

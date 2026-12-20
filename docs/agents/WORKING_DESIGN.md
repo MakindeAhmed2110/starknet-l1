@@ -2305,8 +2305,9 @@ while a miner continues working on an earlier candidate.
 | New head, including a fork switch (E6) | Rebuild immediately on the final head when synced. |
 | Sync starts or ends (3.7) | Withdraw the template during sync and rebuild when caught up. |
 | Template or candidate request | Refresh before answering if the rebuild interval has elapsed or a transaction in the template has left the pool. |
-| Admission or an idle clock tick | No template simulation or template event. |
+| Admission or an idle clock tick | No template refresh. |
 
+The node serves templates on request. It logs pauses and resumptions locally.
 A head change or a pause in production invalidates all outstanding candidates.
 On the same head, the producer can still accept a proof for a remembered candidate (6.8).
 
