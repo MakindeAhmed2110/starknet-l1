@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { MAX_WATCHERS } from "@/lib/nodeApi";
 import { errorText } from "@/lib/errorText";
+import { ExplorerLink } from "./ExplorerLink";
 import { parseRecipient, shortAddress } from "@/lib/recipient";
 import { CopyChip, CopyFull } from "./Copy";
 import { Icon } from "./Icons";
@@ -121,7 +122,7 @@ export function Watchtowers({
             <Portrait address={address} known={!!nameFor(address)} />
             <span>{nameFor(address) || "Custom address"}</span>
           </button>
-          <CopyChip value={address} what="watchtower address" plain />
+          <CopyChip explore="account" value={address} what="watchtower address" plain />
           <button
             type="button"
             className="remove"
@@ -182,6 +183,7 @@ export function Watchtowers({
             aria-invalid={!!error}
             aria-expanded={showOptions && choices.length > 0}
             role="combobox"
+            aria-haspopup="grid"
             aria-controls="watch-options"
             aria-autocomplete="list"
           />
@@ -209,7 +211,7 @@ export function Watchtowers({
         <div
           className="choices"
           id="watch-options"
-          role="listbox"
+          role="grid"
           aria-label="Funded accounts"
           onKeyDown={(event) => {
             const target = event.target as HTMLElement;
@@ -220,27 +222,26 @@ export function Watchtowers({
             }
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
               event.preventDefault();
-              const next =
-                event.key === "ArrowDown"
-                  ? target.nextElementSibling
-                  : (target.previousElementSibling ?? input.current);
-              if (next instanceof HTMLElement) next.focus();
+              const row = target.closest('[role="row"]');
+              const down = event.key === "ArrowDown";
+              const next = down ? row?.nextElementSibling : row?.previousElementSibling;
+              if (next) next.querySelector<HTMLElement>(target.closest("a") ? "a" : "button")?.focus();
+              else if (!down) input.current?.focus();
             }
           }}
         >
           {choices.map((address) => (
-            <button
-              type="button"
-              key={address}
-              role="option"
-              aria-selected={false}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => add(address)}
-            >
-              <Portrait address={address} small /> {labelOf(address)} <span className="spacer" />
-              <span className="mono">{shortAddress(address)}</span>
-              <Icon name="plus" size={16} />
-            </button>
+            <div key={address} role="row">
+              <div role="gridcell">
+                <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => add(address)}>
+                  <Portrait address={address} small /> {labelOf(address)}
+                  <Icon name="plus" size={16} />
+                </button>
+              </div>
+              <div role="gridcell">
+                <ExplorerLink kind="account" value={address} className="mono">{shortAddress(address)}</ExplorerLink>
+              </div>
+            </div>
           ))}
         </div>
       )}
@@ -269,7 +270,7 @@ export function Watchtowers({
       {list}
       {opened && (
         <div className="show-address">
-          <CopyFull value={opened} what="full address" />
+          <CopyFull explore="account" value={opened} what="full address" />
         </div>
       )}
       {!watchers.length && <p className="empty">You aren’t following any watchtowers.</p>}

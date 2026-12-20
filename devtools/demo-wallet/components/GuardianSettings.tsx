@@ -3,6 +3,7 @@ import { type ActiveAccount, type Guardian, signsWithDevnetKey } from "@/lib/acc
 import { errorText } from "@/lib/errorText";
 import type { GuardianWallet } from "@/lib/guardian";
 import { type PolicyForm, delayText } from "@/lib/policyChange";
+import { ExplorerLink } from "./ExplorerLink";
 import { parseRecipient, shortAddress } from "@/lib/recipient";
 import { isRecoveryRow } from "@/lib/recovery";
 import { CopyFull } from "./Copy";
@@ -138,15 +139,15 @@ export function GuardianSettings(props: SettingsProps) {
         {!query.trim() && (
           <div className="options">
             {choices.map((a) => (
-              <button key={a} onClick={() => choose(a)}>
-                <Portrait address={a} />
-                <span>
+              <div key={a} className="guardian-option">
+                <button onClick={() => choose(a)}>
+                  <Portrait address={a} />
                   <strong>{labelOf(a)}</strong>
-                  <span className="mono">{shortAddress(a)}</span>
-                </span>
-                <span className="small">{labelOf(a).startsWith("Account ") ? "Devnet key" : "Browser key"}</span>
-                <Icon name="right" size={14} />
-              </button>
+                  <span className="small">{labelOf(a).startsWith("Account ") ? "Devnet key" : "Browser key"}</span>
+                  <Icon name="right" size={14} />
+                </button>
+                <ExplorerLink kind="account" value={a} className="mono">{shortAddress(a)}</ExplorerLink>
+              </div>
             ))}
           </div>
         )}
@@ -225,15 +226,15 @@ export function GuardianSettings(props: SettingsProps) {
         </button>
       </div>
       <div className="identity">
-        <button className="who" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <div className="who">
           <Portrait address={address} known={!external} />
-          <span>
-            <strong>{name}</strong>
-            <span className="mono">
-              {shortAddress(address)} <Icon name="down" size={13} />
-            </span>
-          </span>
-        </button>
+          <div>
+            <button aria-expanded={open} onClick={() => setOpen(!open)}>
+              <strong>{name}</strong> <Icon name="down" size={13} />
+            </button>
+            <ExplorerLink kind="account" value={address} className="mono">{shortAddress(address)}</ExplorerLink>
+          </div>
+        </div>
         {guardian && (
           <span className={external ? "tag remote" : "tag ready"}>
             <Icon name={external ? "out" : "key"} size={14} />
@@ -247,7 +248,7 @@ export function GuardianSettings(props: SettingsProps) {
           </span>
         )}
       </div>
-      {open && <CopyFull value={address} what="guardian address" />}
+      {open && <CopyFull explore="account" value={address} what="guardian address" />}
       {error && (
         <p className="error" role="alert">
           {error}

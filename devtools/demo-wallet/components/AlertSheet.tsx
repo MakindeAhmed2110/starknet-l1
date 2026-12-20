@@ -1,5 +1,6 @@
 "use client";
 
+import { CopyFull } from "./Copy";
 import { errorText } from "@/lib/errorText";
 import { useState } from "react";
 
@@ -245,7 +246,7 @@ export function AlertSheet(props: AlertSheetProps) {
             {step.expectation !== undefined && (
               <NodeAnswer expectation={step.expectation} answer={step.sent.answer} fault={step.sent.fault} />
             )}
-            <p className="small mono">{step.sent.hash}</p>
+            <CopyFull explore="tx" value={step.sent.hash} what="transaction hash" />
             <div className="sheet-actions">
               <button className="btn primary big" onClick={props.onClose}>
                 Done

@@ -10,13 +10,20 @@ browser's storage, and must never touch anything of value.
   the nonce without paying anyone. The usual fee and delay rules apply.
   Send takes optional metadata, `0x` and 64 hex digits, which is signed with the
   transaction and public in the chain.
-- **Block explorer.** Open the status line to browse the last 20 blocks. Search by height
+- **Wallet and Explorer.** Switch tabs to keep a search open alongside your wallet session.
+  Follow a transaction hash, block or account address into Explorer. The adjacent icon
+  copies the value. Links in an open form use another tab so the draft stays in place.
+  The live block in the header always opens the latest block.
+- **Block explorer.** Choose **Block** to browse the last 20 blocks. Search by height
   (`42` or `#42`), a full `0x` block hash or `latest`. **Network stats** shows pace,
   throughput and fill. Open **Block details** for gas, timing and identifiers. Transactions
   appear five at a time, yours first. Expand a transaction for recipients, fees and metadata.
   Choose **Transaction** and paste a full transaction hash, or select **View status**
   in an expanded row. Inclusion and payment are separate. A delayed transfer may still
-  be waiting, released or dropped. When there is no inclusion the node cannot distinguish
+  be waiting, released or dropped. Activity and Explorer count down to the earliest
+  release time. After that, a block must still confirm release or cancellation.
+  Pending policies have a separate activation countdown.
+  When there is no inclusion the node cannot distinguish
   a pooled transaction from one it has never seen.
   Choose **Account** and enter a funded number or full address to inspect the balance,
   nonce, rules, signing keys, watchtowers and alerts. **Pending policy** highlights

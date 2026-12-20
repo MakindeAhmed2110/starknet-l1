@@ -1,5 +1,6 @@
 "use client";
 
+import { CopyChip, CopyFull } from "./Copy";
 import { errorText } from "@/lib/errorText";
 import { useEffect, useRef, useState } from "react";
 
@@ -7,7 +8,6 @@ import { type ActiveAccount, fundedKeyRef } from "@/lib/accounts";
 import { describeAmountInputError, formatAmount, offeredPrice, parseAmountInput } from "@/lib/amounts";
 import { DEFAULT_MINT_AMOUNT, MAX_MINT_AMOUNT, MAX_MINT_ATTEMPTS, isFaucetBusy } from "@/lib/faucet";
 import type { AccountState, NodeApi } from "@/lib/nodeApi";
-import { shortAddress } from "@/lib/recipient";
 import { type SentTransaction, describeSent } from "@/lib/sentLog";
 import type { SignerClient } from "@/lib/signer/signerClient";
 import { waitForNewHead } from "@/lib/waitForHead";
@@ -179,7 +179,7 @@ export function MintSheet(props: MintSheetProps) {
               <dt>From the faucet</dt>
               <dd>
                 Account {props.faucetIndex}{" "}
-                <span className="mono small">{faucet === undefined ? "…" : shortAddress(faucet.address)}</span>
+                {faucet === undefined ? "…" : <CopyChip explore="account" value={faucet.address} what="faucet address" />}
               </dd>
               <dt className="small">Faucet balance</dt>
               <dd className="small">{faucet?.state === undefined ? "…" : formatAmount(faucet.state.balance)}</dd>
@@ -217,7 +217,7 @@ export function MintSheet(props: MintSheetProps) {
                 balance.
               </p>
             )}
-            <p className="small mono">{step.sent.hash}</p>
+            <CopyFull explore="tx" value={step.sent.hash} what="transaction hash" />
             <div className="sheet-actions">
               <button className="btn primary big" onClick={props.onClose}>
                 Done

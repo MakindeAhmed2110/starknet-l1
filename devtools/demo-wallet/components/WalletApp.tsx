@@ -1,7 +1,7 @@
 "use client";
 
 import { errorText } from "@/lib/errorText";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Activity, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import {
   type AccountChoice,
@@ -72,6 +72,7 @@ import { ChainPanel, type ExplorerMode, StatusStrip } from "./ChainPanel";
 import { CopyChip, CopyFull } from "./Copy";
 import { Icon } from "./Icons";
 import { AlertNote, AlertSheet } from "./AlertSheet";
+import { BlockLink, ExplorerLink, InWalletSheet, explorerTarget } from "./ExplorerLink";
 import { PolicySheet, PendingNote } from "./PolicySheet";
 import { RecoverSheet } from "./RecoverSheet";
 import { MintSheet } from "./MintSheet";
@@ -179,7 +180,9 @@ export function WalletApp() {
   // after each, for what was found missing while one ran.
   const [originReadsDone, setOriginReadsDone] = useState(0);
   const [blockGasLimit, setBlockGasLimit] = useState<number>();
-  const [explorerMode, setExplorerMode] = useState<ExplorerMode>();
+  const [view, setView] = useState<"Wallet" | "Explorer">("Wallet");
+  const [explorerMode, setExplorerMode] = useState<ExplorerMode>("Block");
+  const [lookup, setLookup] = useState<ReturnType<typeof explorerTarget>>();
   // The block the chain panel shows; `undefined` follows the head.
   const [pickedBlock, setPickedBlock] = useState<number | BlockInfo>();
   const selectedHeight = typeof pickedBlock === "number" ? pickedBlock : pickedBlock?.height;
@@ -401,10 +404,11 @@ export function WalletApp() {
   }, [signer, network, choice, ownAccounts, people, storeKey, replacementKeys, replacedPolicies]);
 
   // Follow a rewound head for height navigation. Exact hash results stay separate from the canonical cache.
-  const selection = selectedHeight !== undefined && head !== undefined && selectedHeight > head.height ? undefined : selectedHeight;
+  const aboveHead = selectedHeight !== undefined && head !== undefined && selectedHeight > head.height;
+  const selection = aboveHead ? undefined : selectedHeight;
   useEffect(() => {
-    if (head !== undefined && typeof pickedBlock === "number" && pickedBlock > head.height) setPickedBlock(undefined);
-  }, [head, pickedBlock]);
+    if (aboveHead && typeof pickedBlock === "number" && !lookup) setPickedBlock(undefined);
+  }, [aboveHead, pickedBlock, lookup]);
 
   // The active account's activity, and the received changes whose senders the wallet looks for:
   // the newest `RECEIVED_LOOKUPS` of the ones Activity shows as received.
@@ -861,7 +865,69 @@ export function WalletApp() {
 
   const myTracked = active === undefined ? undefined : tracked[active.address];
   const myAccount = myTracked?.account;
-  const [lookup, setLookup] = useState<{ hash: string; sequence: number }>();
+  const [blockNotice, setBlockNotice] = useState<string>();
+  const positions = useRef({ Wallet: 0, Explorer: 0 });
+  useLayoutEffect(() => {
+    const remember = () => { positions.current[view] = window.scrollY; };
+    if (window.scrollY !== positions.current[view]) window.scrollTo({ top: positions.current[view] });
+    window.addEventListener("scroll", remember);
+    return () => window.removeEventListener("scroll", remember);
+  }, [view]);
+
+  useEffect(() => {
+    function navigate() {
+      const target = explorerTarget(location.hash);
+      setView(target || location.hash === "#explorer" ? "Explorer" : "Wallet");
+      if (!target) return;
+      positions.current.Explorer = 0;
+      setLookup(target);
+      setExplorerMode(target.kind);
+      setBlockNotice(undefined);
+      if (target.kind === "Block") {
+        setPickedBlock(target.height);
+        if (target.blockHash) setBlockNotice("Looking up block…");
+      }
+      if (window.scrollY) window.scrollTo({ top: 0 });
+    }
+    const restoration = history.scrollRestoration;
+    history.scrollRestoration = "manual";
+    navigate();
+    window.addEventListener("hashchange", navigate);
+    return () => {
+      window.removeEventListener("hashchange", navigate);
+      history.scrollRestoration = restoration;
+    };
+  }, []);
+
+  function showView(next: "Wallet" | "Explorer") {
+    if (next === view) return;
+    history.pushState(null, "", next === "Explorer" ? "#explorer" : location.pathname + location.search);
+    setView(next);
+  }
+
+  // A hash may name a block outside the current chain. Never substitute a height lookup.
+  useEffect(() => {
+    if (lookup?.kind !== "Block" || !lookup.blockHash) return;
+    let live = true;
+    api.blockByHash(lookup.blockHash).then((block) => {
+      if (!live) return;
+      if (block) setPickedBlock(block);
+      setBlockNotice(block ? undefined : "No block found for this hash.");
+    }).catch((error) => {
+      if (live) setBlockNotice(errorText(error));
+    });
+    return () => { live = false; };
+  }, [api, lookup]);
+
+  function changeExplorer(mode: ExplorerMode) {
+    if (explorerTarget(location.hash)) {
+      history.replaceState(history.state, "", "#explorer");
+    }
+    setLookup(undefined);
+    setBlockNotice(undefined);
+    setExplorerMode(mode);
+  }
+
   const address = myAccount?.policyState.inForce.guardian;
   const current = active && address ? {
     ...active, guardian: { address, label: labelOf(address), keys: [] },
@@ -996,11 +1062,6 @@ export function WalletApp() {
     if (head === undefined) return "reading";
     return lookupIncoming(change, held, head.height, unavailable, active.address, ownRows, lookupOrigins);
   };
-  const openBlock = (height: number) => {
-    setPickedBlock(height);
-    setExplorerMode("Block");
-    globalThis.scrollTo?.({ top: 0, behavior: "smooth" });
-  };
   const lastChange = myTracked?.changes[0];
   const shownWatched = watched.filter((entry) => !ownAddresses.has(entry.address));
 
@@ -1015,17 +1076,24 @@ export function WalletApp() {
             <span className="brand-name">Demo wallet</span>
             <span className="pill wait">{NETWORK_LABEL}</span>
           </div>
+          <nav className="wallet-nav" aria-label="Main">
+            {(["Wallet", "Explorer"] as const).map((name) => (
+              <button key={name} aria-pressed={view === name} onClick={() => showView(name)}>{name}</button>
+            ))}
+          </nav>
           <StatusStrip
             health={health}
             networkId={network?.networkId}
             head={head}
             now={now}
-            summary={summary}
-            window={windowBlocks}
-            open={!!explorerMode}
-            onToggle={() => setExplorerMode((mode) => mode ? undefined : "Block")}
+            onLatest={() => {
+              positions.current.Explorer = 0;
+              if (view === "Explorer" && window.scrollY) window.scrollTo({ top: 0 });
+              setPickedBlock(undefined);
+              changeExplorer("Block");
+              showView("Explorer");
+            }}
           />
-          <span className="spacer" />
           <span className="seg checks" role="group" aria-label="Checks">
             <span className="seg-label" aria-hidden="true">
               Checks
@@ -1037,47 +1105,18 @@ export function WalletApp() {
               Off
             </button>
           </span>
-          <span className="seg" role="group" aria-label="Theme">
-            {(["auto", "light", "dark"] as const).map((option) => (
-              <button key={option} aria-pressed={theme === option} onClick={() => setTheme(option)}>
-                {option === "auto" ? "Auto" : option === "light" ? "Light" : "Dark"}
-              </button>
-            ))}
-          </span>
+          <select className="compact-theme" aria-label="Theme" value={theme}
+            onChange={(event) => setTheme(event.target.value as Theme)}>
+            <option value="auto">Auto</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
         </div>
-        {explorerMode && (
-          <ChainPanel
-            key={lookup?.sequence}
-            initialTransaction={lookup?.hash}
-            mode={explorerMode}
-            onMode={setExplorerMode}
-            resolveAccount={resolveAccount}
-            head={head}
-            now={now}
-            summary={summary}
-            window={windowBlocks}
-            held={held}
-            targetSecs={network?.blockIntervalSeconds}
-            blockGasLimit={blockGasLimit}
-            selectedHeight={selection}
-            onSelect={setPickedBlock}
-            health={health}
-            exact={typeof pickedBlock === "object" ? pickedBlock : undefined}
-            unavailable={unavailable}
-            api={api}
-            networkId={network?.networkId}
-            labelOf={labelOf}
-            onClose={() => setExplorerMode(undefined)}
-            me={active?.address}
-            myHashes={myHashes}
-          />
-        )}
         {checksOff && (
           <div className="checks-band" role="status">
             <Icon name="alert" size={14} />
             <span>
-              Checks off. Send signs and submits what you build, faults included, and the node decides. Mint stays
-              checked. Back on when you reload.
+              Checks off. Faults can be signed and submitted. Mint stays checked. Reload to reset.
             </span>
             <button className="btn link" onClick={() => setChecksOff(false)}>
               Turn on
@@ -1097,7 +1136,35 @@ export function WalletApp() {
           </div>
         )}
 
-        <div className="column main">
+        <Activity mode={view === "Explorer" ? "visible" : "hidden"}>
+          <ChainPanel
+            linkedTarget={lookup}
+            blockNotice={aboveHead && lookup?.kind === "Block" && lookup.height !== undefined
+              ? "This block is above the current head."
+              : blockNotice}
+            mode={explorerMode}
+            onMode={changeExplorer}
+            resolveAccount={resolveAccount}
+            head={head}
+            now={now}
+            summary={summary}
+            window={windowBlocks}
+            held={held}
+            targetSecs={network?.blockIntervalSeconds}
+            blockGasLimit={blockGasLimit}
+            selectedHeight={selection}
+            onSelect={setPickedBlock}
+            exact={typeof pickedBlock === "object" ? pickedBlock : undefined}
+            unavailable={unavailable}
+            api={api}
+            networkId={network?.networkId}
+            labelOf={labelOf}
+            onClose={() => showView("Wallet")}
+            me={active?.address}
+            myHashes={myHashes}
+          />
+        </Activity>
+        <div className="column main" hidden={view !== "Wallet"}>
           <section className="card" aria-label="Account">
             <AccountChooser
               ownAccounts={ownAccounts}
@@ -1130,11 +1197,11 @@ export function WalletApp() {
                         {myAccount.exists ? "" : " · no record yet"}
                         {lastChange !== undefined && (
                           <>
-                            {" · last change "}
+                            {" · "}
                             <span className="num" style={{ color: "var(--fg2)" }}>
                               {formatDelta(BigInt(lastChange.delta))}
                             </span>
-                            {` in block ${lastChange.height.toLocaleString("en-US")}`}
+                            {" in "}<BlockLink height={lastChange.height}>block {lastChange.height.toLocaleString("en-US")}</BlockLink>
                           </>
                         )}
                       </>
@@ -1142,7 +1209,7 @@ export function WalletApp() {
                   </span>
                 </div>
                 {myAccount?.policyState.pendingChange !== undefined && (
-                  <PendingNote pending={myAccount.policyState.pendingChange} labelOf={labelOf} />
+                  <PendingNote now={now} pending={myAccount.policyState.pendingChange} labelOf={labelOf} />
                 )}
                 {myWatchtower && myAccount !== undefined && (
                   <AlertNote alert={myAccount.alert} />
@@ -1167,14 +1234,12 @@ export function WalletApp() {
                       <span>{submitted.change?.find((line) => line.startsWith("Guardian · "))?.concat(" · ")}
                         {submitted.answer.kind === "unconfirmed" ? "Submission unconfirmed" : "Waiting for inclusion"}</span>
                     </span>
-                    <button className="btn link" onClick={() => {
-                      setLookup((last) => ({ hash: submitted.hash, sequence: (last?.sequence ?? 0) + 1 }));
-                      setExplorerMode("Transaction");
-                      globalThis.scrollTo?.({ top: 0, behavior: "smooth" });
-                    }}>View transaction <Icon name="right" size={15} /></button>
+                    <ExplorerLink className="btn link" kind="tx" value={submitted.hash}>
+                      View transaction <Icon name="right" size={15} />
+                    </ExplorerLink>
                   </div>
                 )}
-                <div className="actions">
+                <div className="actions account-actions">
                   <button className="btn primary" onClick={() => setSheet("send")}
                     disabled={!ready || waiting || myAccount === undefined || myAccount.balance === "0"}>
                     <Icon name="out" /> Send
@@ -1196,7 +1261,7 @@ export function WalletApp() {
                     onClick={() => setSheet("policy")}
                     disabled={!ready || waiting || myAccount === undefined || network === undefined}
                   >
-                    Policy
+                    <Icon name="shield" /> Policy
                   </button>
                   {current?.guardian !== undefined && (
                     <button
@@ -1225,12 +1290,11 @@ export function WalletApp() {
               headHeight={head?.height}
               now={now}
               incoming={incoming}
-              onOpenBlock={openBlock}
             />
           )}
         </div>
 
-        <aside className="column side">
+        <aside className="column side" hidden={view !== "Wallet"}>
           <section className="card" aria-label="Watching">
             <div className="card-head">
               <h2>Watching</h2>
@@ -1240,7 +1304,6 @@ export function WalletApp() {
             </div>
             <WatchList
               watched={shownWatched}
-              faucetIndex={people?.faucet}
               tracked={tracked}
               onAdd={addWatch}
               onRemove={(address) => setWatched((previous) => previous.filter((entry) => entry.address !== address))}
@@ -1268,7 +1331,7 @@ export function WalletApp() {
                 {network?.genesisHash === undefined ? (
                   <span className="value">–</span>
                 ) : (
-                  <CopyChip value={network.genesisHash} what="genesis hash" />
+                  <CopyChip explore="block" value={network.genesisHash} what="genesis hash" />
                 )}
               </div>
               <div>
@@ -1293,9 +1356,8 @@ export function WalletApp() {
             <button className="btn link" onClick={() => setSheet("approve")}>Approve as guardian</button>
           )}
           <p className="footnote">
-            For testing Starknet L1 on a devnet. Signing runs in this browser on the node&apos;s own code, compiled to
-            WebAssembly. New accounts keep their key in this browser: clearing site data loses them. Funded keys come
-            from public seeds, so never use any of this for something of value.
+            Devnet only. Signing happens in this browser. Clearing site data deletes local keys.
+            Funded accounts use public seeds. Never use them for anything of value.
           </p>
           <div className="footnote">
             {/* Until storage is read, the lists are empty and so would the file be. */}
@@ -1317,12 +1379,13 @@ export function WalletApp() {
                 }}
               />
             </label>
-            {" · "}the file holds the seeds of the accounts made in this browser.
+            {" · "}Exports contain local account seeds.
             {castNote !== undefined && <p>{castNote}</p>}
           </div>
         </aside>
       </main>
 
+      <InWalletSheet.Provider value>
       {sheet === "approve" && current && guardians && (
         <GuardianApproval key={current.address} wallet={guardians} me={current} labelOf={labelOf}
           onClose={() => setSheet(undefined)} />
@@ -1449,6 +1512,7 @@ export function WalletApp() {
         )}
 
       {sheet === "receive" && active !== undefined && <ReceiveSheet me={active} onClose={() => setSheet(undefined)} />}
+      </InWalletSheet.Provider>
     </>
   );
 }
@@ -1561,10 +1625,10 @@ function AccountChooser(props: {
         {props.active === undefined ? (
           <span className="label">Loading the key…</span>
         ) : (
-          <CopyChip value={props.active.address} what="my address" />
+          <CopyChip explore="account" value={props.active.address} what="my address" />
         )}
         {props.active?.guardian !== undefined && (
-          <span className="label">Guardian: {props.active.guardian.label}</span>
+          <span className="label">Guardian · <ExplorerLink kind="account" value={props.active.guardian.address}>{props.active.guardian.label}</ExplorerLink></span>
         )}
       </div>
       <span className="spacer" />
@@ -1577,8 +1641,6 @@ function AccountChooser(props: {
 
 function WatchList(props: {
   watched: WatchedEntry[];
-  /** The faucet's funded index, the example in the input; `undefined` until the node says. */
-  faucetIndex: number | undefined;
   tracked: Record<string, Tracked>;
   onAdd: (input: string) => Promise<string | undefined>;
   onRemove: (address: string) => void;
@@ -1592,9 +1654,7 @@ function WatchList(props: {
   }
   return (
     <>
-      {props.watched.length === 0 ? (
-        <p className="empty">Watch any account to see its balance change, block by block.</p>
-      ) : (
+      {props.watched.length > 0 && (
         <div>
           {props.watched.map((entry) => {
             const info = props.tracked[entry.address];
@@ -1613,14 +1673,14 @@ function WatchList(props: {
                     </span>
                   </div>
                   <span>
-                    <CopyChip value={entry.address} what={`${name} address`} />
+                    <CopyChip explore="account" value={entry.address} what={`${name} address`} />
                   </span>
                   <span className="label">
                     {info?.account === undefined
                       ? "Reading…"
                       : last === undefined
                         ? `Nonce ${info.account.nonce} · ${info.incompleteThrough === undefined ? "no change seen yet" : "incomplete history"}`
-                        : `${formatDelta(BigInt(last.delta))} in block ${last.height.toLocaleString("en-US")} · nonce ${info.account.nonce}`}
+                        : <>{formatDelta(BigInt(last.delta))} in block <BlockLink height={last.height} /> · nonce {info.account.nonce}</>}
                   </span>
                 </div>
                 <button
@@ -1639,7 +1699,7 @@ function WatchList(props: {
       <div className="inline">
         <input
           aria-label="Account to watch"
-          placeholder={`${props.faucetIndex ?? "An index"}, or an address`}
+          placeholder="Account # or address"
           value={input}
           onChange={(event) => setInput(event.target.value)}
           onKeyDown={(event) => {
@@ -1651,9 +1711,7 @@ function WatchList(props: {
         </button>
       </div>
       {error !== undefined && <p className="error">{error}</p>}
-      <p className="label" style={{ margin: "8px 0 0" }}>
-        Your own accounts are in the account menu.
-      </p>
+
     </>
   );
 }
@@ -1664,7 +1722,7 @@ function ReceiveSheet(props: { me: ActiveAccount; onClose: () => void }) {
       <div className="sheet">
         <h2 id="receive-title">Receive</h2>
         <div className="step">{props.me.label}</div>
-        <CopyFull value={props.me.address} what="my address" />
+        <CopyFull explore="account" value={props.me.address} what="my address" />
         <p className="small">Anyone on the devnet can pay this address.</p>
         <div className="sheet-actions">
           <button className="btn primary" onClick={props.onClose}>
@@ -1695,9 +1753,11 @@ function FollowedAlertsNote(props: {
   if (active.length === 0 || longest === undefined) return null;
   return (
     <p className="note warn">
-      {active
-        .map(({ address, alert }) => props.labelOf(address) + " · " + levelText(alert.level))
-        .join(". ")}
+      {active.map(({ address, alert }, index) => (
+        <span key={address}>
+          {index > 0 && ". "}<ExplorerLink kind="account" value={address}>{props.labelOf(address)}</ExplorerLink> · {levelText(alert.level)}
+        </span>
+      ))}
       . Transfers and policy changes wait at least {formatDuration(longest)} from their request.
     </p>
   );

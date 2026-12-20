@@ -1,5 +1,8 @@
 "use client";
 
+import { Countdown } from "./Countdown";
+import { ExplorerLink } from "./ExplorerLink";
+import { CopyFull } from "./Copy";
 import { type GuardianWallet, type SigningPlan, prepareSigning } from "@/lib/guardian";
 import { GuardianSettings } from "./GuardianSettings";
 import { SigningActions } from "./GuardianSigning";
@@ -417,11 +420,17 @@ function PolicyEditor(props: PolicySheetProps) {
                 </div>
                 <div>
                   <dt>Guardian</dt>
-                  <dd>{policy.guardian ? labelOf(policy.guardian) : "None"}</dd>
+                  <dd>{policy.guardian ? <ExplorerLink kind="account" value={policy.guardian}>{labelOf(policy.guardian)}</ExplorerLink> : "None"}</dd>
                 </div>
                 <div>
                   <dt>Watchtowers</dt>
-                  <dd>{policy.watchers.map(props.labelOf).join(", ") || "None"}</dd>
+                  <dd>
+                    {policy.watchers.length === 0 ? "None" : policy.watchers.map((address, index) => (
+                      <span key={address}>
+                        {index > 0 && ", "}<ExplorerLink kind="account" value={address}>{props.labelOf(address)}</ExplorerLink>
+                      </span>
+                    ))}
+                  </dd>
                 </div>
                 <div>
                   <dt>Send alerts</dt>
@@ -756,7 +765,7 @@ function PolicyEditor(props: PolicySheetProps) {
           {step.expectation !== undefined && (
             <NodeAnswer expectation={step.expectation} answer={step.sent.answer} fault={step.sent.fault} />
           )}
-          <p className="small mono">{step.sent.hash}</p>
+          <CopyFull explore="tx" value={step.sent.hash} what="transaction hash" />
           <div className="sheet-actions">
             <button className="btn primary big" onClick={props.onClose}>
               Done
@@ -825,16 +834,22 @@ function Frame(props: { editing: boolean; children: React.ReactNode }) {
 
 /** The change the account requested last, as the node shows it. */
 export function PendingNote(props: {
+  now?: number;
   pending: NonNullable<AccountState["policyState"]>["pendingChange"];
   labelOf: (address: string) => string;
 }) {
   const pending = props.pending;
   if (pending === undefined) return null;
-  const lines = describeChange(pending.proposedPolicy, props.labelOf).join(". ");
+  // These are the typed policy addresses. Keep the rest of the summary as plain text.
+  const policy = pending.proposedPolicy;
+  const addresses = new Set([policy.guardian, ...policy.watchers]);
+  const lines = describeChange(policy, (address) => address).join(". ").split(/(0x[0-9a-f]{64})/i);
   return (
     <p className="note warn">
-      Pending change · {lines}. Expected at {utcTime(pending.expectedActivationAt)}. Transfers are blocked until
-      activation.
+      Pending change · <Countdown event="activation" at={pending.expectedActivationAt} now={props.now ?? Date.now()} />
+      <br />{lines.map((part, index) => addresses.has(part)
+        ? <ExplorerLink key={index} kind="account" value={part}>{props.labelOf(part)}</ExplorerLink>
+        : part)}. Transfers blocked until activation ({utcTime(pending.expectedActivationAt)}).
     </p>
   );
 }

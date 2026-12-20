@@ -2,6 +2,7 @@ import { type ReactNode, useState } from "react";
 
 import { schemeName } from "@/lib/networkSchemes.mjs";
 import { comparePolicies, describeRule, ownersText, ruleDelay, ruleSigners } from "@/lib/policyChange";
+import { ExplorerLink } from "./ExplorerLink";
 import { shortAddress } from "@/lib/recipient";
 import type { PolicyView, Triplet } from "@/lib/signer/protocol";
 
@@ -77,21 +78,21 @@ export function PolicyComparison({ account, cancelOnly, before, after, labelOf, 
             <strong>Guardian</strong>
             {full ? (
               after.guardian ? (
-                labelOf(after.guardian)
+                <ExplorerLink kind="account" value={after.guardian}>{labelOf(after.guardian)}</ExplorerLink>
               ) : (
                 "None"
               )
             ) : (
               <Change
-                previous={before.guardian ? labelOf(before.guardian) : "None"}
-                next={after.guardian ? labelOf(after.guardian) : "None"}
+                previous={before.guardian ? <ExplorerLink kind="account" value={before.guardian}>{labelOf(before.guardian)}</ExplorerLink> : "None"}
+                next={after.guardian ? <ExplorerLink kind="account" value={after.guardian}>{labelOf(after.guardian)}</ExplorerLink> : "None"}
               />
             )}
             {(after.guardian || (!full && before.guardian)) && (
               <details className="address-toggle">
                 <summary>Full guardian address <Icon name="down" size={14} /></summary>
-                {!full && before.guardian && <div>Previous <CopyFull value={before.guardian} what="previous guardian address" /></div>}
-                {after.guardian && <div>Proposed <CopyFull value={after.guardian} what="proposed guardian address" /></div>}
+                {!full && before.guardian && <div>Previous <CopyFull explore="account" value={before.guardian} what="previous guardian address" /></div>}
+                {after.guardian && <div>Proposed <CopyFull explore="account" value={after.guardian} what="proposed guardian address" /></div>}
               </details>
             )}
           </div>
@@ -144,15 +145,22 @@ function ReviewWatchtowers({
         <strong>Watchtowers</strong>
         <span className="policy-values-line">
           {full
-            ? addresses.map(labelOf).join(", ")
+            ? addresses.map((address, index) => (
+                <span key={address}>
+                  {index > 0 && ", "}
+                  <ExplorerLink kind="account" value={address}>
+                    {labelOf(address) === address ? shortAddress(address) : labelOf(address)}
+                  </ExplorerLink>
+                </span>
+              ))
             : addresses.map((address) =>
                 removed.includes(address) ? (
                   <span className="minus token" key={address}>
-                    − {labelOf(address)}
+                    <ExplorerLink kind="account" value={address}>− {labelOf(address)}</ExplorerLink>
                   </span>
                 ) : (
                   <span className="plus token" key={address}>
-                    + {labelOf(address)}
+                    <ExplorerLink kind="account" value={address}>+ {labelOf(address)}</ExplorerLink>
                   </span>
                 )
               )}
@@ -169,7 +177,7 @@ function ReviewWatchtowers({
               {!full && (wasRemoved ? "− Removed · " : "+ Added · ")}
               {custom ? "Custom address" : name}
             </strong>
-            <CopyFull value={address} what={"watchtower address " + name} />
+            <CopyFull explore="account" value={address} what={"watchtower address " + name} />
           </div>
         );
       })}

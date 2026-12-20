@@ -108,6 +108,13 @@
   border: 1px solid var(--line);
   border-radius: 10px;
 }
+.choices [role="row"] {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  padding-right: 8px;
+  gap: 6px;
+}
 .choices button {
   display: flex;
   align-items: center;
@@ -123,7 +130,7 @@
   background: var(--accentbg);
 }
 .choices .mono {
-  color: var(--fg3);
+  color: var(--accent);
   font-size: 12px;
 }
 .portrait {
@@ -1041,7 +1048,7 @@
   display: flex;
   gap: 5px;
   align-items: center;
-  color: var(--fg3);
+  color: var(--accent);
   margin-top: 2px;
   font-size: 12px;
 }
@@ -1106,7 +1113,7 @@
 }
 .more[open] summary svg,
 .address-toggle[open] summary svg,
-.who[aria-expanded="true"] .mono svg {
+.who button[aria-expanded="true"] svg {
   transform: rotate(180deg);
 }
 .policy-editor .choose .inline {
@@ -1114,6 +1121,19 @@
 }
 .options {
   padding-top: 7px;
+}
+.who button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.guardian-option {
+  position: relative;
+}
+.guardian-option .explorer-link {
+  position: absolute;
+  bottom: 7px;
+  left: 50px;
 }
 .options button {
   width: 100%;
@@ -1126,6 +1146,7 @@
   background: var(--muted);
 }
 .options button strong {
+  padding-bottom: 19px;
   font-size: 13px;
 }
 .options button .small {
@@ -1266,4 +1287,8 @@
   .choose input {
     font-size: 16px;
   }
+}
+
+.token .explorer-link {
+  color: inherit;
 }

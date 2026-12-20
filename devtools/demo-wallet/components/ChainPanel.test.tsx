@@ -15,7 +15,7 @@ const controls = {
   onMode: vi.fn(),
   resolveAccount: vi.fn(),
   api: { blockByHash: async () => undefined, transactionStatus: vi.fn(), account: vi.fn() },
-  health: "ok" as const, networkId: 1, unavailable: new Set<number>(), labelOf: String, onClose: () => {},
+  networkId: 1, unavailable: new Set<number>(), labelOf: String, onClose: () => {},
 };
 
 const head: Head = { hash: "0x" + "22".repeat(32), height: 10, timestamp: 1_000, nextBasePrice: "1" };
@@ -33,6 +33,12 @@ const oldHeadBlock: BlockInfo = {
   transactions: [],
   releases: [],
 };
+
+function expandTransaction(hash: string) {
+  const link = screen.getByTitle(hash);
+  expect(link.getAttribute("href")).toBe("#tx/" + hash);
+  fireEvent.click(link.closest(".transaction")!.querySelector("button[aria-expanded]")!);
+}
 
 describe("ChainPanel", () => {
   it("looks up heights, the latest head and exact hashes without treating a fork as the head", async () => {
@@ -67,7 +73,8 @@ describe("ChainPanel", () => {
     expect(screen.getByText(/outside the current chain/)).toBeTruthy();
     expect(screen.queryByText("Latest")).toBeNull();
     fireEvent.click(screen.getByText("Block details"));
-    expect(screen.getByTitle(oldHeadBlock.hash)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Block 10" }).querySelector("a")?.getAttribute("href")).toBe("#block/" + oldHeadBlock.hash);
+    expect(screen.getByRole("button", { name: "Copy block hash" })).toBeTruthy();
     expect(props.held.get(10)?.hash).toBe(head.hash);
     fireEvent.click(screen.getByText("Go to latest"));
     expect(choose).toHaveBeenLastCalledWith(undefined);
@@ -163,7 +170,7 @@ describe("ChainPanel", () => {
     expect(screen.queryByTitle(hashes[5]!)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Next transactions" }));
     expect(screen.getByText("6–7 of 7")).toBeTruthy();
-    fireEvent.click(screen.getByTitle(hashes[5]!));
+    expandTransaction(hashes[5]!);
     expect(screen.getByRole("button", { name: "Copy transaction hash" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Previous transactions" }));
     expect(screen.queryByText("Transaction hash")).toBeNull();
@@ -233,10 +240,10 @@ describe("ChainPanel", () => {
     expect(screen.getByText("Body unavailable")).toBeDefined();
     expect(screen.getByTitle(missing)).toBeDefined();
     // Without an active account, a missing body has the same neutral icon as any other transfer.
-    const icon = (hash: string) => screen.getByTitle(hash).closest("button")!.querySelector(".action-symbol svg");
+    const icon = (hash: string) => screen.getByTitle(hash).closest(".transaction")!.querySelector(".action-symbol svg");
     expect(icon(missing)?.isEqualNode(icon(without.hash))).toBe(true);
     for (const tx of [withMetadata, withZeros, without]) {
-      fireEvent.click(screen.getByTitle(tx.hash));
+      expandTransaction(tx.hash);
       if (tx.metadata !== undefined) {
         expect(screen.getByRole("button", { name: "Copy metadata" })).toBeDefined();
         expect(screen.getByTitle(tx.metadata)).toBeDefined();
@@ -301,9 +308,10 @@ describe("Explorer search", () => {
 
   it("links an expanded row to the delayed transfer, its recipient and the exact inclusion block", async () => {
     const { api, choose } = setup();
-    fireEvent.click(screen.getByTitle(hash));
+    expandTransaction(hash);
     fireEvent.click(screen.getByText("View status"));
     await screen.findByText("Waiting for release");
+    expect(screen.getByText("Awaiting release block")).toBeTruthy();
     expect(screen.getByText("Included")).toBeTruthy();
     expect(screen.getByText("Earliest release").nextElementSibling?.textContent).toBe("1 Jan · 00:10:00 UTC");
     expect(screen.getByText("Position in block").nextElementSibling?.textContent).toBe("1 of 1");
@@ -375,7 +383,7 @@ describe("Explorer search", () => {
     expect(screen.queryByText("No body")).toBeNull();
     expect(api.blockByHash).toHaveBeenLastCalledWith(head.hash);
     advance(13);
-    await screen.findByText("At block 13");
+    expect((await screen.findByRole("link", { name: "13" })).getAttribute("href")).toBe("#block/13");
     expect(api.blockByHash).toHaveBeenCalledTimes(2);
   });
 
@@ -415,7 +423,8 @@ describe("Explorer search", () => {
     expect(screen.getByText("Nonce").nextElementSibling?.textContent).toBe("8");
     expect(screen.getByText("Level 3 · 2 h since 1 Jan · 00:01:00 UTC")).toBeTruthy();
     fireEvent.click(screen.getByText("Pending policy"));
-    expect(screen.getByText("Expected activation · 1 Jan · 00:11:00 UTC")).toBeTruthy();
+    expect(screen.getByText("Awaiting activation block")).toBeTruthy();
+    expect(screen.getByText("1 Jan · 00:11:00 UTC")).toBeTruthy();
     expect(screen.getByText("Transfer rule 2").nextElementSibling?.textContent).toBe("+ 1 owner · 30 min");
     expect(screen.getByText("10 min")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Copy current public key" })).toBeTruthy();
@@ -434,7 +443,7 @@ describe("Explorer search", () => {
     await screen.findByText(/no public key for the original policy/);
     api.account.mockResolvedValueOnce({ ...account, address: sender, exists: false, nonce: 0, balance: "0" });
     search(sender);
-    await screen.findByText("No account recorded at this address at block 10.");
+    await screen.findByText("No account recorded at this address.");
     expect(screen.queryByText("Current policy")).toBeNull();
   });
 });

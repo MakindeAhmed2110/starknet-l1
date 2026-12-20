@@ -10,6 +10,8 @@ import { comparePolicies, describeRule, ownersText } from "@/lib/policyChange";
 import { shortAddress } from "@/lib/recipient";
 import { utcTime } from "@/lib/sentLog";
 
+import { Countdown } from "./Countdown";
+import { BlockLink, ExplorerLink } from "./ExplorerLink";
 import { CopyChip, CopyFull } from "./Copy";
 import { Icon } from "./Icons";
 import { Change, PublicKeys, RuleChange } from "./PolicyComparison";
@@ -78,6 +80,7 @@ export function transactionTerms(tx: BlockTx): [string, ReactNode][] {
 }
 
 interface Navigation {
+  now: number;
   labelOf: (address: string) => string;
   showAccount: (entry: WatchedEntry) => void;
 }
@@ -132,7 +135,7 @@ export function AccountResult({ account, index, ...navigation }: AccountRead & N
         account
       />
       {!account.exists ? (
-        <p className="note">No account recorded at this address at block {headHeight}.</p>
+        <p className="note">No account recorded at this address.</p>
       ) : (
         <>
           <div className="account-totals num">
@@ -159,7 +162,8 @@ export function AccountResult({ account, index, ...navigation }: AccountRead & N
             {proposal && (
               <div className="hint pending-msg">
                 <Icon name="clock" size={15} />
-                Expected activation · {dateTime(proposal.expectedActivationAt)}
+                <Countdown event="activation" at={proposal.expectedActivationAt} now={navigation.now} />
+                <span>{dateTime(proposal.expectedActivationAt)}</span>
               </div>
             )}
             <Facts
@@ -307,7 +311,7 @@ function Included({
 
   const details = tx ? transactionTerms(tx) : [];
   if (tx?.metadata) details.push(["Metadata", <CopyChip what="metadata" value={tx.metadata} />]);
-  details.push(["Block hash", <CopyChip what="block hash" value={blockHash} />]);
+  details.push(["Block hash", <CopyChip explore="block" what="block hash" value={blockHash} />]);
   const title = tx ? (txKindLabel(tx) ?? "Transfer") : delayed ? "Transfer" : "Transaction";
   return (
     <section className="inspector result" aria-label="Transaction status" aria-live="polite">
@@ -318,7 +322,7 @@ function Included({
             <Icon name="layers" />
             Inclusion
           </h3>
-          {matches ? <Link onClick={() => choose(block)}>Block {height}</Link> : <span>Block {height}</span>}
+          {matches ? <Link onClick={() => choose(block)}>Block {height}</Link> : <ExplorerLink kind="block" value={blockHash}>Block {height}</ExplorerLink>}
         </div>
         <Facts
           pairs={[
@@ -345,6 +349,7 @@ function Included({
               <Icon name={payment ? "out" : "shield"} />
               {payment ? "Payment" : "Details"}
             </h3>
+            {waiting && <Countdown at={delayed.releaseAt} now={navigation.now} />}
             {payment && <span className={"pill " + (waiting ? "wait" : dropped ? "bad" : "now")}>{payment}</span>}
           </div>
           <Facts pairs={paymentRows} />
@@ -382,10 +387,10 @@ function ResultTitle({
         <h3>{title}</h3>
         {pill && <span className={"pill " + tone}>{pill}</span>}
         <span className="spacer" />
-        <span className="as-of">At block {headHeight}</span>
+        <span className="as-of">At block <BlockLink height={headHeight} /></span>
       </div>
       <div className="result-id">
-        <CopyFull what={account ? "account address" : "transaction hash"} value={value} />
+        <CopyFull explore={account ? "account" : "tx"} what={account ? "account address" : "transaction hash"} value={value} />
       </div>
     </>
   );

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import type { ActivityItem } from "@/lib/activity";
 import type { BalanceChange } from "@/lib/balanceHistory";
@@ -48,7 +48,7 @@ function sent({ to, ...overrides }: Partial<SentTransaction> & { to?: string }):
   };
 }
 
-function renderList(items: ActivityItem[], incoming: IncomingLookup, onOpenBlock = vi.fn()) {
+function renderList(items: ActivityItem[], incoming: IncomingLookup) {
   render(
     <ActivityList
       items={items}
@@ -56,15 +56,13 @@ function renderList(items: ActivityItem[], incoming: IncomingLookup, onOpenBlock
       headHeight={127}
       now={now}
       incoming={() => incoming}
-      onOpenBlock={onOpenBlock}
     />,
   );
-  return onOpenBlock;
 }
 
 describe("ActivityList", () => {
   it("names who sent a received transfer, with its hash, from the block's bodies", () => {
-    const onOpenBlock = renderList(
+    renderList(
       [{ kind: "received", at: change.seenAt, change, amount: "2500000", besideMyTransfer: false }],
       [{ txHash, sender, amount: "2500000", height: 92, position: 4 }],
     );
@@ -72,14 +70,13 @@ describe("ActivityList", () => {
     expect(within(row).getByText("Received from")).toBeDefined();
     expect(within(row).getByTitle(sender)).toBeDefined();
     expect(within(row).getByTitle(txHash)).toBeDefined();
-    expect(within(row).getByText("block 92 · 5 min ago")).toBeDefined();
+    expect(within(row).getByText("block 92").getAttribute("href")).toBe("#block/92");
     expect(within(row).getByText("+2,500,000")).toBeDefined();
     expect(within(row).getByText("Included")).toBeDefined();
 
     fireEvent.click(within(row).getByRole("button", { name: "Show details" }));
     expect(within(row).getByText(txHash)).toBeDefined();
-    fireEvent.click(within(row).getByRole("button", { name: "92 · position 4 · 36 deep" }));
-    expect(onOpenBlock).toHaveBeenCalledWith(92);
+    expect(within(row).getByRole("link", { name: "92 · position 4 · 36 deep" }).getAttribute("href")).toBe("#block/92");
   });
 
   it("lists a known transfer without attributing the entire change to its sender", () => {
@@ -96,23 +93,21 @@ describe("ActivityList", () => {
 
   it("names who sent a transfer that waited, and the block that released it", () => {
     // Included in block 80, released in block 92, the change's block.
-    const onOpenBlock = renderList(
+    renderList(
       [{ kind: "received", at: change.seenAt, change, amount: "2500000", besideMyTransfer: false }],
       [{ txHash, sender, amount: "2500000", height: 80, position: 2, releasedAt: 92 }],
     );
     const row = screen.getByRole("listitem");
     expect(within(row).getByText("Received from")).toBeDefined();
     expect(within(row).getByTitle(sender)).toBeDefined();
-    expect(within(row).getByText("block 92 · 5 min ago")).toBeDefined();
+    expect(within(row).getByText("block 92").getAttribute("href")).toBe("#block/92");
 
     fireEvent.click(within(row).getByRole("button", { name: "Show details" }));
     expect(within(row).getByText("Included in block")).toBeDefined();
     expect(within(row).getByText("Released in block")).toBeDefined();
     expect(within(row).queryByText(/may have been replaced/)).toBeNull();
-    fireEvent.click(within(row).getByRole("button", { name: "80 · position 2 · 48 deep" }));
-    expect(onOpenBlock).toHaveBeenCalledWith(80);
-    fireEvent.click(within(row).getByRole("button", { name: "92 · 36 deep" }));
-    expect(onOpenBlock).toHaveBeenCalledWith(92);
+    expect(within(row).getByRole("link", { name: "80 · position 2 · 48 deep" }).getAttribute("href")).toBe("#block/80");
+    expect(within(row).getByRole("link", { name: "92 · 36 deep" }).getAttribute("href")).toBe("#block/92");
   });
 
   it("names the transfer's own block in a change over a few blocks", () => {
@@ -122,7 +117,7 @@ describe("ActivityList", () => {
       [{ kind: "received", at: few.seenAt, change: few, amount: "1", besideMyTransfer: false }],
       [{ txHash, sender, amount: "1", height: 118, position: 0 }],
     );
-    expect(screen.getByText("block 118 · 5 min ago")).toBeDefined();
+    expect(screen.getByText("block 118").getAttribute("href")).toBe("#block/118");
     expect(screen.getByText("Received from")).toBeDefined();
   });
 
@@ -131,7 +126,7 @@ describe("ActivityList", () => {
     const notes: [IncomingLookup, string][] = [
       [
         "too wide",
-        "It came in one of blocks 101 to 124, while the wallet was not reading this account. The wallet names senders only for a change over at most 5 blocks.",
+        "The wallet identifies senders only for changes spanning at most 5 blocks.",
       ],
       ["unavailable", "The chain no longer has its block, as after a devnet restart, so who sent it is not shown."],
       ["replaced", "A reorganization replaced its block since the wallet saw it, so who sent it is not shown."],
@@ -142,7 +137,7 @@ describe("ActivityList", () => {
       renderList([{ kind: "received", at: wide.seenAt, change: wide, amount: "1", besideMyTransfer: false }], lookup);
       const row = screen.getByRole("listitem");
       expect(within(row).getByText("Received")).toBeDefined();
-      expect(within(row).getByText("blocks 101–124 · 5 min ago")).toBeDefined();
+      expect(row.textContent).toContain("blocks 101–124 · 5 min ago");
       fireEvent.click(within(row).getByRole("button", { name: "Show details" }));
       expect(within(row).getByText(note)).toBeDefined();
       cleanup();
@@ -190,7 +185,7 @@ describe("ActivityList", () => {
     fireEvent.click(screen.getByRole("button", { name: "Received" }));
     expect(screen.getAllByRole("listitem")).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Mints" }));
-    expect(screen.getByText("Nothing of this kind yet.")).toBeDefined();
+    expect(screen.getByText("No matching activity.")).toBeDefined();
   });
 
   it("shows a transaction to several recipients as one row, with each transfer in its details", () => {
@@ -228,11 +223,10 @@ describe("ActivityList", () => {
         headHeight={40}
         now={now}
         incoming={() => []}
-        onOpenBlock={vi.fn()}
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Show details" }));
-    expect(screen.getByRole("button", { name: "119 · position 2" })).toBeDefined();
+    expect(screen.getByRole("link", { name: "119 · position 2" })).toBeDefined();
   });
 
   it("distinguishes a refused mint from one awaiting inclusion", () => {
@@ -253,4 +247,31 @@ describe("ActivityList", () => {
     expect(screen.getByText("Minting from the faucet")).toBeDefined();
     expect(screen.queryByText("Minted from the faucet")).toBeNull();
   });
+});
+
+
+it("counts down to eligibility without claiming release before the node confirms it", () => {
+  const entry = sent({
+    status: {
+      kind: "included", height: 92, position: 0, depth: 1, blockHash: change.blockHash,
+      delayed: { state: "waiting", releaseAt: now / 1_000 + 3_665, reason: undefined },
+    },
+  });
+  function list(elapsed: number) {
+    return <ActivityList items={[{ kind: "sent", at: entry.sentAt, entry }]} now={now + elapsed}
+      headHeight={92} incoming={() => []} sender={undefined} />;
+  }
+  const { rerender } = render(list(0));
+  expect(screen.getByText("Est. release in 1:01:05")).toBeDefined();
+  expect(screen.getByTitle(entry.hash).getAttribute("href")).toBe("#tx/" + entry.hash);
+  rerender(list(3_664_001));
+  expect(screen.getByText("Est. release in 00:01")).toBeDefined();
+  rerender(list(3_665_000));
+  expect(screen.getByText("Awaiting release block")).toBeDefined();
+  expect(screen.getByText("Delayed")).toBeDefined();
+  if (entry.status?.kind !== "included") throw Error("Missing inclusion");
+  entry.status.delayed = { state: "released", releaseAt: now / 1_000 + 3_665, reason: undefined, blockHeight: 94 };
+  rerender(list(3_675_000));
+  expect(screen.queryByText("Awaiting release block")).toBeNull();
+  expect(screen.getByText("Released")).toBeDefined();
 });

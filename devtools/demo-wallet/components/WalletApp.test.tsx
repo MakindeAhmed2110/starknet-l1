@@ -397,6 +397,7 @@ describe("WalletApp", () => {
   });
   afterEach(() => {
     cleanup();
+    history.replaceState(null, "", location.pathname);
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     vi.useRealTimers();
@@ -404,7 +405,7 @@ describe("WalletApp", () => {
 
   it("turns the checks off until the page reloads, with a band that says so", async () => {
     vi.stubGlobal("fetch", fakeNode().fetchImpl);
-    const band = /^Checks off\. Send signs and submits what you build/;
+    const band = /^Checks off\. Faults can be signed and submitted/;
     const { unmount } = render(<WalletApp />);
     const checks = screen.getByRole("group", { name: "Checks" });
     expect(within(checks).getByRole("button", { name: "On" })).toHaveProperty("ariaPressed", "true");
@@ -464,7 +465,7 @@ describe("WalletApp", () => {
       ...[244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 255].map((index) => `funded:${index}`),
       "new",
     ]);
-    expect(screen.getByLabelText("Account to watch")).toHaveProperty("placeholder", "254, or an address");
+    expect(screen.getByLabelText("Account to watch")).toHaveProperty("placeholder", "Account # or address");
   });
 
   it("drops a stored choice of the faucet, which the devnet does not offer a person", async () => {
@@ -734,11 +735,17 @@ describe("WalletApp", () => {
     render(<WalletApp />);
 
     await screen.findByText("Transfer pending");
+    fireEvent.click(screen.getByRole("button", { name: "Sent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show details" }));
     expect(screen.queryByText(/Submitting again may replace/)).toBeNull();
     vi.stubGlobal("scrollTo", vi.fn());
-    fireEvent.click(screen.getByRole("button", { name: "View transaction" }));
-    await screen.findByText("Block explorer");
+    fireEvent.click(screen.getByRole("link", { name: "View transaction" }));
+    await screen.findByRole("region", { name: "Chain" });
     expect(screen.getByRole("button", { name: "Transaction" })).toHaveProperty("ariaPressed", "true");
+    expect(screen.queryByRole("region", { name: "Activity" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Back to wallet" }));
+    expect(screen.getByRole("button", { name: "Sent", pressed: true })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Hide details" })).toBeDefined();
   });
 
   it("offers Send and Policy immediately to a fresh odd account", async () => {
@@ -777,6 +784,8 @@ describe("WalletApp", () => {
     render(<WalletApp />);
     const note = await screen.findByText((_, element) => element?.tagName === "P" && /^Pending change/.test(element.textContent ?? ""));
     await waitFor(() => expect(note.textContent).toContain("Watchers · Account 504"));
+    expect(within(note).getByRole("link", { name: "Account 504" }).getAttribute("href"))
+      .toBe("#account/0x" + (504).toString(16).padStart(64, "0"));
   });
 
   it("drops a review of one account's change when another account becomes the active one", async () => {
@@ -1079,10 +1088,10 @@ describe("WalletApp", () => {
     const row = await screen.findByText("Received from");
     const item = row.closest("li") as HTMLElement;
     await within(item).findByTitle(sender);
-    expect(within(item).getByText(/^block 11 · /)).toBeDefined();
+    expect(within(item).getByText("block 11").getAttribute("href")).toBe("#block/11");
     fireEvent.click(within(item).getByRole("button", { name: "Show details" }));
     expect(within(item).getByText("Released in block")).toBeDefined();
-    expect(within(item).getByRole("button", { name: /^4 · position 0/ })).toBeDefined();
+    expect(within(item).getByRole("link", { name: /^4 · position 0/ })).toBeDefined();
     expect(within(item).queryByText(/may have been replaced/)).toBeNull();
   });
 
@@ -1252,8 +1261,40 @@ describe("WalletApp", () => {
     search(watchedAddress);
     await explorer.findByText(watchedAddress);
     expect(node.accountReads).toBe(2);
+    expect(screen.queryByRole("navigation", { name: "Recent blocks" })).toBeNull();
+    fireEvent.change(explorer.getByRole("textbox"), { target: { value: "503" } });
+    fireEvent.click(screen.getByRole("button", { name: "Wallet" }));
+    expect(screen.queryByRole("region", { name: "Chain" })).toBeNull();
     expect(screen.getByLabelText("Or use an account funded at genesis")).toHaveProperty("value", "");
+    fireEvent.click(screen.getByRole("button", { name: "Explorer" }));
+    expect(explorer.getByRole("textbox")).toHaveProperty("value", "503");
+    expect(explorer.getByRole("button", { name: "Account", pressed: true })).toBeDefined();
+    await explorer.findByText(watchedAddress);
+    vi.stubGlobal("scrollTo", vi.fn());
+    vi.stubGlobal("scrollY", 240);
+    fireEvent.scroll(window);
+    fireEvent.click(screen.getByRole("button", { name: /Block 10/ }));
+    expect(window.scrollTo).toHaveBeenCalledWith({ top: 0 });
+    expect(explorer.getByRole("navigation", { name: "Recent blocks" })).toBeDefined();
+    expect(explorer.getByRole("heading", { name: "Block 10" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Wallet" }));
     expect(screen.queryByRole("button", { name: /^Stop watching/ })).toBeNull();
+  });
+
+  it("looks up the same exact block again after returning to the wallet", async () => {
+    const hash = "0x" + "fe".repeat(32);
+    const address = "#block/" + hash;
+    const lookup = vi.spyOn(NodeApi.prototype, "blockByHash").mockResolvedValue(undefined);
+    vi.stubGlobal("fetch", fakeNode().fetchImpl);
+    history.replaceState(null, "", address);
+    render(<WalletApp />);
+    await screen.findByText("No block found for this hash.");
+    expect(lookup).toHaveBeenCalledWith(hash);
+    fireEvent.click(screen.getByRole("button", { name: "Wallet" }));
+    history.pushState(null, "", address);
+    fireEvent(window, new HashChangeEvent("hashchange"));
+    await screen.findByText("No block found for this hash.");
+    expect(lookup).toHaveBeenCalledTimes(2);
   });
 
   it("opens the chain panel from the status strip, at the head block", async () => {
@@ -1264,21 +1305,20 @@ describe("WalletApp", () => {
     render(<WalletApp />);
 
     const strip = await screen.findByRole("button", { name: /Block 10/ });
-    expect(strip).toHaveProperty("ariaExpanded", "false");
-    // The strip draws the window's pace once the blocks are read.
-    await screen.findByText("60.0 s blocks");
+    expect(screen.getByRole("button", { name: "Wallet", pressed: true })).toBeDefined();
     fireEvent.click(strip);
-    expect(strip).toHaveProperty("ariaExpanded", "true");
+    expect(screen.getByRole("button", { name: "Explorer", pressed: true })).toBeDefined();
 
     const chain = screen.getByRole("region", { name: "Chain" });
-    expect(within(chain).getByRole("button", { name: "Block 10, 1 transaction", pressed: true })).toBeDefined();
+    expect(await within(chain).findByRole("button", { name: "Block 10, 1 transaction", pressed: true })).toBeDefined();
     fireEvent.click(within(chain).getByRole("button", { name: "Network stats" }));
     expect(within(chain).getByText(/1 transaction over/)).toBeDefined();
     expect(within(chain).getByText("Most transactions")).toBeDefined();
+    expect(within(chain).getByText("Average block time").nextElementSibling?.textContent).toBe("60.0 s");
     fireEvent.click(within(chain).getByRole("button", { name: "Block details" }));
     expect(within(chain).getByText("2,500,000")).toBeDefined();
     fireEvent.click(within(chain).getByRole("button", { name: /Transactions 1/ }));
-    fireEvent.click(within(chain).getByText("2,500,000"));
+    fireEvent.click(within(chain).getByText("2,500,000").closest(".transaction")!.querySelector("button[aria-expanded]")!);
     expect(within(chain).getByRole("button", { name: "Copy sender address" })).toBeDefined();
     // Block 9 is one click back.
     fireEvent.click(within(chain).getByRole("button", { name: "Previous block" }));

@@ -1,5 +1,6 @@
 "use client";
 
+import { CopyFull } from "./Copy";
 import { type GuardianWallet, type SigningPlan, prepareSigning } from "@/lib/guardian";
 import { SigningActions } from "./GuardianSigning";
 
@@ -318,7 +319,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
               </p>
             )}
             {step.expectation !== undefined && <NodeAnswer expectation={step.expectation} answer={step.sent.answer} fault={undefined} />}
-            <p className="small mono">{step.sent.hash}</p>
+            <CopyFull explore="tx" value={step.sent.hash} what="transaction hash" />
             <div className="sheet-actions">
               <button className="btn primary big" onClick={props.onClose}>
                 Done

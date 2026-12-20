@@ -568,7 +568,7 @@ describe("PolicySheet", () => {
     click("Save rule");
     click("Watchtowers");
     fireEvent.focus(screen.getByRole("combobox"));
-    fireEvent.click(screen.getByRole("option", { name: /Account 252/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Account 252/ }));
     click("Security");
     fireEvent.click(screen.getByLabelText("Send alerts"));
     fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
@@ -683,7 +683,7 @@ describe("PolicySheet", () => {
     fireEvent.change(input, { target: { value: "   " } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(input.getAttribute("aria-invalid")).toBe("false");
-    fireEvent.click(screen.getByRole("option", { name: /Account 252/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Account 252/ }));
     expect(screen.getByRole("button", { name: "Remove Account 252" })).toBeTruthy();
   });
 

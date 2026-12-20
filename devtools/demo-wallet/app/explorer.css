@@ -2,7 +2,6 @@
   --gutter: 26px;
   --blue-bar: color-mix(in srgb, var(--accent) 17%, var(--bar));
   width: 100%;
-  max-width: 1080px;
   margin: 0 auto;
   background: var(--panel);
   border: 1px solid var(--line);
@@ -11,7 +10,6 @@
   container-type: inline-size;
 }
 .explore-head,
-.network-name,
 .network-toggle,
 .with-dot,
 .block-title,
@@ -35,16 +33,6 @@
 }
 .explore-head .icon-btn {
   margin-right: -5px;
-}
-.network-name {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--fg2);
-  gap: 8px;
-}
-.network-name .dot {
-  width: 6px;
-  height: 6px;
 }
 .network-toggle {
   font-size: 13px;
@@ -103,6 +91,9 @@
 .block-title {
   gap: 10px;
   padding: 19px var(--gutter) 9px;
+}
+.block-title h3 .explorer-link {
+  color: inherit;
 }
 .block-title h3 {
   font-weight: 650;
@@ -193,6 +184,19 @@
 .value-cell {
   text-align: right;
 }
+/* The disclosure covers the row except for its independent hash and account links. */
+.transaction .action-type::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.transaction .explorer-link {
+  position: relative;
+  z-index: 1;
+}
+.transaction .tx-id {
+  justify-self: start;
+}
 .transaction:before {
   content: "";
   height: 1px;
@@ -200,7 +204,7 @@
   position: absolute;
   inset: 0 var(--gutter) auto;
 }
-.transaction[aria-expanded="true"] {
+.transaction:has(.action-type[aria-expanded="true"]) {
   background: var(--muted);
 }
 .action-cell {
@@ -260,7 +264,7 @@
   justify-content: flex-end;
   color: var(--fg3);
 }
-.transaction[aria-expanded="true"] .tx-chevron svg {
+.transaction:has(.action-type[aria-expanded="true"]) .tx-chevron svg {
   transform: rotate(90deg);
 }
 .tx-detail {
@@ -624,9 +628,6 @@
     font-size: 13px;
     max-width: 100%;
   }
-  .network-name {
-    display: none;
-  }
   .network-info {
     display: block;
   }
@@ -836,6 +837,9 @@
   padding-block: 6px;
   min-height: 31px;
 }
+.explore .explore-body.searching {
+  grid-template-columns: minmax(0, 1fr);
+}
 .explore .searching > .note {
   margin: var(--gutter);
   align-self: start;
@@ -955,18 +959,6 @@
   }
 }
 @container (min-width:631px) and (max-width:820px) {
-  .explore .explore-body.searching {
-    grid-template-columns: 196px minmax(0, 1fr);
-  }
-  .searching .block-age {
-    min-width: 45px;
-  }
-  .searching .height-cell {
-    min-width: 40px;
-  }
-  .searching .recent-head {
-    padding-inline: 13px;
-  }
   .result {
     padding-inline: 19px;
   }
@@ -975,9 +967,6 @@
   }
 }
 @container (max-width:630px) {
-  .explore .searching .recent-blocks {
-    display: none;
-  }
   .explore-head {
     gap: 9px 6px;
   }

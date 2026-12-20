@@ -1,4 +1,5 @@
 import type { Dispatch, SetStateAction } from "react";
+import { ExplorerLink } from "./ExplorerLink";
 import { Icon } from "./Icons";
 import { MAX_TRIPLETS } from "@/lib/nodeApi";
 import { DELAY_SECONDS } from "@/lib/duration";
@@ -82,7 +83,9 @@ export function RuleList({
         <h3>Authorization rules</h3>
         <span className="hint">
           {ownerCount} owner {ownerCount === 1 ? "key" : "keys"} ·{" "}
-          {guardian === null ? "No guardian" : "Guardian " + guardian}
+          {groups.guardian === null ? "No guardian" : (
+            <ExplorerLink kind="account" value={groups.guardian}>Guardian {guardian}</ExplorerLink>
+          )}
         </span>
       </div>
       <div className="seg" role="group" aria-label="Action">

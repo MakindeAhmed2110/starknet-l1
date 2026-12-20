@@ -5,6 +5,7 @@ import { errorText } from "@/lib/errorText";
 import { type GuardianWallet, type SigningPlan, reviewRequest } from "@/lib/guardian";
 import { describeRule } from "@/lib/policyChange";
 import { CopyChip, CopyFull } from "./Copy";
+import { ExplorerLink } from "./ExplorerLink";
 import { Icon } from "./Icons";
 import { PolicyComparison } from "./PolicyComparison";
 import { Portrait } from "./Watchtowers";
@@ -45,7 +46,7 @@ function SignerLine({
     <div className="sign-line">
       <Portrait address={account.address} known={source !== "Other wallet"} />
       <span>
-        <strong>{account.label}</strong>
+        <strong><ExplorerLink kind="account" value={account.address}>{account.label}</ExplorerLink></strong>
         <span className="small">{role}</span>
       </span>
       <span className={source === "Verified" ? "tag ready" : "tag"}>{source}</span>
@@ -116,7 +117,7 @@ export function SigningActions(props: {
             <summary>
               Full guardian address <Icon name="down" size={14} />
             </summary>
-            <CopyFull value={guardian.address} what="guardian address" />
+            <CopyFull explore="account" value={guardian.address} what="guardian address" />
           </details>
           {devnetGuardian && <p className="small">Anyone can derive this funded devnet key.</p>}
           {!external && !alone && (
@@ -136,11 +137,11 @@ export function SigningActions(props: {
         <div className="transcript">
           {hash && (
             <div className="around">
-              Transaction hash <CopyChip value={hash} what="transaction hash" />
+              Transaction hash <CopyChip explore="tx" value={hash} what="transaction hash" />
             </div>
           )}
           <div className="around">
-            From <CopyChip value={owner.address} what="owner address" />
+            From <CopyChip explore="account" value={owner.address} what="owner address" />
           </div>
           <div className="around">
             Nonce <span>{request.nonce}</span>
@@ -234,11 +235,11 @@ export function GuardianApproval({
             </div>
           </div>
         </div>
-        <CopyFull value={me.address} what="guardian address" />
+        <CopyFull explore="account" value={me.address} what="guardian address" />
         {review && tx ? (
           <>
-            <h3>From {labelOf(tx.sender)}</h3>
-            <CopyFull value={tx.sender} what="sender address" />
+            <h3>From <ExplorerLink kind="account" value={tx.sender}>{labelOf(tx.sender)}</ExplorerLink></h3>
+            <CopyFull explore="account" value={tx.sender} what="sender address" />
             {tx.proposedPolicy ? (
               <>
                 <PolicyComparison
@@ -260,7 +261,7 @@ export function GuardianApproval({
                 {tx.transfers.map(({ amount, recipient }) => (
                   <div key={recipient}>
                     <strong>{formatAmount(amount)} units</strong> to{" "}
-                    <CopyFull value={recipient} what="recipient address" />
+                    <CopyFull explore="account" value={recipient} what="recipient address" />
                   </div>
                 ))}
               </>
@@ -291,7 +292,7 @@ export function GuardianApproval({
               </p>
             )}
             <div className="transcript">
-              Transaction hash <CopyFull value={tx.hash} what="transaction hash" />
+              Transaction hash <CopyFull explore="tx" value={tx.hash} what="transaction hash" />
             </div>
             {review.row.ownerThreshold === 0 && (
               <p className="note warn">

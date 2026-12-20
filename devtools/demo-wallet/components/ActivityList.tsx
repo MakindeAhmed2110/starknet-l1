@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useState } from "react";
+import { Fragment, type ReactNode, useState } from "react";
 
 import type { ActivityItem } from "@/lib/activity";
 import { formatAmount, formatDelta } from "@/lib/amounts";
@@ -10,6 +10,8 @@ import type { AccountState } from "@/lib/nodeApi";
 import { type SentPill, type SentTransaction, recipientsOf, sentState } from "@/lib/sentLog";
 import { timeAgo } from "@/lib/timeAgo";
 
+import { Countdown } from "./Countdown";
+import { BlockLink } from "./ExplorerLink";
 import { CopyChip, CopyFull } from "./Copy";
 import { Icon, type IconName } from "./Icons";
 
@@ -48,8 +50,6 @@ interface ActivityListProps {
    * those blocks are read, "too old" for a change older than the blocks the wallet reads.
    */
   incoming: (change: BalanceChange) => IncomingLookup;
-  /** Opens the chain panel at block `height`. */
-  onOpenBlock: (height: number) => void;
 }
 
 /** The account's activity: one row per transaction or change, each with its details. */
@@ -71,14 +71,14 @@ export function ActivityList(props: ActivityListProps) {
       </div>
       {props.incompleteThrough !== undefined && (
         <p className="empty">
-          Activity is incomplete through block {props.incompleteThrough}. No shared balance was available after the chain changed.
+          Activity is incomplete through block <BlockLink height={props.incompleteThrough} />. No shared balance was available after the chain changed.
         </p>
       )}
       {shown.length === 0 && props.incompleteThrough === undefined && (
         <p className="empty">
           {props.items.length === 0
-            ? "Nothing yet. Mints, transfers you send and transfers you receive show here."
-            : "Nothing of this kind yet."}
+            ? "No activity yet."
+            : "No matching activity."}
         </p>
       )}
       {shown.length > 0 && (
@@ -134,12 +134,13 @@ function activityKey(item: ActivityItem): string {
 interface RowView {
   icon: IconName;
   tone: "out" | "in" | "mint" | "pending" | "replaced" | "refused";
-  title: string;
+  title: ReactNode;
   party: { value: string; what: string } | undefined;
   /** How many more distinct counterparties than the chip shows. */
   more: number;
   hash: string | undefined;
-  where: string;
+  where: ReactNode;
+  releaseAt?: number | undefined;
   at: number;
   amount: string;
   amountClass: string;
@@ -162,15 +163,14 @@ function Row(
         <div className="row-main">
           <div className="row-title">
             <span>{view.title}</span>
-            {view.party !== undefined && <CopyChip value={view.party.value} what={view.party.what} />}
+            {view.party !== undefined && <CopyChip explore="account" value={view.party.value} what={view.party.what} />}
             {view.more > 0 && <span className="label">+{view.more} more</span>}
           </div>
           <div className="row-meta label">
             {view.hash !== undefined && (
               <>
                 <span>Tx</span>
-                <CopyChip value={view.hash} what="transaction hash" plain />
-                <span>·</span>
+                <CopyChip explore="tx" value={view.hash} what="transaction hash" plain />
               </>
             )}
             <span>
@@ -179,8 +179,9 @@ function Row(
           </div>
         </div>
         <div className="row-end">
-          <span className={`amount ${view.amountClass}`}>{view.amount}</span>
+          {view.amount && <span className={`amount ${view.amountClass}`}>{view.amount}</span>}
           <span className={`pill ${view.pillClass}`}>{view.pill}</span>
+          {view.releaseAt !== undefined && <Countdown at={view.releaseAt} now={props.now} />}
         </div>
         <button
           type="button"
@@ -225,13 +226,13 @@ function rowView(props: ActivityListProps & { item: ActivityItem }): RowView {
         pill: "Included",
         pillClass: "now",
         note: `The nonce went from ${item.change.nonceBefore} to ${item.change.nonceAfter} without a transaction this browser sent. Is someone else using this account?`,
-        details: <BlockCell height={item.change.height} {...props} />,
+        details: <BlockCell height={item.change.height} />,
       };
     case "replaced":
       return {
         icon: "undo",
         tone: "replaced",
-        title: `Block ${item.change.height.toLocaleString("en-US")} was replaced`,
+        title: <>Block <BlockLink height={item.change.height} /> was replaced</>,
         party: undefined,
         more: 0,
         hash: undefined,
@@ -278,7 +279,8 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
     party: first === undefined ? undefined : mint ? { value: entry.from, what: "faucet address" } : { value: first, what: "recipient address" },
     more: recipients.length > 1 ? recipients.length - 1 : 0,
     hash: entry.hash,
-    where: state.where,
+    where: status ? blockWhere(status.height) : state.where,
+    releaseAt: status?.delayed?.state === "waiting" ? status.delayed.releaseAt : undefined,
     at: entry.sentAt,
     amount: first === undefined ? "" : `${sign}${formatAmount(entry.amount)}`,
     amountClass: void_ ? "void" : mint ? "plus" : "",
@@ -288,14 +290,14 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
     details: (
       <>
         <Cell wide label="Transaction">
-          <CopyFull value={entry.hash} what="transaction hash" />
+          <CopyFull explore="tx" value={entry.hash} what="transaction hash" />
         </Cell>
         <Cell wide label={mint ? `From the faucet (${entry.fromLabel.replace(/^Faucet \((.*)\)$/, "$1")})` : "From"}>
-          <CopyFull value={entry.from} what={mint ? "faucet address" : "sender address"} />
+          <CopyFull explore="account" value={entry.from} what={mint ? "faucet address" : "sender address"} />
         </Cell>
         {entry.transfers.length === 1 && first !== undefined ? (
           <Cell wide label="To">
-            <CopyFull value={first} what="recipient address" />
+            <CopyFull explore="account" value={first} what="recipient address" />
           </Cell>
         ) : (
           entry.transfers.map((transfer, index) => (
@@ -304,7 +306,7 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
               wide
               label={`Transfer ${index + 1} of ${entry.transfers.length} · ${formatAmount(transfer.amount)}`}
             >
-              <CopyFull value={transfer.to} what={`recipient ${index + 1} address`} />
+              <CopyFull explore="account" value={transfer.to} what={`recipient ${index + 1} address`} />
             </Cell>
           ))
         )}
@@ -316,17 +318,12 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
         </Cell>
         {status !== undefined && (
           <Cell label="Block">
-            <BlockLink
-              height={status.height}
-              // From the head: the wallet stops reading a status once it is included. None past the
-              // head, as after a devnet restart to a shorter chain.
-              text={`${status.height.toLocaleString("en-US")} · position ${status.position}${depthText(
-                status.height,
-                props.headHeight,
-                status.depth,
-              )}`}
-              onOpenBlock={props.onOpenBlock}
-            />
+            <PositionLink height={status.height} position={status.position} head={props.headHeight} depth={status.depth} />
+          </Cell>
+        )}
+        {status?.delayed?.blockHeight !== undefined && (
+          <Cell label={status.delayed.state === "dropped" ? "Dropped in block" : "Released in block"}>
+            <BlockLink height={status.delayed.blockHeight} />
           </Cell>
         )}
         <Cell label="Signed in">
@@ -371,17 +368,17 @@ function actionView(
     party: undefined,
     more: 0,
     hash: entry.hash,
-    where: state.where,
+    where: status ? blockWhere(status.height) : state.where,
     at: entry.sentAt,
     amount: "",
     amountClass: "",
     pill: state.pill,
     pillClass: PILL_CLASS[state.pill],
-    note: state.pill === "Included" ? what : state.note,
+    note: state.note,
     details: (
       <>
         <Cell wide label="Transaction">
-          <CopyFull value={entry.hash} what="transaction hash" />
+          <CopyFull explore="tx" value={entry.hash} what="transaction hash" />
         </Cell>
         <Cell wide label={alert ? "Alert" : "Change"}>
           {what}
@@ -394,15 +391,7 @@ function actionView(
         </Cell>
         {status !== undefined && (
           <Cell label="Block">
-            <BlockLink
-              height={status.height}
-              text={`${status.height.toLocaleString("en-US")} · position ${status.position}${depthText(
-                status.height,
-                props.headHeight,
-                status.depth,
-              )}`}
-              onOpenBlock={props.onOpenBlock}
-            />
+            <PositionLink height={status.height} position={status.position} head={props.headHeight} depth={status.depth} />
           </Cell>
         )}
         <Cell label="Signed in">
@@ -439,7 +428,7 @@ function receivedView(
       break;
     case "too wide":
       notes.push(
-        `It came in one of blocks ${(change.heightBefore + 1).toLocaleString("en-US")} to ${change.height.toLocaleString("en-US")}, while the wallet was not reading this account. The wallet names senders only for a change over at most ${BLOCKS_PER_LOOKUP} blocks.`,
+        `The wallet identifies senders only for changes spanning at most ${BLOCKS_PER_LOOKUP} blocks.`,
       );
       break;
     case "unavailable":
@@ -480,7 +469,7 @@ function receivedView(
     note: notes.length === 0 ? undefined : notes.join(" "),
     details:
       transfers === undefined || transfers.length === 0 ? (
-        <BlockCell height={change.height} {...props} />
+        <BlockCell height={change.height} />
       ) : (
         transfers.map((transfer, index) => (
           <TransferCells key={`${transfer.txHash}-${index}`} transfer={transfer} {...props} />
@@ -494,50 +483,44 @@ function TransferCells(props: ActivityListProps & { transfer: IncomingTransfer }
   return (
     <>
       <Cell wide label="Transaction">
-        <CopyFull value={transfer.txHash} what="transaction hash" />
+        <CopyFull explore="tx" value={transfer.txHash} what="transaction hash" />
       </Cell>
       <Cell wide label="From">
-        <CopyFull value={transfer.sender} what="sender address" />
+        <CopyFull explore="account" value={transfer.sender} what="sender address" />
       </Cell>
       <Cell label="Amount">
         <span className="num">{formatAmount(transfer.amount)}</span>
       </Cell>
       <Cell label={transfer.releasedAt === undefined ? "Block" : "Included in block"}>
-        <BlockLink
-          height={transfer.height}
-          text={`${transfer.height.toLocaleString("en-US")} · position ${transfer.position}${depthText(
-            transfer.height,
-            props.headHeight,
-          )}`}
-          onOpenBlock={props.onOpenBlock}
-        />
+        <PositionLink height={transfer.height} position={transfer.position} head={props.headHeight} />
       </Cell>
       {transfer.releasedAt !== undefined && (
         <Cell label="Released in block">
-          <BlockLink
-            height={transfer.releasedAt}
-            text={`${transfer.releasedAt.toLocaleString("en-US")}${depthText(transfer.releasedAt, props.headHeight)}`}
-            onOpenBlock={props.onOpenBlock}
-          />
+          <BlockLink height={transfer.releasedAt}>{`${transfer.releasedAt.toLocaleString("en-US")}${depthText(transfer.releasedAt, props.headHeight)}`}</BlockLink>
         </Cell>
       )}
     </>
   );
 }
 
-function BlockCell(props: ActivityListProps & { height: number }) {
+function PositionLink({ height, position, head, depth }: {
+  height: number;
+  position: number;
+  head: number | undefined;
+  depth?: number;
+}) {
   return (
-    <Cell label="Block">
-      <BlockLink height={props.height} text={props.height.toLocaleString("en-US")} onOpenBlock={props.onOpenBlock} />
-    </Cell>
+    <BlockLink height={height}>
+      {height.toLocaleString("en-US")} · position {position}{depthText(height, head, depth)}
+    </BlockLink>
   );
 }
 
-function BlockLink(props: { height: number; text: string; onOpenBlock: (height: number) => void }) {
+function BlockCell(props: { height: number }) {
   return (
-    <button type="button" className="textlink num" onClick={() => props.onOpenBlock(props.height)}>
-      {props.text}
-    </button>
+    <Cell label="Block">
+      <BlockLink height={props.height} />
+    </Cell>
   );
 }
 
@@ -555,12 +538,16 @@ function Cell(props: { label: string; wide?: boolean; children: ReactNode }) {
  * that released a transfer that waited), else its block, or the blocks it may have come in when
  * the wallet read the account across several.
  */
-function receivedWhere(change: BalanceChange, transfers: IncomingTransfer[] | undefined): string {
+function receivedWhere(change: BalanceChange, transfers: IncomingTransfer[] | undefined): ReactNode {
   const heights = [...new Set(transfers?.map((transfer) => transfer.releasedAt ?? transfer.height))];
   if (heights.length === 1 && heights[0] !== undefined) return blockWhere(heights[0]);
-  if (heights.length > 1) return `blocks ${heights.map((height) => height.toLocaleString("en-US")).join(", ")}`;
+  if (heights.length > 1) {
+    return <>blocks {heights.map((height, i) => (
+      <Fragment key={height}>{i > 0 && ", "}<BlockLink height={height} /></Fragment>
+    ))}</>;
+  }
   return change.height - change.heightBefore > 1
-    ? `blocks ${(change.heightBefore + 1).toLocaleString("en-US")}–${change.height.toLocaleString("en-US")}`
+    ? <>blocks <BlockLink height={change.heightBefore + 1} />–<BlockLink height={change.height} /></>
     : blockWhere(change.height);
 }
 
@@ -573,6 +560,6 @@ function depthText(height: number, headHeight: number | undefined, fallback?: nu
   return height > headHeight ? "" : ` · ${headHeight - height + 1} deep`;
 }
 
-function blockWhere(height: number): string {
-  return `block ${height.toLocaleString("en-US")}`;
+function blockWhere(height: number) {
+  return <BlockLink height={height}>block {height.toLocaleString("en-US")}</BlockLink>;
 }

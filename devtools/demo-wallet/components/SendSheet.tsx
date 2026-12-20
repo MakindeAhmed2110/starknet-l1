@@ -44,7 +44,7 @@ import {
 import type { SignerClient } from "@/lib/signer/signerClient";
 import { MAX_TRANSFERS, type TransferDraft, parseTransferLines, totalOf } from "@/lib/transfers";
 
-import { CopyChip } from "./Copy";
+import { CopyChip, CopyFull } from "./Copy";
 import { FaultPicker } from "./FaultPicker";
 import { Icon } from "./Icons";
 import { NodeAnswer } from "./NodeAnswer";
@@ -532,7 +532,7 @@ export function SendSheet(props: SendSheetProps) {
             {step.expectation !== undefined && (
               <NodeAnswer expectation={step.expectation} answer={step.sent.answer} fault={step.sent.fault} />
             )}
-            <p className="small mono">{step.sent.hash}</p>
+            <CopyFull explore="tx" value={step.sent.hash} what="transaction hash" />
             <div className="sheet-actions">
               <button className="btn primary big" onClick={props.onClose}>
                 Done
@@ -568,19 +568,20 @@ function ReviewStep(props: {
   const covered = preview.balanceAfter !== null;
   const unchecked = review.expectation !== undefined;
   const many = review.transfers.length > 1;
+  const first = review.transfers[0];
   return (
     <>
       <h2 id="send-title">Review</h2>
       <div className="step">Step 2 of 2</div>
       <div className="big-amount">{formatAmount(review.total)}</div>
-      {review.transfers.length === 0 ? (
+      {!first ? (
         <p>No recipients. Inclusion uses nonce {review.request.nonce} and charges the fee.</p>
       ) : many ? (
         <ul className="review-transfers">
           {review.transfers.map((transfer, index) => (
             <li key={`${transfer.recipient}-${index}`}>
-              <span>{transfer.label}</span>
-              <CopyChip value={transfer.recipient} what={`recipient ${index + 1} address`} />
+              {transfer.label !== shortAddress(transfer.recipient) && <span>{transfer.label}</span>}
+              <CopyChip explore="account" value={transfer.recipient} what={`recipient ${index + 1} address`} />
               <span className="spacer" />
               <span className="num">{formatAmount(transfer.amount)}</span>
             </li>
@@ -588,8 +589,8 @@ function ReviewStep(props: {
         </ul>
       ) : (
         <p>
-          To {review.transfers[0]?.label}{" "}
-          <span className="mono small">{shortAddress(review.transfers[0]?.recipient ?? "")}</span>
+          To {first.label !== shortAddress(first.recipient) && first.label}{" "}
+          <CopyChip explore="account" value={first.recipient} what="recipient address" />
         </p>
       )}
       {review.combined && <p className="note">Amounts for repeated recipients have been combined.</p>}

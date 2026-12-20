@@ -26,6 +26,7 @@ import {
   type AccountTarget,
   type TransactionTarget,
 } from "./ExplorerResults";
+import { ExplorerLink, type explorerTarget } from "./ExplorerLink";
 import { CopyChip, CopyFull } from "./Copy";
 import { Icon, MiniButton, type IconName } from "./Icons";
 
@@ -64,19 +65,15 @@ interface StripProps {
   networkId: number | undefined;
   head: Head | undefined;
   now: number;
-  summary: ChainSummary;
-  /** The window's blocks, lowest first: the sparkline draws the last of them. */
-  window: BlockInfo[];
-  open: boolean;
-  onToggle: () => void;
+  onLatest: () => void;
 }
 
-/** The header's status line: a button that opens the chain panel. */
+/** The live block always opens the latest block, even after a search. */
 export function StatusStrip(props: StripProps) {
   const { head, health } = props;
   if (health === "starting") {
     return (
-      <button type="button" className="strip" aria-expanded={props.open} aria-controls="chain" onClick={props.onToggle}>
+      <button type="button" className="strip" onClick={props.onLatest}>
         <span className="dot starting" aria-hidden="true" />
         <span>Connecting to the node…</span>
       </button>
@@ -87,9 +84,7 @@ export function StatusStrip(props: StripProps) {
       <button
         type="button"
         className="strip down"
-        aria-expanded={props.open}
-        aria-controls="chain"
-        onClick={props.onToggle}
+        onClick={props.onLatest}
       >
         <span className="dot down" aria-hidden="true" />
         <strong style={{ color: "inherit" }}>No answer from the node</strong>
@@ -106,18 +101,15 @@ export function StatusStrip(props: StripProps) {
       </button>
     );
   }
-  const spark = props.window.slice(-SPARKLINE_BLOCKS);
-  const most = Math.max(1, ...spark.map((block) => block.txHashes.length));
   return (
     <button
       type="button"
       className={health === "late" ? "strip late" : "strip"}
-      aria-expanded={props.open}
-      aria-controls="chain"
-      onClick={props.onToggle}
+      title="View latest block"
+      onClick={props.onLatest}
     >
       <span className={health === "late" ? "dot late" : "dot"} aria-hidden="true" />
-      <span>Network {props.networkId ?? "…"}</span>
+      <span className="network-id">Network {props.networkId ?? "…"}</span>
       <span className="sep" aria-hidden="true">
         |
       </span>
@@ -125,22 +117,8 @@ export function StatusStrip(props: StripProps) {
         Block <strong className="num">{head === undefined ? "…" : fmt(head.height)}</strong>
       </span>
       {head !== undefined && (
-        <span className={health === "late" ? "num late-age" : "num"}>{timeAgo(head.timestamp * 1_000, props.now)}</span>
+        <span className={health === "late" ? "num age late-age" : "num age"}>{timeAgo(head.timestamp * 1_000, props.now)}</span>
       )}
-      {health === "ok" && props.summary.avgIntervalSecs !== undefined && (
-        <>
-          <span className="sep" aria-hidden="true">
-            |
-          </span>
-          <span className="num">{seconds(props.summary.avgIntervalSecs)} blocks</span>
-          <span className="spark" aria-hidden="true">
-            {spark.map((block) => (
-              <span key={block.hash} style={{ height: 3 + Math.round((block.txHashes.length / most) * 15) }} />
-            ))}
-          </span>
-        </>
-      )}
-      <Icon name="down" className={props.open ? "chevron open" : "chevron"} />
     </button>
   );
 }
@@ -149,7 +127,8 @@ const modes = ["Block", "Transaction", "Account"] as const;
 export type ExplorerMode = (typeof modes)[number];
 
 interface PanelProps {
-  initialTransaction?: string | undefined;
+  linkedTarget?: ReturnType<typeof explorerTarget>;
+  blockNotice?: string | undefined;
   mode: ExplorerMode;
   onMode: (mode: ExplorerMode) => void;
   resolveAccount: (input: string) => Promise<WatchedEntry>;
@@ -164,7 +143,6 @@ interface PanelProps {
   selectedHeight: number | undefined;
   onSelect: (selection: number | BlockInfo | undefined) => void;
   exact?: BlockInfo;
-  health: HeadHealth;
   api: Pick<NodeApi, "blockByHash" | "transactionStatus" | "account">;
   unavailable: ReadonlySet<number>;
   networkId: number | undefined;
@@ -194,14 +172,19 @@ function hashStatus(
   return exact.releases === undefined ? "off-chain" : "unconfirmed";
 }
 
-/** The chain panel under the header: network figures, recent blocks and the selected result. */
+/** The explorer pane with network figures, recent blocks and the selected result. */
 export function ChainPanel(props: PanelProps) {
   const { head, mode, onMode } = props;
-  const [transaction, setTransaction] = useState<TransactionTarget | undefined>(() =>
-    props.initialTransaction ? { kind: "Transaction", hash: props.initialTransaction } : undefined,
-  );
+  const [transaction, setTransaction] = useState<TransactionTarget>();
   const [account, setAccount] = useState<AccountTarget>();
-  const target = mode === "Transaction" ? transaction : mode === "Account" ? account : undefined;
+  const link = props.linkedTarget;
+  // Use the incoming reference immediately and retain it when switching search modes.
+  useEffect(() => {
+    if (link?.kind === "Transaction") setTransaction(link);
+    if (link?.kind === "Account") setAccount(link);
+  }, [link]);
+  const target = link && link.kind !== "Block" ? link
+    : mode === "Transaction" ? transaction : mode === "Account" ? account : undefined;
   const result = useExplorerResult(props.api, target, head?.hash);
   function showTransaction(hash: string) {
     setTransaction({ kind: "Transaction", hash });
@@ -229,100 +212,92 @@ export function ChainPanel(props: PanelProps) {
   const block = props.exact ?? canonical;
   const height = block?.height ?? selectedHeight;
   const status = hashStatus(props.exact, canonical, head);
-  const inclusion = result?.kind === "Transaction" && result.status.kind === "included" ? result.status : undefined;
-  const highlighted = mode === "Block" ? block : props.window.find((item) => item.hash === inclusion?.blockHash);
   const lookupKey = target?.kind === "Account" ? target.address : target?.hash;
+  const blockKey = (link?.kind === "Block" ? link.blockHash : undefined) ?? props.exact?.hash ?? props.selectedHeight ?? "latest";
   return (
     <section id="chain" className="chain" aria-label="Chain">
-      <div className="chain-inner">
-        <div className="explore">
-          <header className="explore-head">
-            <h2>Block explorer</h2>
-            <span className="network-name">
-              <span className={props.health === "ok" ? "dot" : "dot " + props.health} />
-              Network {props.networkId ?? "…"}
-            </span>
-            <span className="spacer" />
-            <ExplorerLookup
-              key={mode === "Block" ? (props.exact?.hash ?? props.selectedHeight ?? "latest") : mode + lookupKey}
+      <div className="explore">
+        <header className="explore-head">
+          <h2>Block explorer</h2>
+          <span className="spacer" />
+          <ExplorerLookup
+            key={mode === "Block" ? blockKey : mode + lookupKey}
+            {...props}
+            onSelect={choose}
+            showTransaction={showTransaction}
+            showAccount={showAccount}
+          />
+          <button className="network-toggle" aria-expanded={network} onClick={() => setNetwork(!network)}>
+            <Icon name="activity" size={16} />
+            Network stats
+            <Icon name="down" size={14} />
+          </button>
+          <MiniButton name="x" label="Back to wallet" onClick={props.onClose} />
+        </header>
+        {network && (
+          <Network
+            {...props}
+            onSelect={(value) => {
+              choose(value);
+              setNetwork(false);
+            }}
+          />
+        )}
+        <div className={mode === "Block" ? "explore-body" : "explore-body searching"}>
+          {mode === "Block" && (
+            <BlockList {...props} block={block} height={height} onSelect={choose} />
+          )}
+          {mode === "Block" && props.blockNotice ? (
+            <p className="tx-empty" role="status">{props.blockNotice}</p>
+          ) : mode === "Block" ? (
+            <BlockInspector
               {...props}
+              block={block}
+              height={height}
+              status={status}
               onSelect={choose}
               showTransaction={showTransaction}
+            />
+          ) : !target ? (
+            <p className="tx-empty">
+              {mode === "Account"
+                ? "Enter a funded account number or a full address."
+                : "Enter a full transaction hash."}
+            </p>
+          ) : !result ? (
+            <p className="tx-empty" role="status">
+              Looking up {mode.toLowerCase()}…
+            </p>
+          ) : result.kind === "error" ? (
+            <p className="note warn" role="alert">
+              {result.message}{" "}
+              <button
+                className="jump"
+                onClick={() => (target.kind === "Transaction" ? showTransaction(target.hash) : showAccount(target))}
+              >
+                Try again
+              </button>
+            </p>
+          ) : result.kind === "Account" ? (
+            <AccountResult
+              key={result.account.address}
+              {...result}
+              now={props.now}
+              labelOf={props.labelOf}
               showAccount={showAccount}
             />
-            <button className="network-toggle" aria-expanded={network} onClick={() => setNetwork(!network)}>
-              <Icon name="activity" size={16} />
-              Network stats
-              <Icon name="down" size={14} />
-            </button>
-            <MiniButton name="x" label="Collapse explorer" onClick={props.onClose} />
-          </header>
-          {network && (
-            <Network
-              {...props}
-              onSelect={(value) => {
-                choose(value);
-                setNetwork(false);
-              }}
+          ) : (
+            <TransactionResult
+              key={result.hash}
+              {...result}
+              now={props.now}
+              api={props.api}
+              held={props.held}
+              labelOf={props.labelOf}
+              showAccount={showAccount}
+              choose={choose}
             />
           )}
-          <div className={mode === "Block" ? "explore-body" : "explore-body searching"}>
-            <BlockList
-              {...props}
-              block={highlighted}
-              height={mode === "Block" ? height : inclusion?.height}
-              exact={mode === "Block" ? props.exact : undefined}
-              selectedHeight={mode === "Block" ? props.selectedHeight : inclusion?.height}
-              onSelect={choose}
-            />
-            {mode === "Block" ? (
-              <BlockInspector
-                {...props}
-                block={block}
-                height={height}
-                status={status}
-                onSelect={choose}
-                showTransaction={showTransaction}
-              />
-            ) : !target ? (
-              <p className="tx-empty">
-                {mode === "Account"
-                  ? "Enter a funded account number or a full address."
-                  : "Enter a full transaction hash."}
-              </p>
-            ) : !result ? (
-              <p className="tx-empty" role="status">
-                Looking up {mode.toLowerCase()}…
-              </p>
-            ) : result.kind === "error" ? (
-              <p className="note warn" role="alert">
-                {result.message}{" "}
-                <button
-                  className="jump"
-                  onClick={() => (target.kind === "Transaction" ? showTransaction(target.hash) : showAccount(target))}
-                >
-                  Try again
-                </button>
-              </p>
-            ) : result.kind === "Account" ? (
-              <AccountResult
-                key={result.account.address}
-                {...result}
-                labelOf={props.labelOf}
-                showAccount={showAccount}
-              />
-            ) : (
-              <TransactionResult
-                key={result.hash}
-                {...result}
-                api={props.api}
-                held={props.held}
-                labelOf={props.labelOf}
-                showAccount={showAccount}
-                choose={choose}
-              />
-            )}
-          </div>
         </div>
       </div>
     </section>
@@ -465,6 +440,8 @@ function ExplorerLookup({
 function Network(props: PanelProps) {
   const { summary, head } = props;
   const { busiest, longestGap: gap } = summary;
+  const spark = props.window.slice(-SPARKLINE_BLOCKS);
+  const most = Math.max(1, ...spark.map((block) => block.txHashes.length));
   function blockLink(height: number) {
     return (
       <button className="btn link" onClick={() => props.onSelect(height)}>
@@ -477,6 +454,13 @@ function Network(props: PanelProps) {
       <div>
         <h3>Network {props.networkId ?? "…"}</h3>
         <div className="hint">Last {counted(props.window.length, "block")}</div>
+        {spark.length > 0 && (
+          <span className="spark" aria-hidden="true">
+            {spark.map((block) => (
+              <span key={block.hash} style={{ height: 3 + Math.round((block.txHashes.length / most) * 15) }} />
+            ))}
+          </span>
+        )}
       </div>
       <Facts
         pairs={[
@@ -654,7 +638,7 @@ function BlockInfoPanel({ block, props, status }: { block: BlockInfo; props: Pan
         ).map(([label, address]) => (
           <div key={label}>
             <span>{label}</span>
-            <CopyChip
+            <CopyChip explore={label === "Producer" ? "account" : "block"}
               value={address}
               what={label === "Parent" ? "parent hash" : label === "Producer" ? "producer address" : "block hash"}
               plain
@@ -669,9 +653,9 @@ function BlockInfoPanel({ block, props, status }: { block: BlockInfo; props: Pan
 function Party({ value, labelOf }: { value: string; labelOf: PanelProps["labelOf"] }) {
   const label = labelOf(value);
   return (
-    <span className={label === shortAddress(value) ? "mono" : ""} title={value}>
+    <ExplorerLink kind="account" value={value} className={label === shortAddress(value) ? "mono" : ""}>
       {label}
-    </span>
+    </ExplorerLink>
   );
 }
 
@@ -688,12 +672,12 @@ function TransferDetails({
           View status <Icon name="arrow" size={14} />
         </button>
       </div>
-      <CopyFull what="transaction hash" value={hash} />
+      <CopyFull explore="tx" what="transaction hash" value={hash} />
       {tx && (
         <>
           <div className="data-columns">
             <Facts
-              pairs={[["Sender", <CopyChip value={tx.sender} what="sender address" plain />], ...transactionTerms(tx)]}
+              pairs={[["Sender", <CopyChip explore="account" value={tx.sender} what="sender address" plain />], ...transactionTerms(tx)]}
             />
             <Facts
               pairs={[
@@ -708,7 +692,7 @@ function TransferDetails({
           {tx.transfers.map((transfer, i) => (
             <div className="tx-recipient" key={i}>
               <span>To</span>
-              <CopyChip value={transfer.recipient} what="recipient address" plain />
+              <CopyChip explore="account" value={transfer.recipient} what="recipient address" plain />
               <strong>{formatAmount(transfer.amount)}</strong>
             </div>
           ))}
@@ -759,19 +743,19 @@ function Transactions({
         const open = expanded === hash;
         return (
           <Fragment key={hash}>
-            <button className="tx-line transaction" onClick={() => setExpanded(open ? "" : hash)} aria-expanded={open}>
+            <div className="tx-line transaction">
               <span className="action-cell">
                 <span className={"action-symbol " + (own ? "own" : "")}>
                   <Icon name={icon} size={16} />
                 </span>
-                <span className="action-type">
+                <button className="action-type" onClick={() => setExpanded(open ? "" : hash)} aria-expanded={open}>
                   {action}
                   {own && <span className="pill mine">Yours</span>}
-                </span>
+                </button>
               </span>
-              <span className="tx-id mono" title={hash}>
+              <ExplorerLink kind="tx" value={hash} className="tx-id mono">
                 {shortAddress(hash)}
-              </span>
+              </ExplorerLink>
               <span className="sender-cell">{tx ? <Party labelOf={labelOf} value={tx.sender} /> : "—"}</span>
               <span className="to-cell">
                 {first ? (
@@ -788,7 +772,7 @@ function Transactions({
               <span className="tx-chevron">
                 <Icon name="right" size={16} />
               </span>
-            </button>
+            </div>
             {open && <TransferDetails transaction={tx} hash={hash} showTransaction={showTransaction} />}
           </Fragment>
         );
@@ -829,7 +813,9 @@ function BlockInspector(props: SelectionProps & { status: ChainStatus } & ShowTr
   return (
     <section className="inspector" aria-label="Selected block">
       <div className="block-title">
-        <h3 aria-live="polite">Block {fmt(height)}</h3>
+        <h3 aria-live="polite">
+          <ExplorerLink kind="block" value={props.exact?.hash ?? height}>Block {fmt(height)}</ExplorerLink>
+        </h3>
         {props.selectedHeight === undefined && !props.exact ? (
           <span className="pill now">Latest</span>
         ) : (
