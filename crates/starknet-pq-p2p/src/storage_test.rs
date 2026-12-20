@@ -32,47 +32,19 @@ fn stored(parent: BlockHash, height: u64, work: u128) -> StoredHeader {
 }
 
 #[test]
-fn txs_and_pool_members() {
+fn test_written_transactions_are_servable() {
     let mut storage = MemoryStorage::new();
     let tx = transaction(1, 0, 5, 2, 10);
     let tx_hash = tx.tx_hash(TEST_NETWORK);
     assert!(!storage.has_tx(tx_hash));
-    storage.write(vec![
-        WriteOp::PutTx {
-            tx_hash: tx.tx_hash(TEST_NETWORK),
-            transaction: tx.clone(),
-        },
-        WriteOp::PutPoolMember {
-            tx_hash,
-            first_seen: 7,
-        },
-    ]);
+    storage.write(vec![WriteOp::PutTx {
+        tx_hash: tx.tx_hash(TEST_NETWORK),
+        transaction: tx.clone(),
+    }]);
     assert!(storage.has_tx(tx_hash));
     assert_eq!(storage.tx(tx_hash), Some(tx));
-    assert_eq!(storage.pool_members(), vec![(tx_hash, 7)]);
     assert_eq!(storage.tx_hashes(), vec![tx_hash]);
     assert_eq!(storage.num_txs(), 1);
-    storage.write(vec![
-        WriteOp::DeletePoolMember { tx_hash },
-        WriteOp::DeleteTx { tx_hash },
-    ]);
-    assert!(!storage.has_tx(tx_hash));
-    assert!(storage.pool_members().is_empty());
-}
-
-#[test]
-fn one_write_applies_its_ops_in_order() {
-    let mut storage = MemoryStorage::new();
-    let tx = transaction(1, 0, 5, 2, 10);
-    let tx_hash = tx.tx_hash(TEST_NETWORK);
-    storage.write(vec![
-        WriteOp::PutTx {
-            tx_hash: tx.tx_hash(TEST_NETWORK),
-            transaction: tx,
-        },
-        WriteOp::DeleteTx { tx_hash },
-    ]);
-    assert!(!storage.has_tx(tx_hash));
 }
 
 #[test]
@@ -306,12 +278,6 @@ fn a_txs_row_without_an_authorization_holds_the_body_alone() {
     assert_eq!(storage.tx_body(tx_hash), Some(tx.body.clone()));
     assert_eq!(storage.proven_by(tx_hash), Some(after));
     assert_eq!(storage.num_txs(), 1);
-    // Deleting the row deletes the body and the mark.
-    storage.write(vec![WriteOp::DeleteTx { tx_hash }]);
-    assert!(!storage.has_tx(tx_hash));
-    assert_eq!(storage.tx_body(tx_hash), None);
-    assert_eq!(storage.proven_by(tx_hash), None);
-    assert_eq!(storage.tx_hashes(), vec![]);
 }
 
 #[test]

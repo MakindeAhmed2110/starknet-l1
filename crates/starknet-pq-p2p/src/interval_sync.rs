@@ -1225,11 +1225,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 {
                     continue;
                 }
-                // Keep a verified copy from sync or a pending block when the signer keys match.
+                // Keep a verified copy from memory when the signer keys match.
                 let signed = sync
                     .transactions
                     .get(tx_hash)
                     .into_iter()
+                    .chain(self.pool.transaction(*tx_hash))
                     .chain(self.pending.held_copies(*tx_hash))
                     .find(|copy| signed_by_these_keys(copy))
                     .cloned();
@@ -1264,11 +1265,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     total_work: block.stored.total_work,
                 },
             });
-            for tx_hash in block.tx_list.iter().map(|entry| entry.tx_hash) {
-                if self.pool.remove(tx_hash).is_some() {
-                    ops.push(WriteOp::DeletePoolMember { tx_hash });
-                }
-            }
             num_txs += block.tx_list.len();
         }
         let (proven_writes, proven_head) =
@@ -1277,6 +1273,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.storage.write(ops);
 
         for (block, releases) in sync.blocks.iter().zip(&block_releases) {
+            for entry in &block.tx_list {
+                self.remove_included(entry);
+            }
             self.chain.insert(block.block_hash, block.stored);
             self.chain.connect(block.block_hash);
             self.metrics.count_releases(releases);

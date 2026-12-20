@@ -454,7 +454,7 @@ fn a_transaction_is_fetched_verified_pooled_and_announced_to_pool_peers() {
     let tx = transaction(1, 0, 2, 2, 100);
     let actions = deliver(&mut node, first, &tx);
     assert!(node.pool().contains(tx.tx_hash(TEST_NETWORK)));
-    assert!(node.storage().has_tx(tx.tx_hash(TEST_NETWORK)));
+    assert!(!node.storage().has_tx(tx.tx_hash(TEST_NETWORK)));
     assert_eq!(
         node.pool().of_sender(address(1)),
         Some(tx.tx_hash(TEST_NETWORK))
@@ -521,7 +521,7 @@ fn any_node_serves_the_bodies_it_holds_and_ignores_a_bodies_reply() {
 }
 
 #[test]
-fn test_a_copy_signed_by_other_keys_than_a_row_of_its_body_alone_is_pooled_in_its_place() {
+fn test_pooled_signatures_do_not_overwrite_a_proven_body_with_other_signers() {
     // Account 1 is signed for by either of two keys alone, so its body has two valid copies.
     let policy = policy(&[1, 9], Delay::Zero, vec![]);
     let tx = transaction(1, 1, 2, 2, 100);
@@ -552,17 +552,21 @@ fn test_a_copy_signed_by_other_keys_than_a_row_of_its_body_alone_is_pooled_in_it
     node.drain_actions();
     let (first, second) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
 
-    // The copy signed by the other key verifies and is valid at the head. The row is the body
-    // of a block off the current chain, which a block executes under the keys its list names:
-    // the copy is pooled and announced, and becomes the row.
+    // The pool can serve the other key without changing the stored block.
     let other_copy = signed_by(9, body(1, 1, 2, 2, 100));
     assert_eq!(other_copy.tx_hash(TEST_NETWORK), tx_hash);
     let actions = deliver(&mut node, first, &other_copy);
     assert_eq!(node.metrics().signatures_verified, 1);
-    assert_eq!(node.storage().proven_by(tx_hash), None);
-    assert_eq!(node.storage().proven_signers(tx_hash), None);
-    assert_eq!(node.storage().tx(tx_hash), Some(other_copy.clone()));
-    assert!(node.pool().contains(tx_hash));
+    assert_eq!(node.storage().proven_by(tx_hash), Some(after));
+    assert_eq!(
+        node.storage().proven_signers(tx_hash),
+        Some(RecordSigners::of_transaction(&tx))
+    );
+    node.handle_message(second, Message::GetTxs(vec![tx_hash]), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), second),
+        vec![txs_reply(&[&other_copy])]
+    );
     assert_eq!(
         messages_to(&actions, second),
         vec![Message::TxAnnounce(vec![tx_hash])]
@@ -570,7 +574,7 @@ fn test_a_copy_signed_by_other_keys_than_a_row_of_its_body_alone_is_pooled_in_it
 
     // Submitted locally, either copy finds it in the pool.
     assert_eq!(node.submit_transaction(tx, NOW), SubmitOutcome::Pool);
-    assert_eq!(node.storage().tx(tx_hash), Some(other_copy));
+    assert_eq!(node.pool().transaction(tx_hash), Some(&other_copy));
 }
 
 #[test]
@@ -1217,7 +1221,7 @@ fn a_block_that_lists_a_refused_transaction_is_fetched_and_applied() {
 }
 
 #[test]
-fn test_replacement_and_eviction_each_persist_in_one_write() {
+fn test_admission_replacement_and_eviction_never_write_to_storage() {
     let mut config = funded(&[(1, FUNDS), (2, FUNDS)]);
     config.pool_limits.max_txs = 1;
     let mut node = Node::new(config, CountingStorage::default(), rules(), NOW);
@@ -1229,14 +1233,13 @@ fn test_replacement_and_eviction_each_persist_in_one_write() {
         let hash = tx.tx_hash(TEST_NETWORK);
         let before = node.storage().num_writes;
         assert_eq!(node.submit_transaction(tx, NOW), SubmitOutcome::Pool);
-        assert_eq!(node.storage().num_writes, before + 1);
-        assert_eq!(node.storage().pool_members(), vec![(hash, NOW)]);
-        assert_eq!(node.storage().inner.tx_hashes(), vec![hash]);
+        assert_eq!(node.storage().num_writes, before);
+        assert!(node.pool().contains(hash));
     }
 }
 
 #[test]
-fn test_rejected_replacements_read_the_incumbent_only_once_per_head() {
+fn test_rejected_replacements_do_not_read_the_incumbent_from_storage() {
     let mut node = Node::new(
         funded(&[(1, FUNDS), (2, FUNDS)]),
         CountingStorage::default(),
@@ -1255,7 +1258,7 @@ fn test_rejected_replacements_read_the_incumbent_only_once_per_head() {
                 Err(NotAdmitted::Refused(Refusal::ReplacementUnderpriced))
             ));
         }
-        assert_eq!(node.storage().num_tx_reads.get() - before, 1);
+        assert_eq!(node.storage().num_tx_reads.get(), before);
     };
     check(&mut node);
     let block = block_on(node.head().hash, &[], 1);
@@ -1397,7 +1400,6 @@ fn a_sufficient_bid_replaces_and_discards_the_old_transaction() {
         Some(dear.tx_hash(TEST_NETWORK))
     );
     assert!(!node.storage().has_tx(cheap.tx_hash(TEST_NETWORK)));
-    assert_eq!(node.storage().pool_members().len(), 1);
     assert_eq!(
         messages_to(&actions, other),
         vec![Message::TxAnnounce(vec![dear.tx_hash(TEST_NETWORK)])]
@@ -1452,10 +1454,6 @@ fn a_transaction_held_only_for_a_pending_block_does_not_compete_on_head_change()
         Some(pooled.tx_hash(TEST_NETWORK))
     );
     assert!(node.pending().holds(rival.tx_hash(TEST_NETWORK)));
-    assert_eq!(
-        node.storage().pool_members(),
-        vec![(pooled.tx_hash(TEST_NETWORK), NOW)]
-    );
     // The rival did not enter the pool, so it is not announced: the block is all that is sent.
     assert_eq!(
         messages_to(&actions, other),
@@ -2103,7 +2101,6 @@ fn pool_expiry_drops_only_transactions_older_than_the_limit() {
     node.tick(NOW + node.config().pool_tx_ttl_secs + 1);
     assert!(!node.pool().contains(pooled.tx_hash(TEST_NETWORK)));
     assert!(!node.storage().has_tx(pooled.tx_hash(TEST_NETWORK)));
-    assert!(node.storage().pool_members().is_empty());
 }
 
 // Blocks (design §2.5, §4.5).
@@ -2139,7 +2136,6 @@ fn a_block_whose_transactions_are_held_is_forwarded_validated_and_applied() {
     assert_eq!(balance(&node, PRODUCER), REWARD + 2 * gas());
     // The pool: the transaction left it; its data stays with the block.
     assert!(node.pool().is_empty());
-    assert!(node.storage().pool_members().is_empty());
     assert!(node.storage().has_tx(tx.tx_hash(TEST_NETWORK)));
 }
 
@@ -2653,9 +2649,6 @@ impl Storage for CountingStorage {
     fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow> {
         self.inner.aux_pow(block_hash)
     }
-    fn pool_members(&self) -> Vec<(TxHash, u64)> {
-        self.inner.pool_members()
-    }
     fn header(&self, block_hash: BlockHash) -> Option<StoredHeader> {
         self.inner.header(block_hash)
     }
@@ -2854,7 +2847,7 @@ fn test_an_announcement_of_a_transaction_a_pending_block_misses_reads_its_inclus
 }
 
 #[test]
-fn test_a_template_is_built_from_storage_again_only_for_another_block_or_another_timestamp() {
+fn test_rebuilding_templates_reads_pooled_transactions_from_memory() {
     let mut node = Node::new(
         with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])),
         CountingStorage::default(),
@@ -2881,11 +2874,8 @@ fn test_a_template_is_built_from_storage_again_only_for_another_block_or_another
 
     // One second can change a deadline, so execute both transactions again.
     assert_eq!(node.request_template(NOW + 2), at(NOW + 2).as_ref());
-    assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads + 2);
-    // The same time again: the same block, and nothing is read.
-    let num_tx_reads = node.storage().num_tx_reads.get();
+
     assert_eq!(node.request_template(NOW + 2), at(NOW + 2).as_ref());
-    assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
 
     // Mining resumes on the same head at a later timestamp, so execute again.
     let timeout = node.config().request_timeout_secs;
@@ -2893,9 +2883,9 @@ fn test_a_template_is_built_from_storage_again_only_for_another_block_or_another
     assert!(node.template().is_none());
     node.tick(NOW + 2 + timeout);
     assert_eq!(node.template(), at(NOW + 2 + timeout).as_ref());
-    assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads + 2);
+    assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
 
-    // Another transaction changes the selection: the block is built anew, from storage.
+    // Another transaction changes the selection.
     let third = transaction(3, 0, 4, 1, 100);
     deliver(&mut node, peer, &third);
     let num_tx_reads = node.storage().num_tx_reads.get();
@@ -2906,11 +2896,11 @@ fn test_a_template_is_built_from_storage_again_only_for_another_block_or_another
         rebuilt.header.tx_list_commitment,
         tx_list_root(&rebuilt.tx_list)
     );
-    assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads + 3);
+    assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
 }
 
 #[test]
-fn an_announced_block_reads_each_listed_transaction_from_storage_once() {
+fn test_an_announced_block_reads_only_missing_transactions_from_storage() {
     let mut node = Node::new(
         funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]),
         CountingStorage::default(),
@@ -2932,9 +2922,7 @@ fn an_announced_block_reads_each_listed_transaction_from_storage_once() {
         vec![listed_request(&[&missing, &other_missing])]
     );
     assert!(node.pending().contains(block.hash()));
-    // One read for each of the three: it gives the data of the one held, for the rules that
-    // read it, and shows the other two to be missing.
-    assert_eq!(node.storage().num_tx_reads.get() - num_tx_reads, 3);
+    assert_eq!(node.storage().num_tx_reads.get() - num_tx_reads, 2);
 }
 
 #[test]
@@ -3325,10 +3313,13 @@ fn test_a_block_listing_other_keys_than_the_pools_copy_asks_for_its_own_and_runs
     );
     assert_eq!(node.head().hash, block.hash());
     assert_eq!(node.metrics().state_invalid_blocks, 1);
-    assert!(node.pool().contains(second.tx_hash(TEST_NETWORK)));
+    assert_eq!(
+        node.pool().transaction(second.tx_hash(TEST_NETWORK)),
+        Some(&second)
+    );
     assert_eq!(
         node.storage().tx(second.tx_hash(TEST_NETWORK)),
-        Some(second)
+        Some(impostor)
     );
     assert!(!node.is_banned(ip(1), NOW));
 }
@@ -3552,8 +3543,7 @@ fn test_an_unauthorized_copy_stored_with_an_invalid_block_gives_way_to_an_announ
     let second = node_holding_an_unauthorized_copy(&mut node, first_peer);
     let num_refused = node.metrics().txs_refused;
 
-    // The held copy is refused for its keys, so the announced copy is fetched, and the pool
-    // takes it, with the row.
+    // The held copy is refused for its keys, so the announced copy is fetched.
     node.handle_message(
         second_peer,
         Message::TxAnnounce(vec![second.tx_hash(TEST_NETWORK)]),
@@ -3565,10 +3555,9 @@ fn test_an_unauthorized_copy_stored_with_an_invalid_block_gives_way_to_an_announ
     );
     node.handle_message(second_peer, txs_reply(&[&second]), NOW);
     node.drain_actions();
-    assert!(node.pool().contains(second.tx_hash(TEST_NETWORK)));
     assert_eq!(
-        node.storage().tx(second.tx_hash(TEST_NETWORK)),
-        Some(second)
+        node.pool().transaction(second.tx_hash(TEST_NETWORK)),
+        Some(&second)
     );
     // The held copy gave way: only the copy that arrived is counted, and it was pooled.
     assert_eq!(node.metrics().txs_refused, num_refused);
@@ -3585,11 +3574,35 @@ fn test_an_unauthorized_copy_stored_with_an_invalid_block_gives_way_to_a_submitt
         SubmitOutcome::Pool
     );
     assert_eq!(
-        node.storage().tx(second.tx_hash(TEST_NETWORK)),
-        Some(second)
+        node.pool().transaction(second.tx_hash(TEST_NETWORK)),
+        Some(&second)
     );
-    // The held copy gave way: one submission, counted once, as pooled.
     assert_eq!(node.metrics().txs_refused, num_refused);
+
+    // The block listing the pooled copy only wins when its child arrives.
+    let parent = node.head().hash;
+    let first = block_on(parent, &[], 3);
+    let other = transaction(2, 0, 2, 1, 1);
+    let sibling = block_on(parent, &[&second, &other], 4);
+    announce(&mut node, peer, &first);
+    announce(&mut node, peer, &sibling);
+    assert_eq!(node.head().hash, first.hash());
+    assert!(node.pending().contains(sibling.hash()));
+    // A replacement removes the copy while the sibling still waits for its other transaction.
+    assert_eq!(
+        node.submit_transaction(transaction(1, 1, 5, 2, 110), NOW),
+        SubmitOutcome::Pool
+    );
+    assert!(!node.pool().contains(second.tx_hash(TEST_NETWORK)));
+    node.handle_message(peer, txs_reply(&[&other]), NOW);
+    assert!(node.chain().contains(sibling.hash()));
+    let child = block_on(sibling.hash(), &[], 5);
+    announce(&mut node, peer, &child);
+    assert_eq!(node.head().hash, child.hash());
+    assert_eq!(
+        node.block_transactions(sibling.hash(), NOW),
+        Some(vec![second, other])
+    );
 }
 
 #[test]
@@ -3664,7 +3677,10 @@ fn test_a_held_copy_is_offered_to_the_pool_when_announced_while_a_block_misses_a
     );
     node.drain_actions();
     assert!(node.pool().contains(third.tx_hash(TEST_NETWORK)));
-    assert_eq!(node.storage().tx(third.tx_hash(TEST_NETWORK)), Some(third));
+    assert_eq!(
+        node.pool().transaction(third.tx_hash(TEST_NETWORK)),
+        Some(&third)
+    );
 }
 
 #[test]
@@ -3731,7 +3747,7 @@ fn test_a_request_for_listed_copies_is_served_only_the_copies_their_keys_signed(
     node.drain_actions();
     assert!(node.pending().contains(next.hash()));
 
-    // Each entry is served the copy its keys signed, from the pool's row or from what is held
+    // Each entry is served the copy its keys signed, from the pool or the copy held
     // for the block. No copy here is signed by account 10's key: that entry is not found,
     // though the node holds two other copies of the transaction.
     let unheld = signed_by(10, second.body.clone());
@@ -3915,7 +3931,7 @@ fn test_replacement_byte_limit_counts_only_the_new_copy_and_other_senders() {
         } else {
             assert_eq!(result, SubmitOutcome::Refused(Refusal::PoolFull));
             assert_eq!(node.pool().of_sender(address(1)), Some(hash));
-            assert_eq!(node.storage().tx(hash).as_ref(), Some(&original));
+            assert_eq!(node.pool().transaction(hash), Some(&original));
         }
         assert_eq!(
             node.pool().of_sender(address(3)),
@@ -3962,9 +3978,7 @@ fn test_resubmission_keeps_the_original_copy_when_the_new_authorization_does_not
         node.pool().of_sender(address(2)),
         Some(other.tx_hash(TEST_NETWORK))
     );
-    assert_eq!(node.storage().pool_members().len(), 2);
-    assert!(node.storage().pool_members().contains(&(hash, NOW)));
-    assert_eq!(node.storage().tx(hash), Some(original.clone()));
+    assert_eq!(node.pool().transaction(hash), Some(&original));
 }
 
 #[test]
@@ -4001,7 +4015,7 @@ fn test_resubmission_replaces_stale_guardian_signatures() {
         node.submit_transaction(replacement.clone(), NOW + 1),
         SubmitOutcome::Pool
     );
-    assert_eq!(node.storage().tx(hash), Some(replacement));
+    assert_eq!(node.pool().transaction(hash), Some(&replacement));
     assert_eq!(kept_candidate_txs(&node), vec![(hash, original)]);
 }
 
@@ -4368,7 +4382,7 @@ fn test_recover_listed_copy_delivers_a_late_reply_to_a_pending_sibling_after_reo
 }
 
 #[test]
-fn test_the_canonical_blocks_copy_replaces_the_pools_other_valid_copy() {
+fn test_the_pool_copy_survives_for_a_pending_sibling_with_different_signers() {
     let mut node = node_with_two_owner_keys(1);
     let peer = pool_peer(&mut node, 1);
     let pooled = transaction(1, 0, 2, 2, 100);
@@ -4376,6 +4390,9 @@ fn test_the_canonical_blocks_copy_replaces_the_pools_other_valid_copy() {
     let hash = pooled.tx_hash(TEST_NETWORK);
     deliver(&mut node, peer, &pooled);
     assert!(node.pool().contains(hash));
+    let other = transaction(2, 0, 2, 1, 1);
+    let sibling = block_on(node.head().hash, &[&pooled, &other], 2);
+    announce(&mut node, peer, &sibling);
 
     let block = block_on(node.head().hash, &[&listed], 1);
     let actions = announce(&mut node, peer, &block);
@@ -4387,11 +4404,30 @@ fn test_the_canonical_blocks_copy_replaces_the_pools_other_valid_copy() {
 
     assert_eq!(node.head().hash, block.hash());
     assert!(!node.pool().contains(hash));
-    let stored = node.storage().tx(hash).unwrap();
+    assert_eq!(node.storage().tx(hash), Some(listed.clone()));
+
+    // A second sibling can use the held signature without taking it from the first.
+    let competing = block_on(block.header.parent_hash, &[&pooled], 3);
+    announce(&mut node, peer, &competing);
+    assert!(node.chain().contains(competing.hash()));
+    node.drain_actions();
+    node.handle_message(peer, listed_request(&[&pooled]), NOW);
     assert_eq!(
-        stored.authorization.signers(),
-        listed.authorization.signers()
+        messages_to(&node.drain_actions(), peer),
+        vec![txs_reply(&[&pooled])]
     );
+
+    // After a switch, the other signature is the one a pending block needs.
+    let waiting = block_on(block.header.parent_hash, &[&listed, &other], 4);
+    announce(&mut node, peer, &waiting);
+    let child = block_on(competing.hash(), &[], 5);
+    announce(&mut node, peer, &child);
+    assert_eq!(node.head().hash, child.hash());
+    assert_eq!(node.storage().tx(hash), Some(pooled));
+    assert_eq!(node.pending().held(hash), Some(&listed));
+    node.handle_message(peer, txs_reply(&[&other]), NOW);
+    assert!(node.chain().contains(sibling.hash()));
+    assert!(node.chain().contains(waiting.hash()));
 }
 
 #[test]
@@ -5128,14 +5164,20 @@ fn a_fork_that_fails_state_validation_is_abandoned_for_the_old_chain() {
 }
 
 #[test]
-fn a_failed_switch_returns_to_the_first_seen_block_when_the_rest_of_the_branch_ties_with_it() {
-    let mut node = new_node();
+fn test_a_failed_switch_keeps_the_first_seen_head_and_its_candidate_signatures() {
+    let mut node = node_with_two_owner_keys(1);
     let peer = pool_peer(&mut node, 1);
     let genesis = node.head().hash;
     let first_seen = block_on(genesis, &[], 1);
     announce(&mut node, peer, &first_seen);
-    let competitor = block_on(genesis, &[], 11);
+    let original = transaction(1, 0, 10, 2, 5);
+    deliver(&mut node, peer, &original);
+    let candidate = node.candidate_for(address(50), NOW + 1).unwrap();
+
+    let alternate = signed_by(2, original.body.clone());
+    let competitor = block_on(genesis, &[&alternate], 11);
     announce(&mut node, peer, &competitor);
+    node.handle_message(peer, txs_reply(&[&alternate]), NOW);
     assert_eq!(node.head().hash, first_seen.hash(), "a tie stays");
 
     // A block on the competitor gives its branch more work, so the node switches: it applies
@@ -5154,6 +5196,15 @@ fn a_failed_switch_returns_to_the_first_seen_block_when_the_rest_of_the_branch_t
     assert!(!node.chain().is_on_main_chain(competitor.hash()));
     assert_eq!(node.metrics().state_invalid_blocks, 1);
     assert_eq!(node.metrics().reorgs, 0);
+
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), NOW + 2),
+        Ok(candidate.block_hash)
+    );
+    assert_eq!(
+        node.block_transactions(candidate.block_hash, NOW + 2),
+        Some(vec![original])
+    );
 }
 
 #[test]
@@ -5317,11 +5368,7 @@ fn a_pool_transaction_expires_when_a_block_uses_its_nonce() {
     node.handle_message(peer, txs_reply(&[&theirs]), NOW);
     assert_eq!(node.head().hash, block.hash());
     assert!(node.pool().is_empty());
-    assert!(
-        !node.storage().has_tx(ours.tx_hash(TEST_NETWORK)),
-        "deleted when it expired"
-    );
-    assert!(node.storage().pool_members().is_empty());
+    assert!(!node.storage().has_tx(ours.tx_hash(TEST_NETWORK)));
 }
 
 #[test]
@@ -6059,7 +6106,7 @@ fn a_node_that_is_not_a_producer_has_no_template() {
 // Restart (design §5.3 E9).
 
 #[test]
-fn a_restart_loads_the_state_the_chain_and_the_pool_from_storage() {
+fn test_restart_restores_blocks_and_state_but_drops_local_and_relayed_bids() {
     let mut node = new_node();
     let peer = pool_peer(&mut node, 1);
     let genesis = node.head().hash;
@@ -6074,6 +6121,12 @@ fn a_restart_loads_the_state_the_chain_and_the_pool_from_storage() {
     node.handle_message(peer, txs_reply(&[&bad]), NOW);
     let pooled = transaction(2, 0, 2, 3, 10);
     deliver(&mut node, peer, &pooled);
+    let local = transaction(3, 0, 2, 2, 10);
+    assert_eq!(
+        node.submit_transaction(local.clone(), NOW),
+        SubmitOutcome::Pool
+    );
+    assert_eq!(node.pool().len(), 2);
     let head = node.head();
     let accounts: Vec<AccountRecord> = (1..=3).map(|seed| node.account(address(seed))).collect();
 
@@ -6092,16 +6145,9 @@ fn a_restart_loads_the_state_the_chain_and_the_pool_from_storage() {
         .collect();
     assert_eq!(reloaded, accounts);
     assert_eq!(restarted.metrics().signatures_verified, 0);
-    // The pool is back and the invalid mark is permanent.
-    assert!(restarted.pool().contains(pooled.tx_hash(TEST_NETWORK)));
-    assert_eq!(
-        restarted
-            .pool()
-            .get(pooled.tx_hash(TEST_NETWORK))
-            .unwrap()
-            .first_seen,
-        NOW
-    );
+    assert!(restarted.pool().is_empty());
+    assert!(!restarted.storage().has_tx(pooled.tx_hash(TEST_NETWORK)));
+    assert!(!restarted.storage().has_tx(local.tx_hash(TEST_NETWORK)));
     assert!(restarted.chain().is_invalid(invalid.hash()));
     assert!(restarted.chain().is_on_main_chain(block.hash()));
     assert!(restarted.storage().has_tx(included.tx_hash(TEST_NETWORK)));
@@ -6138,13 +6184,6 @@ fn genesis_accounts_are_written_once() {
     assert_eq!(balance(&restarted, 2), 0);
 }
 
-/// Sorted, for comparing sets of transaction hashes.
-fn sorted_tx_hashes(tx_hashes: impl IntoIterator<Item = TxHash>) -> Vec<TxHash> {
-    let mut tx_hashes: Vec<TxHash> = tx_hashes.into_iter().collect();
-    tx_hashes.sort();
-    tx_hashes
-}
-
 #[test]
 fn a_replaced_transaction_is_kept_only_until_its_pending_block_expires() {
     let mut config = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
@@ -6156,11 +6195,10 @@ fn a_replaced_transaction_is_kept_only_until_its_pending_block_expires() {
     let never_arrives = transaction(2, 0, 2, 3, 5);
     let block = block_on(node.head().hash, &[&pooled, &never_arrives], 1);
     announce(&mut node, peer, &block);
-    // In the pool, so the table holds it, and memory does not.
-    assert!(node.storage().has_tx(pooled.tx_hash(TEST_NETWORK)));
+    assert!(node.pool().contains(pooled.tx_hash(TEST_NETWORK)));
     assert!(!node.pending().holds(pooled.tx_hash(TEST_NETWORK)));
 
-    // Replaced: it leaves the pool and its row, and is held for the block in memory.
+    // After replacement the pending block alone holds the transaction.
     let replacing = transaction(1, 0, 12, 2, 100);
     deliver(&mut node, peer, &replacing);
     assert_eq!(
@@ -6229,7 +6267,7 @@ fn past_the_held_bytes_cap_the_oldest_of_equally_deep_pending_blocks_is_forgotte
 }
 
 #[test]
-fn a_restart_finds_in_txs_only_the_pool_and_the_stored_blocks() {
+fn test_restart_discards_transactions_held_only_for_pending_blocks() {
     let config = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
     let mut node = node_with(config.clone());
     let peer = pool_peer(&mut node, 1);
@@ -6248,11 +6286,11 @@ fn a_restart_finds_in_txs_only_the_pool_and_the_stored_blocks() {
     node.drain_actions();
     assert!(node.pending().holds(ahead.tx_hash(TEST_NETWORK)));
 
-    let expected = sorted_tx_hashes([included.tx_hash(TEST_NETWORK), pooled.tx_hash(TEST_NETWORK)]);
-    assert_eq!(sorted_tx_hashes(node.storage().tx_hashes()), expected);
     let restarted: TestNode = Node::new(config, node.into_storage(), rules(), NOW);
-    assert_eq!(sorted_tx_hashes(restarted.storage().tx_hashes()), expected);
-    assert!(restarted.pool().contains(pooled.tx_hash(TEST_NETWORK)));
+    assert_eq!(
+        restarted.storage().tx_hashes(),
+        vec![included.tx_hash(TEST_NETWORK)]
+    );
     assert!(restarted.pending().is_empty());
     assert_eq!(restarted.metrics().held_bytes, 0);
 }
@@ -6294,8 +6332,7 @@ mod held_for_pending_property {
         ]
     }
 
-    /// Every transaction of `universe` is held in at most one place, and `txs` has a reason
-    /// for each of its rows.
+    /// Only stored blocks can leave transaction rows behind.
     fn check(node: &TestNode, universe: &[Transaction]) {
         let mut held_bytes = 0;
         for transaction in universe {
@@ -6308,9 +6345,8 @@ mod held_for_pending_property {
             }
             if node.storage().has_tx(tx_hash) {
                 assert!(
-                    node.pool().contains(tx_hash)
-                        || !node.storage().blocks_including(tx_hash).is_empty(),
-                    "a row in neither the pool nor a stored block"
+                    !node.storage().blocks_including(tx_hash).is_empty(),
+                    "a transaction row without a stored block"
                 );
             }
         }
@@ -6330,7 +6366,7 @@ mod held_for_pending_property {
         #![proptest_config(ProptestConfig::with_cases(64))]
 
         #[test]
-        fn txs_holds_the_pool_and_the_stored_blocks_and_memory_the_rest(
+        fn test_only_stored_blocks_persist_transactions(
             listings in proptest::collection::vec(proptest::collection::btree_set(0..9_usize, 1..4), 4),
             steps in proptest::collection::vec(step(), 1..40),
         ) {
@@ -6389,219 +6425,12 @@ fn a_pool_transaction_aged_into_held_past_the_cap_is_forgotten_in_the_same_tick(
     let block = block_on(node.head().hash, &[&pooled, &transaction(2, 0, 2, 3, 5)], 1);
     announce(&mut node, peer, &block);
     assert!(node.pending().contains(block.hash()));
-    assert_eq!(node.metrics().held_bytes, 0, "pooled, so in `txs`");
+    assert_eq!(node.metrics().held_bytes, 0, "already in the pool");
 
     // Aging drops it from the pool into `held`, past the cap: the same tick forgets the block.
     node.tick(NOW + 6);
     assert!(!node.pending().contains(block.hash()));
     assert_eq!(node.metrics().held_bytes, 0);
-}
-
-#[test]
-fn a_restart_discards_a_persisted_bid_below_the_minimum() {
-    let config = funded(&[(1, FUNDS)]);
-    let mut storage = node_with(config.clone()).into_storage();
-    let transaction = bid(1, 2, 0);
-    let tx_hash = transaction.tx_hash(TEST_NETWORK);
-    storage.write(vec![
-        WriteOp::PutTx {
-            tx_hash,
-            transaction,
-        },
-        WriteOp::PutPoolMember {
-            tx_hash,
-            first_seen: NOW,
-        },
-    ]);
-    let restarted = Node::new(config, storage, rules(), NOW);
-    assert!(restarted.pool().is_empty());
-    assert!(restarted.storage().pool_members().is_empty());
-    assert!(!restarted.storage().has_tx(tx_hash));
-}
-
-#[test]
-fn a_restart_deletes_the_row_of_a_pool_transaction_it_does_not_place_back_in_the_pool() {
-    let config = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
-    let mut node = node_with(config.clone());
-    let peer = pool_peer(&mut node, 1);
-    let (cheaper, dearer) = (transaction(1, 0, 2, 2, 5), transaction(2, 0, 9, 3, 5));
-    deliver(&mut node, peer, &cheaper);
-    deliver(&mut node, peer, &dearer);
-    assert_eq!(
-        sorted_tx_hashes(node.storage().tx_hashes()),
-        sorted_tx_hashes([cheaper.tx_hash(TEST_NETWORK), dearer.tx_hash(TEST_NETWORK)])
-    );
-
-    // Restarted with room for one: the dearer stays, and the cheaper has no row left.
-    let mut smaller = config;
-    smaller.pool_limits.max_txs = 1;
-    let restarted: TestNode = Node::new(smaller, node.into_storage(), rules(), NOW);
-    assert!(restarted.pool().contains(dearer.tx_hash(TEST_NETWORK)));
-    assert!(!restarted.pool().contains(cheaper.tx_hash(TEST_NETWORK)));
-    assert_eq!(
-        restarted.storage().tx_hashes(),
-        vec![dearer.tx_hash(TEST_NETWORK)]
-    );
-    assert_eq!(
-        restarted.storage().pool_members(),
-        vec![(dearer.tx_hash(TEST_NETWORK), NOW)]
-    );
-}
-
-#[test]
-fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_stored_block() {
-    /// Applies the first `writes_left` writes and drops the rest, as a crash would.
-    struct CrashingStorage {
-        inner: MemoryStorage,
-        writes_left: usize,
-        num_writes: usize,
-    }
-    impl StateStorage for CrashingStorage {
-        fn account(&self, address: Address) -> AccountRecord {
-            self.inner.account(address)
-        }
-        fn account_policy_state(&self, address: Address) -> Option<AccountPolicyState> {
-            self.inner.account_policy_state(address)
-        }
-        fn watcher(&self, address: Address) -> WatcherState {
-            self.inner.watcher(address)
-        }
-        fn first_delayed_transfer(
-            &self,
-            from: DelayedTransferKey,
-        ) -> Option<(DelayedTransferKey, DelayedTransfer)> {
-            self.inner.first_delayed_transfer(from)
-        }
-        fn next_delayed_sequence_number(&self) -> u64 {
-            self.inner.next_delayed_sequence_number()
-        }
-    }
-    impl Storage for CrashingStorage {
-        fn write(&mut self, ops: Vec<WriteOp>) {
-            self.num_writes += 1;
-            if self.writes_left > 0 {
-                self.writes_left -= 1;
-                self.inner.write(ops);
-            }
-        }
-        fn tx(&self, tx_hash: TxHash) -> Option<Transaction> {
-            self.inner.tx(tx_hash)
-        }
-        fn tx_body(&self, tx_hash: TxHash) -> Option<TxBody> {
-            self.inner.tx_body(tx_hash)
-        }
-        fn has_tx(&self, tx_hash: TxHash) -> bool {
-            self.inner.has_tx(tx_hash)
-        }
-        fn pool_members(&self) -> Vec<(TxHash, u64)> {
-            self.inner.pool_members()
-        }
-        fn header(&self, block_hash: BlockHash) -> Option<StoredHeader> {
-            self.inner.header(block_hash)
-        }
-        fn headers(&self) -> Vec<(BlockHash, StoredHeader)> {
-            self.inner.headers()
-        }
-        fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>> {
-            self.inner.block_txs(block_hash)
-        }
-        fn blocks_including(&self, tx_hash: TxHash) -> Vec<(BlockHash, u32)> {
-            self.inner.blocks_including(tx_hash)
-        }
-        fn main_chain_at(&self, height: Height) -> Option<BlockHash> {
-            self.inner.main_chain_at(height)
-        }
-        fn head(&self) -> Option<ChainHead> {
-            self.inner.head()
-        }
-        fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo> {
-            self.inner.block_undo(block_hash)
-        }
-        fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>> {
-            self.inner.block_signer_keys(block_hash)
-        }
-        fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>> {
-            self.inner.block_releases(block_hash)
-        }
-        fn transfer_status(&self, tx_hash: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
-            self.inner.transfer_status(tx_hash)
-        }
-        fn bans(&self) -> Vec<(IpAddr, u64)> {
-            self.inner.bans()
-        }
-        fn proven_range(&self, after: BlockHash) -> Option<ProvenRange> {
-            self.inner.proven_range(after)
-        }
-        fn block_records(&self, block_hash: BlockHash) -> Option<Vec<AuthorizationRecord>> {
-            self.inner.block_records(block_hash)
-        }
-        fn checkpoint(&self, last_height: Height) -> Option<ChainProof> {
-            self.inner.checkpoint(last_height)
-        }
-        fn checkpoint_heights(&self) -> Vec<Height> {
-            self.inner.checkpoint_heights()
-        }
-        fn chain_proof(&self) -> Option<ChainProof> {
-            self.inner.chain_proof()
-        }
-        fn proven_by(&self, tx_hash: TxHash) -> Option<BlockHash> {
-            self.inner.proven_by(tx_hash)
-        }
-        fn proven_signers(&self, tx_hash: TxHash) -> Option<RecordSigners> {
-            self.inner.proven_signers(tx_hash)
-        }
-        fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow> {
-            self.inner.aux_pow(block_hash)
-        }
-    }
-
-    let config = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
-    // Three pool transactions and one included: the restart has room for one in the pool,
-    // so it refuses or evicts the others.
-    let before_restart = || {
-        let mut node = node_with(config.clone());
-        let peer = pool_peer(&mut node, 1);
-        let included = transaction(3, 0, 2, 1, 5);
-        deliver(&mut node, peer, &included);
-        let block = block_on(node.head().hash, &[&included], 1);
-        announce(&mut node, peer, &block);
-        for tx in [
-            transaction(1, 0, 2, 2, 5),
-            transaction(2, 0, 9, 3, 5),
-            transaction(3, 1, 5, 1, 5),
-        ] {
-            deliver(&mut node, peer, &tx);
-        }
-        assert_eq!(node.pool().len(), 3);
-        node.into_storage()
-    };
-    let mut smaller = config.clone();
-    smaller.pool_limits.max_txs = 1;
-    let restart = |writes_left: usize| {
-        let storage = CrashingStorage {
-            inner: before_restart(),
-            writes_left,
-            num_writes: 0,
-        };
-        Node::new(smaller.clone(), storage, rules(), NOW).into_storage()
-    };
-
-    let num_writes = restart(usize::MAX).num_writes;
-    assert!(num_writes >= 3, "the restart writes for each member");
-    for writes_left in 0..=num_writes {
-        let storage = restart(writes_left).inner;
-        let members: Vec<TxHash> = storage
-            .pool_members()
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
-        for tx_hash in storage.tx_hashes() {
-            assert!(
-                members.contains(&tx_hash) || !storage.blocks_including(tx_hash).is_empty(),
-                "after {writes_left} of {num_writes} writes, {tx_hash:?} is in neither"
-            );
-        }
-    }
 }
 
 #[test]
@@ -8369,7 +8198,7 @@ fn a_winning_candidate_restores_its_signers_after_a_different_copy_is_resubmitte
         node.submit_transaction(other.clone(), later),
         SubmitOutcome::Pool
     );
-    assert_eq!(node.storage().tx(hash), Some(other));
+    assert_eq!(node.pool().transaction(hash), Some(&other));
 
     assert_eq!(
         node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), later),
@@ -8476,25 +8305,26 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
     // Not valid on the head: account 2's nonce is 0.
     let ahead = transaction(2, 1, 2, 1, 100);
     let third = transaction(3, 0, 2, 1, 100);
-    // Not valid after `first`: account 1's nonce is then 1.
-    let again = transaction(1, 0, 2, 3, 100);
-    // Not valid on the head either: account 3's nonce is 0.
-    let far_ahead = transaction(3, 4, 2, 1, 100);
-    node.storage.write(
-        [&first, &ahead, &third, &again, &far_ahead]
-            .into_iter()
-            .map(|transaction| WriteOp::PutTx {
-                tx_hash: transaction.tx_hash(TEST_NETWORK),
-                transaction: transaction.clone(),
-            })
-            .collect(),
-    );
+    let far_ahead = transaction(4, 4, 2, 1, 100);
+    // Model stale pool entries without applying admission to the failing cases.
+    for tx in [&first, &ahead, &third, &far_ahead] {
+        node.pool.insert(
+            tx.tx_hash(TEST_NETWORK),
+            crate::pool::PoolEntry {
+                transaction: tx.clone(),
+                gas: one_transfer_gas(),
+                size_bytes: size_bytes(tx),
+                first_seen: NOW,
+                checked_bid: None,
+            },
+        );
+    }
     let selected = vec![
         first.tx_hash(TEST_NETWORK),
         ahead.tx_hash(TEST_NETWORK),
         third.tx_hash(TEST_NETWORK),
     ];
-    let entries: HashMap<TxHash, TxListEntry> = [&first, &ahead, &third, &again, &far_ahead]
+    let entries: HashMap<TxHash, TxListEntry> = [&first, &ahead, &third, &far_ahead]
         .into_iter()
         .map(|tx| {
             (
@@ -8540,7 +8370,7 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
     // and every failing one named.
     let with_failures = vec![
         first.tx_hash(TEST_NETWORK),
-        again.tx_hash(TEST_NETWORK),
+        far_ahead.tx_hash(TEST_NETWORK),
         ahead.tx_hash(TEST_NETWORK),
         third.tx_hash(TEST_NETWORK),
     ];
@@ -8548,7 +8378,7 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
         node.template_block(producer, with_failures, GasPrice(1), NOW + 1),
         Some((
             block_of(&kept, &kept, 2 * one_transfer_gas().0),
-            vec![again.tx_hash(TEST_NETWORK), ahead.tx_hash(TEST_NETWORK)]
+            vec![far_ahead.tx_hash(TEST_NETWORK), ahead.tx_hash(TEST_NETWORK)]
         ))
     );
     // Every one fails: an empty block, and both named.
@@ -8620,7 +8450,7 @@ fn test_shorter_triplet_replaces_an_expensive_transfer() {
 }
 
 #[test]
-fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outcome() {
+fn test_delayed_transfer_survives_restart_and_releases_in_a_later_block() {
     // An account of key 1 whose transfers wait ten minutes, the shortest delay of the test
     // network.
     const DELAY_SECS: u64 = Delay::TenMinutes.seconds();
@@ -8657,6 +8487,14 @@ fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outc
     assert_eq!(balance(&node, 9), 0);
     assert_eq!(node.metrics().state_invalid_blocks, 0);
 
+    let mut node = Node::new(
+        node.config().clone(),
+        node.into_storage(),
+        rules(),
+        requested_at,
+    );
+    let peer = pool_peer(&mut node, 1);
+    assert!(node.pool().is_empty());
     let due_time = requested_at + DELAY_SECS;
     // A block a second before it releases nothing.
     let early = node.request_template(due_time - 1).unwrap();
@@ -8838,9 +8676,8 @@ fn test_admission_reads_the_head_alone_and_a_transaction_that_fails_in_a_templat
         SubmitOutcome::Refused(Refusal::InsufficientFunds)
     );
 
-    // The block stamped at the release time releases the first transfer, which leaves the
-    // second one's fee uncovered: it fails in the template, and is dropped from the pool and
-    // from the tables.
+    // The release leaves the second transaction's fee uncovered. It fails simulation
+    // and leaves the pool.
     let release_block = requested_block(&mut node, due_time);
     assert_eq!(release_block.header.timestamp, due_time);
     assert_eq!(listed_tx_hashes(&release_block.tx_list), vec![]);

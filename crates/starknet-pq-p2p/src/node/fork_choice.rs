@@ -59,8 +59,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             let mut failed = false;
             for block_hash in path.connect {
                 let replacements = match &mut stored_block {
-                    Some((hash, copies)) if *hash == block_hash => mem::take(copies),
-                    _ => Vec::new(),
+                    Some((hash, copies)) if *hash == block_hash => Some(mem::take(copies)),
+                    _ => None,
                 };
                 if self.connect_block(block_hash, replacements, now) {
                     connected.push(block_hash);
@@ -137,15 +137,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         )
     }
 
-    /// The stored transactions `tx_hashes`, those of a stored block or of the pool, in the same
-    /// order, each as its body and the keys that signed it: what executing them reads.
-    /// The keys of a transaction held with its authorization, which the node verified, are
-    /// those of its signatures. One held as its body alone (design §8.7) has the keys its row
-    /// was written with, which a proof the node verified covers: they signed the transaction
-    /// whichever block holds it.
-    ///
-    /// Read in one go ([`Storage::signed_bodies`]): a block holds up to thousands. A pool
-    /// transaction is read the same way, for a template.
+    /// Bodies and verified signer keys for a stored block, in transaction order.
     pub(crate) fn stored_signed_bodies(
         &self,
         tx_hashes: &[TxHash],
@@ -153,9 +145,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.storage
             .signed_bodies(tx_hashes)
             .into_iter()
-            .map(|signed_body| {
-                signed_body.expect("the transactions of a stored block and of the pool are stored")
-            })
+            .map(|signed_body| signed_body.expect("the transactions of a stored block are stored"))
             .collect()
     }
 
@@ -215,7 +205,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     fn connect_block(
         &mut self,
         block_hash: BlockHash,
-        replacements: Vec<Transaction>,
+        new_block_copies: Option<Vec<Transaction>>,
         now: u64,
     ) -> bool {
         let stored = *self.chain.get(block_hash).expect("a stored block");
@@ -250,11 +240,29 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             self.state_invalid(block_hash, now);
             return false;
         };
+        // A stored ancestor can win later through a child. Keep its listed
+        // copies in the same write as the head before removing them from memory.
+        let replacements = new_block_copies.unwrap_or_else(|| {
+            tx_list
+                .iter()
+                .filter_map(|entry| self.in_memory_copy(entry))
+                .cloned()
+                .collect()
+        });
         let mut ops = applied.writes;
-        ops.extend(replacements.into_iter().map(|transaction| WriteOp::PutTx {
-            tx_hash: transaction.tx_hash(self.config.network),
-            transaction,
-        }));
+        for transaction in replacements {
+            let tx_hash = transaction.tx_hash(self.config.network);
+            if self.pending.lists(tx_hash)
+                && let Some(previous) = self.storage.tx(tx_hash)
+                && previous.authorization.signers() != transaction.authorization.signers()
+            {
+                self.retain_displaced(tx_hash, previous);
+            }
+            ops.push(WriteOp::PutTx {
+                tx_hash,
+                transaction,
+            });
+        }
         // The accounts the block changes are those of the state rows it writes: its
         // senders, its recipients and the address its reward goes to.
         self.touched.extend(ops.iter().filter_map(|op| match op {
@@ -265,12 +273,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         ops.push(WriteOp::ConnectHead {
             head: self.chain.head(),
         });
-        for tx_hash in tx_hashes.iter().copied() {
-            if self.pool.remove(tx_hash).is_some() {
-                ops.push(WriteOp::DeletePoolMember { tx_hash });
-            }
-        }
         self.storage.write(ops);
+        for entry in &tx_list {
+            self.remove_included(entry);
+        }
         self.metrics.blocks_connected += 1;
         self.metrics.txs_connected += count_of(tx_hashes.len());
         self.metrics.count_releases(&applied.releases);
@@ -358,11 +364,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     fn place_again(&mut self, account: Address, mut returned: Vec<Transaction>, now: u64) {
         if let Some(hash) = self.pool.of_sender(account) {
-            let gas = self
-                .storage
-                .tx(hash)
-                .and_then(|tx| self.check_state(&tx).ok());
-            if let Some(gas) = gas {
+            let transaction = self
+                .pool
+                .transaction(hash)
+                .expect("sender has a pool entry");
+            if let Ok(gas) = self.check_state(transaction) {
                 self.pool.set_gas(hash, gas);
             } else {
                 self.remove_from_pool(hash);

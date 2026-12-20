@@ -1,5 +1,6 @@
 use super::*;
-use crate::transaction::test_support::address;
+use crate::transaction::test_support::{address, body};
+use ledger_core::RoleLists;
 
 fn tx_hash(byte: u8) -> TxHash {
     TxHash::from([byte; 32])
@@ -9,10 +10,11 @@ fn tx_hash(byte: u8) -> TxHash {
 /// price up to 3.
 fn entry(sender: u8, priority: u128, size_bytes: usize, first_seen: u64) -> PoolEntry {
     PoolEntry {
-        sender: address(sender),
+        transaction: Transaction {
+            body: body(sender, 0, priority, 9, 1),
+            authorization: RoleLists::from_single_signers(None, None),
+        },
         gas: GasAmount(15),
-        price: GasPrice(3 + priority),
-        priority: GasPrice(priority),
         size_bytes,
         first_seen,
         checked_bid: None,
@@ -33,11 +35,17 @@ fn insert_and_remove_keep_the_indexes() {
     assert!(pool.contains(tx_hash(1)));
     assert_eq!(pool.of_sender(address(1)), Some(tx_hash(1)));
     assert_eq!(pool.of_sender(address(3)), None);
-    assert_eq!(pool.get(tx_hash(2)).unwrap().priority, GasPrice(7));
+    assert_eq!(
+        pool.get(tx_hash(2)).unwrap().transaction.body.priority,
+        GasPrice(7)
+    );
     // The same transaction again is a no-op.
     pool.insert(tx_hash(1), entry(1, 5, 100, 0));
     assert_eq!(pool.len(), 2);
-    assert_eq!(pool.remove(tx_hash(1)).unwrap().priority, GasPrice(5));
+    assert_eq!(
+        pool.remove(tx_hash(1)).unwrap().transaction.body.priority,
+        GasPrice(5)
+    );
     assert_eq!(pool.of_sender(address(1)), None);
     assert_eq!(pool.remove(tx_hash(1)), None);
     assert_eq!(pool.iter().count(), 1);
@@ -71,7 +79,10 @@ fn room_is_made_by_evicting_strictly_lower_priority_fees_only() {
     assert_eq!(pool.room_for(100, GasPrice(6)), Some(vec![tx_hash(1)]));
     assert_eq!(pool.room_for(100, GasPrice(5)), None);
     assert_eq!(pool.room_for(100, GasPrice(4)), None);
-    assert_eq!(pool.evict(tx_hash(1)).unwrap().priority, GasPrice(5));
+    assert_eq!(
+        pool.evict(tx_hash(1)).unwrap().transaction.body.priority,
+        GasPrice(5)
+    );
     assert_eq!(pool.last_evicted_priority_fee(), Some(GasPrice(5)));
     pool.insert(tx_hash(3), entry(3, 6, 100, 0));
     // Below the last evicted fee: refused even though it beats nothing else.
@@ -117,9 +128,15 @@ fn the_order_follows_the_priority_fee_at_the_next_blocks_base_price() {
     assert_eq!(pool.priority_fee(GasPrice(6), GasPrice(3)), GasPrice(0));
     assert_eq!(pool.room_for(100, GasPrice(1)), Some(vec![tx_hash(2)]));
     // Removal finds the entry under its fee at the current base price.
-    assert_eq!(pool.evict(tx_hash(2)).unwrap().priority, GasPrice(3));
+    assert_eq!(
+        pool.evict(tx_hash(2)).unwrap().transaction.body.priority,
+        GasPrice(3)
+    );
     assert_eq!(pool.last_evicted_priority_fee(), Some(GasPrice(0)));
-    assert_eq!(pool.remove(tx_hash(1)).unwrap().priority, GasPrice(5));
+    assert_eq!(
+        pool.remove(tx_hash(1)).unwrap().transaction.body.priority,
+        GasPrice(5)
+    );
     assert!(pool.is_empty());
     assert_eq!(pool.room_for(1_000, GasPrice(0)), Some(vec![]));
 }

@@ -601,7 +601,7 @@ pub struct Node<S, R> {
 }
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
-    /// Starts a node from `storage`, rebuilding every cache (design §5.3 E9), or writes genesis
+    /// Starts from `storage` with an empty pool (design §5.3 E9), or writes genesis
     /// and the genesis accounts on an empty storage (design §6.6). `now` is seconds since the
     /// Unix epoch.
     ///
@@ -705,36 +705,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             interval_attempts: IntervalAttempts::at(genesis.0),
             replaced_signatures_to: genesis,
         };
-        // The pool: its members are checked against the state again; no authorization is
-        // verified.
-        let mut members = node.storage.pool_members();
-        members.sort();
-        for (tx_hash, first_seen) in members {
-            let Some(transaction) = node.storage.tx(tx_hash) else {
-                node.storage
-                    .write(vec![WriteOp::DeletePoolMember { tx_hash }]);
-                continue;
-            };
-            // The membership stays until the transaction is placed, so that its rows change in
-            // one write whatever the outcome, and a crash in between leaves it a member.
-            let offer = Offer {
-                from: None,
-                announce: false,
-                seen: first_seen,
-            };
-            if node.check_includable(&transaction).is_ok() && node.place(transaction, offer).is_ok()
-            {
-                continue;
-            }
-            // No longer pooled. Keep the transaction only if a stored block needs it.
-            let mut ops = vec![WriteOp::DeletePoolMember { tx_hash }];
-            if node.storage.blocks_including(tx_hash).is_empty() {
-                ops.push(WriteOp::DeleteTx { tx_hash });
-            }
-            node.storage.write(ops);
-        }
-        // Nothing to clean up: the transactions held only for pending blocks were in memory,
-        // and went with them.
         node.activate_best_chain(None, now);
         node
     }
@@ -1332,25 +1302,6 @@ fn delete_bans(mut ips: Vec<IpAddr>) -> Vec<WriteOp> {
     ips.into_iter()
         .map(|ip| WriteOp::DeleteBan { ip })
         .collect()
-}
-
-/// At E3 a verified transaction fills a missing row or a body-only row of the same
-/// signers. Other replacements wait until E4, when the block passes state validation
-/// and joins the current chain (design item 35).
-fn may_write_copy<S: Storage>(storage: &S, copy: &Transaction, network: NetworkId) -> bool {
-    !storage.has_tx(copy.tx_hash(network)) || replaces_its_body_alone_row(storage, copy, network)
-}
-
-/// Whether the node holds a `txs` row of `copy`'s body alone written with the keys that
-/// signed `copy`, a transaction whose signatures verified: such a row gives way to it (design
-/// §8.7). Only to a copy of those keys, which a proof covers and which execution reads when a
-/// reorg applies the row's block again.
-fn replaces_its_body_alone_row<S: Storage>(
-    storage: &S,
-    copy: &Transaction,
-    network: NetworkId,
-) -> bool {
-    storage.proven_signers(copy.tx_hash(network)) == Some(RecordSigners::of_transaction(copy))
 }
 
 /// The keys of the `txs` row of `tx_hash`: those of its signatures, or for a row of its body

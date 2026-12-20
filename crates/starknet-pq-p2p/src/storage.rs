@@ -1,22 +1,17 @@
 //! The node's tables (design §5.1) behind a general trait, with an in-memory implementation.
 //!
-//! The executor sees only [`StateStorage`]. The current rules read `accounts`,
-//! `account_policy_states`, `delayed_transfers` and `delayed_meta`. Storage also persists
-//! `watcher_history` and its undo records. The executor still reads alerts from
-//! account records. [`Storage`] extends this interface with the other node tables.
+//! [`StateStorage`] exposes accounts, policies, watcher history and the delayed
+//! transfer queue to the executor. [`Storage`] adds the other node tables.
 //!
-//! The tables are authoritative and every in-memory map of the node is a cache of them: the
-//! node rebuilds its maps from a [`Storage`] at start (design §5.3 E9). The writes of one event
-//! go in a single [`Storage::write`] call, which an implementation applies atomically; the
-//! state rows a block changes are written in the same call as the head move, so the execution
-//! state always matches the head. Reads are infallible: an implementation whose medium fails has
-//! no recovery path and must abort the process, as Bitcoin Core does.
+//! The node recovers its chain and execution state from these tables. The transaction pool
+//! and pending blocks start empty (design §5.3 E9). A single atomic [`Storage::write`] commits
+//! each head change with its state updates. Reads are infallible. A storage failure requires
+//! the node to abort.
 //!
 //! [`MemoryStorage`] is the implementation here, for tests and for runs that keep nothing; the
 //! disk implementation is the `starknet-pq-storage` crate.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::convert::identity;
 use std::net::IpAddr;
 
 use ledger_core::Action;
@@ -98,8 +93,7 @@ pub struct ChainHead {
 /// the key of one table with a value of another (design §4.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StateRow {
-    /// `accounts[address] = record`. The empty record (no balance, nonce zero, no alert) is
-    /// the absent row.
+    /// The account's balance and nonce. An all-zero record has no row.
     Account(Address, AccountRecord),
     /// Full policy, cancellation count and pending change. Initial accounts have no row.
     AccountPolicyState(Address, Option<AccountPolicyState>),
@@ -188,17 +182,6 @@ pub enum WriteOp {
         signers: RecordSigners,
         after: BlockHash,
     },
-    DeleteTx {
-        tx_hash: TxHash,
-    },
-    /// `pool_members[tx_hash] = first_seen` (seconds since the Unix epoch).
-    PutPoolMember {
-        tx_hash: TxHash,
-        first_seen: u64,
-    },
-    DeletePoolMember {
-        tx_hash: TxHash,
-    },
     /// A block that passed stateless validation: `headers`, `aux_pows`, `block_txs` and the
     /// `tx_blocks` reverse index.
     PutBlock {
@@ -218,14 +201,10 @@ pub enum WriteOp {
     },
     /// The head advances by one block: `main_chain[head.height] = head.hash` and `chain_meta.head =
     /// head`, as one op so the two can never be written apart (design §5.3 E4).
-    ConnectHead {
-        head: ChainHead,
-    },
+    ConnectHead { head: ChainHead },
     /// The head retreats by one block: `main_chain[new_head.height + 1]` is deleted and
     /// `chain_meta.head = new_head` (design §5.3 E5).
-    DisconnectHead {
-        new_head: ChainHead,
-    },
+    DisconnectHead { new_head: ChainHead },
     /// Writes the state row, or deletes it when its value is the absent one
     /// ([`StateRow::is_absent`]).
     PutStateRow(StateRow),
@@ -236,9 +215,7 @@ pub enum WriteOp {
     },
     /// Deletes `block_undo[block_hash]`, in the write that disconnects the block (design §5.3
     /// E5).
-    DeleteBlockUndo {
-        block_hash: BlockHash,
-    },
+    DeleteBlockUndo { block_hash: BlockHash },
     /// `block_signer_keys[block_hash] = signer_keys`, in the write that connects the block:
     /// the keys that signed each of its transactions, in block order, as bits under the
     /// policies in force at the transaction's point in the block (design §8.2).
@@ -247,9 +224,7 @@ pub enum WriteOp {
         signer_keys: Vec<SignerKeys>,
     },
     /// Deletes `block_signer_keys[block_hash]`, in the write that disconnects the block.
-    DeleteBlockSignerKeys {
-        block_hash: BlockHash,
-    },
+    DeleteBlockSignerKeys { block_hash: BlockHash },
     /// `block_releases[block_hash] = releases`, in the write that connects the block: each
     /// delayed transfer its release phase examined, in order, with its hash and local effect
     /// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4). A local table, not state.
@@ -258,9 +233,7 @@ pub enum WriteOp {
         releases: Vec<ReleaseListEntry>,
     },
     /// Deletes `block_releases[block_hash]`, in the write that disconnects the block.
-    DeleteBlockReleases {
-        block_hash: BlockHash,
-    },
+    DeleteBlockReleases { block_hash: BlockHash },
     /// `transfer_status[(tx_hash, block_hash)] = entry`, in the write that connects the block:
     /// what it did with the delayed transfer `tx_hash` requested, its request or its release
     /// phase's outcome (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4). A local table, not state.
@@ -276,23 +249,14 @@ pub enum WriteOp {
         block_hash: BlockHash,
     },
     /// `bans[ip] = banned_at` (seconds since the Unix epoch).
-    PutBan {
-        ip: IpAddr,
-        banned_at: u64,
-    },
+    PutBan { ip: IpAddr, banned_at: u64 },
     /// Deletes `bans[ip]`, if it is there: the ban ended.
-    DeleteBan {
-        ip: IpAddr,
-    },
+    DeleteBan { ip: IpAddr },
     /// `proven_ranges[range.after] = range` (design §8.4): a range of the proven chain, keyed
     /// by the block before it.
-    PutProvenRange {
-        range: ProvenRange,
-    },
+    PutProvenRange { range: ProvenRange },
     /// Deletes `proven_ranges[after]`.
-    DeleteProvenRange {
-        after: BlockHash,
-    },
+    DeleteProvenRange { after: BlockHash },
     /// `block_records[block_hash] = records` (design §8.2): one record per transaction of the
     /// block, in block order.
     PutBlockRecords {
@@ -300,22 +264,14 @@ pub enum WriteOp {
         records: Vec<AuthorizationRecord>,
     },
     /// Deletes `block_records[block_hash]`.
-    DeleteBlockRecords {
-        block_hash: BlockHash,
-    },
+    DeleteBlockRecords { block_hash: BlockHash },
     /// `checkpoints[chain_proof.last_height] = chain_proof` (design §8.4): a chain proof that
     /// is kept. One a height: checkpoints end on the current chain.
-    PutCheckpoint {
-        chain_proof: ChainProof,
-    },
+    PutCheckpoint { chain_proof: ChainProof },
     /// Deletes `checkpoints[last_height]`.
-    DeleteCheckpoint {
-        last_height: Height,
-    },
+    DeleteCheckpoint { last_height: Height },
     /// Stores the node's latest chain proof, in place of the one before (design §8.4).
-    PutChainProof {
-        chain_proof: ChainProof,
-    },
+    PutChainProof { chain_proof: ChainProof },
     /// Deletes the node's latest chain proof, if it holds one.
     DeleteChainProof,
 }
@@ -356,20 +312,9 @@ pub trait Storage: StateStorage {
     /// a proof replaced (design §8.7).
     fn tx(&self, tx_hash: TxHash) -> Option<Transaction>;
 
-    /// Read the selected copies in order. Process each row immediately so a
-    /// template can retain the keys and body without buffering every signature.
-    /// The callback receives `None` for missing rows and for rows whose authorization
-    /// a proof replaced (design §8.7).
-    fn map_txs<T>(&self, tx_hashes: &[TxHash], map: impl Fn(Option<Transaction>) -> T) -> Vec<T> {
-        tx_hashes
-            .iter()
-            .map(|tx_hash| map(self.tx(*tx_hash)))
-            .collect()
-    }
-
     /// Read each signed transaction in order. Missing or proof-only rows return `None`.
     fn txs(&self, tx_hashes: &[TxHash]) -> Vec<Option<Transaction>> {
-        self.map_txs(tx_hashes, identity)
+        tx_hashes.iter().map(|hash| self.tx(*hash)).collect()
     }
 
     /// The transaction's body, with or without its authorization; `None` for no row.
@@ -442,9 +387,6 @@ pub trait Storage: StateStorage {
             })
             .collect()
     }
-
-    /// Every `pool_members` entry with its `first_seen`.
-    fn pool_members(&self) -> Vec<(TxHash, u64)>;
 
     fn header(&self, block_hash: BlockHash) -> Option<StoredHeader>;
 
@@ -546,7 +488,6 @@ pub struct MemoryStorage {
     block_records: HashMap<BlockHash, Vec<AuthorizationRecord>>,
     checkpoints: BTreeMap<Height, ChainProof>,
     chain_proof: Option<ChainProof>,
-    pool_members: HashMap<TxHash, u64>,
     headers: HashMap<BlockHash, StoredHeader>,
     aux_pows: HashMap<BlockHash, AuxPow>,
     block_txs: HashMap<BlockHash, Vec<TxListEntry>>,
@@ -679,20 +620,6 @@ impl Storage for MemoryStorage {
                     self.proven_txs.insert(tx_hash, (after, signers));
                     self.txs.remove(&tx_hash);
                     self.tx_bodies.insert(tx_hash, body);
-                }
-                WriteOp::DeleteTx { tx_hash } => {
-                    self.txs.remove(&tx_hash);
-                    self.tx_bodies.remove(&tx_hash);
-                    self.proven_txs.remove(&tx_hash);
-                }
-                WriteOp::PutPoolMember {
-                    tx_hash,
-                    first_seen,
-                } => {
-                    self.pool_members.insert(tx_hash, first_seen);
-                }
-                WriteOp::DeletePoolMember { tx_hash } => {
-                    self.pool_members.remove(&tx_hash);
                 }
                 WriteOp::PutBlock {
                     block_hash,
@@ -858,13 +785,6 @@ impl Storage for MemoryStorage {
         self.proven_txs
             .get(&tx_hash)
             .map(|(_, signers)| signers.clone())
-    }
-
-    fn pool_members(&self) -> Vec<(TxHash, u64)> {
-        self.pool_members
-            .iter()
-            .map(|(tx_hash, first_seen)| (*tx_hash, *first_seen))
-            .collect()
     }
 
     fn header(&self, block_hash: BlockHash) -> Option<StoredHeader> {

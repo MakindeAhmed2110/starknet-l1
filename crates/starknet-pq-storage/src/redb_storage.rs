@@ -2,11 +2,8 @@
 //!
 //! One [`Storage::write`] call is one redb write transaction, so it is applied whole or not at
 //! all, also across a crash. A write that changes the chain or the execution state is synced to
-//! disk before the call returns. A write that only changes the transaction pool or the bans, or
-//! holds a transaction, is not: it reaches the disk with the next synced write, and a crash
-//! before that loses it, which costs a pooled transaction its place or a transaction a fetch
-//! again, and nothing else. Any block written later is synced, and with it the rows its
-//! transactions were held in.
+//! disk before the call returns. Bans and recovered signatures can wait until the next synced
+//! write. Unconfirmed pool transactions never need a disk write.
 //!
 //! redb is enough for the demo's load: one writer, tens of writes a second, few deletes. A
 //! production network may want another engine (for example RocksDB, for its write throughput
@@ -53,7 +50,6 @@ use crate::table_rows::{
 type HashKey = &'static [u8; 32];
 
 const TXS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("txs");
-const POOL_MEMBERS: TableDefinition<'_, HashKey, u64> = TableDefinition::new("pool_members");
 const HEADERS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("headers");
 /// A block's AuxPoW, in its protocol encoding. Genesis has no row.
 const AUX_POWS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("aux_pows");
@@ -258,7 +254,6 @@ impl RedbStorage {
         }
         {
             transaction.open_table(TXS)?;
-            transaction.open_table(POOL_MEMBERS)?;
             transaction.open_table(HEADERS)?;
             transaction.open_table(AUX_POWS)?;
             transaction.open_table(BLOCK_TXS)?;
@@ -295,7 +290,6 @@ impl RedbStorage {
         transaction.set_durability(durability)?;
         {
             let mut txs = transaction.open_table(TXS)?;
-            let mut pool_members = transaction.open_table(POOL_MEMBERS)?;
             let mut headers = transaction.open_table(HEADERS)?;
             let mut aux_pows = transaction.open_table(AUX_POWS)?;
             let mut block_txs = transaction.open_table(BLOCK_TXS)?;
@@ -339,21 +333,6 @@ impl RedbStorage {
                         proven_signers.insert(tx_hash.as_bytes(), signers.encode().as_slice())?;
                         txs.remove(tx_hash.as_bytes())?;
                         tx_bodies.insert(tx_hash.as_bytes(), body.encode().as_slice())?;
-                    }
-                    WriteOp::DeleteTx { tx_hash } => {
-                        txs.remove(tx_hash.as_bytes())?;
-                        tx_bodies.remove(tx_hash.as_bytes())?;
-                        proven_txs.remove(tx_hash.as_bytes())?;
-                        proven_signers.remove(tx_hash.as_bytes())?;
-                    }
-                    WriteOp::PutPoolMember {
-                        tx_hash,
-                        first_seen,
-                    } => {
-                        pool_members.insert(tx_hash.as_bytes(), first_seen)?;
-                    }
-                    WriteOp::DeletePoolMember { tx_hash } => {
-                        pool_members.remove(tx_hash.as_bytes())?;
                     }
                     WriteOp::PutBlock {
                         block_hash,
@@ -554,18 +533,12 @@ impl RedbStorage {
         Ok(table.get(key)?.map(|row| row.value().to_vec()))
     }
 
-    fn try_map_txs<T>(
-        &self,
-        tx_hashes: &[TxHash],
-        map: impl Fn(Option<Transaction>) -> T,
-    ) -> Result<Vec<T>, redb::Error> {
+    fn try_txs(&self, tx_hashes: &[TxHash]) -> Result<Vec<Option<Transaction>>, redb::Error> {
         let table = self.database.begin_read()?.open_table(TXS)?;
         let mut rows = Vec::with_capacity(tx_hashes.len());
         for tx_hash in tx_hashes {
             let row = table.get(tx_hash.as_bytes())?;
-            rows.push(map(
-                row.map(|bytes| or_abort("txs", decode_exact(bytes.value())))
-            ));
+            rows.push(row.map(|bytes| or_abort("txs", decode_exact(bytes.value()))));
         }
         Ok(rows)
     }
@@ -670,16 +643,6 @@ impl RedbStorage {
             ));
         }
         Ok(rows)
-    }
-
-    fn try_pool_members(&self) -> Result<Vec<(TxHash, u64)>, redb::Error> {
-        let table = self.database.begin_read()?.open_table(POOL_MEMBERS)?;
-        let mut members = Vec::new();
-        for row in table.iter()? {
-            let (tx_hash, first_seen) = row?;
-            members.push((TxHash::from(*tx_hash.value()), first_seen.value()));
-        }
-        Ok(members)
     }
 
     /// Each entry of `transfer_status` of `tx_hash`, with its block's hash and its bytes, in
@@ -822,8 +785,8 @@ impl Storage for RedbStorage {
 
     /// One read transaction for all of `tx_hashes`. Rows without an authorization are in
     /// `tx_bodies`, so they read `None` here.
-    fn map_txs<T>(&self, tx_hashes: &[TxHash], map: impl Fn(Option<Transaction>) -> T) -> Vec<T> {
-        or_abort("txs", self.try_map_txs(tx_hashes, map))
+    fn txs(&self, tx_hashes: &[TxHash]) -> Vec<Option<Transaction>> {
+        or_abort("txs", self.try_txs(tx_hashes))
     }
 
     /// One read transaction over both tables.
@@ -892,10 +855,6 @@ impl Storage for RedbStorage {
             "txs, tx_bodies and proven_signers",
             self.try_signed_bodies(tx_hashes),
         )
-    }
-
-    fn pool_members(&self) -> Vec<(TxHash, u64)> {
-        or_abort("pool_members", self.try_pool_members())
     }
 
     fn header(&self, block_hash: BlockHash) -> Option<StoredHeader> {
@@ -1027,14 +986,11 @@ type DelayedTransferRowBytes = ([u8; DELAYED_TRANSFER_KEY_BYTES], Vec<u8>);
 /// Whether a write holding the op is synced to disk before it returns: one that changes the
 /// chain or the execution state, or what the node holds of the proven chain, which is written
 /// with the state it authorizes (design §8.5 step 6) and dropped with the blocks it covers. The
-/// pool, the bans and a held transaction cost only a fetch when lost.
+/// node can recover lost signatures from peers.
 const fn must_survive_a_crash(op: &WriteOp) -> bool {
     match op {
         WriteOp::PutTx { .. }
         | WriteOp::PutProvenBody { .. }
-        | WriteOp::DeleteTx { .. }
-        | WriteOp::PutPoolMember { .. }
-        | WriteOp::DeletePoolMember { .. }
         | WriteOp::PutBan { .. }
         | WriteOp::DeleteBan { .. } => false,
         WriteOp::PutBlock { .. }

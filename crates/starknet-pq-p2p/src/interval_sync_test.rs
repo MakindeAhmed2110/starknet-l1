@@ -1505,7 +1505,7 @@ fn test_a_held_copy_signed_by_other_keys_than_its_record_names_gives_way_to_the_
     syncer.set_proof_verifier(Box::new(HashingVerifier));
     let announcer = pool_peer(&mut syncer, 3);
     deliver(&mut syncer, announcer, &by_second_key);
-    assert_eq!(syncer.storage.tx(tx_hash), Some(by_second_key));
+    assert_eq!(syncer.pool().transaction(tx_hash), Some(&by_second_key));
 
     let first = connect_with_work(&mut syncer, LISTER.0, true, lister.head().total_work);
     let exchange = exchange(&mut syncer, &mut lister, first);

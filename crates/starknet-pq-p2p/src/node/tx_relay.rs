@@ -297,17 +297,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         });
     }
 
-    /// Serves verified transactions from storage and pending blocks (§2.3).
+    /// Serves signed transactions from the pool, pending blocks and storage (§2.3).
     pub(super) fn on_get_txs(&mut self, peer: PeerId, tx_hashes: &[TxHash]) {
         let mut reply = TxsReply::default();
         for tx_hash in tx_hashes {
-            // A transaction a proof authorized is not served: its signature was never verified
-            // (design §2.3). Checked first, so such a body is never cloned.
-            let served = match self.storage.proven_by(*tx_hash) {
-                Some(_) => None,
-                None => self.held_tx(*tx_hash),
-            };
-            match served {
+            match self.held_tx(*tx_hash) {
                 Some(transaction) => reply.txs.push(transaction),
                 None => reply.not_found.push(*tx_hash),
             }
@@ -319,12 +313,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     pub(super) fn on_get_listed_txs(&mut self, peer: PeerId, entries: &[TxListEntry]) {
         let mut reply = TxsReply::default();
         for entry in entries {
-            // A transaction a proof authorized is not served, as in `on_get_txs`.
-            let served = match self.storage.proven_by(entry.tx_hash) {
-                Some(_) => None,
-                None => self.held_copy(entry),
-            };
-            match served {
+            match self.held_copy(entry) {
                 Some(transaction) => reply.txs.push(transaction),
                 None => reply.not_found.push(entry.tx_hash),
             }

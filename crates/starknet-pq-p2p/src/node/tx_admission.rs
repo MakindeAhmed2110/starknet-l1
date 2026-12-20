@@ -3,6 +3,7 @@
 use crate::pool_replacement::{PoolAction, ReplacementBid, ReplacementRefusal};
 use ledger_core::{Action, GasAmount, GasPrice, PolicyRef, SchemeSet};
 
+use crate::authorization_record::RecordSigners;
 use crate::hash::TxHash;
 use crate::message::Message;
 use crate::node::fast_sync::count_of;
@@ -13,10 +14,7 @@ use crate::transaction::{Transaction, TxBody, authorization_digest, size_bytes};
 use crate::tx_execution::{TxFailure, check_body};
 use crate::tx_list_entry::TxListEntry;
 
-use crate::node::{
-    CopySource, Node, NotAdmitted, Offer, Refusal, SubmitOutcome, replaces_its_body_alone_row,
-    row_signers,
-};
+use crate::node::{CopySource, Node, NotAdmitted, Offer, Refusal, SubmitOutcome, row_signers};
 
 /// Network-wide admission requirements.
 #[derive(Clone, Copy, Debug)]
@@ -46,7 +44,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let tx_hash = transaction.tx_hash(self.config.network);
         // As in `admit_submitted`: an exact retry keeps its placement, and a copy with another
         // authorization is judged on its own below.
-        if let Some(held) = self.pool_copy(tx_hash) {
+        if let Some(held) = self.pool.transaction(tx_hash) {
             if held.authorization == transaction.authorization {
                 return Some(SubmitOutcome::Pool);
             }
@@ -95,7 +93,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         };
         // Only an exact retry can reuse the earlier admission decision. The transaction hash
         // identifies the body alone, so another authorization needs its own checks.
-        if let Some(held) = self.pool_copy(tx_hash) {
+        if let Some(held) = self.pool.transaction(tx_hash) {
             if held.authorization == transaction.authorization {
                 return SubmitOutcome::Pool;
             }
@@ -129,13 +127,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
         }
         self.admit_offered(transaction, offer, now)
-    }
-
-    fn pool_copy(&self, tx_hash: TxHash) -> Option<Transaction> {
-        if self.pool.contains(tx_hash) {
-            return self.storage.tx(tx_hash);
-        }
-        None
     }
 
     /// The rest of [`Self::admit_submitted`], for a copy judged on its own: its checks, its
@@ -278,8 +269,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let old = if let Some(checked) = cached.filter(|checked| checked.head == head) {
             checked.bid
         } else {
-            let incumbent = self.storage.tx(id).ok_or(Refusal::ReplacementNotAllowed)?;
-            let old = if self.check_state(&incumbent).is_ok() {
+            let incumbent = self.pool.transaction(id).expect("pooled incumbent");
+            let old = if self.check_state(incumbent).is_ok() {
                 Some(bid(&incumbent.body).ok_or(Refusal::ReplacementNotAllowed)?)
             } else {
                 None
@@ -334,20 +325,18 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         offer: Offer,
         now: u64,
     ) -> SubmitOutcome {
-        let tx_hash = transaction.tx_hash(self.config.network);
         let entry = TxListEntry::of_transaction(&transaction, self.config.network);
+        let tx_hash = entry.tx_hash;
         // A copy held as its body alone gives way to this one, whose signature verified
         // (design §8.7): it is then pooled and served like any verified transaction.
-        if replaces_its_body_alone_row(&self.storage, &transaction, self.config.network) {
+        if self.storage.proven_signers(tx_hash) == Some(entry.signers()) {
             self.storage.write(vec![WriteOp::PutTx {
                 tx_hash,
                 transaction: transaction.clone(),
             }]);
         }
         // A copy a pending block lists, signed by the keys the block names, is held for that
-        // block's validation whatever happens next (design §4.4 step 3): a competing branch may
-        // need it. In memory, as the block is: it reaches `txs` with the block, or with the
-        // pool. A `txs` row of the same keys is that copy already; one of other keys is not.
+        // block's validation (design §4.4 step 3). It reaches disk with a stored block.
         if self.pending.lists_entry(&entry)
             && row_signers(&self.storage, tx_hash) != Some(entry.signers())
         {
@@ -362,21 +351,18 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // Pending blocks may have changed the head. Keep a valid local copy, but let a
         // valid new authorization replace a stale one without a fee bump.
         if offer.from.is_none()
-            && let Some(held) = self.pool_copy(tx_hash)
+            && let Some(held) = self.pool.transaction(tx_hash)
         {
             if let Err(refusal) = self.check_state(&transaction) {
                 self.metrics.txs_refused += 1;
                 return SubmitOutcome::Refused(refusal);
             }
-            if self.check_state(&held).is_ok() {
+            if self.check_state(held).is_ok() {
                 return SubmitOutcome::Pool;
             }
-            let result = self.place_copy(transaction, offer, CopySource::Reauthorized);
-            if result.is_ok() {
-                self.retain_for_candidates(&held);
-                self.pending.hold(held, self.config.network);
-            }
-            return result.into();
+            return self
+                .place_copy(transaction, offer, CopySource::Reauthorized)
+                .into();
         }
         self.place(transaction, offer).into()
     }
@@ -414,7 +400,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         result
     }
 
-    /// Commit the new entry and any removals in one storage write.
+    /// Admit a verified transaction if it fits after replacement or eviction.
     fn enter_pool(
         &mut self,
         tx_hash: TxHash,
@@ -422,37 +408,25 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         offer: Offer,
     ) -> Result<(), Refusal> {
         let body = &transaction.body;
-        let entry = PoolEntry {
-            sender: body.sender,
-            gas: self.check_state(&transaction)?,
-            price: body.price,
-            priority: body.priority,
-            size_bytes: size_bytes(&transaction),
-            first_seen: offer.seen,
-            checked_bid: None,
-        };
-        let mut ops = Vec::new();
-        if let Some(id) = self.pool.of_sender(entry.sender) {
+        let gas = self.check_state(&transaction)?;
+        let size_bytes = size_bytes(&transaction);
+        if let Some(id) = self.pool.of_sender(body.sender) {
             if id != tx_hash {
                 self.replacement(body, id)?;
             }
-            if !self.pool.fits_replacement(id, entry.size_bytes) {
+            if !self.pool.fits_replacement(id, size_bytes) {
                 return Err(Refusal::PoolFull);
             }
-            self.pool.remove(id);
-            // Reauthorization overwrites the existing rows for the same body.
-            if id != tx_hash {
-                self.push_pool_deletion_ops(id, &mut ops);
-            }
+            self.remove_from_pool(id);
         } else {
-            let fee = self.pool.priority_fee(entry.price, entry.priority);
+            let fee = self.pool.priority_fee(body.price, body.priority);
             let evicted = self
                 .pool
-                .room_for(entry.size_bytes, fee)
+                .room_for(size_bytes, fee)
                 .ok_or(Refusal::PoolFull)?;
             for id in evicted {
-                self.pool.evict(id);
-                self.push_pool_deletion_ops(id, &mut ops);
+                let entry = self.pool.evict(id).expect("selected for eviction");
+                self.retain_for_blocks(id, entry.transaction);
             }
         }
         // The pool now serves this copy. Pending blocks may still need other signers.
@@ -460,16 +434,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             &transaction,
             self.config.network,
         ));
-        ops.push(WriteOp::PutTx {
+        self.pool.insert(
             tx_hash,
-            transaction,
-        });
-        ops.push(WriteOp::PutPoolMember {
-            tx_hash,
-            first_seen: entry.first_seen,
-        });
-        self.storage.write(ops);
-        self.pool.insert(tx_hash, entry);
+            PoolEntry {
+                transaction,
+                gas,
+                size_bytes,
+                first_seen: offer.seen,
+                checked_bid: None,
+            },
+        );
         if offer.announce {
             for peer in self.pool_peers(offer.from, tx_hash.0) {
                 self.send(peer, Message::TxAnnounce(vec![tx_hash]));
@@ -480,37 +454,42 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Prefer the pool copy for relay. Pending blocks can hold another authorization.
     pub(super) fn held_tx(&self, tx_hash: TxHash) -> Option<Transaction> {
-        if self.pool.contains(tx_hash) {
-            return self.storage.tx(tx_hash);
-        }
-        self.pending
-            .held(tx_hash)
+        self.pool
+            .transaction(tx_hash)
+            .or_else(|| self.pending.held(tx_hash))
             .cloned()
             .or_else(|| self.storage.tx(tx_hash))
     }
 
-    /// The signed copy matching the block entry.
-    pub(super) fn held_copy(&self, entry: &TxListEntry) -> Option<Transaction> {
-        let signed_by_entry_keys = |transaction: &Transaction| {
-            TxListEntry::of_transaction(transaction, self.config.network) == *entry
-        };
+    /// The in-memory copy signed by the keys the block lists.
+    pub(super) fn in_memory_copy(&self, entry: &TxListEntry) -> Option<&Transaction> {
         self.pending
             .held_copy(entry)
-            .cloned()
-            .or_else(|| self.storage.tx(entry.tx_hash).filter(signed_by_entry_keys))
+            .or_else(|| self.pool.listed_copy(entry))
+    }
+
+    /// The signed copy matching the block entry.
+    pub(super) fn held_copy(&self, entry: &TxListEntry) -> Option<Transaction> {
+        self.in_memory_copy(entry).cloned().or_else(|| {
+            self.storage
+                .tx(entry.tx_hash)
+                .filter(|tx| tx.authorization.signers() == entry.keys)
+        })
     }
 
     /// The body of a transaction the node holds, with or without its authorization (design
     /// §8.7): what the stateless block rules and execution read.
     pub(crate) fn held_body(&self, tx_hash: TxHash) -> Option<TxBody> {
-        self.pending
-            .held(tx_hash)
+        self.pool
+            .transaction(tx_hash)
+            .or_else(|| self.pending.held(tx_hash))
             .map(|tx| tx.body.clone())
             .or_else(|| self.storage.tx_body(tx_hash))
     }
 
-    pub(super) fn is_stored_or_held(&self, tx_hash: TxHash) -> bool {
-        self.pending.holds(tx_hash) || self.storage.has_tx(tx_hash)
+    /// Whether the pool, a pending block or a stored block holds this transaction.
+    pub fn is_stored_or_held(&self, tx_hash: TxHash) -> bool {
+        self.pool.contains(tx_hash) || self.pending.holds(tx_hash) || self.storage.has_tx(tx_hash)
     }
 
     /// A copy held only for a pending or side-chain block can still enter the pool.
@@ -537,44 +516,56 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.tx_inclusion(tx_hash).is_some()
     }
 
-    /// Removes a transaction from the pool and its rows from the tables.
-    pub(super) fn remove_from_pool(&mut self, tx_hash: TxHash) -> Option<PoolEntry> {
-        let entry = self.pool.remove(tx_hash)?;
-        let mut ops = Vec::new();
-        self.push_pool_deletion_ops(tx_hash, &mut ops);
-        self.storage.write(ops);
-        Some(entry)
+    /// Returns whether an entry was removed, preserving copies for pending blocks and candidates.
+    pub(super) fn remove_from_pool(&mut self, tx_hash: TxHash) -> bool {
+        let Some(entry) = self.pool.remove(tx_hash) else {
+            return false;
+        };
+        self.retain_for_blocks(tx_hash, entry.transaction);
+        true
     }
 
-    /// Remove the pool rows while preserving signed copies needed for blocks.
-    fn push_pool_deletion_ops(&mut self, tx_hash: TxHash, ops: &mut Vec<WriteOp>) {
-        ops.push(WriteOp::DeletePoolMember { tx_hash });
-        let delete_tx = self.storage.blocks_including(tx_hash).is_empty();
-        if delete_tx {
-            ops.push(WriteOp::DeleteTx { tx_hash });
-        }
-
-        let pending = delete_tx && self.pending.lists(tx_hash);
-        let mining = self
-            .producer
-            .as_ref()
-            .is_some_and(|p| !p.candidates.is_empty());
-        if (pending || mining)
-            && let Some(transaction) = self.storage.tx(tx_hash)
+    /// A removed transaction may still be needed by a pending block or an issued candidate.
+    fn retain_for_blocks(&mut self, tx_hash: TxHash, transaction: Transaction) {
+        if let Some(producer) = &mut self.producer
+            && !producer.candidates.is_empty()
         {
-            self.retain_for_candidates(&transaction);
-            if pending {
-                self.pending.hold(transaction, self.config.network);
-            }
-        }
-    }
-
-    fn retain_for_candidates(&mut self, transaction: &Transaction) {
-        if let Some(producer) = &mut self.producer {
-            let entry = TxListEntry::of_transaction(transaction, self.config.network);
+            let entry = TxListEntry::of_transaction(&transaction, self.config.network);
             if producer.candidates.listed_entries().contains(&entry) {
                 producer.candidate_txs.insert(entry, transaction.clone());
             }
+        }
+        self.retain_for_pending(tx_hash, transaction);
+    }
+
+    /// Preserve the previous signed row when a pending sibling still needs it.
+    pub(super) fn retain_displaced(&mut self, tx_hash: TxHash, previous: Transaction) {
+        let displaced = TxListEntry {
+            tx_hash,
+            keys: previous.authorization.signers(),
+        };
+        if self.pool.listed_copy(&displaced).is_none() {
+            self.pending.hold(previous, self.config.network);
+        }
+    }
+
+    /// A conflicting copy may still belong to a pending block or a candidate on a failed switch.
+    pub(super) fn remove_included(&mut self, entry: &TxListEntry) {
+        self.pending.unhold(entry);
+        if let Some(removed) = self.pool.remove(entry.tx_hash)
+            && removed.transaction.authorization.signers() != entry.keys
+        {
+            self.retain_for_blocks(entry.tx_hash, removed.transaction);
+        }
+    }
+
+    /// Keeps a pending block's listed copy if storage lacks a copy with the same signer keys.
+    fn retain_for_pending(&mut self, tx_hash: TxHash, transaction: Transaction) {
+        if self.pending.lists(tx_hash)
+            && row_signers(&self.storage, tx_hash)
+                != Some(RecordSigners::of_transaction(&transaction))
+        {
+            self.pending.hold(transaction, self.config.network);
         }
     }
 

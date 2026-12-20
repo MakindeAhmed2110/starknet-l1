@@ -172,9 +172,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // Check availability before taking any copies from pending blocks.
         let producer = self.producer.as_ref().expect("a candidate has a producer");
         if template.tx_list.iter().any(|entry| {
-            !self.storage.has_tx(entry.tx_hash)
-                && self.pending.held_copy(entry).is_none()
+            self.in_memory_copy(entry).is_none()
                 && !producer.candidate_txs.contains_key(entry)
+                && !self.storage.has_tx(entry.tx_hash)
         }) {
             return Err(NotStored::TransactionGone);
         }
@@ -238,13 +238,20 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         {
             return Some((built_before.clone(), Vec::new()));
         }
-        // Keep the keys of each verified copy and drop its signatures before
-        // reading the next transaction.
-        let signed = self.storage.map_txs(&selected, |copy| {
-            let transaction = copy.expect("a pool transaction is stored with its signatures");
-            let entry = TxListEntry::of_transaction(&transaction, self.config.network);
-            (transaction.body, entry)
-        });
+        let signed: Vec<_> = selected
+            .iter()
+            .map(|&tx_hash| {
+                let transaction = self
+                    .pool
+                    .transaction(tx_hash)
+                    .expect("selected from the pool");
+                let entry = TxListEntry {
+                    tx_hash,
+                    keys: transaction.authorization.signers(),
+                };
+                (&transaction.body, entry)
+            })
+            .collect();
         let signed_bodies: Vec<SignedBody<'_>> = signed
             .iter()
             .map(|(body, entry)| SignedBody::from_entry(body, entry))
@@ -330,8 +337,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     .iter()
                     .filter(|(_, entry)| entry.first_seen <= mature_before)
                     .filter_map(|(tx_hash, entry)| {
-                        let priority_fee =
-                            priority_fee_per_gas(entry.price, entry.priority, base_price)?;
+                        let priority_fee = priority_fee_per_gas(
+                            entry.transaction.body.price,
+                            entry.transaction.body.priority,
+                            base_price,
+                        )?;
                         Some(TemplateCandidate {
                             tx_hash: *tx_hash,
                             gas: entry.gas,
@@ -399,7 +409,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         producer.forget_unlisted_candidate_txs();
         producer.last_rebuild = now;
         for failed_tx in failed {
-            if self.remove_from_pool(failed_tx).is_some() {
+            if self.remove_from_pool(failed_tx) {
                 self.metrics.txs_dropped_in_template += 1;
             }
         }

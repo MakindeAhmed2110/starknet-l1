@@ -529,7 +529,7 @@ impl NodeHandle {
         self.ask(Command::PeerCounts).await
     }
 
-    /// Whether the node's tables hold the transaction: in the pool, in a stored block, or held
+    /// Whether the node holds the transaction in the pool, in a stored block or
     /// for a pending block.
     pub async fn has_tx(&self, tx_hash: TxHash) -> Result<bool, ServiceStopped> {
         self.ask(|reply| Command::HasTx(tx_hash, reply)).await
@@ -1138,7 +1138,7 @@ where
                 let _ = reply.send(self.node.peer_counts());
             }
             Command::HasTx(tx_hash, reply) => {
-                let _ = reply.send(self.node.storage().has_tx(tx_hash));
+                let _ = reply.send(self.node.is_stored_or_held(tx_hash));
             }
             Command::Account(address, reply) => {
                 let _ = reply.send(self.node.account(address));

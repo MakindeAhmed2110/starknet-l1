@@ -133,7 +133,7 @@ fn account(balance: u128, nonce: u64) -> AccountRecord {
 }
 
 /// Writes that between them use every op: a chain of two blocks with transactions and their
-/// undo records, a side block marked invalid, a reorg of one block, pool changes, accounts and
+/// undo records, a side block marked invalid, a reorg of one block, accounts and
 /// bans, then rows that hold a transaction's body alone.
 fn writes() -> Vec<Vec<WriteOp>> {
     let (tx_a, tx_b, tx_c) = (transaction(1, 0), transaction(2, 0), transaction(3, 0));
@@ -190,24 +190,14 @@ fn writes() -> Vec<Vec<WriteOp>> {
             )),
             WriteOp::PutStateRow(StateRow::DelayedSequence(3)),
         ],
-        vec![
-            WriteOp::PutTx {
-                tx_hash: tx_a.tx_hash(NetworkId(1)),
-                transaction: tx_a,
-            },
-            WriteOp::PutPoolMember {
-                tx_hash: hash_a,
-                first_seen: 11,
-            },
-        ],
+        vec![WriteOp::PutTx {
+            tx_hash: tx_a.tx_hash(NetworkId(1)),
+            transaction: tx_a,
+        }],
         vec![
             WriteOp::PutTx {
                 tx_hash: tx_b.tx_hash(NetworkId(1)),
                 transaction: tx_b,
-            },
-            WriteOp::PutPoolMember {
-                tx_hash: hash_b,
-                first_seen: 12,
             },
             WriteOp::PutTx {
                 tx_hash: tx_c.tx_hash(NetworkId(1)),
@@ -251,8 +241,6 @@ fn writes() -> Vec<Vec<WriteOp>> {
             WriteOp::ConnectHead {
                 head: head_of(first_hash, &first),
             },
-            WriteOp::DeletePoolMember { tx_hash: hash_a },
-            WriteOp::DeletePoolMember { tx_hash: hash_b },
             WriteOp::PutStateRow(StateRow::Account(address_a, account(900, 1))),
             // The empty record deletes the row.
             WriteOp::PutStateRow(StateRow::Account(address_b, AccountRecord::default())),
@@ -396,10 +384,8 @@ fn writes() -> Vec<Vec<WriteOp>> {
                 block_hash: BlockHash::from([0xee; 32]),
                 status: BlockStatus::StateInvalid,
             },
-            WriteOp::DeleteTx { tx_hash: hash_c },
         ],
-        // Rows that hold a body alone: one stays so, one gains a copy with its authorization
-        // afterwards, one is deleted.
+        // A signed copy can supersede a proven body.
         vec![
             WriteOp::PutProvenBody {
                 tx_hash: hash_a,
@@ -413,20 +399,11 @@ fn writes() -> Vec<Vec<WriteOp>> {
                 signers: signers(2),
                 after: first_hash,
             },
-            WriteOp::PutProvenBody {
-                tx_hash: hash_c,
-                body: transaction(3, 0).body,
-                signers: signers(3),
-                after: first_hash,
-            },
         ],
-        vec![
-            WriteOp::PutTx {
-                tx_hash: hash_b,
-                transaction: transaction(2, 0),
-            },
-            WriteOp::DeleteTx { tx_hash: hash_c },
-        ],
+        vec![WriteOp::PutTx {
+            tx_hash: hash_b,
+            transaction: transaction(2, 0),
+        }],
     ]
 }
 
@@ -470,7 +447,6 @@ struct Contents {
     bodies_read_together: Vec<Option<TxBody>>,
     /// The known transactions as a block executes them, read in one go.
     signed_bodies_read_together: Vec<Option<(TxBody, RecordSigners)>>,
-    pool_members: Vec<(TxHash, u64)>,
     blocks: Vec<BlockRows>,
     /// The undo record of every stored block, `None` for a block that has none.
     block_undos: Vec<Option<BlockUndo>>,
@@ -557,8 +533,6 @@ fn contents(storage: &impl Storage) -> Contents {
             }
         })
         .collect();
-    let mut pool_members = storage.pool_members();
-    pool_members.sort();
     let mut blocks: Vec<_> = storage
         .headers()
         .into_iter()
@@ -611,7 +585,6 @@ fn contents(storage: &impl Storage) -> Contents {
         txs,
         bodies_read_together,
         signed_bodies_read_together,
-        pool_members,
         blocks,
         block_undos,
         block_signer_keys,
@@ -967,7 +940,6 @@ fn transactions_read_in_one_go_are_those_read_one_by_one_in_order() {
 fn a_reopened_file_holds_every_write() {
     let directory = TempDir::new().unwrap();
     let mut in_memory = MemoryStorage::new();
-    // Closed and opened again after every write, the pool-only ones included.
     for ops in writes() {
         let mut on_disk = open(&directory);
         on_disk.write(ops.clone());
@@ -981,29 +953,12 @@ fn a_reopened_file_holds_every_write() {
 fn a_write_is_applied_in_order() {
     let directory = TempDir::new().unwrap();
     let mut storage = open(&directory);
-    let transaction = transaction(1, 0);
-    let tx_hash = transaction.tx_hash(NetworkId(1));
+    let ip = "10.0.0.1".parse().unwrap();
     storage.write(vec![
-        WriteOp::PutTx {
-            tx_hash: transaction.tx_hash(NetworkId(1)),
-            transaction: transaction.clone(),
-        },
-        WriteOp::DeleteTx { tx_hash },
-        WriteOp::PutTx {
-            tx_hash,
-            transaction,
-        },
-        WriteOp::PutPoolMember {
-            tx_hash,
-            first_seen: 1,
-        },
-        WriteOp::PutPoolMember {
-            tx_hash,
-            first_seen: 2,
-        },
+        WriteOp::PutBan { ip, banned_at: 1 },
+        WriteOp::PutBan { ip, banned_at: 2 },
     ]);
-    assert!(storage.has_tx(tx_hash));
-    assert_eq!(storage.pool_members(), vec![(tx_hash, 2)]);
+    assert_eq!(storage.bans(), vec![(ip, 2)]);
 }
 
 #[test]

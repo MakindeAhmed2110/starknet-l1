@@ -17,7 +17,6 @@ use crate::units::{Height, PeerId};
 
 use crate::node::{
     BlockOutcome, BlockRuleFailure, DisconnectReason, HeaderRefusal, Node, Relay, check_tx_rules,
-    may_write_copy,
 };
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
@@ -260,26 +259,50 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         &mut self,
         tx_list: &[TxListEntry],
     ) -> (Vec<WriteOp>, Vec<Transaction>) {
-        // E3 can add a missing row, but a conflicting copy may belong to the pool
-        // or the current chain. Replace it only if this block connects (E4).
+        // Preserve the current chain's copy until this block connects (E4).
         let mut ops = Vec::new();
         let mut replacements = Vec::new();
         for entry in tx_list {
-            let copy = self
-                .pending
-                .unhold(entry)
-                .or_else(|| self.producer.as_ref()?.candidate_txs.get(entry).cloned());
-            let Some(transaction) = copy else {
+            let tx_hash = entry.tx_hash;
+            let other_copy = self
+                .pool
+                .listed_copy(entry)
+                .or_else(|| self.producer.as_ref()?.candidate_txs.get(entry));
+            let Some(copy) = self.pending.held_copy(entry).or(other_copy) else {
                 continue;
             };
-            if may_write_copy(&self.storage, &transaction, self.config.network) {
-                ops.push(WriteOp::PutTx {
-                    tx_hash: entry.tx_hash,
-                    transaction,
-                });
-            } else {
-                replacements.push(transaction);
+            let previous = self.storage.tx(tx_hash);
+            let write = match &previous {
+                Some(tx) if tx.authorization.signers() == entry.keys => false,
+                Some(_) if !self.is_included(tx_hash) => true,
+                None if self
+                    .storage
+                    .proven_signers(tx_hash)
+                    .is_none_or(|keys| keys == entry.signers()) =>
+                {
+                    true
+                }
+                // Leave the hold for pending siblings while a canonical or proof-only row
+                // prevents replacement.
+                _ => {
+                    replacements.push(copy.clone());
+                    continue;
+                }
+            };
+            let held = self.pending.unhold(entry);
+            if !write {
+                continue;
             }
+            let transaction = held
+                .or_else(|| other_copy.cloned())
+                .expect("the copy came from a pending block, the pool or an issued candidate");
+            if let Some(previous) = previous {
+                self.retain_displaced(tx_hash, previous);
+            }
+            ops.push(WriteOp::PutTx {
+                tx_hash,
+                transaction,
+            });
         }
         (ops, replacements)
     }
@@ -344,13 +367,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         let unheld_tx_hashes: Vec<TxHash> = tx_list
             .iter()
-            .filter(|entry| self.pending.held_copy(entry).is_none())
+            .filter(|entry| self.in_memory_copy(entry).is_none())
             .map(|entry| entry.tx_hash)
             .collect();
         let mut rows = self.storage.signed_bodies(&unheld_tx_hashes).into_iter();
         let mut missing = Vec::new();
         for entry in tx_list {
-            if let Some(held) = self.pending.held_copy(entry) {
+            if let Some(held) = self.in_memory_copy(entry) {
                 check_tx_rules(header, &held.body)?;
                 continue;
             }
