@@ -260,7 +260,7 @@ export function GuardianApproval({
                 {tx.transfers.length === 0 && <p>No recipients. The sender pays the fee.</p>}
                 {tx.transfers.map(({ amount, recipient }) => (
                   <div key={recipient}>
-                    <strong>{formatAmount(amount)} units</strong> to{" "}
+                    <strong>{formatAmount(amount)}</strong> to{" "}
                     <CopyFull explore="account" value={recipient} what="recipient address" />
                   </div>
                 ))}
@@ -281,7 +281,7 @@ export function GuardianApproval({
               <dd>{formatAmount(review.fee)}</dd>
               <dt>Price · Priority</dt>
               <dd>
-                {tx.price} · {tx.priority}
+                {formatAmount(tx.price)} · {formatAmount(tx.priority)}
               </dd>
               <dt>Nonce</dt>
               <dd>{tx.nonce}</dd>

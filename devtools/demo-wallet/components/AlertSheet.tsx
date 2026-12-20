@@ -6,7 +6,7 @@ import { useState } from "react";
 
 import { type ActiveAccount, withSender } from "@/lib/accounts";
 import { type SigningPlan, prepareSigning } from "@/lib/guardian";
-import { formatAmount, offeredPriceAtLeast } from "@/lib/amounts";
+import { formatAmount, formatCount, offeredPriceAtLeast } from "@/lib/amounts";
 import {
   ALERT_FAULTS,
   type AlertContext,
@@ -292,7 +292,7 @@ function ReviewStep(props: {
         <dt>Fee, at most</dt>
         <dd>{formatAmount(preview.maxFee)}</dd>
         <dt className="small">Gas</dt>
-        <dd className="small">{formatAmount(String(preview.gas))}</dd>
+        <dd className="small">{formatCount(preview.gas)}</dd>
         <dt>Balance after</dt>
         <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
       </dl>
@@ -310,7 +310,7 @@ function ReviewStep(props: {
           <dd>{ALERT_FAULTS.find((fault) => fault.id === review.fault)?.label}</dd>
           <dt>Nonce, priority, level</dt>
           <dd className="num">
-            {review.draft.nonce} · {review.draft.priority} · {review.draft.level}
+            {review.draft.nonce} · {formatAmount(review.draft.priority)} · {review.draft.level}
           </dd>
           <dt>Expected</dt>
           <dd>{review.expectation.text}</dd>

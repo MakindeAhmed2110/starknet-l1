@@ -331,11 +331,11 @@ describe("Explorer search", () => {
     expect(screen.getByText("Included")).toBeTruthy();
     expect(screen.getByText("Earliest release").nextElementSibling?.textContent).toBe("1 Jan · 00:10:00 UTC");
     expect(screen.getByText("Position in block").nextElementSibling?.textContent).toBe("1 of 1");
-    expect(screen.getByText("9,007,199,254,740,993")).toBeTruthy();
+    expect(screen.getByText("0.009007199254740993 STRK")).toBeTruthy();
     expect(api.transactionStatus).toHaveBeenCalledWith(hash);
     expect(api.blockByHash).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("Account 502"));
-    await screen.findByText("12,345");
+    await screen.findByText("0.000000000000012345 STRK");
     expect(api.account).toHaveBeenCalledWith(recipient);
     fireEvent.click(screen.getByText("Transaction"));
     fireEvent.click(await screen.findByText("Block 10"));
@@ -395,7 +395,7 @@ describe("Explorer search", () => {
     expect(api.blockByHash).toHaveBeenCalledTimes(1);
 
     advance(12);
-    await screen.findByText("9,007,199,254,740,993");
+    await screen.findByText("0.009007199254740993 STRK");
     expect(screen.queryByText("No body")).toBeNull();
     expect(api.blockByHash).toHaveBeenLastCalledWith(head.hash);
     advance(13);

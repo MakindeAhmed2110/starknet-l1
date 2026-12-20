@@ -505,7 +505,7 @@ describe("WalletApp", () => {
     // The head has not moved, and the next poll reads the account all the same.
     node.accountsDown = false;
     await act(() => vi.advanceTimersByTimeAsync(5_000));
-    await screen.findByText("250,000");
+    await screen.findByText("0.00000000000025 STRK");
     expect(node.accountReads).toBe(2);
     expect(screen.queryByText("Cannot read the node: Failed to fetch")).toBeNull();
   });
@@ -633,13 +633,13 @@ describe("WalletApp", () => {
     }
     render(<WalletApp />);
     if (credit !== undefined) {
-      await screen.findByText("1,000");
+      await screen.findByText("0.000000000000001");
       chainHead = 10;
       headHash = oldHash;
       accountBalance = "900";
       await act(() => vi.advanceTimersByTimeAsync(5_000));
     }
-    await screen.findByText("900");
+    await screen.findByText("0.0000000000000009");
     // Block 11 points to a different block 10. The old payment of 100 never settled.
     headHash = blockHash(11);
     chainHead = 11;
@@ -653,7 +653,7 @@ describe("WalletApp", () => {
       expect(activity.queryByRole("listitem")).toBeNull();
       expect(activity.queryByText(/Activity is incomplete/)).toBeNull();
     } else {
-      expect(activity.getByText("+20")).toBeDefined();
+      expect(activity.getByText("+0.00000000000000002 STRK")).toBeDefined();
     }
   });
 
@@ -672,7 +672,7 @@ describe("WalletApp", () => {
     headHash = "0x" + chainHead.toString(16).padStart(64, "0");
     accountBalance = "990";
     render(<WalletApp />);
-    await screen.findByText("990");
+    await screen.findByText("0.00000000000000099");
     const advance = async (height: number, balance: string) => {
       chainHead = height;
       headHash = height === 11 ? "0x" + "22".repeat(32) : "0x" + height.toString(16).padStart(64, "0");
@@ -726,9 +726,9 @@ describe("WalletApp", () => {
     await act(() => vi.advanceTimersByTimeAsync(2_000));
     const activity = within(screen.getByRole("region", { name: "Activity" }));
     expect(activity.queryByText(/Activity is incomplete/)).toBeNull();
-    expect(activity.getByText("+10")).toBeDefined();
-    expect(activity.getByText("+20")).toBeDefined();
-    expect(activity.queryByText("+120")).toBeNull();
+    expect(activity.getByText("+0.00000000000000001 STRK")).toBeDefined();
+    expect(activity.getByText("+0.00000000000000002 STRK")).toBeDefined();
+    expect(activity.queryByText("+0.00000000000000012 STRK")).toBeNull();
   });
 
   it.each(["included", "released", "dropped"])("rechecks an affected %s receipt and resumes tracking it if absent", async (state) => {
@@ -919,7 +919,7 @@ describe("WalletApp", () => {
     const now = Math.floor(Date.now() / 1_000);
     alerts = { [tower]: { level: "two_hours", level_set_at: String(now) } };
     render(<WalletApp />);
-    await screen.findByText("250,000");
+    await screen.findByText("0.00000000000025");
     // The head has not moved: one read of the account, and the watchtower's with it.
     expect(await screen.findByText(/Level 3 · 2 h/)).toBeTruthy();
   });
@@ -939,7 +939,7 @@ describe("WalletApp", () => {
     alerts = { [tower]: { level: "two_hours", level_set_at: String(now) } };
     render(<WalletApp />);
     // A poll reads the account, which names the watchtower; the poll of the next head reads it.
-    await screen.findByText("250,000");
+    await screen.findByText("0.00000000000025");
     const nextHead = async (height: number) => {
       chainHead = height;
       headHash = "0x" + height.toString(16).padStart(64, "0");
@@ -1086,7 +1086,7 @@ describe("WalletApp", () => {
     await waitFor(() => expect(send).toHaveProperty("disabled", false));
     fireEvent.click(send);
     fireEvent.change(screen.getByLabelText("To"), { target: { value: "0x" + "0c".repeat(32) } });
-    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "1" } });
+    fireEvent.change(screen.getByLabelText("Amount (STRK)"), { target: { value: "0.000000000000000001" } });
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     expect(await screen.findByText("This rule needs 2 owner keys. This wallet holds 1 of the account’s keys.")).toBeTruthy();
     expect(screen.queryByText("Owner keys")).toBeNull();
@@ -1161,7 +1161,7 @@ describe("WalletApp", () => {
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
     render(<WalletApp />);
-    await screen.findByText("250,000");
+    await screen.findByText("0.00000000000025");
 
     // Block 11 releases the transfer block 4 included: the account gains its 700.
     chainHead = 11;
@@ -1196,7 +1196,7 @@ describe("WalletApp", () => {
       node.accountsDown = false;
       vi.stubGlobal("fetch", fetchImpl);
       render(<WalletApp />);
-      await screen.findByText("250,000");
+      await screen.findByText("0.00000000000025");
 
       chainHead = 11;
       headHash = "0x" + chainHead.toString(16).padStart(64, "0");
@@ -1206,7 +1206,7 @@ describe("WalletApp", () => {
       // Polls at the same head ask no more; this fixed wait shows that nothing more happens.
       await act(() => vi.advanceTimersByTimeAsync(15_000));
       expect(node.statusReads).toBe(1);
-      const item = (await screen.findAllByText("+700")).map((element) => element.closest("li")).find(Boolean) as HTMLElement;
+      const item = (await screen.findAllByText("+0.0000000000000007 STRK")).map((element) => element.closest("li")).find(Boolean) as HTMLElement;
       expect(within(item).getByText("Received")).toBeDefined();
       fireEvent.click(within(item).getByRole("button", { name: "Show details" }));
       expect(within(item).getByText(note)).toBeDefined();
@@ -1232,7 +1232,7 @@ describe("WalletApp", () => {
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
     render(<WalletApp />);
-    await screen.findByText("250,000");
+    await screen.findByText("0.00000000000025");
     return node;
   }
 
@@ -1247,7 +1247,7 @@ describe("WalletApp", () => {
     const node = await renderBeforeRelease();
     releaseAtBlock11();
     await act(() => vi.advanceTimersByTimeAsync(5_000));
-    const item = (await screen.findAllByText("+700")).map((element) => element.closest("li")).find(Boolean) as HTMLElement;
+    const item = (await screen.findAllByText("+0.0000000000000007 STRK")).map((element) => element.closest("li")).find(Boolean) as HTMLElement;
     await within(item).findByText("Received from");
     // The first 50 of the 61, among them the one that paid this account; the rest given up.
     expect(node.statusReads).toBe(50);
@@ -1269,7 +1269,7 @@ describe("WalletApp", () => {
     await renderBeforeRelease();
     releaseAtBlock11();
     await act(() => vi.advanceTimersByTimeAsync(5_000));
-    const item = () => (screen.getAllByText("+700").map((element) => element.closest("li")).find(Boolean) as HTMLElement);
+    const item = () => (screen.getAllByText("+0.0000000000000007 STRK").map((element) => element.closest("li")).find(Boolean) as HTMLElement);
     await waitFor(() => expect(within(item()).getByText("Received from")).toBeDefined());
     // A newer received change whose block lists 60 releases: the one of block 11 falls past the cap.
     crowdAt = 12;
@@ -1278,7 +1278,7 @@ describe("WalletApp", () => {
     headHash = "0x" + (12).toString(16).padStart(64, "0");
     accountBalance = "250800";
     await act(() => vi.advanceTimersByTimeAsync(5_000));
-    await screen.findAllByText("+100");
+    await screen.findAllByText("+0.0000000000000001 STRK");
     // Polls after it; a fixed wait to show the sender stays.
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(within(item()).getByText("Received from")).toBeDefined();
@@ -1403,9 +1403,9 @@ describe("WalletApp", () => {
     expect(within(chain).getByText("Most transactions")).toBeDefined();
     expect(within(chain).getByText("Average block time").nextElementSibling?.textContent).toBe("60.0 s");
     fireEvent.click(within(chain).getByRole("button", { name: "Block details" }));
-    expect(within(chain).getByText("2,500,000")).toBeDefined();
+    expect(within(chain).getByText("0.0000000000025 STRK")).toBeDefined();
     fireEvent.click(within(chain).getByRole("button", { name: /Transactions 1/ }));
-    fireEvent.click(within(chain).getByText("2,500,000").closest(".transaction")!.querySelector("button[aria-expanded]")!);
+    fireEvent.click(within(chain).getByText("0.0000000000025 STRK").closest(".transaction")!.querySelector("button[aria-expanded]")!);
     expect(within(chain).getByRole("button", { name: "Copy sender address" })).toBeDefined();
     // Block 9 is one click back.
     fireEvent.click(within(chain).getByRole("button", { name: "Previous block" }));
@@ -1758,7 +1758,7 @@ describe("WalletApp", () => {
     vi.stubGlobal("fetch", fetchImpl);
     render(<WalletApp />);
 
-    await screen.findByText("250,000", {}, { timeout: 1_000 });
+    await screen.findByText("0.00000000000025 STRK", {}, { timeout: 1_000 });
     expect(node.blockReadsInFlight).toBe(1);
   });
 });

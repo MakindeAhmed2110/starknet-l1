@@ -108,7 +108,7 @@ describe("MintSheet", () => {
     await screen.findByText("Cannot load the faucet: the signer did not load: its script failed");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
-    await screen.findByText("1,000,000,000,000,000");
+    await screen.findByText("0.001 STRK");
     expect(screen.getByRole("button", { name: "Mint" })).toHaveProperty("disabled", false);
     expect(loadKey).toHaveBeenCalledTimes(2);
   });
@@ -122,7 +122,7 @@ describe("MintSheet", () => {
     const api = new NodeApi("https://node.test/v0", fakeNodeFetch(() => new Response("Forbidden", { status: 403 })));
     const onMinted = renderSheet(signer, api);
 
-    await screen.findByText("1,000,000,000,000,000");
+    await screen.findByText("0.001 STRK");
     fireEvent.click(screen.getByRole("button", { name: "Mint" }));
 
     await screen.findByText("the node's endpoint refused this request (403): it may answer only some networks");
@@ -152,7 +152,7 @@ describe("MintSheet", () => {
     };
     const onMinted = renderSheet(signer, new NodeApi("https://node.test/v0", slowSubmit));
 
-    await screen.findByText("1,000,000,000,000,000");
+    await screen.findByText("0.001 STRK");
     fireEvent.click(screen.getByRole("button", { name: "Mint" }));
     await waitFor(() => expect(onMinted).toHaveBeenCalledTimes(1));
     const minted = onMinted.mock.calls[0]?.[0] as SentTransaction;

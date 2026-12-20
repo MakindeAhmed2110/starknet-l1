@@ -3,6 +3,8 @@
  * recipient and an amount, typed or pasted as a list.
  */
 
+import { parseAmountInput } from "./amounts";
+
 /** The most transfers one transaction holds (`starknet-pq-ledger-core`'s transfer body; the signer refuses more). */
 export const MAX_TRANSFERS = 16;
 
@@ -11,7 +13,7 @@ export interface TransferDraft {
   /** A funded index or an address. */
   to: string;
   /**
-   * An amount in base units as typed: digits, which may be grouped by commas, underscores or
+   * An amount in STRK as typed: decimal digits, which may be grouped by commas, underscores or
    * spaces; `parseAmountInput` reads it.
    */
   amount: string;
@@ -28,18 +30,15 @@ export function parseTransferLines(text: string): { rows: TransferDraft[] } | { 
   for (const [index, line] of lines.entries()) {
     const trimmed = line.trim();
     if (trimmed === "") continue;
-    // The recipient (an index or an address) holds no comma or space, so it ends at the first
-    // one. The amount is digit groups joined by one comma, underscore or space each ("1,000",
-    // "1 000", "1_000"), as the amount field takes them, and may start with one of those. A second
-    // separator, as in "1,000, 250", is not an amount: the line is refused, not guessed at.
-    const match = /^([^\s,]+)\s*[,\t ]\s*([,_]?\d+(?:[,_ ]\d+)*)$/.exec(trimmed);
-    if (match === null || match[1] === undefined || match[2] === undefined) {
+    const [, to, amount] = /^([^\s,]+)(?:\s*,\s*|\s+)(.+)$/.exec(trimmed) ?? [];
+    // Review decides whether zero is allowed based on the wallet's checks setting.
+    if (!to || !amount || "error" in parseAmountInput(amount, true)) {
       return { error: `Line ${index + 1} is not a recipient and an amount: "${trimmed}".` };
     }
-    rows.push({ to: match[1], amount: match[2] });
+    rows.push({ to, amount });
   }
   if (rows.length === 0) {
-    return { error: "Paste one recipient and amount per line, such as 500, 1000." };
+    return { error: "Paste one recipient and STRK amount per line, such as 500, 0.0000000001." };
   }
   if (rows.length > MAX_TRANSFERS) {
     return { error: `${rows.length} transfers: a transaction holds at most ${MAX_TRANSFERS}.` };

@@ -19,7 +19,7 @@ import {
 } from "@/lib/accounts";
 import { isRecoveryRow, makeNewKeys, type NewKey, newKeysLine, theNewKeys, withNewKeys, withRecoveryRow } from "@/lib/recovery";
 import { KeySchemes } from "./SchemeSelect";
-import { formatAmount, offeredPriceAtLeast } from "@/lib/amounts";
+import { formatAmount, formatCount, offeredPriceAtLeast } from "@/lib/amounts";
 import {
   CHANGE_FAULTS,
   MAX_TEST_THRESHOLD,
@@ -946,7 +946,7 @@ function ReviewStep(props: {
         </summary>
         <dl className="facts">
           <dt>Gas</dt>
-          <dd>{formatAmount(String(preview.gas))}</dd>
+          <dd>{formatCount(preview.gas)}</dd>
           <dt>Balance after</dt>
           <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
         </dl>
@@ -967,7 +967,7 @@ function ReviewStep(props: {
           <dd>{CHANGE_FAULTS.find((fault) => fault.id === review.fault)?.label}</dd>
           <dt>Nonce, priority, signers</dt>
           <dd className="num">
-            {review.draft.nonce} · {review.draft.priority} · {review.draft.signingMode}
+            {review.draft.nonce} · {formatAmount(review.draft.priority)} · {review.draft.signingMode}
           </dd>
           <dt>Expected</dt>
           <dd>{review.expectation.text}</dd>

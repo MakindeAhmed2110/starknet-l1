@@ -7,7 +7,7 @@ import { errorText } from "@/lib/errorText";
 import { useState } from "react";
 
 import { type ActiveAccount, fundedKeyRef, withSender } from "@/lib/accounts";
-import { MAX_AMOUNT, describeAmountInputError, formatAmount, offeredPrice, parseAmountInput } from "@/lib/amounts";
+import { MAX_AMOUNT, describeAmountInputError, formatAmount, formatCount, offeredPrice, parseAmountInput } from "@/lib/amounts";
 import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
 import {
   type Expectation,
@@ -368,11 +368,11 @@ export function SendSheet(props: SendSheetProps) {
                   rows={6}
                   value={pasted}
                   onChange={(event) => setPasted(event.target.value)}
-                  placeholder={"500, 1000\n0x0f94…92d3, 250000"}
+                  placeholder={"500, 0.0000000001\n0x0f94…92d3, 0.0000000002"}
                   spellCheck={false}
                 />
                 <span className="hint">
-                  A demo account number or an address, then an amount in base units. Up to {MAX_TRANSFERS} lines.
+                  A demo account number or an address, then an amount in STRK. Up to {MAX_TRANSFERS} lines.
                 </span>
               </div>
             ) : rows.length === 0 ? (
@@ -393,14 +393,14 @@ export function SendSheet(props: SendSheetProps) {
                     />
                   </div>
                   <div className="field">
-                    {index === 0 && <label htmlFor="send-amount-0">Amount</label>}
+                    {index === 0 && <label htmlFor="send-amount-0">Amount (STRK)</label>}
                     <input
                       id={`send-amount-${index}`}
-                      aria-label={index === 0 ? undefined : `Amount, transfer ${index + 1}`}
+                      aria-label={index === 0 ? undefined : `Amount (STRK), transfer ${index + 1}`}
                       value={row.amount}
                       onChange={(event) => setRow(index, { amount: event.target.value })}
-                      placeholder="250,000"
-                      inputMode="numeric"
+                      placeholder="0.0000000001"
+                      inputMode="decimal"
                       autoComplete="off"
                     />
                   </div>
@@ -455,7 +455,7 @@ export function SendSheet(props: SendSheetProps) {
             </div>
             <span className="hint small">
               {rows.length > 1 ? `${rows.length} transfers, ${formatAmount(typedTotal)} in all. ` : ""}
-              In base units. Available: {formatAmount(props.myAccount.balance)}. One transaction holds up to{" "}
+              Available: {formatAmount(props.myAccount.balance)}. One transaction holds up to{" "}
               {MAX_TRANSFERS} transfers.
             </span>
             {!pasting && (
@@ -602,19 +602,19 @@ function ReviewStep(props: {
         <dd>{formatAmount(preview.maxFee)}</dd>
         {preview.burnedAtBasePrice !== null && preview.tipAtBasePrice !== null && (
           <>
-            <dt className="small">At base price {props.nextBasePrice}</dt>
+            <dt className="small">Base price</dt>
             <dd className="small">
-              {formatAmount(preview.burnedAtBasePrice)} burned, {formatAmount(preview.tipAtBasePrice)} to the producer
+              {formatAmount(props.nextBasePrice)} per gas unit. {formatAmount(preview.burnedAtBasePrice)} burned, {formatAmount(preview.tipAtBasePrice)} to the producer
             </dd>
           </>
         )}
         <dt className="small">Gas</dt>
         <dd className="small">
-          {formatAmount(String(preview.gas))}
+          {formatCount(preview.gas)}
           {review.createdRecords === 1
             ? ", 20,000 of it for a new account"
             : review.createdRecords > 1
-              ? `, ${formatAmount(String(review.createdRecords * 20_000))} of it for ${review.createdRecords} new accounts`
+              ? `, ${formatCount(review.createdRecords * 20_000)} of it for ${review.createdRecords} new accounts`
               : ""}
         </dd>
         <dt>{preview.waits ? "Balance after fee" : "Balance after"}</dt>
@@ -647,7 +647,7 @@ function ReviewStep(props: {
           <dd>{FAULTS.find((fault) => fault.id === review.fault)?.label}</dd>
           <dt>Nonce, prices</dt>
           <dd className="num">
-            {review.request.nonce} · {review.request.price} · {review.request.priority}
+            {review.request.nonce} · {formatAmount(review.request.price)} · {formatAmount(review.request.priority)}
           </dd>
           <dt>Expected</dt>
           <dd>{review.expectation.text}</dd>

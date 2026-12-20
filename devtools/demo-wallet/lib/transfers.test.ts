@@ -17,7 +17,8 @@ describe("parseTransferLines", () => {
 
   it("takes an amount grouped as the amount field allows, so the form's own rows paste back", () => {
     const rows = [
-      { to: "500", amount: "1 000_000" },
+      { to: "500", amount: "1 000_000.25" },
+      { to: "502", amount: "0" },
       { to: address, amount: "1,000" },
       { to: "#501", amount: "7" },
     ];
@@ -31,8 +32,14 @@ describe("parseTransferLines", () => {
     expect(parseTransferLines(`${address}, 1,000, 500`)).toEqual({
       error: `Line 1 is not a recipient and an amount: "${address}, 1,000, 500".`,
     });
-    // An amount may start with one grouping mark, as the amount field allows.
-    expect(parseTransferLines("500, ,500")).toEqual({ rows: [{ to: "500", amount: ",500" }] });
+  });
+
+  it("rejects malformed grouping and excess precision at paste time", () => {
+    for (const amount of [",500", "_500", "1,2345", "0.0000000000000000001"]) {
+      expect(parseTransferLines(`501, .5\n500, ${amount}`)).toEqual({
+        error: `Line 2 is not a recipient and an amount: "500, ${amount}".`,
+      });
+    }
   });
 
   it("names a line without both parts", () => {
@@ -41,7 +48,7 @@ describe("parseTransferLines", () => {
   });
 
   it("refuses an empty list and more transfers than a transaction holds", () => {
-    expect(parseTransferLines(" \n ")).toEqual({ error: "Paste one recipient and amount per line, such as 500, 1000." });
+    expect(parseTransferLines(" \n ")).toEqual({ error: "Paste one recipient and STRK amount per line, such as 500, 0.0000000001." });
     const lines = Array.from({ length: MAX_TRANSFERS + 1 }, (_, index) => `${500 + (index % 11)}, 1`).join("\n");
     expect(parseTransferLines(lines)).toEqual({ error: "17 transfers: a transaction holds at most 16." });
     expect("rows" in parseTransferLines(lines.split("\n").slice(0, MAX_TRANSFERS).join("\n"))).toBe(true);

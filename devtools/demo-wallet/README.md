@@ -50,6 +50,9 @@ sign here or in a second wallet.
 
 ## Accounts and Mint
 
+The wallet displays amounts in STRK. Enter STRK in Send, pasted lists and Mint, with up to
+18 decimal places. The signer and node still use integer base units (10¹⁸ per STRK).
+
 - **Addresses.** An address is the hash of the original public key. Genesis funds only
   the faucet and the simulator source. Other accounts start empty with one key,
   no guardian and no delay. A single-signature payment to an existing

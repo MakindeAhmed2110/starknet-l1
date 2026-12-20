@@ -639,9 +639,9 @@ function BlockInfoPanel({ block, props, status }: { block: BlockInfo; props: Pan
         <Facts
           pairs={[
             ["Transfers", number(stats.transfers)],
-            ["Value moved", number(stats.valueMoved)],
+            ["Value moved", stats.valueMoved === undefined ? "—" : formatAmount(stats.valueMoved)],
             ["Base price", formatAmount(block.basePrice)],
-            ["Fees burned", number(stats.burned)],
+            ["Fees burned", formatAmount(stats.burned)],
           ]}
         />
       </div>

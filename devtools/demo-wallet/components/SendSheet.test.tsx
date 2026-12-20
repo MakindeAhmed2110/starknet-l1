@@ -127,7 +127,7 @@ function renderSheet(
 
 function fillAndReview() {
   fireEvent.change(screen.getByLabelText("To"), { target: { value: recipient } });
-  fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("Amount (STRK)"), { target: { value: "0.000000000000000001" } });
   fireEvent.click(screen.getByRole("button", { name: "Review" }));
 }
 
@@ -267,18 +267,18 @@ describe("SendSheet", () => {
     const onSent = renderSheet({ loadKey, previewAction, signAction }, node(new Set([fresh])));
 
     fireEvent.change(screen.getByLabelText("To"), { target: { value: "500" } });
-    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "1,000" } });
+    fireEvent.change(screen.getByLabelText("Amount (STRK)"), { target: { value: "0.000000000000001" } });
     fireEvent.click(screen.getByRole("button", { name: "Add recipient" }));
     fireEvent.change(screen.getByLabelText("To, transfer 2"), { target: { value: fresh } });
-    fireEvent.change(screen.getByLabelText("Amount, transfer 2"), { target: { value: "20" } });
+    fireEvent.change(screen.getByLabelText("Amount (STRK), transfer 2"), { target: { value: "0.00000000000000002" } });
     fireEvent.click(screen.getByRole("button", { name: "Add recipient" }));
     fireEvent.change(screen.getByLabelText("To, transfer 3"), { target: { value: fresh } });
-    fireEvent.change(screen.getByLabelText("Amount, transfer 3"), { target: { value: "3" } });
-    expect(screen.getByText(/3 transfers, 1,023 in all/)).toBeDefined();
+    fireEvent.change(screen.getByLabelText("Amount (STRK), transfer 3"), { target: { value: "0.000000000000000003" } });
+    expect(screen.getByText(/3 transfers, 0\.000000000000001023 STRK in all/)).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
 
     await screen.findByText(/Amounts for repeated recipients have been combined/);
-    expect(screen.getByText("1,023")).toBeDefined();
+    expect(screen.getByText("0.000000000000001023 STRK")).toBeDefined();
     expect(previewAction.mock.calls[0]?.[2].newRecipients).toEqual([fresh]);
     expect(screen.getByText(/20,000 of it for a new account/)).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
@@ -322,7 +322,7 @@ describe("SendSheet", () => {
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, totalAmount: "0" });
     renderSheet({ previewAction }, node(), vi.fn(), checksOff);
     fireEvent.change(screen.getByLabelText("To"), { target: { value: recipient } });
-    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText("Amount (STRK)"), { target: { value: "0" } });
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     if (checksOff) {
       await screen.findByRole("button", { name: "Send unchecked" });
@@ -439,7 +439,7 @@ describe("SendSheet with the checks off", () => {
     // The balance read now, 999,893,903, plus 1; not the polled 1,000,000,000.
     const faulted = { network: 1, nonce: 2, price: "2", priority: "1", transfers: [{ recipient, amount: "999893904" }] };
     expect(previewAction.mock.calls[0]?.[1]).toEqual(paymentAction(faulted));
-    expect(screen.getByText("999,893,904")).toBeDefined();
+    expect(screen.getByText("0.000000000999893904 STRK")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
     await screen.findByText("As expected");
     expect(signAction.mock.calls[0]?.[1]).toEqual(paymentAction(faulted));

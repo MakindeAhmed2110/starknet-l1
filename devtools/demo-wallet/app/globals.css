@@ -1069,6 +1069,7 @@ select:not(:disabled) {
   text-align: right;
 }
 .amount {
+  overflow-wrap: anywhere;
   font-family: var(--font-mono), monospace;
   font-size: 15px;
   font-weight: 590;
@@ -1362,14 +1363,15 @@ select:not(:disabled) {
 }
 .sheet .big-amount {
   font-weight: 650;
-  font-size: 40px;
-  line-height: 48px;
+  font-size: clamp(18px, calc(8vw - 7px), 36px);
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 .facts {
+  overflow-wrap: anywhere;
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: fit-content(45%) minmax(0, 1fr);
   gap: 8px 16px;
   margin: 20px 0;
 }
@@ -1381,6 +1383,16 @@ select:not(:disabled) {
   text-align: right;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
+}
+@media (max-width: 440px) {
+  .sheet .facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .sheet .facts dd {
+    text-align: left;
+    margin-bottom: 6px;
+  }
 }
 .sheet-actions {
   display: flex;

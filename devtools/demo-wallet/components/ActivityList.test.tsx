@@ -72,7 +72,7 @@ describe("ActivityList", () => {
     expect(within(row).getByTitle(sender)).toBeDefined();
     expect(within(row).getByTitle(txHash)).toBeDefined();
     expect(within(row).getByText("block 92").getAttribute("href")).toBe("#block/92");
-    expect(within(row).getByText("+2,500,000")).toBeDefined();
+    expect(within(row).getByText("+0.0000000000025 STRK")).toBeDefined();
     expect(within(row).getByText("Included")).toBeDefined();
 
     fireEvent.click(within(row).getByRole("button", { name: "Show details" }));
@@ -163,7 +163,7 @@ describe("ActivityList", () => {
     renderList([{ kind: "sent", at: replaced.sentAt, entry: replaced }], []);
     const row = screen.getByRole("listitem");
     expect(within(row).getByText("Replaced")).toBeDefined();
-    expect(within(row).getByText("−1").className).toBe("amount void");
+    expect(within(row).getByText("−0.000000000000000001 STRK").className).toBe("amount void");
     expect(within(row).getByText("not included · 84 s ago")).toBeDefined();
     fireEvent.click(within(row).getByRole("button", { name: "Show details" }));
     expect(
@@ -208,10 +208,10 @@ describe("ActivityList", () => {
     expect(within(row).getByText("Sent to 3 accounts")).toBeDefined();
     expect(within(row).getByTitle(first)).toBeDefined();
     expect(within(row).getByText("+2 more")).toBeDefined();
-    expect(within(row).getByText("−127")).toBeDefined();
+    expect(within(row).getByText("−0.000000000000000127 STRK")).toBeDefined();
     fireEvent.click(within(row).getByRole("button", { name: "Show details" }));
-    expect(within(row).getByText("Transfer 1 of 4 · 100")).toBeDefined();
-    expect(within(row).getByText("Transfer 4 of 4 · 4")).toBeDefined();
+    expect(within(row).getByText("Transfer 1 of 4 · 0.0000000000000001 STRK")).toBeDefined();
+    expect(within(row).getByText("Transfer 4 of 4 · 0.000000000000000004 STRK")).toBeDefined();
     expect(within(row).getByRole("button", { name: "Copy recipient 3 address" })).toBeDefined();
   });
 

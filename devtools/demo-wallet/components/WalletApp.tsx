@@ -19,7 +19,7 @@ import {
   withWatched,
 } from "@/lib/accounts";
 import { activityOf, ownRowHashes } from "@/lib/activity";
-import { formatAmount, formatDelta } from "@/lib/amounts";
+import { formatAmount, formatStrkValue, formatDelta } from "@/lib/amounts";
 import { type BalanceChange, type BalanceSnapshot, type TrackedBalance, recoverBalance, rewindBalance, withSnapshot } from "@/lib/balanceHistory";
 import {
   POLL_MS,
@@ -841,6 +841,7 @@ export function WalletApp() {
 
   const myTracked = active === undefined ? undefined : tracked[active.address];
   const myAccount = myTracked?.account;
+  const balanceText = myAccount === undefined ? "…" : formatStrkValue(myAccount.balance);
   const [blockNotice, setBlockNotice] = useState<string>();
   const positions = useRef({ Wallet: 0, Explorer: 0 });
   useLayoutEffect(() => {
@@ -1152,10 +1153,10 @@ export function WalletApp() {
                     {myAccount && <span className="mono">Nonce {myAccount.nonce}</span>}
                   </div>
                   <div className="balance-line">
-                    <span className={myAccount && myAccount.balance.length > 16 ? "balance long" : "balance"}>
-                      {myAccount === undefined ? "…" : formatAmount(myAccount.balance)}
+                    <span className={balanceText.length > 16 ? "balance long" : "balance"}>
+                      {balanceText}
                     </span>
-                    <span className="units">units</span>
+                    <span className="units">STRK</span>
                   </div>
                   {myAccount === undefined ? (
                     <span className="label">Reading the account…</span>

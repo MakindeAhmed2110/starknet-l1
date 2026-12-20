@@ -1,43 +1,37 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_AMOUNT, formatAmount, formatDelta, offeredPrice, offeredPriceAtLeast, parseAmountInput } from "./amounts";
+import { MAX_AMOUNT, formatAmount, formatDelta, formatStrkValue, offeredPrice, offeredPriceAtLeast, parseAmountInput } from "./amounts";
 
-describe("formatAmount", () => {
-  it("groups digits by threes", () => {
-    expect(formatAmount("0")).toBe("0");
-    expect(formatAmount("999")).toBe("999");
-    expect(formatAmount("1000")).toBe("1,000");
-    expect(formatAmount("1000000000000000")).toBe("1,000,000,000,000,000");
-    expect(formatAmount(1250000n)).toBe("1,250,000");
+describe("STRK amounts", () => {
+  it("keeps the smallest unit and groups only whole STRK", () => {
+    expect(formatAmount("0")).toBe("0 STRK");
+    expect(formatAmount("1")).toBe("0.000000000000000001 STRK");
+    expect(formatAmount(1250000000000000000001n)).toBe("1,250.000000000000000001 STRK");
+    expect(formatDelta(250000000000000000n)).toBe("+0.25 STRK");
+    expect(formatDelta(-1n)).toBe("−0.000000000000000001 STRK");
+    expect(formatDelta(0n)).toBe("0 STRK");
   });
-});
 
-describe("formatDelta", () => {
-  it("writes the sign, with a true minus", () => {
-    expect(formatDelta(250000n)).toBe("+250,000");
-    expect(formatDelta(-1106096n)).toBe("−1,106,096");
-    expect(formatDelta(0n)).toBe("0");
-  });
-});
-
-describe("parseAmountInput", () => {
-  it("reads digits with separators and drops leading zeros", () => {
-    expect(parseAmountInput("250000")).toEqual({ amount: "250000" });
-    expect(parseAmountInput(" 1,250,000 ")).toEqual({ amount: "1250000" });
-    expect(parseAmountInput("1_000")).toEqual({ amount: "1000" });
-    expect(parseAmountInput("007")).toEqual({ amount: "7" });
-    expect(parseAmountInput(MAX_AMOUNT.toString())).toEqual({ amount: MAX_AMOUNT.toString() });
+  it("converts grouped and fractional inputs to exact base units", () => {
+    expect(parseAmountInput(" 01,250.25 ")).toEqual({ amount: "1250250000000000000000" });
+    expect(parseAmountInput("1_000")).toEqual({ amount: "1000000000000000000000" });
+    expect(parseAmountInput(".5")).toEqual({ amount: "500000000000000000" });
+    for (const amount of [1n, 1000000000n, 10n ** 18n, MAX_AMOUNT]) {
+      expect(parseAmountInput(formatStrkValue(amount))).toEqual({ amount: amount.toString() });
+    }
   });
 
   it("refuses what is not an amount to send", () => {
     expect(parseAmountInput("")).toEqual({ error: "empty" });
     expect(parseAmountInput("   ")).toEqual({ error: "empty" });
-    expect(parseAmountInput("1.5")).toEqual({ error: "not-a-number" });
+    for (const input of [".", "1.2.3", "1,5", "1.0000000000000000001"]) {
+      expect(parseAmountInput(input)).toEqual({ error: "not-a-number" });
+    }
     expect(parseAmountInput("-5")).toEqual({ error: "not-a-number" });
     expect(parseAmountInput("1e6")).toEqual({ error: "not-a-number" });
     expect(parseAmountInput("0")).toEqual({ error: "zero" });
     expect(parseAmountInput("0,000")).toEqual({ error: "zero" });
-    expect(parseAmountInput((MAX_AMOUNT + 1n).toString())).toEqual({ error: "too-large" });
+    expect(parseAmountInput(formatStrkValue(MAX_AMOUNT + 1n))).toEqual({ error: "too-large" });
   });
 });
 

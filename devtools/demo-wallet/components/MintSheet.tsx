@@ -5,7 +5,7 @@ import { errorText } from "@/lib/errorText";
 import { useEffect, useRef, useState } from "react";
 
 import { type ActiveAccount, fundedKeyRef } from "@/lib/accounts";
-import { describeAmountInputError, formatAmount, offeredPrice, parseAmountInput } from "@/lib/amounts";
+import { describeAmountInputError, formatAmount, formatStrkValue, offeredPrice, parseAmountInput } from "@/lib/amounts";
 import { DEFAULT_MINT_AMOUNT, MAX_MINT_AMOUNT, MAX_MINT_ATTEMPTS, isFaucetBusy } from "@/lib/faucet";
 import type { AccountState, NodeApi } from "@/lib/nodeApi";
 import { type SentTransaction, describeSent } from "@/lib/sentLog";
@@ -42,7 +42,7 @@ type Step =
  */
 export function MintSheet(props: MintSheetProps) {
   const faucetKey = fundedKeyRef(props.networkId, props.schemes, props.faucetIndex);
-  const [amountText, setAmountText] = useState(formatAmount(DEFAULT_MINT_AMOUNT));
+  const [amountText, setAmountText] = useState(formatStrkValue(DEFAULT_MINT_AMOUNT));
   const [faucet, setFaucet] = useState<{ address: string; state: AccountState | undefined }>();
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined });
 
@@ -165,15 +165,15 @@ export function MintSheet(props: MintSheetProps) {
         {step.kind === "form" && (
           <>
             <div className="field">
-              <label htmlFor="mint-amount">Amount</label>
+              <label htmlFor="mint-amount">Amount (STRK)</label>
               <input
                 id="mint-amount"
                 value={amountText}
                 onChange={(event) => setAmountText(event.target.value)}
-                inputMode="numeric"
+                inputMode="decimal"
                 autoComplete="off"
               />
-              <span className="hint">In base units, at most {formatAmount(MAX_MINT_AMOUNT)} at a time.</span>
+              <span className="hint">At most {formatAmount(MAX_MINT_AMOUNT)} at a time.</span>
             </div>
             <dl className="facts">
               <dt>From the faucet</dt>

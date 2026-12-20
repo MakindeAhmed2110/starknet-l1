@@ -7,7 +7,7 @@ import { SigningActions } from "./GuardianSigning";
 import { useState } from "react";
 
 import { type ActiveAccount, type ReplacementKey, submitKeepingKeys } from "@/lib/accounts";
-import { formatAmount, offeredPrice } from "@/lib/amounts";
+import { formatAmount, formatCount, offeredPrice } from "@/lib/amounts";
 import { describeRule, sameRule } from "@/lib/policyChange";
 import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
 import { errorText } from "@/lib/errorText";
@@ -362,7 +362,7 @@ function RecoverReview(props: {
         <dt>Fee, at most</dt>
         <dd>{formatAmount(preview.maxFee)}</dd>
         <dt className="small">Gas</dt>
-        <dd className="small">{formatAmount(String(preview.gas))}</dd>
+        <dd className="small">{formatCount(preview.gas)}</dd>
         <dt>Balance after</dt>
         <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
       </dl>
@@ -378,7 +378,7 @@ function RecoverReview(props: {
         <dl className="facts unchecked">
           <dt>Nonce, priority, signers</dt>
           <dd className="num">
-            {review.request.nonce} · {review.request.priority} · guardian
+            {review.request.nonce} · {formatAmount(review.request.priority)} · guardian
           </dd>
           <dt>Expected</dt>
           <dd>{review.expectation.text}</dd>
