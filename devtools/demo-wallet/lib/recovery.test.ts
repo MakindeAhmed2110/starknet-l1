@@ -45,7 +45,7 @@ describe("recovery rules", () => {
   });
 
   it("proposes the policy with the new keys in place of its keys, or beside them, in the ledger's order", () => {
-    expect(withNewKeys({ ...policy, keys: [{ slots: [OLD] }, { slots: [NEW] }] }, [NEW], true)).toEqual({
+    expect(withNewKeys({ ...policy, keys: [{ slots: [OLD] }, { slots: [NEW] }] }, [{ slots: [NEW] }], true)).toEqual({
       ...policy,
       keys: [{ slots: [NEW] }],
     });
@@ -53,7 +53,7 @@ describe("recovery rules", () => {
     const lowTag = { schemeType: 1, publicKey: "0x" + "ff".repeat(32) };
     const between = { schemeType: 2, publicKey: "0x" + "ab".repeat(32) };
     const twoSlots = { slots: [OLD, { schemeType: 3, publicKey: "0x" + "00".repeat(32) }] };
-    expect(withNewKeys({ ...policy, keys: [twoSlots] }, [NEW, lowTag, between], false).keys).toEqual([
+    expect(withNewKeys({ ...policy, keys: [twoSlots] }, [NEW, lowTag, between].map(slot => ({ slots: [slot] })), false).keys).toEqual([
       { slots: [lowTag] },
       twoSlots,
       { slots: [between] },
@@ -70,10 +70,10 @@ describe("recovery rules", () => {
       return { keySlot: { schemeType: 2, publicKey } } as KeyInfo;
     });
     const signer = { seedLength, loadKey } as unknown as SignerClient;
-    expect(await makeNewKeys(signer, scheme, 0)).toEqual({ newKeys: [], slots: [] });
+    expect(await makeNewKeys(signer, scheme, 0)).toEqual({ newKeys: [], logicalKeys: [] });
     expect(seedLength).not.toHaveBeenCalled();
     expect(loadKey).not.toHaveBeenCalled();
-    const { newKeys, slots } = await makeNewKeys(signer, scheme, 2);
+    const { newKeys, logicalKeys } = await makeNewKeys(signer, scheme, 2);
     expect(seedLength.mock.calls).toEqual([[scheme]]);
     expect(newKeys).toEqual([
       { scheme, seed: expect.stringMatching(/^0x[0-9a-f]{96}$/) },
@@ -81,7 +81,7 @@ describe("recovery rules", () => {
     ]);
     expect(new Set(newKeys.map(({ seed }) => seed)).size).toBe(2);
     expect(loadKey.mock.calls).toEqual(newKeys.map((newKey) => [{ kind: "seed", ...newKey }]));
-    expect(slots).toEqual(newKeys.map(({ seed }) => ({ schemeType: 2, publicKey: "0x" + seed.slice(2, 66) })));
+    expect(logicalKeys.map(key => key.slots[0])).toEqual(newKeys.map(({ seed }) => ({ schemeType: 2, publicKey: "0x" + seed.slice(2, 66) })));
   });
 
   it("describes the new keys a change makes, in place of the keys or beside them", () => {

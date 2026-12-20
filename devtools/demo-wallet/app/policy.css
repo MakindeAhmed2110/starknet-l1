@@ -3,6 +3,7 @@
   border-radius: var(--radius);
   max-height: calc(100dvh - 32px);
   container-type: inline-size;
+  scroll-padding-bottom: 78px;
   width: min(812px, 100%);
 }
 .policy-heading {
@@ -246,6 +247,10 @@
   cursor: default;
 }
 .policy-editor .sheet-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--panel);
   margin: 0;
   padding: 16px var(--space);
   border-top: 1px solid var(--line);
@@ -1291,4 +1296,26 @@
 
 .token .explorer-link {
   color: inherit;
+}
+
+.security.more h3 {
+  padding-top: 14px;
+}
+@media (max-width: 420px) {
+  .policy-review ~ .node-answer .facts {
+    grid-template-columns: 1fr;
+    gap: 3px;
+  }
+  .policy-review ~ .node-answer dd {
+    text-align: left;
+    margin-bottom: 6px;
+  }
+}
+.key-schemes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 0 14px;
+}
+.key-schemes .field {
+  min-width: 0;
 }

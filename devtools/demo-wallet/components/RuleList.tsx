@@ -174,7 +174,7 @@ export function RuleList({
           <div className="around rule-bottom">
             <button
               className="btn link"
-              disabled={list.length >= MAX_TRIPLETS}
+              disabled={list.length >= MAX_TRIPLETS + Number(checksOff)}
               onClick={() => {
                 const next = times
                   .map((_, index) => ({

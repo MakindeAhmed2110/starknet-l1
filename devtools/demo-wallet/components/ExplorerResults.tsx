@@ -114,7 +114,7 @@ export function AccountResult({ account, index, ...navigation }: AccountRead & N
   const [showPending, setShowPending] = useState(false);
   const proposal = showPending ? pendingChange : undefined;
   const policy = proposal?.proposedPolicy ?? inForce;
-  const { ruleRows, keysChanged, removed, added } = comparePolicies(inForce, policy);
+  const { ruleRows, keysChanged, guardianChanged, removed, added } = comparePolicies(inForce, policy);
   const name = index === undefined ? navigation.labelOf(address) : "Account " + index;
   const guardian = (value: string | null) => (value ? <AccountLink {...navigation} address={value} /> : "None");
   const thresholds = (field: "thresholdAsGuardian" | "thresholdAsWatcher") =>
@@ -168,13 +168,13 @@ export function AccountResult({ account, index, ...navigation }: AccountRead & N
             )}
             <Facts
               pairs={[
-                ...ruleRows.map(({ label, previous, next, changed }): [string, ReactNode] => [
+                ...ruleRows.map(({ label, previous, next, changed, movedFrom }): [string, ReactNode] => [
                   label,
-                  changed ? <RuleChange previous={previous} next={next} /> : describeRule(next!),
+                  changed ? <RuleChange previous={previous} next={next} movedFrom={movedFrom} /> : describeRule(next!),
                 ]),
                 [
                   "Guardian",
-                  policy.guardian === inForce.guardian ? (
+                  !guardianChanged ? (
                     guardian(policy.guardian)
                   ) : (
                     <Change previous={guardian(inForce.guardian)} next={guardian(policy.guardian)} />
@@ -214,9 +214,10 @@ export function AccountResult({ account, index, ...navigation }: AccountRead & N
               <Icon name="down" />
             </summary>
             {!inForce.keys && <p className="hint">The node has no public key for the original policy.</p>}
-            {keysChanged && inForce.keys && <PublicKeys keys={inForce.keys} side="Current" />}
+            {keysChanged && inForce.keys && <PublicKeys keys={inForce.keys} side="Current" compareWith={policy.keys ?? undefined} />}
             {policy.keys && (
-              <PublicKeys keys={policy.keys} side={proposal ? "Proposed" : "Current"} highlight={!!keysChanged} />
+              <PublicKeys keys={policy.keys} side={proposal ? "Proposed" : "Current"} highlight={!!keysChanged}
+                compareWith={inForce.keys ?? undefined} showRetained />
             )}
           </details>
           <details className="result-section policy-review">

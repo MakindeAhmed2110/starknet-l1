@@ -30,7 +30,7 @@ import type { ActionPreview, ActionRequest } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
 
 import { NodeAnswer } from "./NodeAnswer";
-import { SchemeSelect } from "./SchemeSelect";
+import { KeySchemes } from "./SchemeSelect";
 
 interface RecoverSheetProps {
   guardians?: GuardianWallet | undefined;
@@ -70,10 +70,11 @@ interface Review {
   /** The request reviewed, which Confirm signs. */
   request: ActionRequest;
   /**
-   * The new keys, one for each of the account's keys, which the wallet keeps before it shares the
+   * The primary and optional backup keys which the wallet keeps before it shares the
    * request or submits the recovery.
    */
   newKeys: NewKey[];
+  numNewKeys: number;
   /** The line the review and the sent log show for the new keys. */
   keysLine: string;
   rule: string;
@@ -104,7 +105,7 @@ type Step =
 /** The guardian alone replaces the account's keys with as many keys made in this browser. */
 export function RecoverSheet(props: RecoverSheetProps) {
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined, busy: false });
-  const [newScheme, setNewScheme] = useState(props.scheme);
+  const [choice, setChoice] = useState({ primary: props.scheme, backup: "" });
   const guardian = props.me.guardian;
   const policy = withOwnerKey(props.myAccount.policyState.inForce, props.me.keySlot);
   const [chosen, setChosen] = useState<number>();
@@ -145,7 +146,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
       }
       // A new key for each of the account's keys: every threshold of a policy is at most its number
       // of keys, so the recovered policy keeps the account's rules and thresholds as they are.
-      const { newKeys, slots } = await makeNewKeys(props.signer, newScheme, current.keys.length);
+      const { newKeys, logicalKeys } = await makeNewKeys(props.signer, choice.primary, current.keys.length, choice.backup);
       const request: ActionRequest = {
         network: props.networkId,
         nonce: mine.nonce,
@@ -153,7 +154,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
         priority: "1",
         signingMode: "guardian",
         sender: props.me.address,
-        action: { kind: "changePolicy", tripletIndex, proposedPolicy: withNewKeys(current, slots, true) },
+        action: { kind: "changePolicy", tripletIndex, proposedPolicy: withNewKeys(current, logicalKeys, true) },
       };
       const plan = await prepareSigning(props, mine, request);
       // A guardian-only reply is itself executable. Keep its keys before sharing the request,
@@ -179,7 +180,8 @@ export function RecoverSheet(props: RecoverSheetProps) {
           plan,
           request,
           newKeys,
-          keysLine: newKeysLine(newScheme, newKeys.length, true),
+          numNewKeys: logicalKeys.length,
+          keysLine: newKeysLine(choice.primary, logicalKeys.length, true, choice.backup),
           rule: row === undefined ? "none" : describeRule(row),
           delaySeconds: DELAY_SECONDS[row?.delay ?? 0]!,
           now,
@@ -224,7 +226,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
       };
       props.onSent(sent);
       setStep({
-        kind: "done", sent, external: !!review.plan.external, expectation: review.expectation, numNewKeys: review.newKeys.length,
+        kind: "done", sent, external: !!review.plan.external, expectation: review.expectation, numNewKeys: review.numNewKeys,
       });
     } catch (error) {
       setStep({ kind: "form", error: errorText(error), busy: false });
@@ -270,10 +272,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
                 for this account with {theNewKeys(numKeys)}.
               </p>
             )}
-            {props.schemes.length > 1 && (
-              <SchemeSelect id="recover-new-scheme" label={`Scheme of ${theNewKeys(numKeys)}`} schemes={props.schemes}
-                value={newScheme} onChange={setNewScheme} />
-            )}
+            <KeySchemes schemes={props.schemes} value={choice} onChange={setChoice} />
             {step.error !== undefined && <p className="error">{step.error}</p>}
             <div className="sheet-actions">
               <button className="btn" onClick={props.onClose}>

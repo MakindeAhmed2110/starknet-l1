@@ -9,6 +9,7 @@ use crate::action::{
     tx_body, unsigned_transaction,
 };
 use crate::hex_bytes::{from_hex_capped, to_hex};
+use crate::invalid_policy::invalid_policy_bytes;
 use crate::policy_fields::policy_from_view;
 use crate::transaction_view::{PolicyView, policy_view, view_transaction};
 use crate::wallet_account::WalletAccount;
@@ -161,6 +162,18 @@ pub fn check_policy(policy_json: &str) -> Result<Option<String>, JsError> {
     Ok(policy_from_view(&proposal)
         .err()
         .map(|error| error.to_string()))
+}
+
+/// An unsigned negative test for the node's policy decoder. No signing key is involved.
+///
+/// # Errors
+///
+/// Rejects a malformed request, a decodable transaction or a failure unrelated to policy decoding.
+#[wasm_bindgen(js_name = encodeInvalidPolicy)]
+pub fn encode_invalid_policy(request_json: &str) -> Result<String, JsError> {
+    let request = parse_json::<ActionRequest>(request_json)?;
+    let (bytes, expected) = invalid_policy_bytes(&request).map_err(to_js_error)?;
+    to_json(&serde_json::json!({ "raw": to_hex(&bytes), "expected": expected }))
 }
 
 /// The transaction `raw_hex` encodes, as a `TransactionView` in JSON.

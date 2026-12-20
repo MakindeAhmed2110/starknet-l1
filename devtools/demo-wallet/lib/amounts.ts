@@ -27,7 +27,7 @@ export type AmountInputError = "empty" | "not-a-number" | "zero" | "too-large";
  * The amount a person typed, as a canonical decimal string: digits, with commas, spaces and
  * underscores between them allowed and dropped. Leading zeros are dropped too.
  */
-export function parseAmountInput(text: string): { amount: string } | { error: AmountInputError } {
+export function parseAmountInput(text: string, allowZero = false): { amount: string } | { error: AmountInputError } {
   const compact = text.trim().replace(/[,_\s]/g, "");
   if (compact === "") {
     return { error: "empty" };
@@ -36,7 +36,7 @@ export function parseAmountInput(text: string): { amount: string } | { error: Am
     return { error: "not-a-number" };
   }
   const value = BigInt(compact);
-  if (value === 0n) {
+  if (!allowZero && value === 0n) {
     return { error: "zero" };
   }
   if (value > MAX_AMOUNT) {

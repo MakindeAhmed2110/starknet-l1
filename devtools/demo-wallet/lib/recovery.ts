@@ -35,47 +35,50 @@ export function withRecoveryRow(policy: PolicyView, on: boolean, delay: number):
 /** A key a change makes in this browser: its scheme and the seed it derives from. */
 export type NewKey = Pick<ReplacementKey, "scheme" | "seed">;
 
-/**
- * `count` keys of `scheme`, each from a fresh seed made in this browser: the new keys, which the
- * wallet keeps before anyone can submit the change that names them, and their slots, in the same
- * order, which that change proposes.
- */
+/** Keep seeds separately, but group primary and backup slots into a single owner for the policy. */
 export async function makeNewKeys(
   signer: SignerClient,
   scheme: string,
   count: number,
-): Promise<{ newKeys: NewKey[]; slots: KeySlot[] }> {
+  backup = "",
+): Promise<{ newKeys: NewKey[]; logicalKeys: PolicyView["keys"] }> {
   const newKeys: NewKey[] = [];
-  const slots: KeySlot[] = [];
-  if (count === 0) return { newKeys, slots };
-  const seedLength = await signer.seedLength(scheme);
+  const logicalKeys: PolicyView["keys"] = [];
+  if (count === 0) return { newKeys, logicalKeys };
+  const lengths = await Promise.all((backup ? [scheme, backup] : [scheme]).map(async name => ({
+    scheme: name, length: await signer.seedLength(name),
+  })));
   for (let index = 0; index < count; index++) {
-    const seed = randomSeedHex(seedLength);
-    newKeys.push({ scheme, seed });
-    slots.push((await signer.loadKey({ kind: "seed", scheme, seed })).keySlot);
+    const slots: KeySlot[] = [];
+    for (const { scheme, length } of lengths) {
+      const seed = randomSeedHex(length);
+      newKeys.push({ scheme, seed });
+      slots.push((await signer.loadKey({ kind: "seed", scheme, seed })).keySlot);
+    }
+    logicalKeys.push({ slots });
   }
-  return { newKeys, slots };
+  return { newKeys, logicalKeys };
 }
 
 /**
  * The line a change that makes `count` new keys of `scheme` shows for them: they replace the
  * account's keys when `replaces`, and join them when not.
  */
-export function newKeysLine(scheme: string, count: number, replaces: boolean): string {
+export function newKeysLine(scheme: string, count: number, replaces: boolean, backup = ""): string {
   const keys = count === 1 ? `one new ${scheme} key` : `${count} new ${scheme} keys`;
-  return `Keys · ${keys}, made in this browser${replaces ? "" : ", beside the keys in force"}`;
+  return `Keys · ${keys}${backup ? ` with ${backup} backup` : ""}, made in this browser${replaces ? "" : ", beside the keys in force"}`;
 }
 
 /** "the new key" or "the new keys", as `count` asks. */
 export const theNewKeys = (count: number): string => (count === 1 ? "the new key" : "the new keys");
 
 /**
- * `policy` with a key of one slot for each of `added`, in place of its keys when `replaces` and
+ * `policy` with the logical keys in `added`, in place of its keys when `replaces` and
  * beside them when not, in the order the ledger requires: by first slot, which orders by scheme
  * tag, then by public key.
  */
-export function withNewKeys(policy: PolicyView, added: KeySlot[], replaces: boolean): PolicyView {
-  const keys = [...(replaces ? [] : policy.keys), ...added.map((slot) => ({ slots: [slot] }))];
+export function withNewKeys(policy: PolicyView, added: PolicyView["keys"], replaces: boolean): PolicyView {
+  const keys = [...(replaces ? [] : policy.keys), ...added];
   keys.sort(({ slots: [first] }, { slots: [second] }) => {
     // Every logical key has a first slot. Public keys of one scheme have one length, so their
     // lowercase hex orders as their bytes do.

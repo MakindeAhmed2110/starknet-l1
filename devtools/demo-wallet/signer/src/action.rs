@@ -157,6 +157,8 @@ pub enum ActionError {
     ZeroAmount { index: usize },
     /// An index above the protocol limit.
     InvalidTripletIndex,
+    /// The unchecked policy test did not produce a policy decoding error.
+    NotInvalidPolicy,
     /// An invalid alert level.
     AlertLevel { level: u8 },
     /// A field of a policy or of a change is malformed.
@@ -204,6 +206,7 @@ impl fmt::Display for ActionError {
             ),
             Self::ZeroAmount { index } => write!(formatter, "transfer {index} moves nothing"),
             Self::InvalidTripletIndex => formatter.write_str("invalid triplet index"),
+            Self::NotInvalidPolicy => formatter.write_str("expected an invalid policy change"),
             Self::AlertLevel { level } => write!(formatter, "invalid alert level {level}"),
             Self::Policy(error) => write!(formatter, "{error}"),
             Self::Overflow => write!(formatter, "an amount or a fee does not fit 128 bits"),
@@ -333,7 +336,7 @@ fn transfer_list(
     Ok(Transfers::new(transfers).expect("at most MAX_RECIPIENTS transfers, checked above"))
 }
 
-fn amount_field(field: &str, text: &str) -> Result<u128, ActionError> {
+pub(crate) fn amount_field(field: &str, text: &str) -> Result<u128, ActionError> {
     parse_amount(text).map_err(|error| ActionError::Amount {
         field: field.to_owned(),
         error,

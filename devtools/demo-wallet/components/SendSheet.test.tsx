@@ -318,6 +318,23 @@ describe("SendSheet", () => {
     expect(screen.getByText('Line 1 is not a recipient and an amount: "500".')).toBeDefined();
   });
 
+  it.each([true, false])("accepts a typed zero only when checks are off (%s)", async checksOff => {
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, totalAmount: "0" });
+    renderSheet({ previewAction }, node(), vi.fn(), checksOff);
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: recipient } });
+    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    if (checksOff) {
+      await screen.findByRole("button", { name: "Send unchecked" });
+      expect(previewAction.mock.calls[0]![1].action).toMatchObject({
+        allowZeroAmounts: true, transfers: [{ recipient, amount: "0" }],
+      });
+    } else {
+      expect(screen.getByText("Send more than 0.")).toBeTruthy();
+      expect(previewAction).not.toHaveBeenCalled();
+    }
+  });
+
   it("signs an empty transfer only after the last row is removed", async () => {
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, totalAmount: "0" });
     const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);

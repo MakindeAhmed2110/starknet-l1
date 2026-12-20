@@ -16,6 +16,7 @@ mod decimal_amount;
 #[cfg(test)]
 mod funded_account_test;
 mod hex_bytes;
+mod invalid_policy;
 mod js_api;
 mod mnemonic_account;
 mod policy_fields;
@@ -30,7 +31,10 @@ pub use action::{
 };
 pub use decimal_amount::{AmountError, parse_amount};
 pub use hex_bytes::{HexError, from_hex, from_hex_capped, parse_address, parse_digest, to_hex};
-pub use js_api::{WalletKey, block_gas_limit, check_policy, decode_transaction_json, seed_length};
+pub use js_api::{
+    WalletKey, block_gas_limit, check_policy, decode_transaction_json, encode_invalid_policy,
+    seed_length,
+};
 pub use mnemonic_account::{
     AccountIndex, AccountIndexError, BIP39_SEED_BYTES, MAX_ACCOUNT_INDEX, key_of_mnemonic_account,
 };

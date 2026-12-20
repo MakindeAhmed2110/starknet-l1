@@ -40,6 +40,29 @@ describe("complete policy changes", () => {
     expect(changed({ ...second, publicKey: address(9) })).toMatchObject({ count: 1, keysChanged: true });
   });
 
+  it("matches retained rules across additions and removals and still reports reordering", () => {
+    const one = row, two = { ...row, delay: 2 }, three = { ...row, delay: 3 };
+    const before = { ...policy, transferTriplets: [one, two, three] };
+    const diff = (...transferTriplets: typeof row[]) =>
+      comparePolicies(before, { ...policy, transferTriplets }).ruleRows.filter(rule => rule.changed);
+    expect(diff(two, three)).toMatchObject([{ previous: one, next: undefined }]);
+    expect(diff(one, one, two, three)).toMatchObject([{ previous: undefined, next: one }]);
+    expect(diff(two, three, one).map(rule => rule.movedFrom)).toEqual([2, 3, 1]);
+    const four = { ...row, delay: 4 };
+    expect(diff(two, three, four)).toMatchObject([
+      { previous: undefined, next: four }, { previous: one, next: undefined },
+    ]);
+    expect(diff(one, four, three)).toMatchObject([{ previous: two, next: four }]);
+  });
+
+  it("counts duplicate watchtowers once per added occurrence and ignores casing and ordering", () => {
+    const a = address(10), b = address(11);
+    const before = { ...policy, guardian: a, watchers: [a, b] };
+    const after = { ...before, guardian: a.toUpperCase(), watchers: [b, a.toUpperCase()] };
+    expect(comparePolicies(before, after).count).toBe(0);
+    expect(comparePolicies(before, { ...after, watchers: [b, a, b] })).toMatchObject({ added: [b], removed: [], count: 1 });
+  });
+
   it("orders watchers and preserves slot and triplet order", () => {
     const proposed = changeFrom(policy, { ...formOf(policy), transferTriplets: [{ ...row, delay: 3 }], watchers: [address(7), address(2)] });
     expect(proposed.watchers).toEqual([address(2), address(7)]);

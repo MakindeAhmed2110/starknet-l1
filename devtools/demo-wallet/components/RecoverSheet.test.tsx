@@ -234,14 +234,34 @@ describe("RecoverSheet", () => {
     expect(onSent.mock.calls[0]![0]).toMatchObject({ kind: "change", from: ME, nonce: 4, hash: signed.hash });
   });
 
-  it("shows no scheme picker on a network of one scheme", () => {
+  it("shows the single primary and still offers a backup", () => {
     renderSheet(true, { schemes: [scheme] });
-    expect(screen.queryByLabelText("Scheme of the new key")).toBeNull();
+    expect(screen.getByLabelText("Primary signature scheme")).toHaveProperty("disabled", true);
+    expect(screen.getByLabelText("Backup scheme")).toHaveProperty("value", "");
+  });
+
+  it("clears an incompatible backup when the primary family changes and stores both recovery slots", async () => {
+    const sha = "SLH-DSA-SHA2-128f";
+    const { loadKey, onSent, onKeepReplacementKey, previewAction } = renderSheet(true, { schemes: [scheme, sha] });
+    const backup = screen.getByLabelText("Backup scheme");
+    fireEvent.change(backup, { target: { value: sha } });
+    fireEvent.change(screen.getByLabelText("Primary signature scheme"), { target: { value: sha } });
+    expect(backup).toHaveProperty("value", "");
+    fireEvent.change(backup, { target: { value: scheme } });
+    loadKey.mockResolvedValueOnce({ ...newKey, scheme: sha, keySlot: { schemeType: 4, publicKey: ME } });
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    await screen.findByText(`Keys · one new ${sha} key with ${scheme} backup, made in this browser`);
+    expect(previewAction.mock.calls[0]![1].action).toMatchObject({
+      proposedPolicy: { keys: [{ slots: [{ schemeType: 4, publicKey: ME }, newKey.keySlot] }] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign as the guardian" }));
+    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+    expect(onKeepReplacementKey.mock.calls.map(([key]) => key.scheme)).toEqual([sha, scheme]);
   });
 
   it("makes the new key of another scheme the network accepts, when picked", async () => {
     const { seedLength, loadKey, onSent, onKeepReplacementKey } = renderSheet(true);
-    const picker = screen.getByLabelText("Scheme of the new key") as HTMLSelectElement;
+    const picker = screen.getByLabelText("Primary signature scheme") as HTMLSelectElement;
     expect(picker.value).toBe(scheme);
     fireEvent.change(picker, { target: { value: OTHER_SCHEME } });
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
@@ -306,7 +326,7 @@ describe("RecoverSheet", () => {
     const { previewAction, onSent, loadKey } = renderSheet(true, { inForce: threeKeys });
     loadKey.mockImplementation(keyOfSeed);
     expect(screen.getByText(/replaces the account's 3 keys with 3 new keys/)).toBeTruthy();
-    expect(screen.getByLabelText("Scheme of the new keys")).toBeTruthy();
+    expect(screen.getByLabelText("Primary signature scheme")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     expect(await screen.findByText("Keys · 3 new SLH-BLAKE2s-128s keys, made in this browser")).toBeTruthy();
     const seeds = loadKey.mock.calls.map(([ref]) => (ref.kind === "seed" ? ref.seed : ""));

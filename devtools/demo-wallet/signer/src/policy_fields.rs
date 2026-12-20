@@ -90,7 +90,7 @@ fn logical_key(key: &LogicalKeyView) -> Result<LogicalKey, PolicyFieldError> {
     LogicalKey::new(public_key(first)?, second).map_err(|_| PolicyFieldError::InvalidSlots)
 }
 
-fn public_key(slot: &KeyView) -> Result<PublicKey, PolicyFieldError> {
+pub(crate) fn public_key(slot: &KeyView) -> Result<PublicKey, PolicyFieldError> {
     let scheme = decode_exact::<SignatureScheme>(&[slot.scheme_type])
         .map_err(|_| PolicyFieldError::InvalidScheme(slot.scheme_type))?;
     let bytes = parse_digest(&slot.public_key).map_err(PolicyFieldError::InvalidHex)?;

@@ -1202,7 +1202,7 @@ export function WalletApp() {
                 )}
                 <div className="actions account-actions">
                   <button className="btn primary" onClick={() => setSheet("send")}
-                    disabled={!ready || waiting || myAccount === undefined || myAccount.balance === "0"}>
+                    disabled={!ready || waiting || myAccount === undefined || (!checksOff && myAccount.balance === "0")}>
                     <Icon name="out" /> Send
                   </button>
                   <button className="btn" onClick={() => setSheet("receive")}>
@@ -1233,7 +1233,7 @@ export function WalletApp() {
                       Recover
                     </button>
                   )}
-                  {myWatchtower && (
+                  {(myWatchtower || checksOff) && (
                     <button className="btn" onClick={() => setSheet("alert")} disabled={!ready || waiting || myAccount === undefined}>
                       Alert
                     </button>

@@ -18,7 +18,7 @@ import {
   withSender,
 } from "@/lib/accounts";
 import { isRecoveryRow, makeNewKeys, type NewKey, newKeysLine, theNewKeys, withNewKeys, withRecoveryRow } from "@/lib/recovery";
-import { SchemeSelect } from "./SchemeSelect";
+import { KeySchemes } from "./SchemeSelect";
 import { formatAmount, offeredPriceAtLeast } from "@/lib/amounts";
 import {
   CHANGE_FAULTS,
@@ -38,13 +38,14 @@ import {
   formOf,
 } from "@/lib/policyChange";
 import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
-import { type Expectation, pendingStop, tamperRaw } from "@/lib/faults";
+import { type Expectation, pendingStop, refused, tamperRaw } from "@/lib/faults";
 import {
   type AccountState,
   type DelayParams,
   MAX_GUARDIAN_SIGNATURES,
   MAX_KEYS,
   MAX_TRIPLETS,
+  type SubmitOutcome,
   type NodeApi,
   withOwnerKey,
 } from "@/lib/nodeApi";
@@ -120,11 +121,22 @@ interface Review {
   signingScheme: string;
   /** The keys the change makes in this browser: the account's new keys once it is in force. */
   newKeys: NewKey[];
+  numNewKeys: number;
 }
 
 type Step =
   | { kind: "form"; error: string | undefined; busy: boolean }
-  | { kind: "rejected"; before: PolicyView; after: PolicyView; reason: string }
+  | {
+      kind: "test";
+      before: PolicyView;
+      after: PolicyView;
+      reason: string;
+      raw: string;
+      expected: string;
+      busy: boolean;
+      error?: string;
+      answer?: SubmitOutcome;
+    }
   | { kind: "review"; review: Review }
   | { kind: "signing"; review: Review }
   | {
@@ -169,11 +181,13 @@ function PolicyEditor(props: PolicySheetProps) {
   const [form, setForm] = useState(() => formOf(inForce));
   const [rotate, setRotate] = useState(false);
   const [numAddedKeys, setNumAddedKeys] = useState(0);
-  const [newScheme, setNewScheme] = useState(props.scheme);
+  const [choice, setChoice] = useState({ primary: props.scheme, backup: "" });
   const [index, setIndex] = useState(defaultIndex);
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined, busy: false });
   const [pickedFault, setFault] = useState<ChangeFaultId>("none");
   const fault = props.checksOff ? pickedFault : "none";
+  const faultLabel = CHANGE_FAULTS.find(item => item.id === fault)?.label;
+  const skipsFault = fault === "badSignature" || fault === "truncated";
   const seededFrom = useRef(JSON.stringify(inForce));
   useEffect(() => {
     const seed = JSON.stringify(inForce);
@@ -204,7 +218,7 @@ function PolicyEditor(props: PolicySheetProps) {
     !firstChange ||
     (recovery
       ? !props.checksOff && form.changePolicyTriplets.every(isRecoveryRow)
-      : (!props.checksOff && form.guardian === null) || form.changePolicyTriplets.length >= MAX_TRIPLETS);
+      : (!props.checksOff && form.guardian === null) || form.changePolicyTriplets.length >= MAX_TRIPLETS + Number(props.checksOff));
   const guardian = form.guardian === null ? null : labelOf(form.guardian);
   function recoveryHint() {
     if (!firstChange) return "Add a policy rule first. Recovery uses its delay.";
@@ -229,11 +243,12 @@ function PolicyEditor(props: PolicySheetProps) {
   // The keys this wallet signs with once the change is in force.
   const numHeldKeys = (rotate ? 0 : props.me.ownerKeys.length) + numNewKeys;
   // How many keys the form can add beside the keys in force, or beside a rotation's one key.
-  const maxAddedKeysWhen = (rotating: boolean) => MAX_KEYS - (rotating ? 1 : policy.keys.length);
+  const maxAddedKeysWhen = (rotating: boolean) =>
+    MAX_KEYS + Number(props.checksOff) - (rotating ? 1 : policy.keys.length);
   const maxAddedKeys = maxAddedKeysWhen(rotate);
   const changes = comparePolicies(policy, edited).count + Number(numNewKeys > 0);
   // A threshold above the proposed keys, such as one a rotation to fewer keys leaves, is for the
-  // user to lower before Review. With the checks off, Review shows the ledger's refusal of it.
+  // user to lower before Review. With checks off, Review offers an unsigned policy test.
   const thresholdAboveKeys =
     !props.checksOff &&
     mode === "change" &&
@@ -262,8 +277,8 @@ function PolicyEditor(props: PolicySheetProps) {
       const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
       if (pendingError !== undefined) return fail(pendingError);
       // New keys are made at Review, so the preview signs over the policy that names them.
-      const { newKeys, slots: newSlots } = await makeNewKeys(props.signer, newScheme, numNewKeys);
-      const proposedPolicy = newKeys.length === 0 ? edited : withNewKeys(edited, newSlots, rotate);
+      const { newKeys, logicalKeys } = await makeNewKeys(props.signer, choice.primary, numNewKeys, choice.backup);
+      const proposedPolicy = newKeys.length === 0 ? edited : withNewKeys(edited, logicalKeys, rotate);
       if (mode === "change" && changes === 0) {
         const text = "Nothing differs from the policy in force. To cancel the waiting transfers, pick that instead.";
         if (!props.checksOff) return fail(text);
@@ -285,10 +300,12 @@ function PolicyEditor(props: PolicySheetProps) {
         },
         context,
       );
+      const request = withSender(props.me, actionOf(draft, props.networkId, props.nextBasePrice));
       if (props.checksOff) {
         const reason = await props.signer.checkPolicy(draft.proposedPolicy);
         if (reason !== null) {
-          return setStep({ kind: "rejected", before: policy, after: draft.proposedPolicy, reason });
+          const test = await props.signer.encodeInvalidPolicy({ ...request, sender: props.me.address });
+          return setStep({ kind: "test", before: policy, after: draft.proposedPolicy, reason, ...test, busy: false });
         }
       }
       const broken = brokenChangeRule(draft, context);
@@ -302,7 +319,6 @@ function PolicyEditor(props: PolicySheetProps) {
            proposedPolicy.changePolicyTriplets.some((row) => row.guardianRequired))) {
         await props.guardians.resolve(proposedPolicy.guardian);
       }
-      const request = withSender(props.me, actionOf(draft, props.networkId, props.nextBasePrice));
       const plan = await prepareSigning(props, mine, request);
       const preview = await props.signer.previewAction(props.me.key, request, {
         policy,
@@ -318,7 +334,7 @@ function PolicyEditor(props: PolicySheetProps) {
           cancelOnly: mode === "cancel",
           lines: [
             ...describeChange(draft.proposedPolicy, labelOf),
-            ...(newKeys.length === 0 ? [] : [newKeysLine(newScheme, newKeys.length, rotate)]),
+            ...(newKeys.length === 0 ? [] : [newKeysLine(choice.primary, numNewKeys, rotate, choice.backup)]),
           ],
           delaySeconds: DELAY_SECONDS[policy.changePolicyTriplets[draft.tripletIndex]?.delay ?? 0]!,
           now,
@@ -332,10 +348,23 @@ function PolicyEditor(props: PolicySheetProps) {
           plan,
           signingScheme: props.scheme,
           newKeys,
+          numNewKeys,
         },
       });
     } catch (error) {
       fail(errorText(error));
+    }
+  }
+
+  async function submitTest() {
+    if (!props.checksOff || step.kind !== "test" || step.busy || step.answer) return;
+    setStep({ ...step, busy: true, error: undefined });
+    try {
+      // Decode failures have no transaction ID and must never hold a nonce in Activity.
+      const answer = await props.api.submit(step.raw);
+      setStep({ ...step, answer, error: undefined });
+    } catch (error) {
+      setStep({ ...step, error: errorText(error) });
     }
   }
 
@@ -377,7 +406,7 @@ function PolicyEditor(props: PolicySheetProps) {
         kind: "done",
         sent,
         expectation: review.expectation,
-        numNewKeys: review.newKeys.length,
+        numNewKeys: review.numNewKeys,
         signingScheme: review.signingScheme,
       });
     } catch (error) {
@@ -477,6 +506,7 @@ function PolicyEditor(props: PolicySheetProps) {
               {section === "Watchtowers" && (
                 <Watchtowers
                   key={JSON.stringify(policy)}
+                  checksOff={props.checksOff}
                   watchers={form.watchers}
                   onChange={(watchers) => setForm({ ...form, watchers })}
                   query={query}
@@ -521,7 +551,7 @@ function PolicyEditor(props: PolicySheetProps) {
                     </label>
                   </div>
                   <details className="more" open={props.checksOff || numNewKeys > 0 || !form.guardian}>
-                    <summary>Alerts &amp; signing keys <Icon name="down" size={14} /></summary>
+                    <summary>Alerts &amp; role thresholds <Icon name="down" size={14} /></summary>
                     <div className="security">
                       {props.checksOff || numProposedKeys > 1 || thresholdAboveKeys ? (
                         <>
@@ -562,52 +592,51 @@ function PolicyEditor(props: PolicySheetProps) {
                           />
                         </label>
                       )}
-                      <label className="security-row">
-                        <span>
-                          <strong>Replace signing key</strong>
-                          <span className="hint">
-                            Create a key in this browser. The address stays the same. The wallet switches keys when the
-                            change takes effect.
-                          </span>
-                        </span>
-                        <input
-                          type="checkbox"
-                          role="switch"
-                          aria-label="Replace signing key"
-                          checked={rotate}
-                          onChange={(e) => {
-                            setRotate(e.target.checked);
-                            setNumAddedKeys((added) => Math.min(added, maxAddedKeysWhen(e.target.checked)));
-                          }}
-                        />
-                      </label>
-                      <div className="field">
-                        <label htmlFor="policy-added-keys">
-                          {rotate ? "More new keys, beside the new key" : "Add keys made in this browser"}
-                        </label>
-                        <select
-                          id="policy-added-keys"
-                          value={numAddedKeys}
-                          onChange={(e) => setNumAddedKeys(Number(e.target.value))}
-                        >
-                          {Array.from({ length: maxAddedKeys + 1 }, (_, count) => (
-                            <option key={count} value={count}>
-                              {count}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      {numNewKeys > 0 && props.schemes.length > 1 && (
-                        <SchemeSelect
-                          id="policy-new-scheme"
-                          label={`Scheme of ${theNewKeys(numNewKeys)}`}
-                          schemes={props.schemes}
-                          value={newScheme}
-                          onChange={setNewScheme}
-                        />
-                      )}
                     </div>
                   </details>
+                  <div className="security more">
+                    <h3>Signing keys</h3>
+                    <label className="security-row">
+                      <span>
+                        <strong>Replace signing key</strong>
+                        <span className="hint">
+                          Replace all current keys when the policy activates. The account address stays the same.
+                        </span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        aria-label="Replace signing key"
+                        checked={rotate}
+                        onChange={(e) => {
+                          setRotate(e.target.checked);
+                          setNumAddedKeys((added) => Math.min(added, maxAddedKeysWhen(e.target.checked)));
+                        }}
+                      />
+                    </label>
+                    <div className="field">
+                      <label htmlFor="policy-added-keys">
+                        {rotate ? "More new keys, beside the new key" : "Add keys made in this browser"}
+                      </label>
+                      <select
+                        id="policy-added-keys"
+                        value={numAddedKeys}
+                        onChange={(e) => setNumAddedKeys(Number(e.target.value))}
+                      >
+                        {Array.from({ length: maxAddedKeys + 1 }, (_, count) => (
+                          <option key={count} value={count}>
+                            {count}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {numProposedKeys > MAX_KEYS && <p className="hint">This exceeds the limit of {MAX_KEYS} owners.</p>}
+                    {numNewKeys > 0 ? (
+                      <KeySchemes schemes={props.schemes} value={choice} onChange={setChoice} />
+                    ) : (
+                      <p className="hint">Add or replace keys to choose their primary and backup schemes.</p>
+                    )}
+                  </div>
                 </>
               )}
               {mode === "cancel" && (
@@ -707,7 +736,7 @@ function PolicyEditor(props: PolicySheetProps) {
         </div>
       )}
 
-      {step.kind === "rejected" && (
+      {step.kind === "test" && (
         <>
           <PolicyComparison
             account={props.me.label}
@@ -716,17 +745,33 @@ function PolicyEditor(props: PolicySheetProps) {
             after={step.after}
             labelOf={labelOf}
           />
-          <div className="note warn policy-warning" role="alert">
-            <Icon name="alert" size={17} />
-            <div>
-              <strong>Rejected by the protocol</strong>
-              <p>{step.reason}</p>
-              <p>Checked locally with the node’s policy rules. Nothing was signed or sent.</p>
+          {step.answer ? (
+            <NodeAnswer
+              fault={skipsFault || fault === "none" ? "Invalid policy" : faultLabel}
+              expectation={refused(step.expected, `${step.expected} · ${step.reason}`)}
+              answer={step.answer}
+            />
+          ) : (
+            <div className="note warn policy-warning" role="alert">
+              <Icon name="alert" size={17} />
+              <div>
+                <strong>Expected rejection</strong>
+                <p>{step.reason}</p>
+                <p>Send this draft unsigned to test the node. It checks the policy before signatures.</p>
+              </div>
             </div>
-          </div>
+          )}
+          {skipsFault && <p className="hint">This unsigned test skips the “{faultLabel}” fault.</p>}
+          {step.error && <p className="error" role="alert">{step.error}</p>}
           <div className="sheet-actions">
-            <button className="btn" onClick={props.onClose}>Close</button>
-            <button className="btn primary" onClick={() => navigate(section)}>Edit policy</button>
+            <button className="btn" disabled={step.busy} onClick={() => navigate(section)}>Edit policy</button>
+            {step.answer ? (
+              <button className="btn primary" onClick={props.onClose}>Done</button>
+            ) : (
+              <button className="btn primary" disabled={step.busy} onClick={submitTest}>
+                {step.busy ? "Sending…" : "Send unchecked"}
+              </button>
+            )}
           </div>
         </>
       )}

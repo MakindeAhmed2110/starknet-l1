@@ -1,7 +1,7 @@
 import { type ReactNode, useState } from "react";
 
 import { schemeName } from "@/lib/networkSchemes.mjs";
-import { comparePolicies, describeRule, ownersText, ruleDelay, ruleSigners } from "@/lib/policyChange";
+import { comparePolicies, describeRule, matchingKey, ownersText, ruleDelay, sameSlot } from "@/lib/policyChange";
 import { ExplorerLink } from "./ExplorerLink";
 import { shortAddress } from "@/lib/recipient";
 import type { PolicyView, Triplet } from "@/lib/signer/protocol";
@@ -23,7 +23,7 @@ interface ComparisonProps {
 /** Both views use the snapshot priced at Review, even if the account changes before Confirm. */
 export function PolicyComparison({ account, cancelOnly, before, after, labelOf, guardianReview }: ComparisonProps) {
   const [full, setFull] = useState(false);
-  const { ruleRows, removed, added, keysChanged, count } = comparePolicies(before, after);
+  const { ruleRows, removed, added, keysChanged, guardianChanged, count } = comparePolicies(before, after);
   const multipleKeys = after.keys.length > 1 || (!full && before.keys.length > 1);
   return (
     <div className="policy-review">
@@ -54,26 +54,34 @@ export function PolicyComparison({ account, cancelOnly, before, after, labelOf, 
               <Icon name="key" size={17} />
               {full ? "Proposed signing" : "Signing"} {multipleKeys ? "keys" : "key"}
             </h3>
-            {!full && <PublicKeys keys={before.keys} side="Current" />}
-            <PublicKeys keys={after.keys} side="Proposed" highlight={!full} />
+            {!full && <PublicKeys keys={before.keys} side="Current" compareWith={after.keys} />}
+            <PublicKeys keys={after.keys} side="Proposed" highlight={!full} compareWith={full ? undefined : before.keys} />
             {keysChanged && (
               <p className="small">
-                The account address stays the same. The proposed {after.keys.length === 1 ? "key takes" : "keys take"} over
-                when the policy activates.
+                The account address stays the same.{" "}
+                {before.keys.some(({ slots }) => matchingKey(after.keys, slots))
+                  ? "Unchanged keys stay in place."
+                  : `The proposed ${after.keys.length === 1 ? "key takes" : "keys take"} over when the policy activates.`}
               </p>
             )}
           </section>
         )}
+        {full && after.transferTriplets.length === 0 && (
+          <div className="policy-item"><strong>Transfer rules</strong>None</div>
+        )}
+        {full && after.changePolicyTriplets.length === 0 && (
+          <div className="policy-item"><strong>Policy rules</strong>None</div>
+        )}
         {ruleRows.map(
-          ({ label, previous, next, changed }) =>
+          ({ label, previous, next, changed, movedFrom }) =>
             (full ? next !== undefined : changed) && (
               <div className="policy-item" key={label}>
                 <strong>{label}</strong>
-                {full ? describeRule(next!) : <RuleChange previous={previous} next={next} />}
+                {full ? describeRule(next!) : <RuleChange previous={previous} next={next} movedFrom={movedFrom} />}
               </div>
             )
         )}
-        {(full || before.guardian !== after.guardian) && (
+        {(full || guardianChanged) && (
           <div className="policy-item">
             <strong>Guardian</strong>
             {full ? (
@@ -146,20 +154,20 @@ function ReviewWatchtowers({
         <span className="policy-values-line">
           {full
             ? addresses.map((address, index) => (
-                <span key={address}>
+                <span key={address + index}>
                   {index > 0 && ", "}
                   <ExplorerLink kind="account" value={address}>
                     {labelOf(address) === address ? shortAddress(address) : labelOf(address)}
                   </ExplorerLink>
                 </span>
               ))
-            : addresses.map((address) =>
+            : addresses.map((address, index) =>
                 removed.includes(address) ? (
-                  <span className="minus token" key={address}>
+                  <span className="minus token" key={address + index}>
                     <ExplorerLink kind="account" value={address}>− {labelOf(address)}</ExplorerLink>
                   </span>
                 ) : (
-                  <span className="plus token" key={address}>
+                  <span className="plus token" key={address + index}>
                     <ExplorerLink kind="account" value={address}>+ {labelOf(address)}</ExplorerLink>
                   </span>
                 )
@@ -167,12 +175,12 @@ function ReviewWatchtowers({
           <Icon name="down" size={15} />
         </span>
       </summary>
-      {addresses.map((address) => {
+      {addresses.map((address, index) => {
         const name = labelOf(address);
         const custom = name === address || name === shortAddress(address);
         const wasRemoved = removed.includes(address);
         return (
-          <div className={"policy-address " + (full ? "" : wasRemoved ? "minus" : "plus")} key={address}>
+          <div className={"policy-address " + (full ? "" : wasRemoved ? "minus" : "plus")} key={address + index}>
             <strong>
               {!full && (wasRemoved ? "− Removed · " : "+ Added · ")}
               {custom ? "Custom address" : name}
@@ -185,26 +193,32 @@ function ReviewWatchtowers({
   );
 }
 
-export function PublicKeys({ keys, side, highlight = true }: {
+export function PublicKeys({ keys, side, compareWith, highlight = true, showRetained = false }: {
   keys: PolicyView["keys"];
   side: "Current" | "Proposed";
   highlight?: boolean;
+  compareWith?: PolicyView["keys"] | undefined;
+  showRetained?: boolean;
 }) {
   return keys.map(({ slots }, index) =>
     slots.map(({ publicKey, schemeType }, position) => {
+      const other = compareWith && matchingKey(compareWith, slots);
+      const retained = other && sameSlot(slots[position], other.slots[position]);
+      if (retained && !showRetained) return null;
+      const mark = highlight && !retained;
       const scheme = schemeName(schemeType) ?? "Scheme " + schemeType;
       const keyNumber = keys.length > 1 ? " " + (index + 1) : "";
-      const slotLabel = slots.length > 1 ? " · Slot " + (position + 1) : "";
+      const slotLabel = slots.length > 1 ? (position === 0 ? " · Primary" : " · Backup") : "";
       return (
         <div
           key={index + "-" + position}
-          className={"policy-address " + (!highlight ? "" : side === "Current" ? "minus" : "plus")}
+          className={"policy-address " + (!mark ? "" : side === "Current" ? "minus" : "plus")}
         >
           <div className="key-label">
-            {highlight && <b aria-hidden="true">{side === "Current" ? "−" : "+"}</b>}
-            {(highlight || keyNumber || slotLabel) && (
+            {mark && <b aria-hidden="true">{side === "Current" ? "−" : "+"}</b>}
+            {(mark || keyNumber || slotLabel) && (
               <strong>
-                {!highlight ? "Key" : side}
+                {!mark ? "Key" : side}
                 {keyNumber}
                 {slotLabel} ·{" "}
               </strong>
@@ -218,7 +232,15 @@ export function PublicKeys({ keys, side, highlight = true }: {
   );
 }
 
-export function RuleChange({ previous, next }: { previous?: Triplet; next?: Triplet }) {
+export function RuleChange({ previous, next, movedFrom }: { previous?: Triplet; next?: Triplet; movedFrom?: number }) {
+  if (movedFrom && previous && next) {
+    return (
+      <span className="policy-values-line">
+        <span>Moved from rule {movedFrom} ·</span>
+        {describeRule(next)}
+      </span>
+    );
+  }
   if (!previous || !next) {
     return (
       <span className={(next ? "plus" : "minus") + " token"}>
@@ -226,19 +248,18 @@ export function RuleChange({ previous, next }: { previous?: Triplet; next?: Trip
       </span>
     );
   }
-  if (ruleSigners(previous) === ruleSigners(next)) {
-    return <Change context={ruleSigners(previous)} previous={ruleDelay(previous)} next={ruleDelay(next)} />;
-  }
-  if (previous.delay === next.delay) {
-    return <Change context={ruleDelay(previous)} previous={ruleSigners(previous)} next={ruleSigners(next)} />;
-  }
-  return <Change previous={describeRule(previous)} next={describeRule(next)} />;
+  // Leave unchanged requirements out of the red and blue highlights.
+  const changes = (rule: Triplet) => [
+    previous.ownerThreshold !== next.ownerThreshold && ownersText(rule.ownerThreshold),
+    previous.guardianRequired !== next.guardianRequired && (rule.guardianRequired ? "Guardian required" : "No guardian required"),
+    previous.delay !== next.delay && ruleDelay(rule),
+  ].filter(Boolean).join(" · ");
+  return <Change previous={changes(previous)} next={changes(next)} />;
 }
 
-export function Change({ previous, next, context }: { previous: ReactNode; next: ReactNode; context?: string }) {
+export function Change({ previous, next }: { previous: ReactNode; next: ReactNode }) {
   return (
     <span className="policy-values-line">
-      {context && <span>{context} ·</span>}
       <span className="minus token">
         <span className="visually-hidden">Current </span>
         {previous}

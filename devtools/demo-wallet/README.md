@@ -110,13 +110,18 @@ sign here or in a second wallet.
   number or a full `0x` address. Follow up to six distinct addresses. **Security** controls
   alert signing, guardian recovery and the account's keys. Rotation replaces the account's keys by
   one made in this browser. **Add keys made in this browser** (**More new keys, beside the new
-  key** while rotating), under **Alerts & signing keys**, adds more beside the keys in force or the
-  rotated one, up to the twelve a policy holds. New keys are of a scheme the network accepts. With
+  key** while rotating), under **Signing keys**, adds more beside the keys in force or the
+  rotated one, up to the twelve a policy holds. Choose one enabled **Primary signature scheme**
+  and an optional **Backup scheme** for all new keys. Recovery offers the same choices. Each
+  new owner gets a fresh primary and, if selected, a fresh backup from a different hash family.
+  A backup counts toward the same owner and signs only when selected by the network.
+  Inactive schemes can be stored for later use. Existing keys keep their schemes. With
   more than one key the rules and the watcher threshold offer values up to the number of keys, and
   the guardian threshold up to six of them. Once the change takes effect the wallet signs with the
   keys this browser holds and keeps the same address.
-  **Review changes** compares the current policy with the proposal before signing. A key
-  rotation shows each current and proposed public key and its scheme. Expand **Watchtowers**
+  **Review changes** compares the current policy with the proposal before signing. Changes shows
+  only added and removed key slots and watchtowers. Identical rules stay out of the diff when
+  other rules shift their indices. Reordering rules is shown explicitly. Expand **Watchtowers**
   to check full addresses, or select **Full policy** to see the entire proposal.
   Resubmitting the active policy cancels earlier queued payments. A pending
   change blocks outgoing transfers until activation. A shorter base delay
@@ -154,7 +159,8 @@ must refuse and see how it answers. A chain block never holds a transaction that
 refuses it when it is submitted, so the refusal is what there is to see.
 
 - **What changes.** Send no longer stops a transfer the balance does not cover, one to the
-  account itself, or one using a nonce this wallet already submitted. The review warns you before sending.
+  account itself, an explicit zero amount, or one using a nonce this wallet already submitted.
+  You can open Send with an empty balance and Alert without the watcher role.
   A **Break it** list puts one fault in the transfer on purpose: an amount above the balance or of
   0, a spent nonce or one ahead, a price below the network minimum, a replacement that does not
   outbid the pool transaction, a transfer of an account with a guardian signed by the owner
@@ -165,12 +171,12 @@ refuses it when it is submitted, so the refusal is what there is to see.
   owners and a required guardian means the guardian signs alone. Zero owners without a guardian
   leaves no signer. In **Security**, **Off** disables the watcher or guardian role while **0**
   tests an explicit zero threshold. The owner and role selectors go up to 13, one above the
-  logical key limit.
-- **Where the test runs.** Review checks the proposed fields with the same ledger constructors
-  the node uses. When they reject a policy, the wallet shows the diff and the reason locally.
-  Nothing is signed or sent. Choose **Edit policy** to keep working on the draft. Policies
-  that can be encoded go through the usual review and submission path, including tests of
-  rules the node checks against live account state.
+  logical key limit. Try a thirteenth key, a seventh rule or watchtower, or a duplicate watchtower address.
+- **Where the test runs.** Review shows the diff and predicts the refusal. For structurally
+  invalid policies, **Send unchecked** sends the draft unsigned. The node decodes the policy
+  before checking signatures. The wallet shows the RPC answer without saving new keys,
+  reserving a nonce or creating an Activity entry. **Edit policy** keeps the draft.
+  Structurally valid changes use the usual signing and submission flow.
 - **What it expects.** The RPC checks the body and signatures before admission.
   The node checks the nonce, selected row, required roles, pending changes,
   balance and any competing submission. Account reads

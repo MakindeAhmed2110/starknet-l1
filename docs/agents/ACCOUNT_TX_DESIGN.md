@@ -676,6 +676,12 @@ encoded body and sorts keys within each role. The node rechecks the policy at
 execution. On a fresh devnet, compare the signer's fee estimate with inclusion,
 then observe cancellation and an alert-delayed payment through transaction status.
 
+With checks off, the demo wallet can submit an unsigned policy draft as a
+decoder test. The test encoder requires the ledger decoder to reject the policy
+or one of its list lengths. The RPC decodes the body before authorization, so
+this path tests the refusal without signing or reserving a nonce. Valid policy
+bodies still follow the usual signing path.
+
 ### 5.3 Authorization and recovery checks
 
 Check each optional role disabled and enabled. Exercise guardian-only, shared

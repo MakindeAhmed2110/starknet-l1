@@ -449,6 +449,25 @@ describe("WalletApp", () => {
     expect(document.documentElement.dataset.theme).toBeUndefined();
   });
 
+  it("opens Send with no balance and Alert without a watcher role only with checks off", async () => {
+    const [first] = storeBrowserAccounts();
+    window.localStorage.setItem(
+      `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
+      JSON.stringify({ kind: "own", address: first }),
+    );
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    accountBalance = "0";
+    vi.stubGlobal("fetch", fetchImpl);
+    render(<WalletApp />);
+    const send = await screen.findByRole("button", { name: "Send" });
+    expect(send).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("button", { name: "Alert" })).toBeNull();
+    fireEvent.click(screen.getByRole("switch", { name: "Checks" }));
+    await waitFor(() => expect(send).toHaveProperty("disabled", false));
+    expect(screen.getByRole("button", { name: "Alert" })).toHaveProperty("disabled", false);
+  });
+
   it("turns the checks off until the page reloads, with a band that says so", async () => {
     vi.stubGlobal("fetch", fakeNode().fetchImpl);
     const band = /^Checks off\. Faults can be signed and submitted/;

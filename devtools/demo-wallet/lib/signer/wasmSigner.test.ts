@@ -62,6 +62,17 @@ describe("the signer in WebAssembly", () => {
     expect(check({ changePolicyTriplets: [row, row] })).toBe("a triplet occurs twice for the same action");
     expect(check({ transferTriplets: [] })).toBe("each action needs a triplet");
     expect(() => signer.checkPolicy("{")).toThrow();
+    const encode = (fields: object) => JSON.parse(signer.encodeInvalidPolicy(JSON.stringify({
+      network: 1, sender: FUNDED_450, nonce: 1, price: "2", priority: "1", signingMode: "owner",
+      action: { kind: "changePolicy", tripletIndex: 0, proposedPolicy: { ...policy, ...fields } },
+    })));
+    expect(() => encode({})).toThrow();
+    const test = encode({ transferTriplets: [] });
+    expect(test.expected).toBe("INVALID_ACCOUNT_POLICY");
+    expect(() => signer.decodeTransaction(test.raw, 1n)).toThrow();
+    expect(encode({ watchers: Array(7).fill(FUNDED_450) }).expected).toBe("MALFORMED_TRANSACTION");
+    expect(encode({ keys: Array(13).fill(policy.keys[0]) }).expected).toBe("MALFORMED_TRANSACTION");
+    expect(() => encode({ keys: Array(14).fill(policy.keys[0]) })).toThrow();
   });
 
   it("derives funded account 450 at its key hash", () => {

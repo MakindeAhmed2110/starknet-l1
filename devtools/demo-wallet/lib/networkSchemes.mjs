@@ -25,3 +25,17 @@ export function networkSchemes(wireNameList) {
   }
   return schemes;
 }
+
+// Only one slot needs to be enabled now. The backup must use another hash family.
+export function backupSchemes(primary) {
+  switch (names.indexOf(primary)) {
+    case 1:
+    case 4:
+      return [names[2], names[3]];
+    case 2:
+    case 3:
+      return [names[1], names[4]];
+    default:
+      return [];
+  }
+}

@@ -94,6 +94,11 @@ export class SignerClient {
     return this.send({ op: "unsignedAction", key, request }) as Promise<Pick<SignedAction, "raw" | "hash">>;
   }
 
+  /** Unsigned test bytes, only for drafts that fail the node's policy decoder. */
+  encodeInvalidPolicy(request: ActionRequest) {
+    return this.send({ op: "encodeInvalidPolicy", request }) as Promise<{ raw: string; expected: string }>;
+  }
+
   /** The ledger's reason for refusing to construct this policy, or null if it can be encoded. */
   checkPolicy(policy: PolicyView): Promise<string | null> {
     return this.send({ op: "checkPolicy", policy }) as Promise<string | null>;

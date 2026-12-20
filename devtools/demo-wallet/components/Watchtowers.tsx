@@ -34,6 +34,7 @@ export function Portrait({ address, known = true, small = false }: { address: st
 }
 
 interface WatchtowerProps {
+  checksOff?: boolean;
   watchers: string[];
   suggestions: string[];
 
@@ -45,6 +46,7 @@ interface WatchtowerProps {
 }
 
 export function Watchtowers({
+  checksOff = false,
   watchers,
   suggestions,
 
@@ -63,7 +65,7 @@ export function Watchtowers({
   const [error, setError] = useState("");
   const [opened, setOpened] = useState("");
   const input = useRef<HTMLInputElement>(null);
-  const full = watchers.length >= MAX_WATCHERS;
+  const full = watchers.length >= MAX_WATCHERS + Number(checksOff);
   const trimmed = query.trim();
   const parsed = parseRecipient(trimmed.replace(/^account\s+/i, ""));
   const choices = suggestions.filter(
@@ -94,7 +96,7 @@ export function Watchtowers({
         }
       }
     }
-    if (watchers.includes(address)) {
+    if (!checksOff && watchers.includes(address)) {
       setError("Already following this address.");
       return;
     }
@@ -103,15 +105,15 @@ export function Watchtowers({
     setError("");
     setOpened("");
   }
-  function remove(address: string) {
+  function remove(index: number) {
     setError("");
     setOpened("");
-    onChange(watchers.filter((item) => item !== address));
+    onChange(watchers.filter((_, i) => i !== index));
   }
   const list = watchers.length > 0 && (
     <div className="watch-list">
-      {watchers.map((address) => (
-        <div className="watch-entry" key={address}>
+      {watchers.map((address, index) => (
+        <div className="watch-entry" key={address + index}>
           <button
             type="button"
             className="watch-name"
@@ -128,7 +130,7 @@ export function Watchtowers({
             className="remove"
             disabled={busy}
             aria-label={"Remove " + (nameFor(address) || shortAddress(address))}
-            onClick={() => remove(address)}
+            onClick={() => remove(index)}
           >
             <Icon name="x" size={17} />
           </button>

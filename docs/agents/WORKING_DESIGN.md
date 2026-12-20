@@ -357,10 +357,13 @@ through them (`Executor::apply_kinds`, item 34):
       and thirty minutes at indices 3 modulo 4. The first change row requires
       only the owner. Account 5 adds a guardian-only recovery row.
     - **Wallet.** The development wallet follows the active policy at the head.
-      It uses one key per participating role, selects the transfer row and
-      waits for a pending change to activate before submitting outgoing transfers.
-      The recovery example uses the guardian-only change row. After rollback the
-      wallet reads the restored policy before selecting keys.
+      It selects the transfer row and the required logical keys for each role.
+      On the devnet it uses the first enabled slot of each key. Policy changes
+      and guardian-only recovery can give each new key a primary and a backup
+      from different hash families. The backup does not add an owner.
+      With checks on, the wallet waits for a pending change to activate before
+      submitting outgoing transfers. After rollback the wallet reads the
+      restored policy before selecting keys.
     - **Signature schemes.** `spq_getNetwork.schemes` lists enabled numeric wire
       IDs in strictly increasing order. Even a single scheme is a list. The
       network reports no preference or safety flags. Funded accounts cycle

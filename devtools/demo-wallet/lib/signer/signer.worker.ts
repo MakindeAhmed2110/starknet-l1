@@ -13,6 +13,7 @@ import init, {
   blockGasLimit,
   checkPolicy,
   decodeTransaction,
+  encodeInvalidPolicy,
   seedLength,
 } from "../../signer-pkg/demo_wallet_signer.js";
 import { type KeyRef, keyName } from "../accounts";
@@ -79,6 +80,8 @@ function handle(request: SignerRequest): unknown {
       }
       return { ...signed, signingMs: performance.now() - started };
     }
+    case "encodeInvalidPolicy":
+      return JSON.parse(encodeInvalidPolicy(JSON.stringify(request.request)));
     case "checkPolicy":
       return checkPolicy(JSON.stringify(request.policy)) ?? null;
     case "previewAction": {

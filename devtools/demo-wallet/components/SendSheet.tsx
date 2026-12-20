@@ -163,7 +163,7 @@ export function SendSheet(props: SendSheetProps) {
     const checked: { input: ReturnType<typeof parseRecipient>; amount: string }[] = [];
     for (const [index, row] of rows.entries()) {
       const prefix = rows.length > 1 ? `Transfer ${index + 1}: ` : "";
-      const amount = parseAmountInput(row.amount);
+      const amount = parseAmountInput(row.amount, props.checksOff);
       if ("error" in amount) return fail(prefix + describeAmountInputError(amount.error));
       const input = parseRecipient(row.to);
       if (input.kind === "invalid") return fail(prefix + input.reason);
@@ -237,6 +237,7 @@ export function SendSheet(props: SendSheetProps) {
       const createdRecords = newRecipients.length;
       const built: TransferRequest = {
         network: props.networkId,
+        ...(props.checksOff && transfers.some((transfer) => transfer.amount === "0") ? { allowZeroAmounts: true } : {}),
         ...(byAddress.has(props.me.address) ? { allowSelfTransfer: true } : {}),
         nonce: mine.nonce,
         price: offeredPrice(props.nextBasePrice),

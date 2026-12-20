@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { PolicyView } from "@/lib/signer/protocol";
@@ -26,6 +26,39 @@ function renderComparison(before: PolicyView, after: PolicyView) {
 
 describe("PolicyComparison", () => {
   afterEach(cleanup);
+
+  it("highlights only the fields that changed inside a rule", () => {
+    const before = policyOfKeys(["aa"]);
+    const after = { ...before, transferTriplets: [{ ...before.transferTriplets[0]!, guardianRequired: true }] };
+    renderComparison(before, after);
+    expect(screen.getByText("Guardian required")).toBeTruthy();
+    expect(screen.getByText("No guardian required")).toBeTruthy();
+    expect(screen.queryByText(/1 owner|10 min/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Full policy" }));
+    expect(screen.getByText("1 owner and guardian · 10 min")).toBeTruthy();
+  });
+
+  it("shows only additions even when sorting moves the existing key", () => {
+    renderComparison(policyOfKeys(["bb"]), policyOfKeys(["aa", "bb", "cc"]));
+    expect(screen.queryByText("0x" + "bb".repeat(32))).toBeNull();
+    expect(screen.getAllByRole("button", { name: /Copy proposed public key/ })).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: /Copy current public key/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Full policy" }));
+    expect(screen.getByText("0x" + "bb".repeat(32))).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: /Copy proposed public key/ })).toHaveLength(3);
+  });
+
+  it("shows a changed backup without marking its primary as replaced", () => {
+    const paired = (byte: string) => {
+      const policy = policyOfKeys(["aa"]);
+      policy.keys[0]!.slots.push({ schemeType: 1, publicKey: "0x" + byte.repeat(32) });
+      return policy;
+    };
+    renderComparison(paired("bb"), paired("cc"));
+    expect(screen.queryByText("0x" + "aa".repeat(32))).toBeNull();
+    expect(screen.getByRole("button", { name: /Copy current public key · Backup/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Copy proposed public key · Backup/ })).toBeTruthy();
+  });
 
   it("says the one proposed key takes over when a change replaces the key", () => {
     renderComparison(policyOfKeys(["0a"]), policyOfKeys(["0b"]));

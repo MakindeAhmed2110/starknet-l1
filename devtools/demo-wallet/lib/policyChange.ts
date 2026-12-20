@@ -2,7 +2,7 @@
 import { DELAY_SECONDS, formatDuration } from "./duration";
 import { type Expectation, expectActionAnswer, refused } from "./faults";
 import { MAX_KEYS, type ActivePolicy, type DelayParams, type PendingChange } from "./nodeApi";
-import type { PolicyView, SigningMode, Triplet } from "./signer/protocol";
+import type { KeySlot, PolicyView, SigningMode, Triplet } from "./signer/protocol";
 
 /** Include the first count beyond the protocol limit when testing a policy with checks off. */
 export const MAX_TEST_THRESHOLD = MAX_KEYS + 1;
@@ -40,46 +40,84 @@ export function sameRule(a: Triplet, b: Triplet): boolean {
   return a.delay === b.delay && a.ownerThreshold === b.ownerThreshold && a.guardianRequired === b.guardianRequired;
 }
 
-/** Compare the same positions that signing requests select. Watchtowers are a set of addresses. */
+/** Match each item at most once, including duplicate entries in unchecked drafts. */
+function matchItems<T>(before: T[], after: T[], equal: (a: T, b: T) => boolean) {
+  const left = new Set(before.keys());
+  const sources = after.map(item => {
+    const index = before.findIndex((candidate, i) => left.has(i) && equal(candidate, item));
+    left.delete(index);
+    return index;
+  });
+  return { sources, unmatched: [...left] };
+}
+
+function rules(label: string, current: Triplet[], proposed: Triplet[]) {
+  const { sources, unmatched } = matchItems(current, proposed, sameRule);
+  // Pair edits only within a gap between unchanged rules. Removing the first
+  // rule and appending a new one must not mark the rules between them as moved.
+  const retained = sources.filter(i => i >= 0);
+  const original = [...retained].sort((a, b) => a - b);
+  let last = -1;
+  const rows = proposed.map((next, i) => {
+    const from = sources[i]!;
+    if (from === -1) {
+      const end = sources.slice(i + 1).find(index => index >= 0) ?? current.length;
+      const edit = unmatched.findIndex(index => last < index && index < end);
+      const previous = edit < 0 ? undefined : current[unmatched.splice(edit, 1)[0]!];
+      return { label: label + " " + (i + 1), previous, next, movedFrom: undefined, changed: true };
+    }
+    last = from;
+    const moved = from !== i && retained.indexOf(from) !== original.indexOf(from);
+    return {
+      label: label + " " + (i + 1), previous: current[from], next,
+      movedFrom: moved ? from + 1 : undefined, changed: moved,
+    };
+  });
+  return [
+    ...rows,
+    ...unmatched.map(i => ({
+      label: label + " " + (i + 1) + (i < proposed.length ? " (removed)" : ""),
+      previous: current[i], next: undefined, movedFrom: undefined, changed: true,
+    })),
+  ];
+}
+
 export function comparePolicies(before: ActivePolicy, after: ActivePolicy) {
-  function rules(label: string, current: Triplet[], proposed: Triplet[]) {
-    return Array.from({ length: Math.max(current.length, proposed.length) }, (_, index) => {
-      const previous = current[index];
-      const next = proposed[index];
-      return {
-        label: label + " " + (index + 1),
-        previous,
-        next,
-        changed: !previous || !next || !sameRule(previous, next),
-      };
-    });
-  }
   const ruleRows = [
     ...rules("Transfer rule", before.transferTriplets, after.transferTriplets),
     ...rules("Policy rule", before.changePolicyTriplets, after.changePolicyTriplets),
   ];
-  const removed = before.watchers.filter(address => !after.watchers.includes(address));
-  const added = after.watchers.filter(address => !before.watchers.includes(address));
+  const watchers = matchItems(before.watchers, after.watchers, (a, b) => a.toLowerCase() === b.toLowerCase());
+  const removed = watchers.unmatched.map(i => before.watchers[i]!);
+  const added = after.watchers.filter((_, i) => watchers.sources[i] === -1);
+  const guardianChanged = before.guardian?.toLowerCase() !== after.guardian?.toLowerCase();
   // An explorer read can omit the initial public key. That does not establish a rotation.
   const keysChanged = before.keys && after.keys ? differentKeys(before.keys, after.keys) : undefined;
   // Count the rows shown in Changes. A watchtower swap or key rotation is one row.
   const count = ruleRows.filter(row => row.changed).length + [
     keysChanged,
     removed.length > 0 || added.length > 0,
-    before.guardian !== after.guardian,
+    guardianChanged,
     before.thresholdAsGuardian !== after.thresholdAsGuardian,
     before.thresholdAsWatcher !== after.thresholdAsWatcher,
   ].filter(Boolean).length;
-  return { ruleRows, removed, added, keysChanged, count };
+  return { ruleRows, removed, added, keysChanged, guardianChanged, count };
+}
+
+/** Inserting a key can move all later keys in canonical order. Match by primary, then by slot. */
+export function sameSlot(a: KeySlot | undefined, b: KeySlot | undefined): boolean {
+  return !!a && !!b && a.schemeType === b.schemeType && a.publicKey.toLowerCase() === b.publicKey.toLowerCase();
+}
+
+export function matchingKey(keys: PolicyView["keys"], slots: KeySlot[]) {
+  return keys.find(key => sameSlot(key.slots[0], slots[0]));
 }
 
 function differentKeys(before: PolicyView["keys"], after: PolicyView["keys"]): boolean {
-  return before.length !== after.length || before.some(({ slots }, index) => {
-    const proposed = after[index]!.slots;
-    return slots.length !== proposed.length || slots.some((slot, position) => {
-      const next = proposed[position]!;
-      return slot.schemeType !== next.schemeType || slot.publicKey !== next.publicKey;
-    });
+  return before.length !== after.length || before.some(({ slots }) => {
+    const proposed = matchingKey(after, slots);
+    return !proposed || slots.length !== proposed.slots.length ||
+      slots.some((slot, position) => !sameSlot(slot, proposed.slots[position]));
   });
 }
 

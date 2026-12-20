@@ -145,6 +145,9 @@ const pending = {
 
 function signerMock() {
   return {
+    encodeInvalidPolicy: vi.fn<SignerClient["encodeInvalidPolicy"]>().mockResolvedValue({
+      raw: "0x0102", expected: "INVALID_ACCOUNT_POLICY",
+    }),
     checkPolicy: vi.fn<SignerClient["checkPolicy"]>().mockResolvedValue(null),
     previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview),
     signAction: vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed),
@@ -281,6 +284,38 @@ describe("PolicySheet", () => {
     expect(screen.getByText(/Recovery delay is 30 min/)).toBeTruthy();
   });
 
+  it("shares the scheme choices across new keys and keeps each primary and backup as one owner", async () => {
+    const signer = rotatingSignerMock();
+    const backup = "SLH-DSA-SHA2-128f";
+    signer.loadKey.mockImplementation(async ref => {
+      if (ref.kind !== "seed") throw new Error("Expected a generated key");
+      const publicKey = "0x" + ref.seed.slice(2, 66);
+      const keySlot = { schemeType: ref.scheme === backup ? 4 : 2, publicKey };
+      return { address: ME, keySlot, publicKey, scheme: ref.scheme, guardian: null, setup: null, loadMs: 0 };
+    });
+    const props = sheetProps(signer, alone, accountJson(null, 0));
+    render(<PolicySheet {...props} />);
+    click("Security");
+    select("Add keys made in this browser", "2");
+    const picker = screen.getByLabelText("Backup scheme") as HTMLSelectElement;
+    expect([...picker.options].map(option => option.value)).toEqual(["", "SLH-DSA-SHA2-128s", backup]);
+    select("Backup scheme", backup);
+    expect(screen.getByText(/only if the network enables it/)).toBeTruthy();
+    expect((screen.getByLabelText("Watcher threshold") as HTMLSelectElement).options).toHaveLength(4);
+    click("Review changes");
+    await screen.findByRole("button", { name: "Confirm" });
+    expect(screen.getAllByRole("button", { name: /Copy proposed public key .*Backup/ })).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: /Copy current public key/ })).toBeNull();
+    const action = signer.previewAction.mock.calls[0]![1].action;
+    if (action.kind !== "changePolicy") throw new Error("Expected a policy change");
+    expect(action.proposedPolicy.keys.map(key => key.slots.map(slot => slot.schemeType)).sort()).toEqual([[2], [2, 4], [2, 4]]);
+    click("Confirm");
+    await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
+    const kept = props.onKeepReplacementKey.mock.calls.map(([key]) => key);
+    expect(kept.map(key => key.scheme)).toEqual([scheme, backup, scheme, backup]);
+    expect(new Set(kept.map(key => key.seed)).size).toBe(4);
+  });
+
   it("rotates the account's key to one made at Review, kept before it is sent", async () => {
     const signer = rotatingSignerMock();
     const props = sheetProps(signer, alone, accountJson(null, 0));
@@ -349,7 +384,7 @@ describe("PolicySheet", () => {
     expect(options("Guardian threshold")).toEqual(["", "1", "2", "3"]);
     expect(options("Watcher threshold")).toEqual(["", "1", "2", "3"]);
     select("Guardian threshold", "3");
-    expect(screen.getByLabelText("Scheme of the new keys")).toBeTruthy();
+    expect(screen.getByLabelText("Primary signature scheme")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     const confirm = await screen.findByRole("button", { name: "Confirm" });
     const newKeys = loadKey.mock.calls.map(([ref]) => ref);
@@ -488,22 +523,23 @@ describe("PolicySheet", () => {
     expect(screen.getByText(warning)).toBeTruthy();
   });
 
-  it("shows no scheme picker for the new key on a network of one scheme", () => {
+  it("keeps the single primary visible and offers backup choices", () => {
     const props = { ...sheetProps(rotatingSignerMock(), alone, accountJson(null, 0)), schemes: [scheme] };
     render(<PolicySheet {...props} />);
     click("Security");
     fireEvent.click(screen.getByLabelText("Replace signing key"));
-    expect(screen.queryByLabelText("Scheme of the new key")).toBeNull();
+    expect(screen.getByLabelText("Primary signature scheme")).toHaveProperty("disabled", true);
+    expect(screen.getByLabelText("Backup scheme")).toHaveProperty("value", "");
   });
 
   it("rotates the account's key to one of another scheme the network accepts, when picked", async () => {
     const signer = rotatingSignerMock(OTHER_SCHEME);
     const props = sheetProps(signer, alone, accountJson(null, 0));
     render(<PolicySheet {...props} />);
-    expect(screen.queryByLabelText("Scheme of the new key")).toBeNull();
+    expect(screen.queryByLabelText("Primary signature scheme")).toBeNull();
     click("Security");
     fireEvent.click(screen.getByLabelText("Replace signing key"));
-    const picker = screen.getByLabelText("Scheme of the new key") as HTMLSelectElement;
+    const picker = screen.getByLabelText("Primary signature scheme") as HTMLSelectElement;
     expect(picker.value).toBe(scheme);
     expect([...picker.options].map((option) => option.value)).toEqual([scheme, OTHER_SCHEME]);
     fireEvent.change(picker, { target: { value: OTHER_SCHEME } });
@@ -702,6 +738,21 @@ describe("PolicySheet", () => {
     expect(input).toHaveProperty("disabled", false);
   });
 
+  it("keeps shifted rules out of Changes and renumbers them in Full policy", async () => {
+    const account = accountJson(null, 0);
+    account.policy_state.in_force.transfer_triplets.push({ owner_threshold: 1, guardian_required: false, delay: "ten_minutes" });
+    renderSheet(signerMock(), alone, account);
+    click(/Edit Transfers rule 1/);
+    click("Remove");
+    click("Review changes");
+    await screen.findByText("− 1 owner · immediate");
+    expect(screen.queryByText(/10 min/)).toBeNull();
+    click("Full policy");
+    expect(screen.getByText("Transfer rule 1")).toBeTruthy();
+    expect(screen.getByText(/1 owner · 10 min/)).toBeTruthy();
+    expect(screen.queryByText("Transfer rule 2")).toBeNull();
+  });
+
   it("shows removed rules only in Changes and unchanged rules only in Full policy", async () => {
     const account = accountJson(null, 0);
     account.policy_state.in_force.transfer_triplets.push({ owner_threshold: 1, guardian_required: false, delay: "ten_minutes" });
@@ -798,7 +849,80 @@ describe("PolicySheet", () => {
     expect(await screen.findByText(/Wait five minutes/)).toBeTruthy();
   });
 
-  it("checks zero owners without adding a guardian and shows the local refusal before signing", async () => {
+  it("allows one extra key and duplicate watchtowers with checks off, removing one occurrence at a time", async () => {
+    const signer = signerMock();
+    signer.checkPolicy.mockResolvedValue("watchtowers must be strictly increasing");
+    renderSheet(signer, alone, accountJson(null, 0), { checksOff: true });
+    click("Security");
+    expect((screen.getByLabelText("Add keys made in this browser") as HTMLSelectElement).options).toHaveLength(13);
+    click("Watchtowers");
+    for (let i = 0; i < 7; i++) {
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: TOWER } });
+      click("Add");
+    }
+    expect(screen.getByRole("combobox")).toHaveProperty("disabled", true);
+    fireEvent.click(screen.getAllByRole("button", { name: "Remove Account 252" })[0]!);
+    expect(screen.getByRole("combobox")).toHaveProperty("disabled", false);
+    click("Review changes");
+    await screen.findByText("Expected rejection");
+    expect(signer.checkPolicy.mock.calls[0]![0].watchers).toEqual(Array(6).fill(TOWER));
+    expect(screen.getAllByText("+ Account 252")).toHaveLength(6);
+  });
+
+  it.each(["Broken signature", "Truncated bytes"])("names the skipped %s fault on unsigned tests", async label => {
+    const signer = signerMock();
+    signer.checkPolicy.mockResolvedValue("each action needs a triplet");
+    renderSheet(signer, alone, accountJson(null, 0), {
+      checksOff: true, error: { code: 18, message: "INVALID_ACCOUNT_POLICY" },
+    });
+    fireEvent.click(screen.getByLabelText(new RegExp(label)));
+    click(/Edit Transfers rule 1/);
+    click("Remove");
+    click("Review changes");
+    const warning = `This unsigned test skips the “${label}” fault.`;
+    await screen.findByText(warning);
+    click("Send unchecked");
+    await screen.findByText("As expected");
+    expect(screen.getByText(warning)).toBeTruthy();
+    expect(screen.getByText("Invalid policy")).toBeTruthy();
+    expect(screen.getByText("INVALID_ACCOUNT_POLICY · each action needs a triplet")).toBeTruthy();
+    expect(signer.signAction).not.toHaveBeenCalled();
+  });
+
+  it("sends a draft with no transfer rules only on request and shows the actual refusal without signing", async () => {
+    const signer = signerMock();
+    signer.checkPolicy.mockResolvedValue("each action needs a triplet");
+    const account = accountJson(null, 0);
+    account.policy_state.in_force.transfer_triplets.push({ owner_threshold: 1, guardian_required: false, delay: "ten_minutes" });
+    const props = sheetProps(signer, alone, account, { checksOff: true, error: { code: 18, message: "INVALID_ACCOUNT_POLICY" } });
+    const submit = vi.spyOn(props.api, "submit").mockRejectedValueOnce(new Error("Offline"));
+    render(<PolicySheet {...props} />);
+    for (let i = 0; i < 2; i++) {
+      click(/Edit Transfers rule 1/);
+      click("Remove");
+    }
+    click("Review changes");
+    await screen.findByText("Expected rejection");
+    expect(signer.encodeInvalidPolicy).toHaveBeenCalledWith(expect.objectContaining({
+      sender: ME, nonce: 4, action: expect.objectContaining({
+        proposedPolicy: expect.objectContaining({ transferTriplets: [] }),
+      }),
+    }));
+    expect(submit).not.toHaveBeenCalled();
+    click("Send unchecked");
+    await screen.findByText("Offline");
+    click("Send unchecked");
+    await screen.findByText("As expected");
+    expect(submit.mock.calls).toEqual([["0x0102"], ["0x0102"]]);
+    expect(screen.queryByRole("button", { name: "Send unchecked" })).toBeNull();
+    expect(signer.signAction).not.toHaveBeenCalled();
+    expect(props.onSent).not.toHaveBeenCalled();
+    expect(props.onKeepReplacementKey).not.toHaveBeenCalled();
+    click("Edit policy");
+    expect(screen.queryByRole("button", { name: /Edit Transfers rule/ })).toBeNull();
+  });
+
+  it("checks zero owners without adding a guardian and offers to submit the draft", async () => {
     const signer = signerMock();
     signer.checkPolicy.mockResolvedValueOnce("a triplet must require at least one signer");
     const props = sheetProps(signer, alone, accountJson(null, 0), { checksOff: true });
@@ -816,7 +940,7 @@ describe("PolicySheet", () => {
     ]);
     expect(screen.getByText("0 owners")).toBeTruthy();
     expect(screen.queryByText(/cancels all waiting/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Send unchecked" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Send unchecked" })).toBeTruthy();
     expect(signer.previewAction).not.toHaveBeenCalled();
     expect(signer.signAction).not.toHaveBeenCalled();
     click("Edit policy");
@@ -883,7 +1007,7 @@ describe("PolicySheet", () => {
     select("Delay", "9");
     click("Add rule");
     click("Review changes");
-    await screen.findByText("Rejected by the protocol");
+    await screen.findByText("Expected rejection");
     const original = { ownerThreshold: 1, guardianRequired: false, delay: 0 };
     expect(signer.checkPolicy.mock.calls[0]![0].transferTriplets).toEqual([
       original, original, { ownerThreshold: 13, guardianRequired: true, delay: 9 },
