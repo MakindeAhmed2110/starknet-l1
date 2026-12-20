@@ -40,6 +40,14 @@ const paths = {
       <path d="M11 12 20 3m-3 3 3 3m-6 0 2 2" />
     </>
   ),
+  fork: (
+    <>
+      <circle cx="6" cy="4" r="3" />
+      <circle cx="18" cy="4" r="3" />
+      <circle cx="12" cy="20" r="3" />
+      <path d="M6 7c0 7 6 3 6 10M18 7c0 7-6 3-6 10" />
+    </>
+  ),
   layers: <path d="m12 3 10 5-10 5L2 8Zm-10 9 10 5 10-5M2 16l10 5 10-5" />,
   out: (
     <>

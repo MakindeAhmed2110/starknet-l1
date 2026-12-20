@@ -26,6 +26,7 @@ import {
   type AccountTarget,
   type TransactionTarget,
 } from "./ExplorerResults";
+import { ForkGraph } from "./ForkGraph";
 import { ExplorerLink, type explorerTarget } from "./ExplorerLink";
 import { CopyChip, CopyFull } from "./Copy";
 import { Icon, MiniButton, type IconName } from "./Icons";
@@ -143,7 +144,7 @@ interface PanelProps {
   selectedHeight: number | undefined;
   onSelect: (selection: number | BlockInfo | undefined) => void;
   exact?: BlockInfo;
-  api: Pick<NodeApi, "blockByHash" | "transactionStatus" | "account">;
+  api: Pick<NodeApi, "forks" | "blockByHash" | "transactionStatus" | "account">;
   unavailable: ReadonlySet<number>;
   networkId: number | undefined;
   labelOf: (address: string) => string;
@@ -209,7 +210,9 @@ export function ChainPanel(props: PanelProps) {
       : inWindow(selectedHeight, head.height)
         ? props.window.find((block) => block.height === selectedHeight)
         : props.held.get(selectedHeight);
-  const block = props.exact ?? canonical;
+  // A pinned side block may have joined the chain since its hash lookup. Prefer
+  // the refreshed current copy for its transaction results in that case.
+  const block = props.exact && props.exact.hash !== canonical?.hash ? props.exact : canonical;
   const height = block?.height ?? selectedHeight;
   const status = hashStatus(props.exact, canonical, head);
   const lookupKey = target?.kind === "Account" ? target.address : target?.hash;
@@ -507,6 +510,26 @@ function Network(props: PanelProps) {
 type SelectionProps = PanelProps & { block: BlockInfo | undefined; height: number | undefined };
 
 function BlockList(props: SelectionProps) {
+  const [forks, setForks] = useState(false);
+  return (
+    <nav className="recent-blocks" aria-label="Recent blocks">
+      <div className="recent-head">
+        <h3>Recent blocks</h3>
+        <div className="seg" role="group" aria-label="Block view">
+          <button aria-pressed={!forks} onClick={() => setForks(false)}>List</button>
+          <button aria-pressed={forks} onClick={() => setForks(true)}><Icon name="fork" size={14} /> Forks</button>
+        </div>
+      </div>
+      {forks ? (
+        <ForkGraph api={props.api} head={props.head} current={props.window} selected={props.block?.hash} />
+      ) : (
+        <BlockOptions {...props} />
+      )}
+    </nav>
+  );
+}
+
+function BlockOptions(props: SelectionProps) {
   const blocks = [...props.window].reverse();
   const most = Math.max(1, ...blocks.map((block) => block.txHashes.length));
   const mine = (block: BlockInfo) => props.me !== undefined && touches(block, props.me, props.myHashes);
@@ -528,14 +551,8 @@ function BlockList(props: SelectionProps) {
     }
   }, [selection, selectedHash]);
   return (
-    <nav className="recent-blocks" aria-label="Recent blocks">
-      <div className="recent-head">
-        <h3>Recent blocks</h3>
-        <span className="with-dot">
-          <span className="mine-dot" />
-          Yours
-        </span>
-      </div>
+    <>
+      <span className="with-dot"><span className="mine-dot" /> Yours</span>
       <div className="block-scroll" ref={ref}>
         {blocks.map((block) => (
           <button
@@ -574,7 +591,7 @@ function BlockList(props: SelectionProps) {
         </select>
         <Icon name="down" />
       </div>
-    </nav>
+    </>
   );
 }
 
@@ -662,8 +679,9 @@ function Party({ value, labelOf }: { value: string; labelOf: PanelProps["labelOf
 function TransferDetails({
   transaction: tx,
   hash,
+  status,
   showTransaction,
-}: { transaction: BlockTx | null; hash: string } & ShowTransaction) {
+}: { transaction: BlockTx | null; hash: string; status: ChainStatus } & ShowTransaction) {
   return (
     <div className="tx-detail">
       <div className="around">
@@ -682,7 +700,7 @@ function TransferDetails({
             <Facts
               pairs={[
                 ["Transfers", tx.transfers.length],
-                ...(tx.effect ? [["Result", tx.effect === "paid" ? "Paid" : "Delayed"] as [string, string]] : []),
+                ...(status === "current" && tx.effect ? [["Result", tx.effect === "paid" ? "Paid" : "Delayed"] as [string, string]] : []),
                 ...(tx.metadata
                   ? [["Metadata", <CopyChip value={tx.metadata} what="metadata" plain />] as [string, React.ReactNode]]
                   : []),
@@ -704,11 +722,12 @@ function TransferDetails({
 
 function Transactions({
   block,
+  status,
   me,
   myHashes,
   labelOf,
   showTransaction,
-}: Pick<PanelProps, "me" | "myHashes" | "labelOf"> & { block: BlockInfo } & ShowTransaction) {
+}: Pick<PanelProps, "me" | "myHashes" | "labelOf"> & { block: BlockInfo; status: ChainStatus } & ShowTransaction) {
   const [offset, setOffset] = useState(0);
   const [expanded, setExpanded] = useState("");
   const count = block.txHashes.length;
@@ -773,7 +792,7 @@ function Transactions({
                 <Icon name="right" size={16} />
               </span>
             </div>
-            {open && <TransferDetails transaction={tx} hash={hash} showTransaction={showTransaction} />}
+            {open && <TransferDetails transaction={tx} status={status} hash={hash} showTransaction={showTransaction} />}
           </Fragment>
         );
       })}
@@ -867,6 +886,7 @@ function BlockInspector(props: SelectionProps & { status: ChainStatus } & ShowTr
             <Transactions
               key={block.hash}
               block={block}
+              status={status}
               me={props.me}
               showTransaction={props.showTransaction}
               myHashes={props.myHashes}

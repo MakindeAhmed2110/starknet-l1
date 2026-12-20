@@ -7,6 +7,8 @@ import type { BlockInfo, BlockTx, PaymentOrigin } from "./nodeApi";
 
 /** How many blocks, up to the head, the chain panel shows. */
 export const CHAIN_WINDOW = 20;
+/** How often the wallet reads the head and the visible fork graph. */
+export const POLL_MS = 5_000;
 
 /** How many of those the status strip's sparkline shows. */
 export const SPARKLINE_BLOCKS = 12;

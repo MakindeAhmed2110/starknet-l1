@@ -14,7 +14,7 @@ const controls = {
   mode: "Block" as const,
   onMode: vi.fn(),
   resolveAccount: vi.fn(),
-  api: { blockByHash: async () => undefined, transactionStatus: vi.fn(), account: vi.fn() },
+  api: { forks: vi.fn(), blockByHash: async () => undefined, transactionStatus: vi.fn(), account: vi.fn() },
   networkId: 1, unavailable: new Set<number>(), labelOf: String, onClose: () => {},
 };
 
@@ -266,6 +266,21 @@ describe("Explorer search", () => {
       transfers: [{ recipient, amount: "9007199254740993" }],
     }],
   };
+  it("withdraws a pinned transaction result on a reorg and restores it on return", () => {
+    const props = {
+      ...controls, head, now: 1_000_000, summary: summarize([block], undefined), window: [block],
+      held: new Map([[10, block]]), targetSecs: 10, blockGasLimit: undefined, exact: block,
+      selectedHeight: 10, onSelect: vi.fn(), me: undefined, myHashes: new Set<string>(),
+    };
+    const { rerender } = render(<ChainPanel {...props} />);
+    fireEvent.click(screen.getByText("Transfer"));
+    expect(screen.getByText("Delayed")).toBeDefined();
+    rerender(<ChainPanel {...props} head={{ ...head, hash: oldHeadBlock.hash }} window={[oldHeadBlock]} />);
+    expect(screen.queryByText("Delayed")).toBeNull();
+    rerender(<ChainPanel {...props} exact={{ ...block, transactions: undefined }} />);
+    expect(screen.getByText("Delayed")).toBeDefined();
+  });
+
   const rule = { ownerThreshold: 1, guardianRequired: false, delay: 0 };
   const policy = {
     keys: [{ slots: [{ schemeType: 2, publicKey: hash }] }],
@@ -279,6 +294,7 @@ describe("Explorer search", () => {
 
   function setup(held: BlockInfo = block) {
     const api = {
+      forks: vi.fn(),
       blockByHash: vi.fn(async (): Promise<BlockInfo | undefined> => block),
       transactionStatus: vi.fn(async (): Promise<{ headHeight: number; status: TxStatus }> => ({
         headHeight: 10, status: { ...inclusion, delayed: { releaseAt: 600, state: "waiting", reason: undefined } },

@@ -1668,6 +1668,13 @@ Steps in the agreed order (2.5), with the local work.
 | Price and Amount rules over the whole block | **no** | yes |
 | Nonce, Balance and Gas rules (the block was applied to the state) | **no** | yes |
 
+The node indexes stored side blocks by height and hash in memory, excluding those marked
+state-invalid. It rebuilds the index on startup and updates it on storage, connection,
+disconnection and invalidation. Fork choice does not consult this index. `spq_getForks`
+reports the current head and up to 64 of these blocks, ordered by height then hash, from
+19 heights below the head (or genesis) upward, including taller branches. A parent hash
+links each block to its branch. The result reports whether the limit omitted any blocks.
+
 ### 4.6 Switching to a fork
 
 A stored side branch reaches more total work than the current chain (4.5 step 10). Its blocks passed stateless

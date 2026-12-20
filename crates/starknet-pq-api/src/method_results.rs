@@ -8,6 +8,7 @@ use starknet_pq_ledger_core::{
 use starknet_pq_net::service::{
     AccountAtHead, BlockContents, BlockParts, HeadWithHeader, TxStatus,
 };
+use starknet_pq_p2p::chain::{ForkBlock, Forks};
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::release_outcome::{FinalRelease, ReleaseOutcome, outcomes_of};
 use starknet_pq_p2p::storage::{AccountRecord, BlockBody, ChainHead};
@@ -37,6 +38,49 @@ impl From<ChainHead> for HeadRef {
             height: head.height,
         }
     }
+}
+
+/// The result of `spq_getForks`.
+#[derive(Clone, Serialize)]
+pub struct ForksResult {
+    head: HeadRef,
+    blocks: Vec<ForkBlockResult>,
+    truncated: bool,
+}
+
+impl From<Forks> for ForksResult {
+    fn from(forks: Forks) -> Self {
+        let Forks {
+            head,
+            blocks,
+            truncated,
+        } = forks;
+        Self {
+            head: head.into(),
+            blocks: blocks
+                .into_iter()
+                .map(
+                    |ForkBlock {
+                         height,
+                         hash,
+                         parent_hash,
+                     }| ForkBlockResult {
+                        height,
+                        hash,
+                        parent_hash,
+                    },
+                )
+                .collect(),
+            truncated,
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct ForkBlockResult {
+    height: Height,
+    hash: BlockHash,
+    parent_hash: BlockHash,
 }
 
 /// The result of `spq_getHead`.

@@ -231,12 +231,75 @@ fn extending_the_head_plans_a_pure_connect() {
 }
 
 #[test]
+fn forks_follow_height_window_and_switches_including_taller_branches() {
+    let mut index = chain_of(21);
+    let genesis = index.genesis_hash();
+    let side = extend(&mut index, genesis, 22, 100, 1, false);
+    let old_head = index.head();
+    let forks = index.forks();
+    assert_eq!(forks.head, old_head);
+    assert_eq!(forks.blocks.len(), 21);
+    assert_eq!(
+        forks.blocks[0],
+        ForkBlock {
+            height: Height(2),
+            hash: side[1],
+            parent_hash: side[0]
+        }
+    );
+    assert_eq!(forks.blocks.last().unwrap().hash, side[21]);
+    assert!(!forks.truncated);
+
+    let path = index.path_to(side[21]).unwrap();
+    for hash in &path.disconnect {
+        assert_eq!(index.disconnect_head(), *hash);
+    }
+    for hash in path.connect {
+        index.connect(hash);
+    }
+    let forks = index.forks();
+    assert_eq!(forks.head.hash, side[21]);
+    let expected: Vec<_> = path.disconnect.into_iter().rev().skip(2).collect();
+    assert_eq!(
+        forks
+            .blocks
+            .iter()
+            .map(|block| block.hash)
+            .collect::<Vec<_>>(),
+        expected
+    );
+}
+
+#[test]
+fn forks_cap_is_exact_and_equal_heights_are_sorted_by_hash() {
+    let mut index = chain_of(1);
+    let genesis = index.genesis_hash();
+    let mut siblings = Vec::new();
+    for nonce in 100..=164 {
+        siblings.extend(extend(&mut index, genesis, 1, nonce, 1, false));
+        siblings.sort();
+        let forks = index.forks();
+        assert_eq!(forks.truncated, siblings.len() > 64);
+        assert_eq!(
+            forks
+                .blocks
+                .iter()
+                .map(|block| block.hash)
+                .collect::<Vec<_>>(),
+            &siblings[..siblings.len().min(64)]
+        );
+    }
+}
+
+#[test]
 fn from_storage_rebuilds_blocks_and_main_chain() {
     let mut index = chain_of(3);
     let fork_parent = index.main_chain_at(Height(1)).unwrap();
     let [side_hash]: [_; 1] = extend(&mut index, fork_parent, 1, 100, 1, false)
         .try_into()
         .unwrap();
+    let failed = extend(&mut index, side_hash, 2, 105, 1, false);
+    index.mark_invalid(failed[0]);
     let mut store = MemoryStorage::new();
     assert!(ChainIndex::from_storage(&store).unwrap().is_none());
     let mut ops = Vec::new();
@@ -268,6 +331,15 @@ fn from_storage_rebuilds_blocks_and_main_chain() {
     assert_eq!(rebuilt.head(), index.head());
     assert_eq!(rebuilt.main_chain, index.main_chain);
     assert_eq!(rebuilt.blocks, index.blocks);
+    assert_eq!(rebuilt.forks(), index.forks());
+    assert_eq!(
+        rebuilt.forks().blocks,
+        vec![ForkBlock {
+            height: Height(2),
+            hash: side_hash,
+            parent_hash: fork_parent
+        }]
+    );
     assert!(rebuilt.contains(side_hash));
     assert!(!rebuilt.is_on_main_chain(side_hash));
 

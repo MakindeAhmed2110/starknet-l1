@@ -2,7 +2,7 @@
 //! `chain_meta`, mirrored in memory), the block locator (§3.2), serving `GetHeaders` (§3.3)
 //! and fork choice by most work among the chains with no invalid block (§4.5 step 10, §4.6).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
 use crate::block::BlockHeader;
@@ -51,10 +51,33 @@ impl fmt::Display for ChainRecoveryError {
 
 impl std::error::Error for ChainRecoveryError {}
 
+/// Heights of the current chain covered by the explorer, including the head.
+const FORK_WINDOW: u64 = 20;
+/// Maximum number of side blocks returned in a single snapshot.
+const MAX_FORK_BLOCKS: usize = 64;
+
+/// The parent link of a stored block outside the current chain.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ForkBlock {
+    pub height: Height,
+    pub hash: BlockHash,
+    pub parent_hash: BlockHash,
+}
+
+/// Recent competing blocks at one head. Their state may still be unchecked.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Forks {
+    pub head: ChainHead,
+    pub blocks: Vec<ForkBlock>,
+    pub truncated: bool,
+}
+
 /// Every stored block (stateless validation passed), and which of them form the current chain.
 #[derive(Debug)]
 pub struct ChainIndex {
     blocks: HashMap<BlockHash, StoredHeader>,
+    /// Eligible side blocks in height order so explorer reads never scan history.
+    side_blocks: BTreeSet<(Height, BlockHash)>,
     /// `main_chain[height]`, genesis first.
     main_chain: Vec<BlockHash>,
     head: ChainHead,
@@ -73,6 +96,7 @@ impl ChainIndex {
         };
         Self {
             blocks: HashMap::from([(hash, stored)]),
+            side_blocks: BTreeSet::new(),
             main_chain: vec![hash],
             head: ChainHead {
                 hash,
@@ -124,11 +148,18 @@ impl ChainIndex {
             }
             main_chain.push(hash);
         }
-        Ok(Some(Self {
+        let mut index = Self {
             blocks,
             main_chain,
             head,
-        }))
+            side_blocks: BTreeSet::new(),
+        };
+        for (&hash, stored) in &index.blocks {
+            if stored.status == BlockStatus::Stored && !index.is_on_main_chain(hash) {
+                index.side_blocks.insert((stored.height, hash));
+            }
+        }
+        Ok(Some(index))
     }
 
     pub fn genesis_hash(&self) -> BlockHash {
@@ -187,6 +218,34 @@ impl ChainIndex {
     /// [`Self::connect`].
     pub fn insert(&mut self, block_hash: BlockHash, stored: StoredHeader) {
         self.blocks.insert(block_hash, stored);
+        if stored.status == BlockStatus::Stored && !self.is_on_main_chain(block_hash) {
+            self.side_blocks.insert((stored.height, block_hash));
+        }
+    }
+
+    /// Side blocks by height then hash, including taller branches with less work.
+    pub fn forks(&self) -> Forks {
+        // At genesis there are fewer than FORK_WINDOW heights.
+        let first = self
+            .head
+            .height
+            .minus(FORK_WINDOW - 1)
+            .unwrap_or(Height::GENESIS);
+        let mut entries = self.side_blocks.range((first, BlockHash::default())..);
+        let blocks = entries
+            .by_ref()
+            .take(MAX_FORK_BLOCKS)
+            .map(|&(height, hash)| ForkBlock {
+                height,
+                hash,
+                parent_hash: self.blocks[&hash].header.parent_hash,
+            })
+            .collect();
+        Forks {
+            head: self.head,
+            blocks,
+            truncated: entries.next().is_some(),
+        }
     }
 
     /// Whether the block is marked as failing state validation (itself or an ancestor).
@@ -232,6 +291,9 @@ impl ChainIndex {
                     BlockStatus::StateInvalid;
                 marked.push(child);
             }
+        }
+        for &hash in &marked {
+            self.side_blocks.remove(&(self.blocks[&hash].height, hash));
         }
         marked
     }
@@ -375,6 +437,7 @@ impl ChainIndex {
             stored.header.parent_hash, self.head.hash,
             "connect: not a child of the head"
         );
+        self.side_blocks.remove(&(stored.height, block_hash));
         self.main_chain.push(block_hash);
         self.head = ChainHead {
             hash: block_hash,
@@ -390,6 +453,7 @@ impl ChainIndex {
             "disconnect_head: genesis cannot leave the chain"
         );
         let removed = self.main_chain.pop().expect("checked above");
+        self.side_blocks.insert((self.head.height, removed));
         let parent = *self.main_chain.last().expect("genesis remains");
         let stored = self.blocks[&parent];
         self.head = ChainHead {

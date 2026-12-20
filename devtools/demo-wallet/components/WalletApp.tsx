@@ -22,6 +22,7 @@ import { activityOf, ownRowHashes } from "@/lib/activity";
 import { formatAmount, formatDelta } from "@/lib/amounts";
 import { type BalanceChange, type BalanceSnapshot, type TrackedBalance, recoverBalance, rewindBalance, withSnapshot } from "@/lib/balanceHistory";
 import {
+  POLL_MS,
   RECEIVED_LOOKUPS,
   RELEASED_LOOKUPS,
   changeHeights,
@@ -81,8 +82,6 @@ import { SendSheet } from "./SendSheet";
 
 /** The most block reads one refresh runs back to back: one asked during another, or a reorganization's. */
 const MAX_BLOCK_READ_ROUNDS = 3;
-/** How often the wallet reads the head, in milliseconds. */
-const POLL_MS = 5_000;
 /** The devnet's name, which the API does not report. */
 const NETWORK_LABEL = process.env.NEXT_PUBLIC_NETWORK_LABEL ?? "devnet";
 /** Wallet preference for a new seed, when enabled by the network. */

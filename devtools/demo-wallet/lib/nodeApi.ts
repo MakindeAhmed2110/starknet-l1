@@ -60,6 +60,14 @@ export interface Head {
   nextBasePrice: string;
 }
 
+export type ForkBlock = Pick<BlockInfo, "hash" | "height" | "parentHash">;
+
+export interface Forks {
+  head: Pick<Head, "hash" | "height">;
+  blocks: ForkBlock[];
+  truncated: boolean;
+}
+
 /** An account at the head, from spq_getAccount. */
 export interface AccountState {
   address: string;
@@ -411,6 +419,10 @@ export class NodeApi {
       return refusal(outcome.error);
     }
     return parseSubmit(outcome.result);
+  }
+
+  async forks(): Promise<Forks> {
+    return parseForks(await this.call("spq_getForks", undefined));
   }
 
   /** Exact lookup, kept separate from the current chain since a hash can name another branch. */
@@ -871,6 +883,32 @@ function parseDelayParams(value: unknown): DelayParams {
   return {
     maxPolicyChangeTip: asDecimal(field(record, "maxPolicyChangeTip"), "policy change tip cap"),
     maxAlertTip: asDecimal(field(record, "maxAlertTip"), "alert tip cap"),
+  };
+}
+
+const MAX_FORK_BLOCKS = 64;
+
+export function parseForks(value: unknown): Forks {
+  const record = asRecord(value, "forks");
+  const head = asRecord(record.head, "forks head");
+  function hash(value: unknown): string {
+    const text = asHex(value, "block hash");
+    if (text.length !== 2 + 2 * DIGEST_BYTES) throw new NodeApiError(-32603, "Incomplete block hash.", value);
+    return text;
+  }
+  if (typeof record.truncated !== "boolean") throw new NodeApiError(-32603, "Missing truncation flag.", value);
+  const blocks = cappedList(record.blocks, "competing blocks", MAX_FORK_BLOCKS, (entry) => {
+    const block = asRecord(entry, "competing block");
+    return {
+      height: asDecimalNumber(block.height, "block height"),
+      hash: hash(block.hash),
+      parentHash: hash(field(block, "parentHash")),
+    };
+  });
+  return {
+    head: { height: asDecimalNumber(head.height, "head height"), hash: hash(head.hash) },
+    blocks,
+    truncated: record.truncated,
   };
 }
 

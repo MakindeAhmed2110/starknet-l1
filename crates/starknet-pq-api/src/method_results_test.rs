@@ -96,6 +96,27 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
 }
 
 #[test]
+fn forks_include_parent_links_and_snapshot_head() {
+    let forks = Forks {
+        head: head(2),
+        blocks: vec![ForkBlock {
+            height: Height(2),
+            hash: BlockHash::from([1; 32]),
+            parent_hash: BlockHash::from([2; 32]),
+        }],
+        truncated: false,
+    };
+    assert_eq!(
+        json!(ForksResult::from(forks)),
+        json!({
+            "head":{"height":"2","hash":hex_of(0xaa)},
+            "blocks":[{"height":"2","hash":hex_of(1),"parent_hash":hex_of(2)}],
+            "truncated":false
+        })
+    );
+}
+
+#[test]
 fn an_address_without_a_record_does_not_exist() {
     let account = AccountAtHead {
         head: head(0),

@@ -349,6 +349,10 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         })
     );
     let genesis_head = json!({"hash": genesis_hash, "height": "0"});
+    assert_eq!(
+        result(api, "spq_getForks", json!({})).await,
+        json!({"head": genesis_head, "blocks": [], "truncated": false})
+    );
     let before = result(api, "spq_getAccount", json!({"address": payer})).await;
     assert_eq!(
         before,

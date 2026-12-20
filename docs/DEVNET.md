@@ -222,10 +222,19 @@ the head is another block. `spq_getNetwork` and `spq_getBlock` name no head and 
 |---|---|---|
 | `spq_getNetwork` | none | `api_version`, `network_id`, `genesis_hash`, `schemes`, `tx_versions`, `block_interval_seconds`, `max_future_timestamp_seconds`, `funded_accounts`, `node_commit` and `delay_params` |
 | `spq_getHead` | none | `hash`, `height`, `timestamp`, `next_base_price` |
+| `spq_getForks` | none | `head` (hash and height), `blocks` (each with `height`, `hash`, `parent_hash`) and `truncated` |
 | `spq_getAccount` | `address`, optional `at` | `head`, `address`, `exists`, `balance`, `nonce`, `policy_state` and `alert` |
 | `spq_submitTransaction` | `transaction`: the canonical encoding, as hex | `hash`, and `status`: `pool` or `included` |
 | `spq_getTransactionStatus` | `hash`, `at` | `head` and `inclusion`. A transaction outside the current chain returns `inclusion: null` and no other fields besides `head`. An inclusion gives `hash`, `height`, zero-based `position` and `depth`. The separate `delayed` field is null unless this transaction requested a delayed transfer. Otherwise it gives `release_at`, `outcome`, `reason` and `release_block` as described below. |
 | `spq_getBlock` | `block_id`, a string (hash, height in decimal or `"latest"`), optional `bodies`, `releases` and `raw` flags | `hash`, `height`, `parent_hash`, `timestamp`, `gas_used`, `base_price`, `reward_address`, `difficulty_target` (compact target as eight hex digits prefixed with `0x`), `tx_list_commitment`, `release_commitment` and `tx_entries`. An unknown block returns `null`. |
+
+**Forks.** At one head the node lists stored blocks outside its current chain, excluding
+known-invalid blocks. They may still await state validation. Heights start at the greater of
+zero and the head height minus 19 and include taller competing branches. The node returns
+the first 64 blocks in ascending height then hash order and sets `truncated` if more qualify.
+Match the head hash before combining with current blocks. The set can change even at the
+same head. Use `spq_getBlock` by hash for details. This snapshot covers only this node's
+view and cannot establish which branch was previously current.
 
 **Network.** `schemes` and `tx_versions` give what is enabled in ascending wire order.
 Version 1 is supported. The schemes are `slh_dsa_sha2_128s`, `slh_blake2s_128s`,

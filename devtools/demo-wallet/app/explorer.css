@@ -376,10 +376,131 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 22px 19px;
+  padding: 16px 14px 10px;
+  gap: 6px;
+  flex-wrap: wrap;
 }
-.recent-head .with-dot {
+.recent-head .seg button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+.recent-blocks > .with-dot {
+  padding: 0 18px 8px;
   font-size: 11px;
+}
+.fork-graph {
+  width: 100%;
+  container-type: inline-size;
+}
+.fork-notice {
+  padding: 12px;
+  text-align: center;
+}
+.fork-picker {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 10px;
+}
+.fork-scroll {
+  max-height: var(--fork-scroll-height, 480px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.fork-row {
+  display: grid;
+  grid-template-columns: 22% 1fr 1fr;
+  align-items: center;
+  padding: 0 10px;
+  text-align: center;
+  font-size: 12px;
+}
+.fork-row > :first-child {
+  color: var(--fg3);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.fork-labels {
+  padding-block: 8px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.fork-labels span:nth-child(2),
+.fork-row small {
+  display: block;
+  color: var(--accent);
+}
+.fork-lanes {
+  position: relative;
+  display: grid;
+  grid-column: 2 / -1;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  justify-items: center;
+  min-height: 60px;
+}
+.fork-node {
+  position: relative;
+  z-index: 1;
+  width: 89%;
+  padding: 0 2px;
+  min-height: 44px;
+  line-height: 44px;
+  background: var(--accentbg);
+  border-radius: 8px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.fork-node.other {
+  background: var(--wait-bg);
+}
+.fork-labels span:last-child,
+.fork-node.other {
+  color: var(--wait);
+}
+.fork-node.selected {
+  box-shadow: 0 0 0 2px var(--rail), 0 0 0 4px currentColor;
+}
+.fork-line {
+  position: absolute;
+  left: 25%;
+  height: 100%;
+  bottom: 50%;
+  border-left: 2px solid var(--accent);
+}
+.fork-line.other {
+  left: 75%;
+  border-left: 2px dashed var(--wait);
+}
+.fork-line.join {
+  left: 25%;
+  width: 50%;
+  height: 50%;
+  bottom: 100%;
+  border: 0;
+  border-right: 2px dashed var(--wait);
+  border-bottom: 2px dashed var(--wait);
+  border-bottom-right-radius: 16px;
+}
+.fork-line.join::before {
+  content: "";
+  position: absolute;
+  height: 100%;
+  top: 100%;
+  left: 0;
+  border-left: 2px dashed var(--wait);
+}
+@container (max-width: 272px) {
+  .fork-prefix {
+    display: none;
+  }
+  .fork-lanes .hint,
+  .fork-labels {
+    font-size: 10px;
+  }
 }
 .recent-blocks .select-wrap {
   display: none;
@@ -580,7 +701,7 @@
     grid-template-columns: 216px minmax(0, 1fr);
   }
   .recent-head {
-    padding: 19px 14px;
+    padding: 14px 10px 8px;
   }
   .block-scroll {
     padding-inline: 6px;
@@ -624,11 +745,17 @@
     align-items: center;
     padding: 12px var(--gutter);
     gap: 10px;
+    flex-wrap: wrap;
   }
   .recent-head {
     padding: 0;
+    width: 100%;
   }
-  .recent-head .with-dot,
+  /* Size the graph against the explorer. Its own container measures the narrower lanes. */
+  .fork-graph {
+    --fork-scroll-height: 280px;
+  }
+  .recent-blocks > .with-dot,
   .block-scroll {
     display: none;
   }
@@ -741,9 +868,6 @@
   }
   .explore-head h2 {
     font-size: 17px;
-  }
-  .recent-head {
-    display: none;
   }
   .action-symbol,
   .transactions .action-symbol {

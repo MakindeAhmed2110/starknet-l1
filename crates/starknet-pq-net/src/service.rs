@@ -15,7 +15,7 @@ use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_ledger_core::GasPrice;
 use starknet_pq_p2p::authorization_record::SignerKeys;
 use starknet_pq_p2p::block::BlockHeader;
-use starknet_pq_p2p::chain::ChainIndex;
+use starknet_pq_p2p::chain::{ChainIndex, Forks};
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::message::{Channel, Message};
@@ -318,6 +318,7 @@ enum Command {
     AddCandidate(SocketAddr),
     AddStaticPeer(SocketAddr),
     Head(oneshot::Sender<ChainHead>),
+    Forks(oneshot::Sender<Forks>),
     Metrics(oneshot::Sender<NodeMetrics>),
     NumPeers(oneshot::Sender<usize>),
     PeerCounts(oneshot::Sender<PeerCounts>),
@@ -549,6 +550,11 @@ impl NodeHandle {
     /// is missing from the node's index, which a sound node never has.
     pub async fn head_with_header(&self) -> Result<Option<HeadWithHeader>, ServiceStopped> {
         self.ask(Command::HeadWithHeader).await
+    }
+
+    /// A bounded snapshot of the competing branches at one head.
+    pub async fn forks(&self) -> Result<Forks, ServiceStopped> {
+        self.ask(Command::Forks).await
     }
 
     /// The canonical inclusion and delayed status at one head.
@@ -1148,6 +1154,9 @@ where
                             next_base_price: self.node.pool().base_price(),
                         }),
                 );
+            }
+            Command::Forks(reply) => {
+                let _ = reply.send(self.node.chain().forks());
             }
             Command::TxStatus(tx_hash, reply) => {
                 let _ = reply.send(self.tx_status(tx_hash));
