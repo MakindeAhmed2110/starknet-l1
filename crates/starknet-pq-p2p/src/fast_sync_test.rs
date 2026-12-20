@@ -47,9 +47,9 @@ use starknet_pq_pow::work::Work;
 
 pub(crate) const FORMAT: u8 = 255;
 
-fn owner(byte: u8) -> AuthorizationRecord {
+fn owner(bits: u16) -> AuthorizationRecord {
     AuthorizationRecord::Covered {
-        owner_keys: KeyBits::from_byte(byte),
+        owner_keys: KeyBits::from_bits(bits).unwrap(),
         custody_keys: KeyBits::NONE,
     }
 }
@@ -58,7 +58,7 @@ fn owner(byte: u8) -> AuthorizationRecord {
 /// differ and one has none short of height 1.
 fn records_at(height: u64) -> Vec<AuthorizationRecord> {
     (0..height)
-        .map(|index| owner(u8::try_from(height * 10 + index).unwrap()))
+        .map(|index| owner(u16::try_from(height * 10 + index).unwrap()))
         .collect()
 }
 
@@ -362,14 +362,14 @@ pub(crate) fn fold(chain_output: ProofOutput, range_digest: ProofOutput) -> Proo
 
 /// The record of a transaction its sender's key signed.
 pub(crate) const SIGNED: AuthorizationRecord = AuthorizationRecord::Covered {
-    owner_keys: KeyBits::from_byte(1),
+    owner_keys: KeyBits::from_bits(1).unwrap(),
     custody_keys: KeyBits::NONE,
 };
 
 /// The keys of such a transaction, as executing its block finds them: the first key of its
 /// account's policy.
 pub(crate) const FIRST_KEY_SIGNED: SignerKeys = SignerKeys {
-    owner_keys: KeyBits::from_byte(1),
+    owner_keys: KeyBits::from_bits(1).unwrap(),
     custody_keys: KeyBits::NONE,
 };
 
@@ -528,8 +528,8 @@ pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHas
 /// The record of a transaction signed by the first key of its account and the first of its
 /// guardian.
 pub(crate) const CO_SIGNED: AuthorizationRecord = AuthorizationRecord::Covered {
-    owner_keys: KeyBits::from_byte(1),
-    custody_keys: KeyBits::from_byte(1),
+    owner_keys: KeyBits::from_bits(1).unwrap(),
+    custody_keys: KeyBits::from_bits(1).unwrap(),
 };
 
 /// The digests of the two ranges of [`node_on_blocks_with_a_guarded_account`], a block
@@ -567,8 +567,8 @@ fn test_a_co_signed_transaction_and_a_later_one_are_covered_under_the_policies_i
     node.config.replace_proven_signatures = true;
     // What executing the blocks found: the one key of each account, and of the guardian.
     let co_signed_keys = SignerKeys {
-        owner_keys: KeyBits::from_byte(1),
-        custody_keys: KeyBits::from_byte(1),
+        owner_keys: KeyBits::from_bits(1).unwrap(),
+        custody_keys: KeyBits::from_bits(1).unwrap(),
     };
     assert_eq!(
         node.storage.block_signer_keys(hashes[2]),
@@ -585,9 +585,9 @@ fn test_a_co_signed_transaction_and_a_later_one_are_covered_under_the_policies_i
 
     // A record that leaves out the guardian's key, or names a second key of it, is not the
     // record of the keys that signed.
-    let co_signed_by = |custody_byte| AuthorizationRecord::Covered {
-        owner_keys: KeyBits::from_byte(1),
-        custody_keys: KeyBits::from_byte(custody_byte),
+    let co_signed_by = |custody_bits| AuthorizationRecord::Covered {
+        owner_keys: KeyBits::from_bits(1).unwrap(),
+        custody_keys: KeyBits::from_bits(custody_bits).unwrap(),
     };
     for record in [SIGNED, co_signed_by(0b10), co_signed_by(0b11)] {
         assert_eq!(
@@ -756,7 +756,7 @@ fn a_listing_that_does_not_hold_is_refused_and_nothing_is_written() {
     let (mut node, hashes, txs) = node_on_blocks_with_transactions();
     let first_digest = digest(&[&txs[0], &txs[1], &txs[2]]);
     let owner_bit_1 = AuthorizationRecord::Covered {
-        owner_keys: KeyBits::from_byte(0b10),
+        owner_keys: KeyBits::from_bits(0b10).unwrap(),
         custody_keys: KeyBits::NONE,
     };
     let unsigned = AuthorizationRecord::Covered {
@@ -764,8 +764,8 @@ fn a_listing_that_does_not_hold_is_refused_and_nothing_is_written() {
         custody_keys: KeyBits::NONE,
     };
     let co_signed = AuthorizationRecord::Covered {
-        owner_keys: KeyBits::from_byte(1),
-        custody_keys: KeyBits::from_byte(1),
+        owner_keys: KeyBits::from_bits(1).unwrap(),
+        custody_keys: KeyBits::from_bits(1).unwrap(),
     };
     let not_the_listed_keys = |tx: &Transaction| ExtendProvenChainError::NotTheListedKeys {
         tx_hash: tx.tx_hash(TEST_NETWORK),
@@ -1906,7 +1906,7 @@ fn test_a_record_of_other_keys_than_its_block_lists_disconnects_its_sender() {
     let (mut node, hashes, txs) = node_on_blocks_with_transactions();
     assert_eq!(asked_on_tick(&mut node, NOW), vec![(FIRST_PEER, hashes[0])]);
     let other_key = AuthorizationRecord::Covered {
-        owner_keys: KeyBits::from_byte(0b10),
+        owner_keys: KeyBits::from_bits(0b10).unwrap(),
         custody_keys: KeyBits::NONE,
     };
     // Refused before the proof: its output is never read.
@@ -1978,7 +1978,7 @@ fn test_a_range_covers_the_keys_its_block_lists_whatever_copy_the_node_holds() {
     assert_eq!(node.storage.tx(tx_hash), Some(by_first_key));
     let hashes = vec![genesis, block.hash()];
     let second_key_signed = SignerKeys {
-        owner_keys: KeyBits::from_byte(0b10),
+        owner_keys: KeyBits::from_bits(0b10).unwrap(),
         custody_keys: KeyBits::NONE,
     };
     let digest_of_key = |seed: u8| {

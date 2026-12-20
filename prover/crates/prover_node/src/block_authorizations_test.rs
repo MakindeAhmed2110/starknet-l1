@@ -54,14 +54,14 @@ fn test_only_transactions_signed_wholly_under_the_proven_scheme_are_covered() {
         co_signed.clone(),
     ];
 
-    let owner_keys = KeyBits::from_byte(0b1);
+    let owner_keys = KeyBits::from_bits(0b1).unwrap();
     let owner_only_signer_keys = SignerKeys {
         owner_keys,
-        custody_keys: KeyBits::from_byte(0),
+        custody_keys: KeyBits::from_bits(0).unwrap(),
     };
     let with_guardian_signer_keys = SignerKeys {
         owner_keys,
-        custody_keys: KeyBits::from_byte(0b1),
+        custody_keys: KeyBits::from_bits(0b1).unwrap(),
     };
     let block_signer_keys = [
         owner_only_signer_keys,
@@ -80,14 +80,14 @@ fn test_only_transactions_signed_wholly_under_the_proven_scheme_are_covered() {
         [
             AuthorizationRecord::Covered {
                 owner_keys,
-                custody_keys: KeyBits::from_byte(0),
+                custody_keys: KeyBits::from_bits(0).unwrap(),
             },
             AuthorizationRecord::NotCovered,
             AuthorizationRecord::NotCovered,
             AuthorizationRecord::NotCovered,
             AuthorizationRecord::Covered {
                 owner_keys,
-                custody_keys: KeyBits::from_byte(0b1),
+                custody_keys: KeyBits::from_bits(0b1).unwrap(),
             },
         ]
     );
@@ -144,8 +144,8 @@ fn test_every_signature_of_a_transaction_several_keys_sign_in_each_role_is_cover
     };
     // Three of the account's keys and two of its guardian's, as execution found them.
     let signer_keys = SignerKeys {
-        owner_keys: KeyBits::from_byte(0b1011),
-        custody_keys: KeyBits::from_byte(0b110),
+        owner_keys: KeyBits::from_bits(0b1011).unwrap(),
+        custody_keys: KeyBits::from_bits(0b110).unwrap(),
     };
 
     let BlockAuthorizations {
@@ -183,8 +183,8 @@ fn test_a_block_of_no_proven_signature_has_records_and_no_signature() {
     let sha2 = account(SignatureScheme::SlhDsaSha2_128s, 5);
     let transaction = sha2.sign_action(generator.tx_body(&sha2)).unwrap();
     let owner_only_signer_keys = SignerKeys {
-        owner_keys: KeyBits::from_byte(0b1),
-        custody_keys: KeyBits::from_byte(0),
+        owner_keys: KeyBits::from_bits(0b1).unwrap(),
+        custody_keys: KeyBits::from_bits(0).unwrap(),
     };
 
     assert_eq!(

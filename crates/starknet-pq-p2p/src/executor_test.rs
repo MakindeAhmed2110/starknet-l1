@@ -252,7 +252,7 @@ fn apply_moves_amounts_burns_the_base_fee_and_pays_the_producer_the_priority_fee
         WriteOp::PutBlockSignerKeys {
             block_hash: header.hash(),
             signer_keys: vec![SignerKeys {
-                owner_keys: KeyBits::from_byte(0b1),
+                owner_keys: KeyBits::from_bits(0b1).unwrap(),
                 custody_keys: KeyBits::NONE,
             }],
         }
@@ -339,7 +339,7 @@ fn test_apply_records_a_bit_for_each_of_several_keys_that_signed() {
         WriteOp::PutBlockSignerKeys {
             block_hash: header.hash(),
             signer_keys: vec![SignerKeys {
-                owner_keys: KeyBits::from_byte(0b1010),
+                owner_keys: KeyBits::from_bits(0b1010).unwrap(),
                 custody_keys: KeyBits::NONE,
             }],
         }
@@ -980,7 +980,7 @@ fn apply_and_revert_need_the_execution_state_and_no_node_storage() {
         Some(WriteOp::PutBlockSignerKeys {
             block_hash: header.hash(),
             signer_keys: vec![SignerKeys {
-                owner_keys: KeyBits::from_byte(0b1),
+                owner_keys: KeyBits::from_bits(0b1).unwrap(),
                 custody_keys: KeyBits::NONE,
             }],
         })
@@ -1240,7 +1240,7 @@ proptest::proptest! {
                     block_hash: header.hash(),
                     signer_keys: vec![
                         SignerKeys {
-                            owner_keys: KeyBits::from_byte(0b1),
+                            owner_keys: KeyBits::from_bits(0b1).unwrap(),
                             custody_keys: KeyBits::NONE,
                         };
                         txs.len()

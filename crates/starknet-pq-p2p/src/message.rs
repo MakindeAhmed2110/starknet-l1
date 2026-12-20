@@ -465,11 +465,11 @@ pub const MAX_BODIES_REPLY_BYTES: usize =
     1 + 4 + MAX_TX_HASHES_PER_REQUEST * MAX_TX_BODY_BYTES + 4 + MAX_TX_HASHES_PER_REQUEST * 32;
 
 /// Longest encoded `ProvenRanges` reply, in bytes: every range with its hash and its count,
-/// every record at its three bytes, and a proof at the most bytes.
+/// every record at its five bytes, and a proof at the most bytes.
 pub const MAX_PROVEN_RANGES_REPLY_BYTES: usize = 1
     + 4
     + MAX_PROVEN_RANGES_PER_REPLY * (32 + 4)
-    + MAX_RECORDS_PER_REPLY * 3
+    + MAX_RECORDS_PER_REPLY * 5
     + 1
     + 4
     + MAX_AUTHORIZATION_PROOF_BYTES;

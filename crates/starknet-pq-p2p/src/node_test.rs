@@ -9242,8 +9242,8 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
     assert_eq!(
         node.storage.block_signer_keys(request_block_hash),
         Some(vec![SignerKeys {
-            owner_keys: KeyBits::from_byte(1),
-            custody_keys: KeyBits::from_byte(1),
+            owner_keys: KeyBits::from_bits(1).unwrap(),
+            custody_keys: KeyBits::from_bits(1).unwrap(),
         }])
     );
     let owner_balance = *node.account(owner_address).balance;

@@ -57,19 +57,19 @@ fn an_unknown_block_status_is_refused() {
 }
 
 #[test]
-fn test_a_block_signer_keys_row_is_a_count_and_two_bytes_a_transaction() {
+fn test_a_block_signer_keys_row_is_a_count_and_four_bytes_a_transaction() {
     let signer_keys = vec![
         SignerKeys {
-            owner_keys: KeyBits::from_byte(0b1),
+            owner_keys: KeyBits::from_bits(0b1).unwrap(),
             custody_keys: KeyBits::NONE,
         },
         SignerKeys {
-            owner_keys: KeyBits::from_byte(0b1000_0010),
-            custody_keys: KeyBits::from_byte(0b100),
+            owner_keys: KeyBits::from_bits(0x802).unwrap(),
+            custody_keys: KeyBits::from_bits(0b100).unwrap(),
         },
     ];
     let bytes = encode_block_signer_keys(&signer_keys);
-    assert_eq!(bytes, vec![2, 0, 0, 0, 0b1, 0, 0b1000_0010, 0b100]);
+    assert_eq!(bytes, vec![2, 0, 0, 0, 0b1, 0, 0, 0, 0x02, 0x08, 0b100, 0]);
     assert_eq!(
         decode_block_signer_keys(&mut Reader::new(&bytes)),
         Ok(signer_keys)
@@ -79,12 +79,12 @@ fn test_a_block_signer_keys_row_is_a_count_and_two_bytes_a_transaction() {
         decode_block_signer_keys(&mut Reader::new(&[0, 0, 0, 0])),
         Ok(vec![])
     );
-    // A row cut short within a transaction's two bytes does not decode.
+    // A row cut short within a transaction's four bytes does not decode.
     assert_eq!(
         decode_block_signer_keys(&mut Reader::new(&bytes[..bytes.len() - 1])),
         Err(DecodeError::UnexpectedEnd {
-            needed: 1,
-            remaining: 0
+            needed: 2,
+            remaining: 1
         })
     );
 }

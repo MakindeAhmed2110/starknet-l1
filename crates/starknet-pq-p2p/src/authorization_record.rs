@@ -25,22 +25,25 @@ use crate::transaction::{SignatureScheme, Transaction};
 use crate::tx_execution::Signers;
 use starknet_pq_authorization_proof::AuthorizationEntry;
 
-/// A proof can name the first eight logical keys in a policy. Use native
-/// verification for the whole copy when any signer is outside this range.
+/// Keys of one policy, bit `i` for the logical key at index `i`. Encoded as a `u16`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-pub struct KeyBits(u8);
+pub struct KeyBits(u16);
 
 impl KeyBits {
     /// No key.
     pub const NONE: Self = Self(0);
 
-    /// The bits as one byte, bit `i` of the byte for the key at index `i`.
-    pub const fn from_byte(byte: u8) -> Self {
-        Self(byte)
+    /// The keys `bits` name. `None` with a bit at or past [`MAX_LOGICAL_KEYS`].
+    pub const fn from_bits(bits: u16) -> Option<Self> {
+        if bits >> MAX_LOGICAL_KEYS == 0 {
+            Some(Self(bits))
+        } else {
+            None
+        }
     }
 
-    /// The byte [`Self::from_byte`] takes.
-    pub const fn to_byte(self) -> u8 {
+    /// The bits [`Self::from_bits`] takes.
+    pub const fn to_bits(self) -> u16 {
         self.0
     }
 
@@ -66,7 +69,7 @@ impl KeyBits {
                     .iter()
                     .position(|logical| logical.slots().any(|slot| slot == key))?,
             };
-            let bit = 1u8.checked_shl(u32::try_from(index).ok()?)?;
+            let Self(bit) = Self::from_bits(1u16.checked_shl(u32::try_from(index).ok()?)?)?;
             if bits.0 & bit != 0 {
                 return None;
             }
@@ -76,11 +79,26 @@ impl KeyBits {
     }
 }
 
+impl Encode for KeyBits {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.0.to_le_bytes());
+    }
+}
+
+impl Decode for KeyBits {
+    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::from_bits(reader.read_u16()?).ok_or(DecodeError::Invalid {
+            type_name: "KeyBits",
+            reason: "a bit past the last logical key",
+        })
+    }
+}
+
 /// The keys that signed one transaction of a block, as bits under the policies in force at
 /// the transaction's point in that block: what execution found there. The same transaction
 /// in another block may have other bits, since the policies in force may differ.
 ///
-/// Encoded as two bytes, owner then guardian. Two empty masks mean the
+/// Encoded as the owner's bits, then the guardian's. Two empty masks mean the
 /// copy requires native verification. No authorized action has zero signers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct SignerKeys {
@@ -116,15 +134,16 @@ impl SignerKeys {
 
 impl Encode for SignerKeys {
     fn encode_to(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&[self.owner_keys.to_byte(), self.custody_keys.to_byte()]);
+        self.owner_keys.encode_to(out);
+        self.custody_keys.encode_to(out);
     }
 }
 
 impl Decode for SignerKeys {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
-            owner_keys: KeyBits::from_byte(reader.read_u8()?),
-            custody_keys: KeyBits::from_byte(reader.read_u8()?),
+            owner_keys: KeyBits::decode_from(reader)?,
+            custody_keys: KeyBits::decode_from(reader)?,
         })
     }
 }
@@ -136,14 +155,14 @@ impl Decode for SignerKeys {
 /// | First byte | Then | Meaning |
 /// |---|---|---|
 /// | 0 | nothing | not covered |
-/// | 1 | the owner's bits, one byte | covered, signed by the account's keys alone |
-/// | 2 | the owner's bits, then the custodian's, one byte each | covered, signed with the guardian: co-signed, or by the guardian alone, a recovery, whose owner's bits are empty |
+/// | 1 | the owner's bits | covered, signed by the account's keys alone |
+/// | 2 | the owner's bits, then the custodian's | covered, signed with the guardian: co-signed, or by the guardian alone, a recovery, whose owner's bits are empty |
 ///
 /// A record of tag 2 whose custodian bits are empty is refused: that is the record of one the
 /// owner signs alone, which has its own encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AuthorizationRecord {
-    /// A signature scheme or key position exceeds proof coverage.
+    /// A signature scheme exceeds proof coverage.
     /// Fetch the complete transaction and verify every signature directly.
     NotCovered,
     /// The proof covers every signature of the transaction.
@@ -165,17 +184,16 @@ impl Encode for AuthorizationRecord {
                 owner_keys,
                 custody_keys,
             } if custody_keys.is_empty() => {
-                out.extend_from_slice(&[OWNER_ONLY_TAG, owner_keys.to_byte()]);
+                out.push(OWNER_ONLY_TAG);
+                owner_keys.encode_to(out);
             }
             Self::Covered {
                 owner_keys,
                 custody_keys,
             } => {
-                out.extend_from_slice(&[
-                    CO_SIGNED_TAG,
-                    owner_keys.to_byte(),
-                    custody_keys.to_byte(),
-                ]);
+                out.push(CO_SIGNED_TAG);
+                owner_keys.encode_to(out);
+                custody_keys.encode_to(out);
             }
         }
     }
@@ -186,12 +204,12 @@ impl Decode for AuthorizationRecord {
         match reader.read_u8()? {
             NOT_COVERED_TAG => Ok(Self::NotCovered),
             OWNER_ONLY_TAG => Ok(Self::Covered {
-                owner_keys: KeyBits::from_byte(reader.read_u8()?),
+                owner_keys: KeyBits::decode_from(reader)?,
                 custody_keys: KeyBits::NONE,
             }),
             CO_SIGNED_TAG => {
-                let owner_keys = KeyBits::from_byte(reader.read_u8()?);
-                let custody_keys = KeyBits::from_byte(reader.read_u8()?);
+                let owner_keys = KeyBits::decode_from(reader)?;
+                let custody_keys = KeyBits::decode_from(reader)?;
                 if custody_keys.is_empty() {
                     return Err(DecodeError::Empty {
                         type_name: "AuthorizationRecord.custody_keys",
@@ -301,10 +319,10 @@ impl fmt::Display for NotTheSigners {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "the record does not name the listed keys: the account's bits are {:#010b} and \
-             the custodian's {:#010b}",
-            self.signer_keys.owner_keys.to_byte(),
-            self.signer_keys.custody_keys.to_byte()
+            "the record does not name the listed keys: the account's bits are {:#014b} and \
+             the custodian's {:#014b}",
+            self.signer_keys.owner_keys.to_bits(),
+            self.signer_keys.custody_keys.to_bits()
         )
     }
 }
@@ -313,9 +331,9 @@ impl std::error::Error for NotTheSigners {}
 
 /// The record of `transaction`, whose signatures the node verified, in a block where the
 /// keys that signed it are `signer_keys` under the policies in force at its point (design
-/// §8.2): covered, with those bits, where `is_proven_scheme` says that a proof covers
-/// signatures of the scheme of each signature it carries, the owner's and the custodian's;
-/// not covered otherwise.
+/// §8.2): covered, with those bits, where they name a key and `is_proven_scheme` says that a
+/// proof covers signatures of the scheme of each signature it carries, the owner's and the
+/// custodian's; not covered otherwise.
 pub fn record_of(
     transaction: &Transaction,
     signer_keys: SignerKeys,

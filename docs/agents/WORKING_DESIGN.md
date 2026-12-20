@@ -346,9 +346,9 @@ through them (`Executor::apply_kinds`, item 34):
       decide which copy a block's is, not the keys it runs under.
     - **Authorization records.** Execution maps the listed public keys to logical
       key positions under the policies in force. The compact record represents
-      the signers of each role among its first eight logical keys, one bit each.
-      The node fetches and verifies the entire signed copy when the record or the
-      proof scheme cannot cover every signature (8.2–8.3).
+      the signers of each role, one bit each. The node fetches and verifies the
+      entire signed copy when a signer does not resolve to a key of the policy in force
+      or the proof scheme cannot cover every signature (8.2–8.3).
     - **Devnet.** Genesis funds the demo faucet and one simulator source.
       Each simulator funds its own worker accounts using transfers. Worker
       indices start at zero in each instance. Even accounts keep the initial policy.
@@ -1820,7 +1820,7 @@ this and needs a new decision.
 | `delayed_meta` | `"next_sequence_number"` → `u64` | The sequence number the next queued transfer takes (4.2), the one row of the table. No row = 0, where the counter starts. State after `chain_meta.head`, changed only together with the head. | E4, E5 |
 | `watcher_history` | watcher address → `WatcherState` | Current alert and up to 175 retained raises. Clearing leaves the raises intact. See [watcher history](ACCOUNT_TX_DESIGN.md#watcher-history). | E4, E5 |
 | `block_undo` | `block_hash` → `List[(state table, key, value before the block or absent)]`, in key order, one entry per row | The undo record of each block of the current chain (4.2): the state rows the block wrote, each as it was before the block. The state tables are `accounts`, `account_policy_states`, `delayed_transfers`, `delayed_meta` and `watcher_history`, so a key is an address, the 16 bytes of a queued transfer's key, or nothing for the one row of `delayed_meta`. On disk: a `u32` count, then per entry the table's tag byte (0 for `accounts`, 1 for `account_policy_states`, 2 for `delayed_transfers`, 3 for `delayed_meta`, 4 for `watcher_history`), the key, and a byte that is 0 for a row that was absent or 1 followed by the length-prefixed row, which for `delayed_meta` is the counter as 8 little-endian bytes. An unknown tag, entries out of key order, a repeated entry and an entry marked as a row that existed whose value is the one an absent row reads as (an empty account, a zero counter or an empty watcher row) do not decode. Written when the block is connected, deleted when it is disconnected; a side-chain block has none. How far back they are kept: *open* (4.9). | E4, E5 |
-| `block_signer_keys` | `block_hash` → `List[(owner bits, custody bits)]`, in block order | The keys that signed each transaction of a block of the current chain, as bits under the policies in force at the transaction's point in the block (8.2, 8.3, item 34): what a prover makes the block's records of, and what a listed record is checked against. On disk: a `u32` count, then two bytes a transaction. Written when the block is connected, deleted when it is disconnected, with the undo record; genesis, which holds no transaction, has none. | E4, E5 |
+| `block_signer_keys` | `block_hash` → `List[(owner bits, custody bits)]`, in block order | The keys that signed each transaction of a block of the current chain, as bits under the policies in force at the transaction's point in the block (8.2, 8.3, item 34): what a prover makes the block's records of, and what a listed record is checked against. On disk: a `u32` count, then four bytes a transaction. Written when the block is connected, deleted when it is disconnected, with the undo record; genesis, which holds no transaction, has none. | E4, E5 |
 | `block_releases` | `block_hash` → `List[(tx_hash, effect, release time if rescheduled)]` | Each row examined in order, including reschedules. The local row holds a `u32` count, then each 32-byte hash and its effect (0 released, 1 rescheduled, 2 dropped as canceled, 3 dropped for insufficient funds). A reschedule adds its new `u64` deadline. The queue holds the sender only while the transfer waits. Write on connect and delete on disconnect with the undo record for each canonical block above genesis. | E4, E5 |
 | `transfer_status` | `(tx_hash, block_hash)` → `requested(release time)` or `examined(effect, release time if rescheduled)` | The status index (`ACCOUNT_TX_DESIGN.md`, 4.4): what each block of the current chain did with the delayed transfer `tx_hash` requested. The request entry holds only the initial release time. Each examination records its effect. Reading entries by canonical height gives the latest schedule and any final outcome. A cancellation appears here only when the release phase drops the transfer. A local table, not state. On disk the key is the transaction's hash then the block's hash, so that one transfer's entries are one range. Written when the block is connected, deleted when it is disconnected, with the undo record: the revert deletes the entry of each of the block's transactions and of each transfer its `block_releases` row names, and a hash the block has none for deletes nothing. Every block of the current chain above genesis has its entries. | E4, E5 |
 | `bans` | IP → `banned_at` | Bans for invalid signatures. The ban ends at `banned_at + ban_duration`, with `ban_duration` from the config, so a change to the configuration applies to existing bans too. | E2 |
@@ -2724,10 +2724,10 @@ record   one per transaction, in block order
          custody_keys   one bit per guardian logical key that signed, zero when the guardian does not sign
 ```
 
-- A record uses one to three bytes. A covered record requires every signature
-  to use a proven scheme and each selected key to be at a logical index from 0
-  through 7, any number of them in each role. A policy may have twelve logical keys.
-  An initial key occupies position 0. The first byte specifies which bitmaps follow.
+- A record uses one, three or five bytes. A covered record requires every signature
+  to use a proven scheme and every signer to resolve to a key of the policy in force. A bitmap is a `u16` with bit `i` for the logical key at index
+  `i`, of the twelve a policy may have. An initial key occupies position 0. The first
+  byte specifies which bitmaps follow.
 
   | First byte | Then | Meaning |
   |---|---|---|
@@ -2736,10 +2736,10 @@ record   one per transaction, in block order
   | 2 | `owner_keys`, `custody_keys` | covered, guardian required, possibly with zero owners |
 
   Any other first byte is refused, and so is a record of tag 2 with no custody bit, which is the record of
-  one the owner signs alone. A set bit beyond the policy's last logical key invalidates the checkpoint.
-- If a selected key has index 8 through 11, or a scheme lacks proof support, use
-  `NotCovered` for the entire transaction. Fetch its signed copy and verify all its
-  signatures.
+  one the owner signs alone, and a bitmap with one of its four high bits set. A set bit beyond the
+  policy's last logical key invalidates the checkpoint.
+- If a scheme lacks proof support or a signer does not resolve, use `NotCovered` for the
+  entire transaction. Fetch its signed copy and verify all its signatures.
 
 ### 8.3 Authorization by account policy
 
@@ -2859,7 +2859,7 @@ the signatures were there.
 | 262,144 | 262,144 | About 3 |
 | 1,048,576 | 1,048,576 | About 2 |
 
-Records are one to three bytes, so the data in an interval is not what limits it. A small interval costs storage: at
+Records are one to five bytes, so the data in an interval is not what limits it. A small interval costs storage: at
 16,384 the checkpoint proofs are most of what a node keeps. A large one costs memory and work: a node
 executes the whole interval and holds it, with the state it reaches, in memory until its proof verifies, and
 loses it to a bad reply or a crash. The design takes 262,144, to
@@ -2882,7 +2882,7 @@ be tuned once execution speed is measured. An interval is one reply, so no listi
 A listing holds at least one range and a proof, which is never empty, at most `MAX_PROVEN_RANGES_PER_REPLY` = 8,192
 ranges and `MAX_RECORDS_PER_REPLY` = 524,288 records over all of them, twice `CHECKPOINT_ENTRIES` (values
 *provisional*, 8.11): a transaction may add no entry, so the entries do not bound the records, and the cap on
-ranges is far under the one range per entry that the entries allow. At its largest a reply is about 2.1 MB. It is a bulk message.
+ranges is far under the one range per entry that the entries allow. At its largest a reply is about 5.0 MB. It is a bulk message.
 
 **Serving.** A node answers from its storage (5.1):
 
@@ -3078,7 +3078,7 @@ holds the proof the prover last read from its node, and those it made since.
 
 ### 8.7 What a node keeps and serves
 
-- Per covered transaction, a record of two or three bytes. Per signature, under a byte of checkpoint proof. That is
+- Per covered transaction, a record of three or five bytes. Per signature, under a byte of checkpoint proof. That is
   in place of about 7.9 KB of signature: a transfer to one recipient without metadata has a 125-byte body.
 - It serves bodies, records and checkpoints, so every node can serve a full sync of the proven chain.
 - It cannot serve signatures it never held or has replaced. Uncovered transactions and the newest blocks need a
@@ -3221,8 +3221,7 @@ protocol role: it is trusted by no one, and any node may run one.
     at most `MAX_RECORDS_PER_REPLY` records (8.5). A range with a covered signature closes before
     a block that would exceed this limit. Without a covered signature the range cannot close.
     If the next block would exceed the limit, the prover stops with `RangeCannotBeListed` and
-    the block's height. This can happen even on a network that accepts only SLH-BLAKE2s-128s
-    if the transactions use signer layouts the proof cannot cover (8.2).
+    the block's height.
   - **A range that fails.** The prover verifies each proof a worker returns, of a range or of a fold, before it
     uses it. A range that was not proven, or whose proof does not verify, is given to the workers again, and a
     fold that failed is tried again with the range's proof kept, each after 30 seconds. Either costs that one job:
@@ -3241,7 +3240,7 @@ protocol role: it is trusted by no one, and any node may run one.
     format: one of another format, kept from a run under it, stops the prover with an error, since it cannot fold
     onto that proof.
   - **Coverage.** `spq-prover prove` requires the network to accept SLH-BLAKE2s-128s. A transaction
-    is covered only if all its signatures use that scheme and its signer layout fits the record (8.2).
+    is covered only if all its signatures use that scheme and its signers resolve (8.2).
     Otherwise the prover marks the entire transaction `NotCovered` and sends none of its signatures
     to workers. Nodes keep and serve the signed transaction and verify all its signatures directly.
   - The process: `spq-prover prove --workers-listen ADDR`, with `spq-devnet run`'s flags for its node. It
@@ -3334,7 +3333,7 @@ The range and prover values are the prover's own and do not affect validity.
   proof, which is what the design allows a false worker; bounding the time needs the pool to hold a worker's
   failures against it, or workers that are authenticated.
 - **The bits of the blocks a node executed.** A node keeps them per block of its current chain
-  (`block_signer_keys`, item 34), two bytes a transaction, for as long as the block's undo record. How far
+  (`block_signer_keys`, item 34), four bytes a transaction, for as long as the block's undo record. How far
   back both are kept is open (4.9); a node that dropped them could not extend its proven chain over those
   blocks without executing them again.
 - **What a row that holds a body alone is marked with.** The storage marks it with a block hash, and holds

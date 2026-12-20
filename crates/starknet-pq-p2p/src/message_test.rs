@@ -95,8 +95,8 @@ fn every_message_round_trips() {
                         records: vec![
                             AuthorizationRecord::NotCovered,
                             AuthorizationRecord::Covered {
-                                owner_keys: KeyBits::from_byte(0b11),
-                                custody_keys: KeyBits::from_byte(0b1),
+                                owner_keys: KeyBits::from_bits(0b11).unwrap(),
+                                custody_keys: KeyBits::from_bits(0b1).unwrap(),
                             },
                         ],
                     },
@@ -475,6 +475,6 @@ fn a_proven_ranges_request_is_its_tag_and_a_block_hash_and_the_reply_fits_a_fram
     );
     assert_eq!(
         MAX_PROVEN_RANGES_REPLY_BYTES,
-        1 + 4 + 8_192 * 36 + 524_288 * 3 + 1 + 4 + 2_097_152
+        1 + 4 + 8_192 * 36 + 524_288 * 5 + 1 + 4 + 2_097_152
     );
 }

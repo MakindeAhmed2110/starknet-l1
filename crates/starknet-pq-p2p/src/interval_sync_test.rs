@@ -412,8 +412,8 @@ fn test_a_record_that_names_a_key_the_guardian_does_not_have_fails_the_interval(
         block_hash: hashes[2],
         records: vec![
             AuthorizationRecord::Covered {
-                owner_keys: KeyBits::from_byte(0b1),
-                custody_keys: KeyBits::from_byte(0b10),
+                owner_keys: KeyBits::from_bits(0b1).unwrap(),
+                custody_keys: KeyBits::from_bits(0b10).unwrap(),
             },
             SIGNED,
         ],
@@ -426,8 +426,8 @@ fn test_a_record_that_names_a_key_the_guardian_does_not_have_fails_the_interval(
             DisconnectReason::InvalidProvenRanges(ExtendProvenChainError::NotTheListedKeys {
                 tx_hash: txs[1].tx_hash(TEST_NETWORK),
                 signer_keys: SignerKeys {
-                    owner_keys: KeyBits::from_byte(0b1),
-                    custody_keys: KeyBits::from_byte(0b1),
+                    owner_keys: KeyBits::from_bits(0b1).unwrap(),
+                    custody_keys: KeyBits::from_bits(0b1).unwrap(),
                 },
             })
         )]
@@ -757,7 +757,7 @@ fn a_record_no_account_can_have_fails_the_interval_before_its_proof_is_looked_at
         sync_from_a_lister_with(Box::new(|_, hashes| WriteOp::PutBlockRecords {
             block_hash: hashes[1],
             records: vec![AuthorizationRecord::Covered {
-                owner_keys: KeyBits::from_byte(0b10),
+                owner_keys: KeyBits::from_bits(0b10).unwrap(),
                 custody_keys: KeyBits::NONE,
             }],
         }));
@@ -785,7 +785,7 @@ fn a_record_no_account_can_have_fails_the_interval_before_its_proof_is_looked_at
 fn test_a_record_of_fewer_keys_than_the_threshold_or_of_more_than_one_fails_the_interval() {
     // The first block's record, changed to name none of the account's one key, and two
     // keys: the block lists one, and the record names other keys than it.
-    for owner_keys in [KeyBits::NONE, KeyBits::from_byte(0b11)] {
+    for owner_keys in [KeyBits::NONE, KeyBits::from_bits(0b11).unwrap()] {
         let (mut lister, hashes, txs) = lister();
         let digests = four_digests(&txs);
         let listed = listing(

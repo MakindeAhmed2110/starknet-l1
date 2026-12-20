@@ -659,7 +659,7 @@ fn the_proven_chain_is_kept_by_range_start_block_and_checkpoint_height() {
     };
     let records = vec![
         AuthorizationRecord::Covered {
-            owner_keys: KeyBits::from_byte(0b1),
+            owner_keys: KeyBits::from_bits(0b1).unwrap(),
             custody_keys: KeyBits::NONE,
         },
         AuthorizationRecord::NotCovered,

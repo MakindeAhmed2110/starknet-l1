@@ -444,10 +444,10 @@ fn release(tx_hash: TxHash, effect: ReleaseEffect) -> ReleaseListEntry {
     ReleaseListEntry { tx_hash, effect }
 }
 
-fn signer_keys(owner_bits: u8, custody_bits: u8) -> SignerKeys {
+fn signer_keys(owner_bits: u16, custody_bits: u16) -> SignerKeys {
     SignerKeys {
-        owner_keys: KeyBits::from_byte(owner_bits),
-        custody_keys: KeyBits::from_byte(custody_bits),
+        owner_keys: KeyBits::from_bits(owner_bits).unwrap(),
+        custody_keys: KeyBits::from_bits(custody_bits).unwrap(),
     }
 }
 
@@ -638,10 +638,10 @@ fn chain_proof(last: BlockHash, last_height: u64, byte: u8) -> ChainProof {
     }
 }
 
-fn covered(owner_byte: u8, custody_byte: u8) -> AuthorizationRecord {
+fn covered(owner_bits: u16, custody_bits: u16) -> AuthorizationRecord {
     AuthorizationRecord::Covered {
-        owner_keys: KeyBits::from_byte(owner_byte),
-        custody_keys: KeyBits::from_byte(custody_byte),
+        owner_keys: KeyBits::from_bits(owner_bits).unwrap(),
+        custody_keys: KeyBits::from_bits(custody_bits).unwrap(),
     }
 }
 
@@ -1603,7 +1603,7 @@ proptest::proptest! {
                 on_disk.block_signer_keys(header.hash()),
                 Some(vec![
                     SignerKeys {
-                        owner_keys: KeyBits::from_byte(0b1),
+                        owner_keys: KeyBits::from_bits(0b1).unwrap(),
                         custody_keys: KeyBits::NONE,
                     };
                     txs.len()

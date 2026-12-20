@@ -18,28 +18,28 @@ fn key_hash(byte: u8) -> KeyHash {
 
 const MAX_KEYS: usize = MAX_LOGICAL_KEYS as usize;
 
-fn covered(owner_byte: u8, custody_byte: u8) -> AuthorizationRecord {
+fn covered(owner_bits: u16, custody_bits: u16) -> AuthorizationRecord {
     AuthorizationRecord::Covered {
-        owner_keys: KeyBits::from_byte(owner_byte),
-        custody_keys: KeyBits::from_byte(custody_byte),
+        owner_keys: KeyBits::from_bits(owner_bits).unwrap(),
+        custody_keys: KeyBits::from_bits(custody_bits).unwrap(),
     }
 }
 
 #[test]
-fn a_record_is_one_to_three_bytes_by_what_it_says() {
+fn a_record_is_one_three_or_five_bytes_by_what_it_says() {
     assert_eq!(AuthorizationRecord::NotCovered.encode(), vec![0]);
-    // The second and the third key of the account signed.
-    assert_eq!(covered(0b110, 0).encode(), vec![1, 0b110]);
+    // The second and the twelfth key of the account signed.
+    assert_eq!(covered(0x802, 0).encode(), vec![1, 0x02, 0x08]);
     // With the custodian's first key.
-    assert_eq!(covered(0b110, 0b1).encode(), vec![2, 0b110, 0b1]);
+    assert_eq!(covered(0x802, 0b1).encode(), vec![2, 0x02, 0x08, 0b1, 0]);
     // A recovery: the custodian's first key alone, and no key of the account's.
-    assert_eq!(covered(0, 0b1).encode(), vec![2, 0, 0b1]);
+    assert_eq!(covered(0, 0b1).encode(), vec![2, 0, 0, 0b1, 0]);
     assert_eq!(
-        decode_exact::<AuthorizationRecord>(&[2, 0, 0b1]),
+        decode_exact::<AuthorizationRecord>(&[2, 0, 0, 0b1, 0]),
         Ok(covered(0, 0b1))
     );
     // Covered, with no key named: the encoding allows it, and no transaction has it.
-    assert_eq!(covered(0, 0).encode(), vec![1, 0]);
+    assert_eq!(covered(0, 0).encode(), vec![1, 0, 0]);
 }
 
 #[test]
@@ -54,12 +54,34 @@ fn encodings_that_are_not_a_record_s_own_are_refused() {
     // Co-signed by no custodian key is the record of one not co-signed, which has its own
     // encoding.
     assert_eq!(
-        decode_exact::<AuthorizationRecord>(&[2, 0b1, 0]),
+        decode_exact::<AuthorizationRecord>(&[2, 0b1, 0, 0, 0]),
         Err(DecodeError::Empty {
             type_name: "AuthorizationRecord.custody_keys"
         })
     );
-    for truncated in [&[][..], &[1], &[2], &[2, 0b1]] {
+    // The twelfth key has the last bit: 0x0fff is every key, and 0x1000 names no key.
+    assert_eq!(
+        decode_exact::<AuthorizationRecord>(&[1, 0xff, 0x0f]),
+        Ok(covered(0xfff, 0))
+    );
+    for past_the_last_key in [&[1, 0, 0x10][..], &[2, 0b1, 0, 0, 0x80]] {
+        assert_eq!(
+            decode_exact::<AuthorizationRecord>(past_the_last_key),
+            Err(DecodeError::Invalid {
+                type_name: "KeyBits",
+                reason: "a bit past the last logical key"
+            }),
+            "{past_the_last_key:?}"
+        );
+    }
+    for truncated in [
+        &[][..],
+        &[1],
+        &[1, 0b1],
+        &[2],
+        &[2, 0b1, 0],
+        &[2, 0b1, 0, 0b1],
+    ] {
         assert!(
             matches!(
                 decode_exact::<AuthorizationRecord>(truncated),
@@ -68,7 +90,7 @@ fn encodings_that_are_not_a_record_s_own_are_refused() {
             "{truncated:?}"
         );
     }
-    for extended in [&[0, 0][..], &[1, 0b1, 0], &[2, 0b1, 0b1, 0]] {
+    for extended in [&[0, 0][..], &[1, 0b1, 0, 0], &[2, 0b1, 0, 0b1, 0, 0]] {
         assert_eq!(
             decode_exact::<AuthorizationRecord>(extended),
             Err(DecodeError::TrailingBytes { num_bytes: 1 }),
@@ -115,33 +137,34 @@ fn test_signers_give_the_proof_its_entries_owner_first() {
 }
 
 #[test]
-fn test_signers_in_the_first_eight_positions_are_representable_and_no_others() {
-    let nine_keys = policy(&[1, 2, 3, 4, 5, 6, 7, 8, 9], Delay::Zero, vec![]);
-    let view = PolicyRef::Stored(&nine_keys);
-    let keys: Vec<_> = nine_keys
+fn test_the_signers_of_a_role_have_a_bit_each_at_their_positions() {
+    let twelve_keys = policy(
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        Delay::Zero,
+        vec![],
+    );
+    let view = PolicyRef::Stored(&twelve_keys);
+    let keys: Vec<_> = twelve_keys
         .keys()
         .iter()
         .map(|key| key.slots().next().unwrap().clone())
         .collect();
     assert_eq!(KeyBits::for_role(&[], view), Some(KeyBits::NONE));
-    for (i, key) in keys[..8].iter().enumerate() {
+    for (i, key) in keys.iter().enumerate() {
         assert_eq!(
             KeyBits::for_role(std::slice::from_ref(key), view),
-            Some(KeyBits::from_byte(1 << i))
+            Some(KeyBits::from_bits(1 << i).unwrap())
         );
     }
     // Several keys of a role give a bit each.
     assert_eq!(
         KeyBits::for_role(&[keys[0].clone(), keys[3].clone(), keys[6].clone()], view),
-        Some(KeyBits::from_byte(0b0100_1001))
+        Some(KeyBits::from_bits(0b0100_1001).unwrap())
     );
     assert_eq!(
-        KeyBits::for_role(&keys[..8], view),
-        Some(KeyBits::from_byte(0xff))
+        KeyBits::for_role(&keys, view),
+        Some(KeyBits::from_bits(0xfff).unwrap())
     );
-    // The ninth key has no bit, alone or after keys that have one.
-    assert_eq!(KeyBits::for_role(&keys[8..], view), None);
-    assert_eq!(KeyBits::for_role(&keys[..9], view), None);
     // One logical key listed twice is not two keys.
     assert_eq!(
         KeyBits::for_role(&[keys[1].clone(), keys[1].clone()], view),
@@ -154,7 +177,7 @@ fn test_signers_in_the_first_eight_positions_are_representable_and_no_others() {
     // The initial policy has one key, at position 0.
     assert_eq!(
         KeyBits::for_role(&keys[3..4], PolicyRef::Initial),
-        Some(KeyBits::from_byte(0b1))
+        Some(KeyBits::from_bits(0b1).unwrap())
     );
     assert_eq!(KeyBits::for_role(&keys[..2], PolicyRef::Initial), None);
     let empty = SignerKeys::default();
@@ -169,41 +192,53 @@ fn test_signers_in_the_first_eight_positions_are_representable_and_no_others() {
 }
 
 #[test]
-fn test_signer_keys_encode_as_the_owner_s_byte_then_the_custodian_s() {
-    let signer_keys = signer_keys(0b1000_0001, 0b10);
-    assert_eq!(signer_keys.encode(), vec![0b1000_0001, 0b10]);
+fn test_signer_keys_encode_as_the_owner_s_bits_then_the_custodian_s() {
+    let signer_keys = signer_keys(0x801, 0b10);
+    assert_eq!(signer_keys.encode(), vec![0x01, 0x08, 0b10, 0]);
     assert_eq!(
-        decode_exact::<SignerKeys>(&[0b1000_0001, 0b10]),
+        decode_exact::<SignerKeys>(&[0x01, 0x08, 0b10, 0]),
         Ok(signer_keys)
     );
-    assert_eq!(SignerKeys::default().encode(), vec![0, 0]);
+    assert_eq!(SignerKeys::default().encode(), vec![0, 0, 0, 0]);
     assert_eq!(
-        decode_exact::<SignerKeys>(&[1]),
+        decode_exact::<SignerKeys>(&[1, 0, 0]),
         Err(DecodeError::UnexpectedEnd {
-            needed: 1,
-            remaining: 0
+            needed: 2,
+            remaining: 1
         })
     );
     assert_eq!(
-        decode_exact::<SignerKeys>(&[1, 0, 0]),
+        decode_exact::<SignerKeys>(&[1, 0, 0, 0, 0]),
         Err(DecodeError::TrailingBytes { num_bytes: 1 })
+    );
+    assert_eq!(
+        decode_exact::<SignerKeys>(&[1, 0, 0, 0x10]),
+        Err(DecodeError::Invalid {
+            type_name: "KeyBits",
+            reason: "a bit past the last logical key"
+        })
     );
 }
 
-fn signer_keys(owner_byte: u8, custody_byte: u8) -> SignerKeys {
+fn signer_keys(owner_bits: u16, custody_bits: u16) -> SignerKeys {
     SignerKeys {
-        owner_keys: KeyBits::from_byte(owner_byte),
-        custody_keys: KeyBits::from_byte(custody_byte),
+        owner_keys: KeyBits::from_bits(owner_bits).unwrap(),
+        custody_keys: KeyBits::from_bits(custody_bits).unwrap(),
     }
+}
+
+/// Any bits that name keys of a policy.
+fn any_bits() -> impl Strategy<Value = u16> {
+    0u16..1 << MAX_LOGICAL_KEYS
 }
 
 /// Any record, as the bytes it is made of.
 fn any_record() -> impl Strategy<Value = AuthorizationRecord> {
     prop_oneof![
         Just(AuthorizationRecord::NotCovered),
-        (any::<u8>(), any::<u8>())
-            .prop_map(|(owner_byte, custody_byte)| covered(owner_byte, custody_byte)),
-        any::<u8>().prop_map(|owner_byte| covered(owner_byte, 0)),
+        (any_bits(), any_bits())
+            .prop_map(|(owner_bits, custody_bits)| covered(owner_bits, custody_bits)),
+        any_bits().prop_map(|owner_bits| covered(owner_bits, 0)),
     ]
 }
 
@@ -216,7 +251,7 @@ proptest! {
     /// Every byte string is refused or decodes to a record that encodes to the same bytes.
     #[test]
     fn any_bytes_are_refused_or_are_a_record_s_one_encoding(
-        bytes in proptest::collection::vec(any::<u8>(), 0..5),
+        bytes in proptest::collection::vec(any::<u8>(), 0..7),
     ) {
         if let Ok(record) = decode_exact::<AuthorizationRecord>(&bytes) {
             prop_assert_eq!(record.encode(), bytes);
@@ -224,10 +259,14 @@ proptest! {
     }
 
     #[test]
-    fn test_proof_mask_counts_all_positions(byte in any::<u8>()){
-       let mask=KeyBits::from_byte(byte);
-       prop_assert_eq!(mask.num_keys(),byte.count_ones());
-       prop_assert_eq!(mask.is_empty(),byte==0);
+    fn test_proof_mask_counts_all_positions(bits in any::<u16>()) {
+        let Some(mask) = KeyBits::from_bits(bits) else {
+            prop_assert!(bits >= 1 << MAX_LOGICAL_KEYS);
+            return Ok(());
+        };
+        prop_assert!(bits < 1 << MAX_LOGICAL_KEYS);
+        prop_assert_eq!(mask.num_keys(), bits.count_ones());
+        prop_assert_eq!(mask.is_empty(), bits == 0);
     }
 }
 

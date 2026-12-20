@@ -17,9 +17,9 @@ fn proof(bytes: &[u8]) -> ProofBytes {
     ProofBytes::new(bytes.to_vec()).expect("under the cap")
 }
 
-fn owner(byte: u8) -> AuthorizationRecord {
+fn owner(bits: u16) -> AuthorizationRecord {
     AuthorizationRecord::Covered {
-        owner_keys: KeyBits::from_byte(byte),
+        owner_keys: KeyBits::from_bits(bits).unwrap(),
         custody_keys: KeyBits::NONE,
     }
 }
@@ -60,7 +60,7 @@ fn a_reply_is_its_ranges_each_with_its_records_then_the_proof() {
         2u32.encode(),
         vec![1; 32],
         2u32.encode(),
-        vec![1, 0b1, 0],
+        vec![1, 0b1, 0, 0],
         vec![2; 32],
         0u32.encode(),
         vec![255],
@@ -205,10 +205,10 @@ fn a_truncated_or_extended_reply_or_a_record_that_is_none_is_refused() {
 fn any_record() -> impl Strategy<Value = AuthorizationRecord> {
     prop_oneof![
         Just(AuthorizationRecord::NotCovered),
-        (any::<u8>(), any::<u8>()).prop_map(|(owner_byte, custody_byte)| {
+        (0u16..1 << 12, 0u16..1 << 12).prop_map(|(owner_bits, custody_bits)| {
             AuthorizationRecord::Covered {
-                owner_keys: KeyBits::from_byte(owner_byte),
-                custody_keys: KeyBits::from_byte(custody_byte),
+                owner_keys: KeyBits::from_bits(owner_bits).unwrap(),
+                custody_keys: KeyBits::from_bits(custody_bits).unwrap(),
             }
         }),
     ]
