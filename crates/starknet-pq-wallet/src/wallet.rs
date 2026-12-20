@@ -1,14 +1,8 @@
 //! The wallet's accounts and the transactions it sent, without I/O.
 //!
-//! The caller feeds it what the node's state says about each account ([`Wallet::observe`]) and
-//! its policy in force at the node's head ([`Wallet::observe_policy_state`]), and where the node's
-//! status index says each delayed transfer it follows stands ([`Wallet::observe_release`]), and
-//! asks it to pay, to cancel an account's delayed transfers, to overdraw it or to recover it
-//! ([`Wallet::send`] with an [`Order`]), and which transactions to announce again
-//! ([`Wallet::due_rebroadcasts`]). The wallet sends nothing from an account while the node's
-//! policy in force for it has a pending change that is not due: the node says when a change
-//! holds the account, and the wallet does not work it out. Time is passed in as seconds, so it
-//! is deterministic.
+//! The wallet tracks transaction inclusion by hash and keeps one order per sender nonce.
+//! At a common chain head, the caller supplies each account, policy and transaction
+//! status. A pending policy change holds new orders until the node reports it due.
 
 use core::fmt;
 use std::cell::LazyCell;
@@ -246,7 +240,7 @@ struct Sent {
     first_sent: u64,
     /// When it was last announced, in seconds.
     last_broadcast: u64,
-    /// Whether the account's nonce is past it: some block includes it.
+    /// Whether the current chain includes this exact transaction hash.
     confirmed: bool,
     /// Whether its time to inclusion is in the wallet's timings.
     inclusion_timed: bool,
@@ -676,7 +670,7 @@ impl Wallet {
     }
 
     /// A wallet over `accounts`, numbered in that order. Every account starts with the record
-    /// of an address the state does not know; [`Self::observe`] sets the real one.
+    /// of an address the state does not know; [`Self::observe_account`] sets the real one.
     pub fn new(accounts: impl IntoIterator<Item = WalletAccount>, config: WalletConfig) -> Self {
         let accounts = accounts
             .into_iter()
@@ -797,18 +791,24 @@ impl Wallet {
             .ok_or(OrderError::GuardianNotHeld { named })
     }
 
-    /// Takes in the account's record at the node's head, read at `now` in seconds. A nonce past
-    /// a sent transaction confirms it; a nonce back at or before one that was confirmed means
-    /// a reorg took it out of the chain, and it is pending again. Whether a change holds the
-    /// account is not the record's to say but its policy in force's, which the caller passes
-    /// in with [`Self::observe_policy_state`], read from the same head.
-    pub fn observe(&mut self, account: usize, record: AccountRecord, now: u64) {
+    /// Update `account` at Unix second `now`. For each spent nonce, `included` must
+    /// report whether this wallet's transaction hash is on the same chain as `record`.
+    /// Read the policy for [`Self::observe_policy_state`] at that head too. Losing
+    /// inclusion frees the reservation. A transaction becomes pending again only
+    /// when the account returns to its nonce.
+    pub fn observe_account(
+        &mut self,
+        account: usize,
+        record: AccountRecord,
+        now: u64,
+        included: impl Fn(Nonce) -> bool,
+    ) {
         let keep_nonces = self.config.keep_nonces;
         let state_nonce = record.nonce;
         let entry = &mut self.accounts[account];
         let watched = !entry.policy_in_force().watchers().is_empty();
         for (nonce, sent) in &mut entry.sent {
-            let included = *nonce < state_nonce;
+            let included = *nonce < state_nonce && included(*nonce);
             if included && !sent.confirmed {
                 sent.confirmed = true;
                 // A watcher can delay even a zero-delay transfer. Keep it through pruning
@@ -843,6 +843,17 @@ impl Wallet {
                 || sent.awaits_release()
         });
         entry.record = record;
+    }
+
+    /// Fixtures with a single sender include every transaction below the observed nonce.
+    #[cfg(test)]
+    fn observe(&mut self, account: usize, record: AccountRecord, now: u64) {
+        self.observe_account(account, record, now, |_| true);
+    }
+
+    #[cfg(test)]
+    fn followed_transactions(&self) -> Vec<(usize, Nonce, TxHash)> {
+        self.transactions_before(|index| self.record(index).nonce)
     }
 
     /// Records the latest policy observed for `account` at the chain head.
@@ -1107,17 +1118,19 @@ impl Wallet {
         }
     }
 
-    /// Query every remembered confirmed transfer. A watcher may change the outcome
-    /// between signing and inclusion, or the same transfer may land on a different branch.
-    pub fn followed_transfers(&self) -> Vec<(usize, Nonce, TxHash)> {
+    /// Transactions whose nonce has been spent at the observed head. Recheck
+    /// even displaced hashes because a reorg can swap the winner at the same nonce.
+    pub(crate) fn transactions_before(
+        &self,
+        next_nonce: impl Fn(usize) -> Nonce,
+    ) -> Vec<(usize, Nonce, TxHash)> {
         self.accounts
             .iter()
             .enumerate()
             .flat_map(|(index, account)| {
                 account
                     .sent
-                    .iter()
-                    .filter(|(_, sent)| sent.confirmed_transfer())
+                    .range(..next_nonce(index))
                     .map(move |(nonce, sent)| {
                         (index, *nonce, sent.transaction.tx_hash(self.config.network))
                     })
@@ -1125,9 +1138,8 @@ impl Wallet {
             .collect()
     }
 
-    /// Apply the node's delayed status to a confirmed transfer. With no queued request
-    /// an immediate transfer reserves nothing. A transfer with a nonzero base delay
-    /// stays reserved if a reorg temporarily removes its request. Report a new end once.
+    /// Update a confirmed transfer's reservation and report a new outcome once.
+    /// A transfer with a base delay remains reserved until its release or rejection.
     pub fn observe_release(
         &mut self,
         account: usize,

@@ -269,10 +269,7 @@ enum Command {
     AccountAtHead(Address, oneshot::Sender<AccountAtHead>),
     HeadWithHeader(oneshot::Sender<Option<HeadWithHeader>>),
     TxStatus(TxHash, oneshot::Sender<TxStatus>),
-    DelayedStatuses(
-        Vec<TxHash>,
-        oneshot::Sender<Vec<Result<Option<DelayedStatus>, DelayedStatusError>>>,
-    ),
+    TxStatuses(Vec<TxHash>, oneshot::Sender<Vec<TxStatus>>),
     BlockContents(
         BlockSelector,
         BlockParts,
@@ -503,14 +500,12 @@ impl NodeHandle {
         self.ask(|reply| Command::TxStatus(tx_hash, reply)).await
     }
 
-    /// Where the delayed transfer requested by each of `tx_hashes` stands at the head, in their
-    /// order ([`Node::delayed_status`]). One round trip answers for all of them, on one view
-    /// of the chain.
-    pub async fn delayed_statuses(
+    /// Canonical inclusion and delayed status at one head, in the order of `tx_hashes`.
+    pub async fn tx_statuses(
         &self,
         tx_hashes: Vec<TxHash>,
-    ) -> Result<Vec<Result<Option<DelayedStatus>, DelayedStatusError>>, ServiceStopped> {
-        self.ask(|reply| Command::DelayedStatuses(tx_hashes, reply))
+    ) -> Result<Vec<TxStatus>, ServiceStopped> {
+        self.ask(|reply| Command::TxStatuses(tx_hashes, reply))
             .await
     }
 
@@ -977,6 +972,20 @@ where
         }
     }
 
+    fn tx_status(&self, tx_hash: TxHash) -> TxStatus {
+        let inclusion = self.node.tx_inclusion(tx_hash);
+        let delayed = if inclusion.is_some() {
+            self.node.delayed_status(tx_hash)
+        } else {
+            Ok(None)
+        };
+        TxStatus {
+            head: self.node.head(),
+            inclusion,
+            delayed,
+        }
+    }
+
     /// The stored block `selector` names, for [`NodeHandle::block_contents`].
     fn block_contents(&self, selector: BlockSelector, parts: BlockParts) -> Option<BlockContents> {
         let chain = self.node.chain();
@@ -1131,22 +1140,12 @@ where
                 );
             }
             Command::TxStatus(tx_hash, reply) => {
-                let inclusion = self.node.tx_inclusion(tx_hash);
-                let delayed = if inclusion.is_some() {
-                    self.node.delayed_status(tx_hash)
-                } else {
-                    Ok(None)
-                };
-                let _ = reply.send(TxStatus {
-                    head: self.node.head(),
-                    inclusion,
-                    delayed,
-                });
+                let _ = reply.send(self.tx_status(tx_hash));
             }
-            Command::DelayedStatuses(tx_hashes, reply) => {
+            Command::TxStatuses(tx_hashes, reply) => {
                 let statuses = tx_hashes
-                    .iter()
-                    .map(|tx_hash| self.node.delayed_status(*tx_hash))
+                    .into_iter()
+                    .map(|tx_hash| self.tx_status(tx_hash))
                     .collect();
                 let _ = reply.send(statuses);
             }

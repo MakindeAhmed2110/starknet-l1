@@ -258,8 +258,8 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
     let guardian = accounts.key(0).public_key();
     let recovery_key = accounts.recovery_key(5).unwrap().public_key();
     let schemes = SchemeSet::single(SignatureScheme::SlhBlake2s128s);
-    wallet.observe(0, record(0), 1_000);
-    wallet.observe(5, record(*RECOVERY_NONCE), 1_000);
+    wallet.observe_account(0, record(0), 1_000, |_| true);
+    wallet.observe_account(5, record(*RECOVERY_NONCE), 1_000, |_| true);
     let policy = accounts.policy(5).clone();
     wallet.observe_policy_state(5, in_force(policy.clone()));
     // The recovery: account 0's key alone signs a change to the recovery key alone, at a
@@ -284,7 +284,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
         recovery.authorization.signers(),
         RoleLists::from_single_signers(None, Some(guardian.clone()))
     );
-    wallet.observe(5, record(*RECOVERY_NONCE + 1), 1_010);
+    wallet.observe_account(5, record(*RECOVERY_NONCE + 1), 1_010, |_| true);
     wallet.observe_policy_state(5, in_force(change));
     let payment = wallet
         .send(5, payments.order(5, Nonce(*RECOVERY_NONCE + 1)), 1_010)
@@ -324,8 +324,8 @@ fn test_the_overdrawn_amount_exceeds_fees_at_the_default_price() {
         balance: FUNDED_BALANCE,
         nonce: Nonce(5),
     };
-    wallet.observe(0, balance.clone(), 1_000);
-    wallet.observe(3, balance, 1_000);
+    wallet.observe_account(0, balance.clone(), 1_000, |_| true);
+    wallet.observe_account(3, balance, 1_000, |_| true);
     wallet.observe_policy_state(
         3,
         PolicyStateAtHead {

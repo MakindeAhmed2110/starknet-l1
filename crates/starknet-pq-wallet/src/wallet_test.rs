@@ -624,7 +624,7 @@ fn inclusion_at_or_below(wallet: &Wallet, bound_ms: u64) -> u64 {
 }
 
 #[test]
-fn the_time_to_inclusion_runs_from_sending_to_the_first_observation_past_the_nonce() {
+fn the_time_to_inclusion_runs_from_sending_to_the_first_confirmation() {
     let mut wallet = wallet();
     assert_eq!(wallet.timings().inclusion.count(), 0);
     wallet.send(0, payment(100), 1_000).unwrap();
@@ -714,7 +714,7 @@ fn wallet_with_a_delayed_transfer() -> (Wallet, TxHash) {
     let mut wallet = configured_wallet(vec![delayed_account(1)], CONFIG);
     wallet.observe(0, record(FUNDS, 0), 1_000);
     let delayed_transfer = wallet.send(0, payment(100), 1_000).unwrap();
-    assert_eq!(wallet.followed_transfers(), vec![]);
+    assert_eq!(wallet.followed_transactions(), vec![]);
     wallet.observe(0, record(FUNDS - 300, 1), 1_001);
     (wallet, delayed_transfer.tx_hash(NETWORK))
 }
@@ -728,7 +728,10 @@ fn ends(wallet: &Wallet) -> (u64, u64, u64) {
 #[test]
 fn test_an_included_delayed_transfer_waits_until_a_release_phase_releases_it() {
     let (mut wallet, delayed_tx) = wallet_with_a_delayed_transfer();
-    assert_eq!(wallet.followed_transfers(), vec![(0, Nonce(0), delayed_tx)]);
+    assert_eq!(
+        wallet.followed_transactions(),
+        vec![(0, Nonce(0), delayed_tx)]
+    );
     assert_eq!(ends(&wallet), (1, 0, 0));
 
     // The node holds no request of it yet, then it waits, then a phase moved it later: it
@@ -745,7 +748,10 @@ fn test_an_included_delayed_transfer_waits_until_a_release_phase_releases_it() {
     );
     assert_eq!(wallet.observe_release(0, Nonce(0), released()), None);
     assert_eq!(ends(&wallet), (0, 1, 0));
-    assert_eq!(wallet.followed_transfers(), vec![(0, Nonce(0), delayed_tx)]);
+    assert_eq!(
+        wallet.followed_transactions(),
+        vec![(0, Nonce(0), delayed_tx)]
+    );
     assert!(
         wallet
             .stats()
@@ -814,7 +820,7 @@ fn test_a_reorg_takes_back_how_a_delayed_transfer_ended() {
     // A deeper reorg took out its request: it is pending, not followed, and counted nowhere.
     wallet.observe(0, record(FUNDS, 0), 1_002);
     assert_eq!(wallet.stats().reverted, 1);
-    assert_eq!(wallet.followed_transfers(), vec![]);
+    assert_eq!(wallet.followed_transactions(), vec![]);
     assert_eq!(ends(&wallet), (0, 0, 0));
     // What the node says of it then changes nothing.
     assert_eq!(wallet.observe_release(0, Nonce(0), released()), None);
@@ -822,7 +828,10 @@ fn test_a_reorg_takes_back_how_a_delayed_transfer_ended() {
 
     // Included again, it waits again.
     wallet.observe(0, record(FUNDS - 300, 1), 1_003);
-    assert_eq!(wallet.followed_transfers(), vec![(0, Nonce(0), delayed_tx)]);
+    assert_eq!(
+        wallet.followed_transactions(),
+        vec![(0, Nonce(0), delayed_tx)]
+    );
     assert_eq!(ends(&wallet), (1, 0, 0));
 }
 
@@ -848,7 +857,7 @@ fn test_inclusion_status_overrides_the_watcher_delay_at_signing() {
     let tx = wallet.send(0, payment(100), 1_000).unwrap();
     wallet.observe(0, record(FUNDS - 300, 2), 1_001);
     assert_eq!(
-        wallet.followed_transfers(),
+        wallet.followed_transactions(),
         vec![(0, Nonce(1), tx.tx_hash(NETWORK))]
     );
     // Even if the first status read fails, another refresh must keep the amount reserved.
@@ -861,7 +870,7 @@ fn test_inclusion_status_overrides_the_watcher_delay_at_signing() {
     wallet.observe_release(0, Nonce(1), None);
     assert_eq!(wallet.promised(0), Some(Amount(0)));
     wallet.observe(0, record(FUNDS - 400, 2), 1_003);
-    assert_eq!(wallet.followed_transfers(), vec![]);
+    assert_eq!(wallet.followed_transactions(), vec![]);
 }
 
 #[test]
@@ -928,7 +937,7 @@ fn test_a_transfer_awaiting_its_release_is_remembered_past_keep_nonces() {
     }
     // `keep_nonces` is 2 and the account is at nonce 4: the transfers at nonces 0 and 1 are
     // remembered only because they await their release.
-    assert_eq!(wallet.followed_transfers(), followed);
+    assert_eq!(wallet.followed_transactions(), followed);
     assert_eq!(ends(&wallet), (4, 0, 0));
 
     // Released at nonce 4, they are forgotten once the account's nonce is past 4 + 2.
@@ -936,9 +945,9 @@ fn test_a_transfer_awaiting_its_release_is_remembered_past_keep_nonces() {
         wallet.observe_release(0, Nonce(nonce), released());
     }
     wallet.observe(0, record(FUNDS - 300, 6), 1_012);
-    assert_eq!(wallet.followed_transfers(), followed);
+    assert_eq!(wallet.followed_transactions(), followed);
     wallet.observe(0, record(FUNDS - 300, 7), 1_012);
-    assert_eq!(wallet.followed_transfers(), followed[2..].to_vec());
+    assert_eq!(wallet.followed_transactions(), followed[2..].to_vec());
     assert_eq!(ends(&wallet), (2, 2, 0));
 }
 
@@ -964,7 +973,7 @@ fn test_an_ended_transfer_is_remembered_keep_nonces_past_its_end() {
     );
     wallet.observe(0, record(FUNDS - 400, 4), 1_012);
     assert_eq!(
-        wallet.followed_transfers(),
+        wallet.followed_transactions(),
         followed(Some(delayed_tx), &later)
     );
 
@@ -990,11 +999,11 @@ fn test_an_ended_transfer_is_remembered_keep_nonces_past_its_end() {
     }
     wallet.observe(0, record(FUNDS - 400, 6), 1_015);
     assert_eq!(
-        wallet.followed_transfers(),
+        wallet.followed_transactions(),
         followed(Some(delayed_tx), &later[..5])
     );
     wallet.observe(0, record(FUNDS - 400, 7), 1_015);
-    assert_eq!(wallet.followed_transfers(), followed(None, &later));
+    assert_eq!(wallet.followed_transactions(), followed(None, &later));
     assert_eq!(ends(&wallet), (6, 1, 0));
 }
 
@@ -1031,11 +1040,11 @@ fn test_a_transfer_ended_again_in_another_block_is_remembered_keep_nonces_past_t
     }
     let mut followed = vec![(0, Nonce(0), delayed_tx)];
     followed.extend_from_slice(&later);
-    assert_eq!(wallet.followed_transfers(), followed);
+    assert_eq!(wallet.followed_transactions(), followed);
 
     // Past nonce 5 it is forgotten.
     wallet.observe(0, record(FUNDS - 300, 6), 1_014);
-    assert_eq!(wallet.followed_transfers(), later);
+    assert_eq!(wallet.followed_transactions(), later);
 }
 
 #[test]
@@ -1062,10 +1071,13 @@ fn test_a_cancel_is_a_change_that_changes_nothing_signed_by_the_owner_alone() {
         (key(3).address(), Nonce(4), GasPrice(3), GasPrice(1))
     );
     assert_roles(&tx, Some(3), None);
-    // It is no delayed transfer: included, it waits for no release and is not followed.
+    // The cancel is included and waits for no release.
     wallet.observe(1, record(FUNDS - 10, 5), 1_001);
     assert_eq!(wallet.stats().confirmed, 1);
-    assert_eq!(wallet.followed_transfers(), vec![]);
+    assert_eq!(
+        wallet.followed_transactions(),
+        vec![(1, Nonce(4), tx.tx_hash(NETWORK))]
+    );
     assert_eq!(ends(&wallet), (0, 0, 0));
 
     let mut first = Wallet::new(vec![self::account(5)], CONFIG);

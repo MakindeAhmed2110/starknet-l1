@@ -6,8 +6,11 @@ use ledger_core::{
     NetworkId, Nonce, PendingPolicyChange, PolicyRef, SigningKey, Transfer, Transfers, Triplet,
     TripletIndex,
 };
-use starknet_pq_p2p::node::Refusal;
-use starknet_pq_p2p::transfer_status::{DelayedState, DropReason};
+use starknet_pq_p2p::node::{PolicyStateAtHead, Refusal, TxInclusion};
+use starknet_pq_p2p::storage::ChainHead;
+use starknet_pq_p2p::transfer_status::{
+    DelayedState, DelayedStatus, DelayedStatusError, DropReason,
+};
 use starknet_pq_p2p::tx_execution::TxFailure;
 use starknet_pq_p2p::units::Height;
 
@@ -47,12 +50,15 @@ fn accounts_are_dealt_out_over_the_connected_peers() {
 #[tokio::test]
 async fn test_the_loop_follows_its_delayed_transfers_in_one_round_trip_a_refresh() {
     let (wallet, transfers) = wallet_with_two_delayed_transfers();
-    let mut node = ScriptedNode::default();
+    let mut node = ScriptedNode {
+        record: record(2),
+        ..ScriptedNode::default()
+    };
 
     // Neither ended: the first waits, and the node holds no request of the second yet.
     node.statuses
         .insert(transfers[0], Ok(status_of(DelayedState::Waiting)));
-    follow_releases(&node, &wallet).await.unwrap();
+    assert!(refresh(&node, &wallet, &mut None).await.unwrap());
     assert_eq!(ends(&wallet), (2, 0, 0));
 
     // The first is released in `END_BLOCK`. A policy change canceled the second, which no
@@ -64,7 +70,7 @@ async fn test_the_loop_follows_its_delayed_transfers_in_one_round_trip_a_refresh
     node.statuses.insert(transfers[0], Ok(status_of(released)));
     node.statuses
         .insert(transfers[1], Ok(status_of(DelayedState::Waiting)));
-    follow_releases(&node, &wallet).await.unwrap();
+    assert!(refresh(&node, &wallet, &mut None).await.unwrap());
     assert_eq!(ends(&wallet), (1, 1, 0));
 
     // The release phase of `END_BLOCK` drops the second.
@@ -74,19 +80,19 @@ async fn test_the_loop_follows_its_delayed_transfers_in_one_round_trip_a_refresh
         height: Height(1),
     };
     node.statuses.insert(transfers[1], Ok(status_of(dropped)));
-    follow_releases(&node, &wallet).await.unwrap();
+    assert!(refresh(&node, &wallet, &mut None).await.unwrap());
     assert_eq!(ends(&wallet), (0, 1, 1));
 
     // The node's status index breaks its rules for the second: it stays as the wallet saw it.
     node.statuses
         .insert(transfers[1], Err(DelayedStatusError::NoRequest));
-    follow_releases(&node, &wallet).await.unwrap();
+    assert!(refresh(&node, &wallet, &mut None).await.unwrap());
     assert_eq!(ends(&wallet), (0, 1, 1));
 
     // A reorg took `END_BLOCK` out: the first waits again.
     node.statuses
         .insert(transfers[0], Ok(status_of(DelayedState::Waiting)));
-    follow_releases(&node, &wallet).await.unwrap();
+    assert!(refresh(&node, &wallet, &mut None).await.unwrap());
     assert_eq!(ends(&wallet), (1, 0, 1));
 
     // Each refresh asked about both transfers in one call.
@@ -94,11 +100,76 @@ async fn test_the_loop_follows_its_delayed_transfers_in_one_round_trip_a_refresh
 }
 
 #[tokio::test]
+async fn test_a_different_hash_at_the_same_nonce_does_not_hold_the_sender() {
+    let mut wallet = Wallet::new(vec![delayed_account()], CONFIG);
+    wallet.observe_policy_state(0, observed(delayed_account().policy().clone()));
+    wallet.observe_account(0, record(1), 1_000, |_| true);
+    let hash = wallet
+        .send(0, payment(), 1_000)
+        .unwrap()
+        .tx_hash(CONFIG.network);
+    let wallet = Arc::new(Mutex::new(wallet));
+    // Reserving the displaced payment of 100 would block this account.
+    let mut node = ScriptedNode {
+        record: AccountRecord {
+            balance: Amount(50),
+            nonce: Nonce(2),
+        },
+        displaced: Some(hash),
+        account_head: END_BLOCK,
+        status_head: END_BLOCK,
+        ..ScriptedNode::default()
+    };
+    let mut refreshed_at = None;
+    assert!(!refresh(&node, &wallet, &mut refreshed_at).await.unwrap());
+    assert_eq!(refreshed_at, None);
+    assert_eq!(stats(&wallet).pending, 1);
+
+    assert_eq!(node.asked.borrow().len(), 0);
+    node.account_head = BlockHash::default();
+    assert!(!refresh(&node, &wallet, &mut refreshed_at).await.unwrap());
+    assert_eq!(refreshed_at, None);
+    assert_eq!(stats(&wallet).pending, 1);
+
+    node.status_head = BlockHash::default();
+    assert!(refresh(&node, &wallet, &mut refreshed_at).await.unwrap());
+    let after = stats(&wallet);
+    assert_eq!((after.confirmed, after.pending, after.waiting), (0, 0, 0));
+    assert!(lock(&wallet).may_send(0));
+
+    // A reorg can change the winner without changing the account's nonce.
+    node.displaced = None;
+    node.statuses
+        .insert(hash, Ok(status_of(DelayedState::Waiting)));
+    assert!(refresh(&node, &wallet, &mut None).await.unwrap());
+    assert_eq!(stats(&wallet).confirmed, 1);
+    assert_eq!(ends(&wallet), (1, 0, 0));
+    assert!(!lock(&wallet).may_send(0));
+
+    node.displaced = Some(hash);
+    node.statuses.clear();
+    assert!(refresh(&node, &wallet, &mut None).await.unwrap());
+    assert_eq!(stats(&wallet).reverted, 1);
+    assert_eq!(ends(&wallet), (0, 0, 0));
+    assert!(lock(&wallet).may_send(0));
+
+    // Undoing both spends makes the original signed transaction pending again.
+    node.record = record(1);
+    assert!(refresh(&node, &wallet, &mut None).await.unwrap());
+    assert_eq!(stats(&wallet).pending, 1);
+    let mut wallet = lock(&wallet);
+    assert!(!wallet.may_send(0));
+    let due = wallet.due_rebroadcasts(1_000 + CONFIG.rebroadcast_after_secs);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].1.tx_hash(CONFIG.network), hash);
+}
+
+#[tokio::test]
 async fn test_a_refresh_carries_a_pending_change_through_to_the_hold() {
     // After setup the account sent a cancel at nonce 1. A block
     // stamped 1_010 includes it, and the node's head shows it pending until 1_012.
     let mut wallet = Wallet::new(vec![delayed_account(), single_key_account(2)], CONFIG);
-    wallet.observe(0, record(1), 1_000);
+    wallet.observe_account(0, record(1), 1_000, |_| true);
     wallet.observe_policy_state(0, observed(delayed_account().policy().clone()));
 
     let cancel = Order::Cancel {
@@ -210,7 +281,7 @@ fn test_an_urgent_order_goes_first_until_it_fails_and_the_others_take_turns() {
     }
     let mut wallet = Wallet::new((1..=3).map(single_key_account), CONFIG);
     for account in 0..3 {
-        wallet.observe(account, record(5), 1_000);
+        wallet.observe_account(account, record(5), 1_000, |_| true);
     }
     let in_turn = |account| {
         Some(Sender {
@@ -300,17 +371,21 @@ struct ScriptedNode {
     /// breaks its rules; a transfer not here is one whose request the current chain does not
     /// hold.
     statuses: HashMap<TxHash, Result<DelayedStatus, DelayedStatusError>>,
-    /// The transfers of each `delayed_statuses` call, in order.
+    displaced: Option<TxHash>,
+    account_head: BlockHash,
+    status_head: BlockHash,
+    /// The hashes of each `tx_statuses` call, in order.
     asked: RefCell<Vec<Vec<TxHash>>>,
 }
 
 impl NodeReads for ScriptedNode {
     async fn head_hash(&self) -> Result<BlockHash, ServiceStopped> {
-        Ok(BlockHash(Digest([0x7e; 32])))
+        Ok(BlockHash::default())
     }
 
-    async fn account(&self, address: Address) -> Result<AccountReading, ServiceStopped> {
-        Ok(AccountReading {
+    async fn account(&self, address: Address) -> Result<AccountAtHead, ServiceStopped> {
+        Ok(AccountAtHead {
+            head: head(self.account_head),
             record: self.record.clone(),
             policy_state: self
                 .policy_states
@@ -320,16 +395,29 @@ impl NodeReads for ScriptedNode {
         })
     }
 
-    async fn delayed_statuses(
-        &self,
-        tx_hashes: Vec<TxHash>,
-    ) -> Result<Vec<Result<Option<DelayedStatus>, DelayedStatusError>>, ServiceStopped> {
+    async fn tx_statuses(&self, tx_hashes: Vec<TxHash>) -> Result<Vec<TxStatus>, ServiceStopped> {
         let statuses = tx_hashes
             .iter()
-            .map(|tx_hash| self.statuses.get(tx_hash).copied().transpose())
+            .map(|tx_hash| TxStatus {
+                head: head(self.status_head),
+                inclusion: (Some(*tx_hash) != self.displaced).then_some(TxInclusion {
+                    block_hash: self.status_head,
+                    height: Height(1),
+                    position: 0,
+                }),
+                delayed: self.statuses.get(tx_hash).copied().transpose(),
+            })
             .collect();
         self.asked.borrow_mut().push(tx_hashes);
         Ok(statuses)
+    }
+}
+
+fn head(hash: BlockHash) -> ChainHead {
+    ChainHead {
+        hash,
+        height: Height(1),
+        total_work: Default::default(),
     }
 }
 
@@ -340,13 +428,13 @@ fn wallet_with_two_delayed_transfers() -> (SharedWallet, [TxHash; 2]) {
     wallet.observe_policy_state(0, observed(delayed_account().policy().clone()));
     let mut transfers = [TxHash::default(); 2];
     for (nonce, transfer) in (0u64..).zip(&mut transfers) {
-        wallet.observe(0, record(nonce), 1_000);
+        wallet.observe_account(0, record(nonce), 1_000, |_| true);
         *transfer = wallet
             .send(0, payment(), 1_000)
             .unwrap()
             .tx_hash(CONFIG.network);
     }
-    wallet.observe(0, record(2), 1_001);
+    wallet.observe_account(0, record(2), 1_001, |_| true);
     (Arc::new(Mutex::new(wallet)), transfers)
 }
 

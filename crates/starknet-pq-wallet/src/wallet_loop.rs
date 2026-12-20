@@ -2,18 +2,17 @@
 //! node's state, sends orders at a steady rate, and announces again what is not
 //! included.
 
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ledger_core::transaction::Transaction;
-use ledger_core::{AccountRecord, Address, Nonce, TxHash};
-use starknet_pq_net::service::{NodeHandle, ServiceStopped};
+use ledger_core::{Address, Nonce, TxHash};
+use starknet_pq_net::service::{AccountAtHead, NodeHandle, ServiceStopped, TxStatus};
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::hash::BlockHash;
-use starknet_pq_p2p::node::PolicyStateAtHead;
 use starknet_pq_p2p::node::SubmitOutcome;
-use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError};
 use starknet_pq_p2p::units::PeerId;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
@@ -95,11 +94,10 @@ pub fn spawn(
         let mut refreshed_at_head = None;
         loop {
             ticker.tick().await;
-            if refresh(&handle, &wallet, &mut refreshed_at_head)
-                .await
-                .is_err()
-            {
-                break;
+            match refresh(&handle, &wallet, &mut refreshed_at_head).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(_) => break,
             }
             let Ok(num_peers_now) = handle.num_peers().await else {
                 break;
@@ -281,20 +279,15 @@ fn lock(wallet: &SharedWallet) -> std::sync::MutexGuard<'_, Wallet> {
     wallet.lock().expect("the wallet lock is never poisoned")
 }
 
-/// Reads the account records of `wallet` from `node`, each with its policy in force, if its
-/// head changed since `refreshed_at_head`, then follows the wallet's delayed transfers. A record
-/// and its policy are read in one turn of the node, so a change the record shows included is
-/// in the policy, pending while it is not due, and holds the account
-/// ([`Wallet::observe_policy_state`]). The head's hash is read before the records: if the head moves
-/// during the reads, the next round sees a different hash and refreshes the records again.
+/// Apply one consistent head. If it changed between reads, skip this round.
 async fn refresh(
     node: &impl NodeReads,
     wallet: &SharedWallet,
     refreshed_at_head: &mut Option<BlockHash>,
-) -> Result<(), ServiceStopped> {
+) -> Result<bool, ServiceStopped> {
     let head = node.head_hash().await?;
     if *refreshed_at_head == Some(head) {
-        return Ok(());
+        return Ok(true);
     }
     let addresses: Vec<_> = {
         let wallet = lock(wallet);
@@ -304,96 +297,50 @@ async fn refresh(
     };
     let mut readings = Vec::with_capacity(addresses.len());
     for address in addresses {
-        readings.push(node.account(address).await?);
-    }
-    {
-        let mut wallet = lock(wallet);
-        let now = now_secs();
-        for (account, reading) in readings.into_iter().enumerate() {
-            wallet.observe(account, reading.record, now);
-            wallet.observe_policy_state(account, reading.policy_state);
+        let reading = node.account(address).await?;
+        if reading.head.hash != head {
+            return Ok(false);
         }
+        readings.push(reading);
     }
-    follow_releases(node, wallet).await?;
-    *refreshed_at_head = Some(head);
-    Ok(())
-}
-
-/// What the node's state says of an account at its head.
-pub(crate) struct AccountReading {
-    pub record: AccountRecord,
-    /// The account's policy in force at the head's timestamp, with its pending change while
-    /// that change is not due there.
-    pub policy_state: PolicyStateAtHead,
-}
-
-/// What the wallet reads from its node: the head and the accounts' records with their policies
-/// in force, and what became of its delayed transfers.
-pub(crate) trait NodeReads {
-    /// The hash of the node's head ([`NodeHandle::head`]).
-    async fn head_hash(&self) -> Result<BlockHash, ServiceStopped>;
-
-    /// The record of `address` at the node's head, with its policy in force there, both read
-    /// in one turn of the node ([`NodeHandle::account_at_head`]).
-    async fn account(&self, address: Address) -> Result<AccountReading, ServiceStopped>;
-
-    /// [`NodeHandle::delayed_statuses`]: where the delayed transfer requested by each of
-    /// `tx_hashes` stands, in their order, in one round trip.
-    async fn delayed_statuses(
-        &self,
-        tx_hashes: Vec<TxHash>,
-    ) -> Result<Vec<Result<Option<DelayedStatus>, DelayedStatusError>>, ServiceStopped>;
-}
-
-impl NodeReads for NodeHandle {
-    async fn head_hash(&self) -> Result<BlockHash, ServiceStopped> {
-        Ok(self.head().await?.hash)
-    }
-
-    async fn account(&self, address: Address) -> Result<AccountReading, ServiceStopped> {
-        let at_head = self.account_at_head(address).await?;
-        Ok(AccountReading {
-            record: at_head.record,
-            policy_state: at_head.policy_state,
-        })
-    }
-
-    async fn delayed_statuses(
-        &self,
-        tx_hashes: Vec<TxHash>,
-    ) -> Result<Vec<Result<Option<DelayedStatus>, DelayedStatusError>>, ServiceStopped> {
-        NodeHandle::delayed_statuses(self, tx_hashes).await
-    }
-}
-
-/// Asks `node` what became of every delayed transfer `wallet` follows, and has the wallet take
-/// the answers in: one round trip a refresh, however many it follows. A transfer whose status
-/// the node cannot give, because its status index breaks its own rules, stays as the wallet
-/// last saw it, and a warning says why.
-async fn follow_releases(
-    node: &impl NodeReads,
-    wallet: &SharedWallet,
-) -> Result<(), ServiceStopped> {
-    let followed = lock(wallet).followed_transfers();
-    if followed.is_empty() {
-        return Ok(());
-    }
-    let tx_hashes = followed.iter().map(|(_, _, tx_hash)| *tx_hash).collect();
-    let statuses = node.delayed_statuses(tx_hashes).await?;
+    let followed = lock(wallet).transactions_before(|account| readings[account].record.nonce);
+    let statuses = if followed.is_empty() {
+        Vec::new()
+    } else {
+        let tx_hashes = followed.iter().map(|(_, _, tx_hash)| *tx_hash).collect();
+        node.tx_statuses(tx_hashes).await?
+    };
     assert_eq!(
         statuses.len(),
         followed.len(),
-        "the node answers for every transfer it is asked about"
+        "the node answers for every transaction"
     );
+    if statuses.iter().any(|status| status.head.hash != head) {
+        return Ok(false);
+    }
+    let displaced: HashSet<_> = followed
+        .iter()
+        .zip(&statuses)
+        .filter(|(_, status)| status.inclusion.is_none())
+        .map(|(&(account, nonce, _), _)| (account, nonce))
+        .collect();
+    let mut wallet = lock(wallet);
+    let now = now_secs();
+    for (account, reading) in readings.into_iter().enumerate() {
+        wallet.observe_account(account, reading.record, now, |nonce| {
+            !displaced.contains(&(account, nonce))
+        });
+        wallet.observe_policy_state(account, reading.policy_state);
+    }
     for ((account, nonce, tx_hash), status) in followed.into_iter().zip(statuses) {
-        let status = match status {
+        let status = match status.delayed {
             Ok(status) => status,
             Err(error) => {
                 warn!(target: "wallet", account, tx = %tx_hash, %error, "no status of a delayed transfer");
                 continue;
             }
         };
-        match lock(wallet).observe_release(account, nonce, status) {
+        match wallet.observe_release(account, nonce, status) {
             Some(TransferEnd::Released) => {
                 debug!(target: "wallet", account, tx = %tx_hash, "delayed transfer released");
             }
@@ -404,7 +351,30 @@ async fn follow_releases(
             None => {}
         }
     }
-    Ok(())
+    *refreshed_at_head = Some(head);
+    Ok(true)
+}
+
+/// Each account or status batch belongs to the single head returned with it.
+/// Batch results follow request order, including hashes missing from the chain.
+trait NodeReads {
+    async fn head_hash(&self) -> Result<BlockHash, ServiceStopped>;
+    async fn account(&self, address: Address) -> Result<AccountAtHead, ServiceStopped>;
+    async fn tx_statuses(&self, tx_hashes: Vec<TxHash>) -> Result<Vec<TxStatus>, ServiceStopped>;
+}
+
+impl NodeReads for NodeHandle {
+    async fn head_hash(&self) -> Result<BlockHash, ServiceStopped> {
+        Ok(self.head().await?.hash)
+    }
+
+    async fn account(&self, address: Address) -> Result<AccountAtHead, ServiceStopped> {
+        self.account_at_head(address).await
+    }
+
+    async fn tx_statuses(&self, tx_hashes: Vec<TxHash>) -> Result<Vec<TxStatus>, ServiceStopped> {
+        self.tx_statuses(tx_hashes).await
+    }
 }
 
 #[cfg(test)]
