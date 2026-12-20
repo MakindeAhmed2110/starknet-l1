@@ -109,7 +109,9 @@ fn sha256<Value: IValue>(
     input.extend(constant_bytes(&bit_length.to_be_bytes()));
     let mut state =
         seeded.unwrap_or_else(|| INITIAL_STATE.map(|word| constant_word(context, word)));
-    for block in input.chunks_exact(BLOCK_BYTES) {
+    let (blocks, remainder) = input.as_chunks::<BLOCK_BYTES>();
+    assert!(remainder.is_empty(), "the padding ends on a block");
+    for block in blocks {
         state = compress_block(context, state, block);
     }
     state

@@ -1,7 +1,8 @@
 //! The leaf circuit: it holds exactly when every entry's key has the entry's key hash and signed
 //! its transaction hash, its output is the list's digest, and its shape depends only on the count.
 
-use circuit_common::finalize::{ComponentSizes, raw_component_sizes};
+use circuit_common::finalize::{ComponentSizes, pad_to_targets, raw_component_sizes};
+use circuit_common::preprocessed::PreprocessedCircuit;
 use circuits::context::FinalizedContext;
 use circuits::ivalue::IValue;
 use ledger_core::{SignatureScheme, Transaction};
@@ -9,7 +10,6 @@ use starknet_pq_test_utils::{FAKE_NETWORK, FakeAccount, FakeTxGenerator};
 use stwo::core::fields::qm31::QM31;
 
 use crate::authorization_circuit::{AuthorizationWitness, leaf_shape, leaf_with_witness};
-use crate::stwo_backend::pad_and_preprocess;
 use crate::tx_signature::TxSignature;
 use starknet_pq_authorization_proof::{AuthorizationEntry, authorization_list_hash};
 
@@ -31,10 +31,12 @@ fn test_circuit_holds_for_signed_transactions_and_outputs_the_list_hash() {
         .collect();
     for (index, word) in authorization_list_hash(&entries)
         .0
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .enumerate()
     {
-        let word = u32::from_le_bytes(word.try_into().expect("4-byte chunk"));
+        let word = u32::from_le_bytes(*word);
         assert_eq!(
             values[FIRST_OUTPUT_WIRE + index],
             *QM31::pack_u32(word).raw(),
@@ -129,6 +131,15 @@ fn test_shape_depends_only_on_the_count() {
         pad_and_preprocess(leaf_with_witness(&other), target_sizes),
         shape
     );
+}
+
+/// `context` padded to `target_sizes` and preprocessed: the circuit a prover is made of.
+fn pad_and_preprocess(
+    mut context: FinalizedContext<impl IValue>,
+    target_sizes: &ComponentSizes,
+) -> PreprocessedCircuit {
+    pad_to_targets(&mut context, target_sizes);
+    PreprocessedCircuit::preprocess_circuit(&mut context)
 }
 
 #[test]

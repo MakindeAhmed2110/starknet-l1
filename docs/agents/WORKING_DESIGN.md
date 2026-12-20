@@ -2698,9 +2698,11 @@ fold output   BLAKE2s(circuit_hash_left ‖ output_left ‖ circuit_hash_right �
 - **Format.** A one-byte tag fixes the circuit and its parameters, and a node accepts only its network's. Tag 0
   is the standard format (`AuthorizationProofConfig::STANDARD`: 99 signatures per leaf, the most its 2^25-row
   trace holds, under folds on a 2^23-row trace, FRI at blowup 2 with 153 queries and 27 bits of grinding:
-  103.5 bits in the query phase in the Johnson radius regime, 0.5 bit a query; the commit phase is to gain 24
-  bits of grinding once the proving dependency offers it). It proves SLH-BLAKE2s-128s signatures, the scheme
-  of the circuit. Tag 255 (`crates/starknet-pq-proof-verifier`) is an insecure test format (one signature per
+  103.5 bits in the query phase in the Johnson radius regime, 0.5 bit a query; in the commit phase, 24 bits of
+  grinding before the first folding challenge and, as each fold of step 4 shrinks the domain 16 times, 4 bits
+  fewer before each later one, down to none: six grinds on the 2^23-row trace of the root proof, 24, 20, 16,
+  12, 8 and 4 bits, each round at least as sound as the first). It proves SLH-BLAKE2s-128s signatures, the
+  scheme of the circuit. Tag 255 (`crates/starknet-pq-proof-verifier`) is an insecure test format (one signature per
   leaf, folds of a smaller layout than the leaf's, 4 queries) that proves in seconds on a laptop, for tests
   and local runs only.
 - **Signature circuit.** The library checks both BLAKE2s parameter sets and SLH-DSA-SHA2-128s.
@@ -2710,8 +2712,9 @@ fold output   BLAKE2s(circuit_hash_left ‖ output_left ‖ circuit_hash_right �
   address in 22 bytes. The proof formats above still use only SLH-BLAKE2s-128s.
 - **Costs** under the standard format, measured with `authorization_proof_cost` on an e2-standard-32 (Intel at
   2.2 GHz), the machine the devnet's workers run on:
-  - a proof is 1,185,676 bytes whatever it covers, against 7,856 bytes per signature, so it is smaller than
-    the signatures it covers from 151 of them; `MAX_AUTHORIZATION_PROOF_BYTES` is 2 MiB;
+  - a proof is 1,185,700 bytes whatever it covers (1,185,676 measured before the commit-phase grinding, whose
+    six 4-byte nonces, one per grind, the proving crates' size formula adds), against 7,856 bytes per
+    signature, so it is smaller than the signatures it covers from 151 of them; `MAX_AUTHORIZATION_PROOF_BYTES` is 2 MiB;
   - verifying one takes about 0.95 s;
   - proving 99 signatures (a leaf, its leaf fold and the root) takes about 106 s and 198 (two leaves) about
     165 s, so a leaf takes about 59 s and a leaf fold with a fold about 47 s, about 24 s each, after a setup

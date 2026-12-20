@@ -4,7 +4,7 @@
 use circuit_common::finalize::ComponentSizes;
 use ledger_core::DIGEST_BYTES;
 use starknet_pq_authorization_proof::STANDARD_PROOF_FORMAT;
-use stwo::core::fri::FriConfig;
+use stwo::core::fri::FriParams;
 
 use crate::authorization_verifier::CircuitKeys;
 use crate::proof_config::AuthorizationProofConfig;
@@ -15,14 +15,14 @@ pub const INSECURE_TEST_PROOF_FORMAT: u8 = 255;
 /// A proof format: the parameters of the proofs a network uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProofFormat {
-    /// [`AuthorizationProofConfig::STANDARD`]: 103.5 bits in the query phase of FRI, a
-    /// 1,185,676-byte proof, about 93 GiB to prove.
+    /// [`AuthorizationProofConfig::STANDARD`]: 103.5 bits in the query phase of FRI and 24 bits
+    /// of grinding in its commit phase, a 1,185,700-byte proof, about 93 GiB to prove.
     Standard,
     /// One signature per leaf padded to 2^19 G-gate rows, folds padded to 2^18, and 4 FRI queries
     /// with 10 bits of grinding: **no security at all**. The same circuits and tree, with a leaf
     /// of a larger layout than its folds', for tests and local runs on a laptop; never for a
     /// network that settles anything. A prover peaks at up to 4.2 GB (on lists of 1, 4 and 8
-    /// signatures, holding the three circuits' commitments). Its proof is 33,056 bytes.
+    /// signatures, holding the three circuits' commitments). Its proof is 33,032 bytes.
     InsecureTest,
 }
 
@@ -44,12 +44,13 @@ impl ProofFormat {
             Self::Standard => AuthorizationProofConfig::STANDARD,
             Self::InsecureTest => AuthorizationProofConfig {
                 leaf_signatures: 1,
-                fri_config: FriConfig {
+                fri_params: FriParams {
                     pow_bits: 10,
                     log_blowup_factor: 1,
                     log_last_layer_degree_bound: 0,
                     n_queries: 4,
                     fold_step: 4,
+                    fold_pow_bits: 0,
                 },
                 leaf_target_sizes: ComponentSizes {
                     eq: 1 << 14,
@@ -58,8 +59,8 @@ impl ProofFormat {
                     triple_xor: 1 << 17,
                     blake_g_gate: 1 << 19,
                 },
-                // At 4 queries, verifying two proofs takes 140,320 G-gate rows, 118,925 of
-                // `qm31_ops`, 25,752 of `m31_to_u32`, 14,032 of `triple_xor` and 4,810 of `eq`.
+                // At 4 queries, verifying two proofs takes 140,160 G-gate rows, 113,580 of
+                // `qm31_ops`, 24,976 of `m31_to_u32`, 14,016 of `triple_xor` and 4,648 of `eq`.
                 fold_target_sizes: ComponentSizes {
                     eq: 1 << 13,
                     qm31_ops: 1 << 17,
@@ -79,13 +80,13 @@ impl ProofFormat {
                     b"642d4aa2dea84ee881e1cfb29709aa216bb65d2f3f2de3120b789fa9143f8f69",
                 ),
                 leaf_fold_circuit_hash: digest_of_hex(
-                    b"7cf9b20b1b473c1bbb5a89d57b4defb24d3ac447f451b3d970b38c11f4769478",
+                    b"01634ff008cdc9e269fba402df36a877795830308c8c3de10877afc2fc407a30",
                 ),
                 fold_circuit_hash: digest_of_hex(
-                    b"b7f0ced025556b29319acf1ab7c17c34d139371cbc90dbf0498b08a2242d5444",
+                    b"29b70ac0085901b8803a0e5bdc21a49d70cc57a8beb803775a5d550b06202c25",
                 ),
                 fold_root: digest_of_hex(
-                    b"9078333e3bc05c104dd59459d800f5b5a79c9fc72df19cb1661f75935090a95c",
+                    b"448d8b101ee5ca45b651455fbf6ef54b0dfd6dff6220d74c03218e274785f794",
                 ),
             },
             Self::InsecureTest => CircuitKeys {
@@ -93,13 +94,13 @@ impl ProofFormat {
                     b"c21865a758068824cc0d13a2f2a8c7f20c99d01bf5f079eb4ff252bf83c19acc",
                 ),
                 leaf_fold_circuit_hash: digest_of_hex(
-                    b"777da9c3eaff7272871f710b3853260ae40130ce56ef1438571393802d73da8c",
+                    b"4c90390d404b1871863be083ec912d23cb38ab4d854da7f76aa98e5d0882c592",
                 ),
                 fold_circuit_hash: digest_of_hex(
-                    b"d05c42946ae2a7271304a153a6c9e4d994d1d6bfad27d0b4876163fd1b6123f2",
+                    b"feb11f74c39846cd23e3bb6edb8c91b5a60401668994395a19b7b0bd4622f6ea",
                 ),
                 fold_root: digest_of_hex(
-                    b"9edca0ae6d3b54f091a0c5231a513b362b3416191a04a21522966b69b5d5fe18",
+                    b"39599e0cf40b214e6a15e42ef18dcc15c61d734daed93923e8d6a738c380fb01",
                 ),
             },
         }

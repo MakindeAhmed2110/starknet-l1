@@ -3,7 +3,7 @@
 //! that of the folds', which every proof a verifier is given has.
 
 use circuit_common::finalize::ComponentSizes;
-use stwo::core::fri::FriConfig;
+use stwo::core::fri::FriParams;
 
 /// The parameters of an authorization proof tree.
 ///
@@ -17,8 +17,8 @@ use stwo::core::fri::FriConfig;
 pub struct AuthorizationProofConfig {
     /// Signatures one leaf proof verifies, at least 1.
     pub leaf_signatures: usize,
-    /// FRI config of every proof of the tree.
-    pub fri_config: FriConfig,
+    /// FRI parameters of every proof of the tree.
+    pub fri_params: FriParams,
     /// Rows of each component the leaf is padded to, each a power of two.
     pub leaf_target_sizes: ComponentSizes,
     /// Rows of each component both folds are padded to, each a power of two: the layout of
@@ -31,25 +31,26 @@ impl AuthorizationProofConfig {
     ///
     /// - FRI: the config guarantees at least 100 bits of proven security in the Johnson radius
     ///   regime. At rate 1/2 a query gives log2(1 / sqrt(1/2)) = 0.5 bit, so the query phase
-    ///   gives 153 × 0.5 + 27 bits of grinding = 103.5 bits. That count does not yet include the
-    ///   commit phase, whose 24 bits of grinding the TODO below adds (design §8.1).
-    /// - Folds: a 2^23-row trace. Verifying two leaf proofs at this FRI config takes 5,998,080
-    ///   BLAKE2s G-gate rows, 4,068,061 of `qm31_ops`, 1,088,886 of `m31_to_u32`, 599,808 of
-    ///   `triple_xor` and 125,844 of `eq`, which the fold targets are sized for; verifying two
-    ///   fold proofs takes fewer (5,336,800 G-gate rows).
+    ///   gives 153 × 0.5 + 27 bits of grinding = 103.5 bits. The commit phase grinds
+    ///   `fold_pow_bits` = 24 bits before its first folding challenge and `fold_step` = 4 fewer
+    ///   before each later one, down to none (design §8.1).
+    /// - Folds: a 2^23-row trace. Verifying two leaf proofs at this FRI config takes 6,000,800
+    ///   BLAKE2s G-gate rows, 4,061,835 of `qm31_ops`, 1,087,622 of `m31_to_u32`, 600,080 of
+    ///   `triple_xor` and 125,922 of `eq`, which the fold targets are sized for; verifying two
+    ///   fold proofs takes fewer (5,339,520 G-gate rows).
     /// - Leaf: 99 signatures on a 2^25-row trace, the most it holds. A signature takes 338,400
     ///   G-gate rows (and 80 for the list), so 99 take 33,501,680 of the 2^25; 100 would not
     ///   fit. A leaf is padded to its targets whatever it holds, and its proof is folded at once
     ///   by the leaf fold, so no proof a verifier sees has its size.
     pub const STANDARD: Self = Self {
         leaf_signatures: 99,
-        // TODO(leo-starkware): add 24 bit grinding in the commit phase of FRI once the stwo dependency is bumped.
-        fri_config: FriConfig {
+        fri_params: FriParams {
             pow_bits: 27,
             log_blowup_factor: 1,
             log_last_layer_degree_bound: 0,
             n_queries: 153,
             fold_step: 4,
+            fold_pow_bits: 24,
         },
         leaf_target_sizes: ComponentSizes {
             eq: 1 << 20,

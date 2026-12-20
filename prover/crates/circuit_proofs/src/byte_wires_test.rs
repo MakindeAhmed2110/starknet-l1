@@ -7,8 +7,7 @@
 )]
 
 use blake2::{Blake2s256, Digest as _};
-use circuit_common::N_RESERVED;
-use circuits::context::{Context, Var};
+use circuits::context::Context;
 use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::guess;
 use ledger_core::domain_tags::TX_HASH_TAG;
@@ -23,7 +22,7 @@ use crate::byte_wires::{
 
 #[test]
 fn test_every_byte_value_passes_the_range_check() {
-    let mut context = Context::<QM31>::new(0);
+    let mut context = Context::<QM31>::default();
     let all_bytes: Vec<u8> = (0..=255).collect();
     guess_bytes(&mut context, &all_bytes);
     assert!(context.finalize(false).is_circuit_valid());
@@ -31,7 +30,7 @@ fn test_every_byte_value_passes_the_range_check() {
 
 #[test]
 fn test_a_byte_of_256_fails_the_range_check() {
-    let mut context = Context::<QM31>::new(0);
+    let mut context = Context::<QM31>::default();
     let [Byte::Wire(byte)] = guess_bytes(&mut context, &[7])[..] else {
         panic!("one guessed byte");
     };
@@ -52,7 +51,7 @@ fn test_a_byte_of_256_fails_the_range_check() {
 
 #[test]
 fn test_words_pack_constant_and_wire_bytes_little_endian() {
-    let mut context = Context::<QM31>::new(0);
+    let mut context = Context::<QM31>::default();
     let wires = guess_bytes(&mut context, &[0xab, 0xcd, 0x7f]);
     let bytes = [
         Byte::Constant(0x01),
@@ -81,20 +80,19 @@ fn test_hash_gadget_matches_blake2s_on_a_long_preimage() {
     let data: Vec<u8> = (0..LONG_PREIMAGE_BYTES)
         .map(|index| u8::try_from((index * 31 + 7) % 256).expect("below 256"))
         .collect();
-    let mut context = Context::<QM31>::new(N_RESERVED);
+    let mut context = Context::<QM31>::new();
     let preimage = [constant_bytes(&prefix), guess_bytes(&mut context, &data)].concat();
     let digest = hash_bytes(&mut context, &preimage);
     let expected: [u8; 32] = Blake2s256::digest([prefix.as_slice(), &data].concat()).into();
-    for (index, word) in expected.chunks_exact(4).enumerate() {
-        let word = u32::from_le_bytes(word.try_into().expect("4-byte chunk"));
+    for (index, word) in expected.as_chunks::<4>().0.iter().enumerate() {
+        let word = u32::from_le_bytes(*word);
         assert_eq!(
             context.get(*digest.0[index].raw()),
             *QM31::pack_u32(word).raw(),
             "word {index}"
         );
     }
-    let outputs: Vec<Var> = digest.0.iter().map(|word| *word.raw()).collect();
-    context.set_outputs(&outputs);
+    context.set_outputs(&digest);
     assert!(context.finalize(false).is_circuit_valid());
 }
 
@@ -106,20 +104,19 @@ fn test_hash_gadget_matches_blake2s_for_misaligned_preimages() {
         let data: Vec<u8> = (0..num_bytes)
             .map(|index| u8::try_from(index * 37 % 256).expect("below 256"))
             .collect();
-        let mut context = Context::<QM31>::new(N_RESERVED);
+        let mut context = Context::<QM31>::new();
         let preimage = [constant_bytes(&prefix), guess_bytes(&mut context, &data)].concat();
         let digest = hash_bytes(&mut context, &preimage);
         let expected: [u8; 32] = Blake2s256::digest([prefix.as_slice(), &data].concat()).into();
-        for (index, word) in expected.chunks_exact(4).enumerate() {
-            let word = u32::from_le_bytes(word.try_into().expect("4-byte chunk"));
+        for (index, word) in expected.as_chunks::<4>().0.iter().enumerate() {
+            let word = u32::from_le_bytes(*word);
             assert_eq!(
                 context.get(*digest.0[index].raw()),
                 *QM31::pack_u32(word).raw(),
                 "{num_bytes} bytes"
             );
         }
-        let outputs: Vec<Var> = digest.0.iter().map(|word| *word.raw()).collect();
-        context.set_outputs(&outputs);
+        context.set_outputs(&digest);
         assert!(
             context.finalize(false).is_circuit_valid(),
             "{num_bytes} bytes"
@@ -129,7 +126,7 @@ fn test_hash_gadget_matches_blake2s_for_misaligned_preimages() {
 
 #[test]
 fn test_limbs_and_bits_of_a_word() {
-    let mut context = Context::<QM31>::new(0);
+    let mut context = Context::<QM31>::default();
     let [word] = guess_words(&mut context, &[0xa1b2_c3d4])[..] else {
         panic!("one word");
     };
@@ -150,7 +147,7 @@ fn test_limbs_and_bits_of_a_word() {
 
 #[test]
 fn test_a_value_past_its_bits_fails_the_circuit() {
-    let mut context = Context::<QM31>::new(0);
+    let mut context = Context::<QM31>::default();
     let value = guess(&mut context, qm31_from_u32s(16, 0, 0, 0));
     let _ = bits(&mut context, value, 4);
     assert!(!context.finalize(false).is_circuit_valid());
@@ -158,7 +155,7 @@ fn test_a_value_past_its_bits_fails_the_circuit() {
 
 #[test]
 fn test_a_message_of_bytes_and_words_hashes_like_its_bytes() {
-    let mut context = Context::<QM31>::new(0);
+    let mut context = Context::<QM31>::default();
     let words_part = guess_words(&mut context, &[0x0403_0201, 0x0807_0605]);
     let mut message = Message::new();
     message.push_bytes(&mut context, &constant_bytes(&[0xaa, 0xbb, 0xcc, 0xdd]));
@@ -169,8 +166,8 @@ fn test_a_message_of_bytes_and_words_hashes_like_its_bytes() {
         0xaa, 0xbb, 0xcc, 0xdd, 1, 2, 3, 4, 5, 6, 7, 8, 0xee, 0xff, 0x11,
     ])
     .into();
-    for (index, word) in expected.chunks_exact(4).enumerate() {
-        let word = u32::from_le_bytes(word.try_into().expect("four bytes"));
+    for (index, word) in expected.as_chunks::<4>().0.iter().enumerate() {
+        let word = u32::from_le_bytes(*word);
         assert_eq!(
             context.get(*digest.0[index].raw()),
             *QM31::pack_u32(word).raw(),
@@ -182,7 +179,7 @@ fn test_a_message_of_bytes_and_words_hashes_like_its_bytes() {
 #[test]
 #[should_panic(expected = "words start on a word boundary")]
 fn test_words_after_a_partial_word_are_refused() {
-    let mut context = Context::<QM31>::new(0);
+    let mut context = Context::<QM31>::default();
     let words_part = guess_words(&mut context, &[1]);
     let mut message = Message::new();
     message.push_bytes(&mut context, &constant_bytes(&[1, 2]));
@@ -191,7 +188,7 @@ fn test_words_after_a_partial_word_are_refused() {
 
 #[test]
 fn test_packed_words_hash_under_a_ledger_tag_framing() {
-    let mut context = Context::<QM31>::new(0);
+    let mut context = Context::<QM31>::default();
     let preimage = [
         constant_bytes(&domain_prefix(TX_HASH_TAG)),
         constant_bytes(b"x"),
@@ -217,7 +214,7 @@ fn test_packed_words_hash_under_a_ledger_tag_framing() {
 fn test_thirty_bits_sum_below_the_modulus() {
     // 30 ones sum to 2^30 − 1, a canonical field element.
     assert_eq!(MAX_FIELD_BITS, 30);
-    let mut context = Context::<QM31>::new(0);
+    let mut context = Context::<QM31>::default();
     let one = context.one();
     let sum = from_bits(&mut context, &vec![one; MAX_FIELD_BITS]);
     assert_eq!(context.get(sum), qm31_from_u32s((1 << 30) - 1, 0, 0, 0));
@@ -227,7 +224,7 @@ fn test_thirty_bits_sum_below_the_modulus() {
 #[should_panic(expected = "a field element holds at most MAX_FIELD_BITS bits here")]
 fn test_thirty_one_bits_are_refused() {
     // 31 ones would sum to 2^31 − 1, the M31 modulus, which is zero.
-    let mut context = Context::<QM31>::new(0);
+    let mut context = Context::<QM31>::default();
     let one = context.one();
     let _ = from_bits(&mut context, &vec![one; MAX_FIELD_BITS + 1]);
 }

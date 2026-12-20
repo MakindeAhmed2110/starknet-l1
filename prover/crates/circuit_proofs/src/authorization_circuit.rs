@@ -23,8 +23,7 @@
 //!
 //! [`authorization_list_hash`]: starknet_pq_authorization_proof::authorization_list_hash
 
-use circuit_common::N_RESERVED;
-use circuits::context::{Context, FinalizedContext, Var};
+use circuits::context::{Context, FinalizedContext};
 use circuits::ivalue::{IValue, NoValue};
 use ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
 use ledger_core::domain_tags::{ADDRESS_TAG, AUTHORIZATION_LIST_TAG};
@@ -71,8 +70,10 @@ impl AuthorizationWitness {
             signature_words: authorization
                 .signature()
                 .as_bytes()
-                .chunks_exact(4)
-                .map(|chunk| u32::from_le_bytes(chunk.try_into().expect("four bytes")))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|chunk| u32::from_le_bytes(*chunk))
                 .collect(),
         }
     }
@@ -101,7 +102,7 @@ pub(crate) fn leaf_shape(num_signatures: usize) -> FinalizedContext<NoValue> {
 }
 
 fn build<Value: IValue>(witnesses: &[AuthorizationWitness]) -> FinalizedContext<Value> {
-    let mut context = Context::<Value>::new(N_RESERVED);
+    let mut context = Context::<Value>::new();
     let mut list_entries = Vec::new();
     for witness in witnesses {
         let tx_hash = guess_bytes(&mut context, &witness.tx_hash);
@@ -111,8 +112,7 @@ fn build<Value: IValue>(witnesses: &[AuthorizationWitness]) -> FinalizedContext<
         list_entries.extend_from_slice(&key_hash);
     }
     let list_hash = ledger_hash(&mut context, AUTHORIZATION_LIST_TAG, &list_entries);
-    let output_words: Vec<Var> = list_hash.0.iter().map(|word| *word.raw()).collect();
-    context.set_outputs(&output_words);
+    context.set_outputs(&list_hash);
     context.finalize(false)
 }
 

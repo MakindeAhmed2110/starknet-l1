@@ -1,7 +1,6 @@
 //! The in-circuit ledger hash against the native one, on the same tags and data.
 
-use circuit_common::N_RESERVED;
-use circuits::context::{Context, Var};
+use circuits::context::Context;
 use circuits::ivalue::IValue;
 use ledger_core::domain_tags::{ADDRESS_TAG, AUTHORIZATION_LIST_TAG};
 use ledger_core::{LedgerHash, LedgerHasher};
@@ -19,12 +18,12 @@ fn test_ledger_hash_gadget_matches_the_native_ledger_hash() {
             let data: Vec<u8> = (0..num_bytes)
                 .map(|index| u8::try_from((index * 41 + 5) % 256).expect("below 256"))
                 .collect();
-            let mut context = Context::<QM31>::new(N_RESERVED);
+            let mut context = Context::<QM31>::new();
             let data_bytes = guess_bytes(&mut context, &data);
             let digest = ledger_hash(&mut context, domain, &data_bytes);
             let expected = LedgerHasher::hash(domain, &data);
-            for (index, word) in expected.as_bytes().chunks_exact(4).enumerate() {
-                let word = u32::from_le_bytes(word.try_into().expect("4-byte chunk"));
+            for (index, word) in expected.as_bytes().as_chunks::<4>().0.iter().enumerate() {
+                let word = u32::from_le_bytes(*word);
                 assert_eq!(
                     context.get(*digest.0[index].raw()),
                     *QM31::pack_u32(word).raw(),
@@ -32,8 +31,7 @@ fn test_ledger_hash_gadget_matches_the_native_ledger_hash() {
                     domain.as_str()
                 );
             }
-            let outputs: Vec<Var> = digest.0.iter().map(|word| *word.raw()).collect();
-            context.set_outputs(&outputs);
+            context.set_outputs(&digest);
             assert!(
                 context.finalize(false).is_circuit_valid(),
                 "{} with {num_bytes} bytes",

@@ -29,7 +29,7 @@ fn vector_entries() -> Vec<AuthorizationEntry> {
 fn the_pinned_keys_verify_a_proof_of_the_prover_for_its_entries_only() {
     let verifier = AuthorizationVerifier::of_format(ProofFormat::InsecureTest);
     let entries = vector_entries();
-    assert_eq!(VECTOR.len(), 33_056);
+    assert_eq!(VECTOR.len(), 33_032);
     assert_eq!(verifier.verify(VECTOR, &entries), Ok(()));
     // By its output, as a node checks a chain proof.
     let output = verifier.list_output(&entries).expect("two entries");

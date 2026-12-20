@@ -10,7 +10,7 @@ use crate::byte_wires::{Word, constant_word, guess_words};
 
 #[test]
 fn test_sha256_of_abc_and_a_changed_output_wire() {
-    let mut context = Context::<QM31>::new(0);
+    let mut context = Context::<QM31>::default();
     let state = INITIAL_STATE.map(|word| constant_word(&mut context, word));
     let mut block = [0; 16];
     block[0] = 0x61626380;
@@ -34,7 +34,7 @@ fn test_sha256_of_abc_and_a_changed_output_wire() {
 
 #[test]
 fn test_sha256_chains_two_blocks_for_the_56_byte_vector() {
-    let mut context = Context::<QM31>::new(0);
+    let mut context = Context::<QM31>::default();
     let state = INITIAL_STATE.map(|word| constant_word(&mut context, word));
     let mut first_block = [0_u8; 64];
     first_block[..56].copy_from_slice(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
@@ -60,7 +60,7 @@ fn test_sha256_chains_two_blocks_for_the_56_byte_vector() {
 
 #[test]
 fn test_seven_maximum_words_carry_six_out_of_both_limbs() {
-    let mut context = Context::<QM31>::new(0);
+    let mut context = Context::<QM31>::default();
     let words = guess_words(&mut context, &[u32::MAX; 7]);
     let result = sum(&mut context, &words);
     assert_eq!(context.get(*result.raw()).unpack_u32(), 0xffff_fff9);

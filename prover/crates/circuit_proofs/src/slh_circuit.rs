@@ -131,13 +131,10 @@ fn tag_words<Value: IValue>(context: &mut Context<Value>, tag: DomainTag) -> Vec
         "8-byte tags frame to whole words"
     );
     prefix
-        .chunks_exact(WORD_BYTES)
-        .map(|chunk| {
-            constant_word(
-                context,
-                u32::from_le_bytes(chunk.try_into().expect("four bytes")),
-            )
-        })
+        .as_chunks::<WORD_BYTES>()
+        .0
+        .iter()
+        .map(|chunk| constant_word(context, u32::from_le_bytes(*chunk)))
         .collect()
 }
 
@@ -433,7 +430,7 @@ fn wots_digits<Value: IValue>(context: &mut Context<Value>, message: &NodeWords)
         for limb in word_limbs(context, *word) {
             let limb_bits = bits(context, limb, 16);
             // A limb is two little-endian bytes; each byte is its high nibble, then its low one.
-            for byte in limb_bits.chunks_exact(8) {
+            for byte in limb_bits.as_chunks::<8>().0 {
                 digits.push(from_bits(context, &byte[4..]));
                 digits.push(from_bits(context, &byte[..4]));
             }

@@ -10,7 +10,7 @@ use circuit_common::preprocessed::layout_and_pcs_config;
 use circuit_serialize::deserialize::deserialize_proof_with_config;
 use circuit_verifier::statement::circuit_verifier_proof_config;
 use circuit_verifier::verify::{CircuitConfig, CircuitPublicData, verify_circuit};
-use circuits::blake::HashValue;
+use circuits::hash::HashValue;
 use circuits_stark_verifier::order_hash_map::OrderedHashMap;
 use ledger_core::{DIGEST_BYTES, Digest};
 use starknet_pq_authorization_proof::AuthorizationEntry;
@@ -107,7 +107,7 @@ impl AuthorizationVerifier {
             return Err(NoLeafSignaturesError);
         }
         let (preprocessed_column_log_sizes, pcs_config) =
-            layout_and_pcs_config(&config.fold_target_sizes, config.fri_config);
+            layout_and_pcs_config(&config.fold_target_sizes, config.fri_params);
         Ok(Self {
             hashes: TreeHashes {
                 leaf_signatures: config.leaf_signatures,

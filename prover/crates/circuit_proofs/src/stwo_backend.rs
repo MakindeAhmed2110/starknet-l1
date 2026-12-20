@@ -1,40 +1,43 @@
 //! The steps every circuit in this crate shares: padding a finalized circuit to its tree's target
-//! sizes, committing to it once (every proof of it borrows the commitment), proving it, folding
-//! two proofs in the multiverifier, and reading a serialized proof. The only module that calls
-//! the proving repo's prover and multiverifier.
+//! sizes and building its prover, which commits to the circuit once (every proof of it opens the
+//! commitment), proving it, folding two proofs in the multiverifier, and reading a serialized
+//! proof.
+
+use std::sync::Arc;
 
 use circuit_common::finalize::{ComponentSizes, pad_to_targets};
-use circuit_common::preprocessed::PreprocessedCircuit;
-use circuit_multiverifier::verify::{
+use circuit_prover::prover::prepare_circuit_proof_for_circuit_verifier;
+use circuit_serialize::deserialize::deserialize_proof_with_config;
+use circuit_serialize::serialize::CircuitSerialize;
+use circuit_verifier::multiverifier::{
     CircuitVerifierInput, SharedConfig, build_multiverifier_circuit,
     build_multiverifier_context_from_shared_config,
 };
-use circuit_prover::circuit_hash::compute_circuit_hash;
-use circuit_prover::prover::{
-    BaseColumnPool, SimdBackend, prepare_circuit_proof_for_circuit_verifier,
-    prove_circuit_with_precompute,
-};
-use circuit_serialize::deserialize::deserialize_proof_with_config;
-use circuit_serialize::serialize::CircuitSerialize;
-use circuit_verifier::statement::{
-    all_circuit_components, circuit_component_log_sizes, circuit_verifier_proof_config,
-};
-use circuits::blake::HashValue;
+use circuit_verifier::statement::circuit_verifier_proof_config;
 use circuits::context::FinalizedContext;
+use circuits::hash::HashValue;
 use circuits::ivalue::{IValue, NoValue};
 use circuits_stark_verifier::order_hash_map::OrderedHashMap;
 use circuits_stark_verifier::proof::Proof;
 use ledger_core::Digest;
 use stwo::core::fields::qm31::QM31;
+use stwo::core::fri::FriParams;
 use stwo::core::pcs::PcsConfig;
-use stwo::core::poly::circle::CanonicCoset;
-use stwo::core::utils::MaybeOwned;
 use stwo::core::vcs::blake2_hash::Blake2sHash;
-use stwo::core::vcs_lifted::blake2_merkle::{Blake2sM31MerkleChannel, Blake2sMerkleHasher};
-use stwo::prover::poly::circle::PolyOps;
-use stwo::prover::poly::twiddles::TwiddleTree;
-use stwo::prover::{CommitmentTreeProver, ProvingError};
+use stwo::core::vcs_lifted::blake2_merkle::Blake2sMerkleChannel;
+use stwo::prover::ProvingError;
+use stwo::prover::backend::simd::SimdBackend;
+use stwo::prover::caches::ProverCaches;
 use stwo_constraint_framework::preprocessed_columns::PreProcessedColumnId;
+
+/// The proving repo's prover of one padded circuit, over the BLAKE2s Merkle channel the circuit
+/// verifier reads: the circuit's preprocessed trace, its FRI parameters and the shared caches.
+/// It commits to the trace the first time it is asked for its root, its circuit hash or a proof,
+/// and keeps the commitment for every later one.
+pub(crate) type CircuitProver = circuit_prover::prover::CircuitProver<Blake2sMerkleChannel>;
+
+/// The twiddles and the column pool the circuits of a tree share, through their provers.
+pub(crate) type Caches = Arc<ProverCaches<SimdBackend>>;
 
 /// A proof of one node of a tree, in the form a fold verifies it: the proof, its circuit's
 /// preprocessed root, and its public output.
@@ -45,116 +48,33 @@ pub(crate) struct ProvenNode {
     pub output_digest: HashValue<QM31>,
 }
 
-/// Pads `context` to `target_sizes` and builds its preprocessed trace.
-pub(crate) fn pad_and_preprocess<Value: IValue>(
+/// The prover of `context` padded to `target_sizes`, with its preprocessed trace, under
+/// `fri_params` and with `caches`.
+pub(crate) fn pad_and_build_prover<Value: IValue>(
     mut context: FinalizedContext<Value>,
     target_sizes: &ComponentSizes,
-) -> PreprocessedCircuit {
+    fri_params: FriParams,
+    caches: &Caches,
+) -> CircuitProver {
     pad_to_targets(&mut context, target_sizes);
-    PreprocessedCircuit::preprocess_circuit(&mut context)
-}
-
-/// Log degree bound of the composition polynomial's pieces over the trace's, as the circuit
-/// prover fixes it: the prover evaluates on a domain at least this much larger than the trace.
-const COMPOSITION_POLYNOMIAL_LOG_DEGREE_BOUND: u32 = 1;
-
-/// The FFT twiddles for proving circuits of up to `trace_log_size` rows under `pcs_config`:
-/// those of the largest domain the prover evaluates on. An FFT on a smaller domain reads the end
-/// of a larger one's twiddles, so one set, for the tree's largest circuit, serves every proof of
-/// the tree.
-pub(crate) fn precompute_twiddles(
-    trace_log_size: u32,
-    pcs_config: &PcsConfig,
-) -> TwiddleTree<SimdBackend> {
-    let log_extension = pcs_config
-        .fri_config
-        .log_blowup_factor
-        .max(COMPOSITION_POLYNOMIAL_LOG_DEGREE_BOUND);
-    let log_domain_size = trace_log_size
-        .checked_add(log_extension)
-        .expect("a trace's log size and a blowup's are far below u32::MAX");
-    SimdBackend::precompute_twiddles(
-        CanonicCoset::new(log_domain_size)
-            .circle_domain()
-            .half_coset,
-    )
-}
-
-/// A padded circuit with the commitment to its preprocessed trace: what every proof of the
-/// circuit opens first, and the same for all of them, so it is made once and each proof borrows
-/// it. It holds the trace's low-degree extension and its Merkle tree.
-pub(crate) struct CommittedCircuit {
-    pub preprocessed: PreprocessedCircuit,
-    preprocessed_tree: CommitmentTreeProver<SimdBackend, Blake2sM31MerkleChannel>,
-    /// The Merkle root of `preprocessed_tree`.
-    pub preprocessed_root: Blake2sHash,
-    /// The hash that names the circuit to a fold: of its component sizes, the blowup and
-    /// `preprocessed_root`.
-    pub circuit_hash: Blake2sHash,
-}
-
-/// Commits to `preprocessed`'s trace as the circuit prover does at the start of a proof under
-/// `pcs_config`, with `twiddles` from [`precompute_twiddles`] for the circuit's trace size.
-pub(crate) fn commit_circuit(
-    preprocessed: PreprocessedCircuit,
-    twiddles: &TwiddleTree<SimdBackend>,
-    base_column_pool: &BaseColumnPool<SimdBackend>,
-    pcs_config: &PcsConfig,
-) -> CommittedCircuit {
-    let trace = preprocessed.preprocessed_trace.get_trace::<SimdBackend>();
-    let polynomials = SimdBackend::interpolate_columns(trace, twiddles);
-    // The prover opens coefficients, so the tree keeps them beside the evaluations.
-    let store_polynomials_coefficients = true;
-    let preprocessed_tree = CommitmentTreeProver::<SimdBackend, Blake2sM31MerkleChannel>::new(
-        polynomials,
-        pcs_config.fri_config.log_blowup_factor,
-        twiddles,
-        store_polynomials_coefficients,
-        pcs_config.preprocessed_lifting_log_size,
-        base_column_pool,
-    );
-    let preprocessed_root = preprocessed_tree.commitment.root();
-    let component_log_sizes = circuit_component_log_sizes(
-        &all_circuit_components::<QM31>(),
-        &preprocessed.preprocessed_trace.log_sizes(),
-    );
-    let circuit_hash = compute_circuit_hash::<Blake2sMerkleHasher>(
-        &component_log_sizes,
-        pcs_config.fri_config.log_blowup_factor,
-        preprocessed_root,
-    );
-    CommittedCircuit {
-        preprocessed,
-        preprocessed_tree,
-        preprocessed_root,
-        circuit_hash,
-    }
+    // The prover pads each component to a power of two, which the targets already are, so it
+    // leaves the context as padded here: the same as `prove_padded` pads a witness.
+    CircuitProver::with_caches(&mut context, fri_params, Arc::clone(caches))
 }
 
 /// Pads `context`, whose wires all hold values, to `target_sizes` and proves it against
-/// `circuit`, its circuit committed at those sizes, with the `twiddles` the commitment was made
-/// with.
+/// `prover`, the prover of its circuit at those sizes.
 pub(crate) fn prove_padded(
     mut context: FinalizedContext<QM31>,
     target_sizes: &ComponentSizes,
-    circuit: &CommittedCircuit,
-    twiddles: &TwiddleTree<SimdBackend>,
-    base_column_pool: &BaseColumnPool<SimdBackend>,
-    pcs_config: PcsConfig,
+    prover: &CircuitProver,
 ) -> Result<ProvenNode, ProvingError> {
     pad_to_targets(&mut context, target_sizes);
-    let circuit_proof = prove_circuit_with_precompute::<Blake2sM31MerkleChannel>(
-        base_column_pool,
-        twiddles,
-        &circuit.preprocessed,
-        MaybeOwned::Borrowed(&circuit.preprocessed_tree),
-        context.values(),
-        pcs_config,
-    )?;
+    let circuit_proof = prover.prove_circuit(context.values())?;
     let (proof, public_data) = prepare_circuit_proof_for_circuit_verifier(circuit_proof);
     Ok(ProvenNode {
         proof,
-        preprocessed_root: circuit.preprocessed_root,
+        preprocessed_root: prover.preprocessed_root(),
         output_digest: public_data.output_digest,
     })
 }

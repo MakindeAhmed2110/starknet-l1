@@ -4,7 +4,6 @@
 
 use core::fmt;
 
-use circuit_prover::prover::{BaseColumnPool, SimdBackend};
 use ledger_core::{Digest, SignatureScheme};
 use starknet_pq_proof_verifier::authorization_tree::TreeBuilder;
 use starknet_pq_proof_verifier::{AuthorizationProofConfig, AuthorizationVerifier, VerifyError};
@@ -13,7 +12,7 @@ use crate::authorization_circuit::{AuthorizationWitness, leaf_with_witness};
 use crate::stwo_backend::{
     ProvenNode, deserialize_proof, fold_with_witness, output_value, prove_padded, serialize_proof,
 };
-use crate::tree_circuits::{CommittedTree, SetupError, TreeCircuits, TreeKeys};
+use crate::tree_circuits::{SetupError, TreeKeys, TreeProvers};
 use crate::tx_signature::TxSignature;
 
 /// Why no authorization proof was made.
@@ -85,15 +84,14 @@ impl CombinedSide {
     }
 }
 
-/// Makes authorization proofs under one config. Holds the three circuits' preprocessed traces and
-/// the commitments to them, which every proof borrows. Under
+/// Makes authorization proofs under one config. Holds the provers of the three circuits, with
+/// their preprocessed traces and the commitments to them, which every proof borrows. Under
 /// [`AuthorizationProofConfig::STANDARD`] a prover peaks near 93 GiB while it proves.
 pub struct AuthorizationProver {
-    circuits: CommittedTree,
+    provers: TreeProvers,
     keys: TreeKeys,
     /// The verifier of this tree's proofs, which checks a proof given to combine.
     verifier: AuthorizationVerifier,
-    base_column_pool: BaseColumnPool<SimdBackend>,
 }
 
 impl AuthorizationProver {
@@ -104,17 +102,16 @@ impl AuthorizationProver {
     ///
     /// The [`SetupError`] of a config whose circuits do not fit its target.
     pub fn new(config: &AuthorizationProofConfig) -> Result<Self, SetupError> {
-        let base_column_pool = BaseColumnPool::new();
-        let circuits = TreeCircuits::build(config)?.commit(&base_column_pool);
-        let keys = circuits.keys();
+        let provers = TreeProvers::build(config)?;
+        provers.commit();
+        let keys = provers.keys();
         // The circuits were built, so the config has at least one signature a leaf.
         let verifier = AuthorizationVerifier::new(config, &keys.circuit_keys())
             .map_err(|_| SetupError::NoLeafSignatures)?;
         Ok(Self {
-            circuits,
+            provers,
             keys,
             verifier,
-            base_column_pool,
         })
     }
 
@@ -152,7 +149,7 @@ impl AuthorizationProver {
     pub fn start(&self) -> ProofInProgress<'_> {
         ProofInProgress {
             prover: self,
-            leaf_witnesses: Vec::with_capacity(self.circuits.config.leaf_signatures),
+            leaf_witnesses: Vec::with_capacity(self.provers.config.leaf_signatures),
             tree: TreeBuilder::new(),
             num_signatures: 0,
             failed: false,
@@ -225,11 +222,8 @@ impl AuthorizationProver {
         }
         prove_padded(
             context,
-            &self.circuits.config.leaf_target_sizes,
-            &self.circuits.leaf,
-            &self.circuits.twiddles,
-            &self.base_column_pool,
-            self.circuits.leaf_shared_config.pcs_config,
+            &self.provers.config.leaf_target_sizes,
+            &self.provers.leaf,
         )
         .map_err(|_| ProveError::ProvingFailed)
     }
@@ -242,10 +236,10 @@ impl AuthorizationProver {
         left: &ProvenNode,
         right: &ProvenNode,
     ) -> Result<ProvenNode, ProveError> {
-        let circuits = &self.circuits;
-        let (children_shared_config, circuit) = match fold {
-            TreeFold::LeafFold => (&circuits.leaf_shared_config, &circuits.leaf_fold),
-            TreeFold::Fold => (&circuits.fold_shared_config, &circuits.fold),
+        let provers = &self.provers;
+        let (children_shared_config, prover) = match fold {
+            TreeFold::LeafFold => (&provers.leaf_shared_config, &provers.leaf_fold),
+            TreeFold::Fold => (&provers.fold_shared_config, &provers.fold),
         };
         // Each child was proven here by the circuit `fold` takes its children from, or accepted
         // by the fold circuit's verifier for the output it is folded under (`fold_proof`), so
@@ -254,15 +248,8 @@ impl AuthorizationProver {
         if !context.is_circuit_valid() {
             return Err(ProveError::ProvingFailed);
         }
-        prove_padded(
-            context,
-            &circuits.config.fold_target_sizes,
-            circuit,
-            &circuits.twiddles,
-            &self.base_column_pool,
-            circuits.fold_shared_config.pcs_config,
-        )
-        .map_err(|_| ProveError::ProvingFailed)
+        prove_padded(context, &provers.config.fold_target_sizes, prover)
+            .map_err(|_| ProveError::ProvingFailed)
     }
 }
 
@@ -330,7 +317,7 @@ impl ProofInProgress<'_> {
             return Err(ProveError::Empty);
         }
         if let Some(last) = self.leaf_witnesses.last().cloned() {
-            let leaf_signatures = self.prover.circuits.config.leaf_signatures;
+            let leaf_signatures = self.prover.provers.config.leaf_signatures;
             self.leaf_witnesses.resize(leaf_signatures, last);
             self.prove_full_leaf()?;
         }
@@ -347,7 +334,7 @@ impl ProofInProgress<'_> {
         self.leaf_witnesses
             .push(AuthorizationWitness::of(signature));
         self.num_signatures += 1;
-        if self.leaf_witnesses.len() == self.prover.circuits.config.leaf_signatures {
+        if self.leaf_witnesses.len() == self.prover.provers.config.leaf_signatures {
             self.prove_full_leaf()?;
         }
         Ok(())

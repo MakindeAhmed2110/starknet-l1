@@ -6,8 +6,8 @@
 //! this function is the one place of the circuit that changes with it; the circuits it changes
 //! then have new keys, which is a new proof format.
 
-use circuits::blake::HashValue;
 use circuits::context::{Context, Var};
+use circuits::hash::HashValue;
 use circuits::ivalue::IValue;
 use ledger_core::DomainTag;
 use ledger_core::hash::domain_prefix;

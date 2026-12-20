@@ -8,30 +8,26 @@
 //! `CanonicalCircuit`); the leaf may have a larger one, since a fold's rows grow little with the
 //! size of the proofs it verifies.
 //!
-//! A prover commits to the three once ([`TreeCircuits::commit`]): every proof of a circuit opens
+//! A prover commits to the three once ([`TreeProvers::commit`]): every proof of a circuit opens
 //! the same commitment to its preprocessed trace, so no proof makes it again.
 
 use core::fmt;
 
 use circuit_common::finalize::{ComponentSizes, raw_component_sizes};
-use circuit_common::preprocessed::{PreprocessedCircuit, layout_and_pcs_config};
-use circuit_multiverifier::verify::{SharedConfig, shared_config};
-use circuit_prover::prover::{BaseColumnPool, SimdBackend};
+use circuit_common::preprocessed::layout_and_pcs_config;
+use circuit_verifier::multiverifier::{SharedConfig, shared_config};
 use circuits::context::FinalizedContext;
 use circuits::ivalue::NoValue;
 use circuits_stark_verifier::order_hash_map::OrderedHashMap;
 use starknet_pq_proof_verifier::authorization_tree::TreeHashes;
 use starknet_pq_proof_verifier::{AuthorizationProofConfig, CircuitKeys};
-use stwo::core::fri::FriConfig;
+use stwo::core::fri::FriParams;
 use stwo::core::pcs::PcsConfig;
 use stwo::core::vcs::blake2_hash::Blake2sHash;
-use stwo::prover::poly::twiddles::TwiddleTree;
 use stwo_constraint_framework::preprocessed_columns::PreProcessedColumnId;
 
 use crate::authorization_circuit::leaf_shape;
-use crate::stwo_backend::{
-    CommittedCircuit, commit_circuit, fold_shape, pad_and_preprocess, precompute_twiddles,
-};
+use crate::stwo_backend::{Caches, CircuitProver, fold_shape, pad_and_build_prover};
 
 /// One of the tree's three circuits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,21 +79,24 @@ impl fmt::Display for SetupError {
 
 impl std::error::Error for SetupError {}
 
-/// The three circuits of a tree, padded and preprocessed, not yet committed to.
-pub(crate) struct TreeCircuits {
+/// The provers of the three circuits of a tree, padded and preprocessed, and the twiddles and
+/// column pool they share: everything about proving a node that does not depend on what the
+/// node proves. Each commits to its preprocessed trace once, on [`Self::commit`] or its first
+/// use, and every proof opens that commitment.
+pub(crate) struct TreeProvers {
     pub config: AuthorizationProofConfig,
     /// The layout and commitment config of a leaf proof, as the leaf fold verifies it.
     pub leaf_shared_config: SharedConfig,
     /// The layout and commitment config of a proof of either fold, as the fold verifies it: that
     /// of every proof a verifier is given.
     pub fold_shared_config: SharedConfig,
-    pub leaf: PreprocessedCircuit,
-    pub leaf_fold: PreprocessedCircuit,
-    pub fold: PreprocessedCircuit,
+    pub leaf: CircuitProver,
+    pub leaf_fold: CircuitProver,
+    pub fold: CircuitProver,
 }
 
-impl TreeCircuits {
-    /// Builds and checks the three circuits of `config`'s tree.
+impl TreeProvers {
+    /// Builds and checks the provers of the three circuits of `config`'s tree.
     ///
     /// # Errors
     ///
@@ -109,21 +108,32 @@ impl TreeCircuits {
         if config.leaf_signatures == 0 {
             return Err(SetupError::NoLeafSignatures);
         }
-        let leaf_shared_config = shared_config_of(&config.leaf_target_sizes, config.fri_config);
-        let fold_shared_config = shared_config_of(&config.fold_target_sizes, config.fri_config);
-        let leaf = padded(
+        let leaf_shared_config = shared_config_of(&config.leaf_target_sizes, config.fri_params);
+        let fold_shared_config = shared_config_of(&config.fold_target_sizes, config.fri_params);
+        let caches = Caches::default();
+        let prover = |circuit, context, target_sizes, shared_config| {
+            checked_prover(
+                circuit,
+                context,
+                target_sizes,
+                shared_config,
+                config.fri_params,
+                &caches,
+            )
+        };
+        let leaf = prover(
             TreeCircuit::Leaf,
             leaf_shape(config.leaf_signatures),
             &config.leaf_target_sizes,
             &leaf_shared_config,
         )?;
-        let leaf_fold = padded(
+        let leaf_fold = prover(
             TreeCircuit::LeafFold,
             fold_shape(&leaf_shared_config),
             &config.fold_target_sizes,
             &fold_shared_config,
         )?;
-        let fold = padded(
+        let fold = prover(
             TreeCircuit::Fold,
             fold_shape(&fold_shared_config),
             &config.fold_target_sizes,
@@ -139,72 +149,33 @@ impl TreeCircuits {
         })
     }
 
-    /// The trace size of the largest of the three circuits, which the twiddles are computed
-    /// for: an FFT on a smaller circuit's domain reads the end of them.
-    fn max_trace_log_size(&self) -> u32 {
-        self.leaf
-            .trace_log_size()
-            .max(self.leaf_fold.trace_log_size())
-            .max(self.fold.trace_log_size())
-    }
-
-    /// Commits to the three circuits' preprocessed traces, the costly part of setup: what a
-    /// prover proves against. The twiddles are computed here too. All are made once, and every
-    /// proof borrows them.
-    pub(crate) fn commit(self, base_column_pool: &BaseColumnPool<SimdBackend>) -> CommittedTree {
-        // A commitment config lifts every tree to its circuit's trace size, so the leaf's is its
-        // own; the folds share theirs.
-        let leaf_pcs_config = &self.leaf_shared_config.pcs_config;
-        let fold_pcs_config = &self.fold_shared_config.pcs_config;
-        let twiddles = precompute_twiddles(self.max_trace_log_size(), fold_pcs_config);
-        let leaf = commit_circuit(self.leaf, &twiddles, base_column_pool, leaf_pcs_config);
-        let leaf_fold =
-            commit_circuit(self.leaf_fold, &twiddles, base_column_pool, fold_pcs_config);
-        let fold = commit_circuit(self.fold, &twiddles, base_column_pool, fold_pcs_config);
-        CommittedTree {
-            config: self.config,
-            leaf_shared_config: self.leaf_shared_config,
-            fold_shared_config: self.fold_shared_config,
-            twiddles,
-            leaf,
-            leaf_fold,
-            fold,
+    /// Commits to the three circuits' preprocessed traces, the costly part of setup. The leaf's
+    /// first: the shared twiddle cache keeps the twiddles of the largest domain asked of it and
+    /// serves the smaller ones from them, so when the leaf's trace is the largest, as under both
+    /// pinned formats, its twiddles are computed once for all three.
+    pub(crate) fn commit(&self) {
+        // A prover makes its commitment on the first call for its root and keeps it.
+        for prover in [&self.leaf, &self.leaf_fold, &self.fold] {
+            prover.preprocessed_root();
         }
     }
-}
 
-/// The three circuits of a tree with the commitments to their preprocessed traces, and the
-/// twiddles of the largest one's trace size: everything about proving a node that does not
-/// depend on what the node proves. The commitments are kept as long as the prover.
-pub(crate) struct CommittedTree {
-    pub config: AuthorizationProofConfig,
-    /// The layout and commitment config of a leaf proof, as the leaf fold verifies it.
-    pub leaf_shared_config: SharedConfig,
-    /// The layout and commitment config of a proof of either fold, as the fold verifies it.
-    pub fold_shared_config: SharedConfig,
-    pub twiddles: TwiddleTree<SimdBackend>,
-    pub leaf: CommittedCircuit,
-    pub leaf_fold: CommittedCircuit,
-    pub fold: CommittedCircuit,
-}
-
-impl CommittedTree {
     /// What proving and verifying need of the circuits: their hashes, the fold's root, and the
     /// folds' layout.
     pub(crate) fn keys(&self) -> TreeKeys {
         TreeKeys {
             hashes: TreeHashes {
                 leaf_signatures: self.config.leaf_signatures,
-                leaf_circuit_hash: self.leaf.circuit_hash.0,
-                leaf_fold_circuit_hash: self.leaf_fold.circuit_hash.0,
-                fold_circuit_hash: self.fold.circuit_hash.0,
+                leaf_circuit_hash: self.leaf.circuit_hash().0,
+                leaf_fold_circuit_hash: self.leaf_fold.circuit_hash().0,
+                fold_circuit_hash: self.fold.circuit_hash().0,
             },
             preprocessed_column_log_sizes: self
                 .fold_shared_config
                 .preprocessed_column_log_sizes
                 .clone(),
             pcs_config: self.fold_shared_config.pcs_config,
-            fold_root: self.fold.preprocessed_root,
+            fold_root: self.fold.preprocessed_root(),
         }
     }
 }
@@ -238,64 +209,50 @@ impl TreeKeys {
 ///
 /// The [`SetupError`] of a config whose circuits do not fit their targets.
 pub fn circuit_keys(config: &AuthorizationProofConfig) -> Result<CircuitKeys, SetupError> {
-    let circuits = TreeCircuits::build(config)?;
-    let base_column_pool = BaseColumnPool::new();
-    let twiddles = precompute_twiddles(
-        circuits.max_trace_log_size(),
-        &circuits.fold_shared_config.pcs_config,
-    );
-    let TreeCircuits {
-        leaf_shared_config,
-        fold_shared_config,
+    let TreeProvers {
         leaf,
         leaf_fold,
         fold,
         ..
-    } = circuits;
-    // One commitment at a time, each under its circuit's commitment config: only the hashes are
-    // kept, so each is dropped before the next is made.
-    let circuit_hash = |circuit, pcs_config| {
-        commit_circuit(circuit, &twiddles, &base_column_pool, pcs_config)
-            .circuit_hash
-            .0
-    };
-    let leaf_circuit_hash = circuit_hash(leaf, &leaf_shared_config.pcs_config);
-    let leaf_fold_circuit_hash = circuit_hash(leaf_fold, &fold_shared_config.pcs_config);
-    let fold = commit_circuit(
-        fold,
-        &twiddles,
-        &base_column_pool,
-        &fold_shared_config.pcs_config,
-    );
+    } = TreeProvers::build(config)?;
+    // One commitment at a time, the leaf's first as in `TreeProvers::commit`: only the hashes
+    // are kept, so each prover is dropped before the next commits.
+    let circuit_hash = |prover: CircuitProver| prover.circuit_hash().0;
+    let leaf_circuit_hash = circuit_hash(leaf);
+    let leaf_fold_circuit_hash = circuit_hash(leaf_fold);
     Ok(CircuitKeys {
         leaf_circuit_hash,
         leaf_fold_circuit_hash,
-        fold_circuit_hash: fold.circuit_hash.0,
-        fold_root: fold.preprocessed_root.0,
+        fold_circuit_hash: fold.circuit_hash().0,
+        fold_root: fold.preprocessed_root().0,
     })
 }
 
 /// The layout and commitment config of a proof of a circuit padded to `target_sizes`, as a fold
 /// verifies it.
-fn shared_config_of(target_sizes: &ComponentSizes, fri_config: FriConfig) -> SharedConfig {
-    let (layout, pcs_config) = layout_and_pcs_config(target_sizes, fri_config);
+fn shared_config_of(target_sizes: &ComponentSizes, fri_params: FriParams) -> SharedConfig {
+    let (layout, pcs_config) = layout_and_pcs_config(target_sizes, fri_params);
     shared_config(layout, pcs_config)
 }
 
-/// `context` padded to `target_sizes` and preprocessed, once it is checked to fit them and to
-/// have, after padding, the layout of `shared_config`, the one they prescribe.
-fn padded(
+/// The prover of `context` padded to `target_sizes`, under `fri_params` and with `caches`,
+/// once it is checked to fit them and to have, after padding, the layout of `shared_config`,
+/// the one they prescribe.
+fn checked_prover(
     circuit: TreeCircuit,
     context: FinalizedContext<NoValue>,
     target_sizes: &ComponentSizes,
     shared_config: &SharedConfig,
-) -> Result<PreprocessedCircuit, SetupError> {
+    fri_params: FriParams,
+    caches: &Caches,
+) -> Result<CircuitProver, SetupError> {
     check_fits(circuit, &raw_component_sizes(&context), target_sizes)?;
-    let preprocessed = pad_and_preprocess(context, target_sizes);
-    if preprocessed.preprocessed_trace.log_sizes() != shared_config.preprocessed_column_log_sizes {
+    let prover = pad_and_build_prover(context, target_sizes, fri_params, caches);
+    let layout = prover.preprocessed_circuit().preprocessed_trace.log_sizes();
+    if layout != shared_config.preprocessed_column_log_sizes {
         return Err(SetupError::LayoutMismatch { circuit });
     }
-    Ok(preprocessed)
+    Ok(prover)
 }
 
 /// Checks every component of `rows` against `target_sizes`, in the order padding visits them.

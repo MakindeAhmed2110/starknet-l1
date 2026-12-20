@@ -90,7 +90,7 @@ fn test_another_message_or_key_fails_the_circuit() {
 #[test]
 fn test_circuit_digits_are_the_native_digits() {
     for node in [[0u8; N], [0xff; N], *b"0123456789abcdef"] {
-        let mut context = Context::<QM31>::new(0);
+        let mut context = Context::<QM31>::default();
         let words = guess_words(&mut context, &node_words(&node));
         let digits = wots_digits(&mut context, &words.try_into().expect("four words"));
         let values: Vec<u32> = digits
@@ -105,7 +105,7 @@ fn test_circuit_digits_are_the_native_digits() {
 #[test]
 fn test_a_digit_out_of_its_range_fails_the_circuit() {
     // A checksum is at most 480; one forced past 4,095 has no 12-bit decomposition.
-    let mut context = Context::<QM31>::new(0);
+    let mut context = Context::<QM31>::default();
     let value = guess(&mut context, qm31_from_u32s(4_096, 0, 0, 0));
     let _ = bits(&mut context, value, 12);
     assert!(!context.finalize(false).is_circuit_valid());
@@ -114,7 +114,7 @@ fn test_a_digit_out_of_its_range_fails_the_circuit() {
 #[test]
 fn test_one_128s_signature_costs_about_four_thousand_compressions() {
     let (public_key, signature) = signed(&SMALL_128, MESSAGE);
-    let mut context = Context::<QM31>::new(0);
+    let mut context = Context::<QM31>::default();
     build(&mut context, &SMALL_128, &public_key, &signature, MESSAGE);
     // 3,689 F, 231 two-block H, 7 ten-block and 1 five-block T, and a two-block H_msg.
     assert_eq!(
@@ -136,7 +136,7 @@ fn vector_bytes(vector: &str, field: &str) -> Vec<u8> {
 }
 
 fn sha2_holds(public_key: &[u8], signature: &[u32], message: &[u8]) -> bool {
-    let mut context = Context::<QM31>::new(0);
+    let mut context = Context::<QM31>::default();
     let public_key = guess_bytes(&mut context, public_key);
     let key = key_words(&mut context, &public_key);
     let signature = guess_words(&mut context, signature);
@@ -189,7 +189,7 @@ fn build<Value: IValue>(
 }
 
 fn holds(params: &Params, public_key: &[u8; 32], signature: &[u32], message: &[u8]) -> bool {
-    let mut context = Context::<QM31>::new(0);
+    let mut context = Context::<QM31>::default();
     build(&mut context, params, public_key, signature, message);
     context.finalize(false).is_circuit_valid()
 }

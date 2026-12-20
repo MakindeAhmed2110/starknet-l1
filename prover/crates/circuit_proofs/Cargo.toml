@@ -10,7 +10,6 @@ license.workspace = true
 [dependencies]
 blake2.workspace = true
 circuit-common.workspace = true
-circuit-multiverifier.workspace = true
 circuit-prover.workspace = true
 circuit-serialize.workspace = true
 circuit-verifier.workspace = true

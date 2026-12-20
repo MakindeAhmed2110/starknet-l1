@@ -4,8 +4,9 @@
 //! that is `low + high · i`. A byte is a constant or a wire range-checked to `0..256`; bytes pack
 //! into words little-endian, as BLAKE2s reads its message. A bit is a wire constrained to 0 or 1.
 
-use circuits::blake::{HashValue, blake2s_u32s};
+use circuits::blake::blake2s_u32s;
 use circuits::context::{Context, Var};
+use circuits::hash::HashValue;
 use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::{Guess, add, eq, guess, mul};
 use circuits::wrappers::{U16Wrapper, U32Wrapper};
