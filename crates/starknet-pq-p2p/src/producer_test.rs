@@ -73,10 +73,9 @@ fn selection_follows_priority_fee_then_age_and_respects_gas_and_count() {
 }
 
 #[test]
-fn selection_dedups_ties_by_hash_and_handles_overflow() {
+fn selection_breaks_ties_by_hash_and_skips_gas_overflow() {
     let candidates = vec![
         candidate(2, 1, 5, 0),
-        candidate(1, 1, 5, 0),
         candidate(1, 1, 5, 0),
         candidate(3, u64::MAX, 5, 0),
     ];

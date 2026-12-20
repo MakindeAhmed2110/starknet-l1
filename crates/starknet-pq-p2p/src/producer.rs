@@ -78,15 +78,15 @@ impl BuiltBlock {
 /// A mature pool transaction offered for block selection (§6.2).
 /// Its price covers the block's base price, but execution can still fail after releases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TemplateCandidate {
-    pub tx_hash: TxHash,
+pub(crate) struct TemplateCandidate {
+    pub(crate) tx_hash: TxHash,
     /// Its gas at the head's state, which bounds the selection. Its gas inside the block is
     /// found by executing the selection.
-    pub gas: GasAmount,
+    pub(crate) gas: GasAmount,
     /// What it pays the producer per unit of gas in this block.
-    pub priority_fee: GasPrice,
+    pub(crate) priority_fee: GasPrice,
     /// Seconds since the Unix epoch.
-    pub first_seen: u64,
+    pub(crate) first_seen: u64,
 }
 
 /// What every block candidate of one template shares (design §6.1): the block up to whom it
@@ -172,24 +172,23 @@ impl SharedTemplate {
     }
 }
 
-/// Picks transactions for a block: highest priority fee first (the priority fees are the
-/// producer's income beyond the constant reward), then earliest `first_seen` (design §6.2,
-/// *policy*), each at most once, skipping any that would exceed `block_gas_limit` or `max_txs`.
-/// Returns the transactions in selection order and the sum of their gas at the head's state,
-/// which the selection is bounded by: the block's own is found by executing them in this order.
-pub fn select_transactions(
+/// Orders unique pool entries by highest priority fee, then earliest arrival (§6.2).
+/// The lowest hash breaks remaining ties. Skips entries that would exceed
+/// `block_gas_limit` and keeps looking for smaller ones. Returns up to `max_txs`
+/// hashes in selection order and their total estimated gas at the head.
+/// Execution determines the block's actual gas use.
+pub(crate) fn select_transactions(
     mut candidates: Vec<TemplateCandidate>,
     block_gas_limit: GasAmount,
     max_txs: usize,
 ) -> (Vec<TxHash>, GasAmount) {
-    candidates.sort_by_key(|candidate| {
+    candidates.sort_unstable_by_key(|candidate| {
         (
             Reverse(candidate.priority_fee),
             candidate.first_seen,
             candidate.tx_hash,
         )
     });
-    candidates.dedup_by_key(|candidate| candidate.tx_hash);
     let mut selected = Vec::new();
     let mut gas = GasAmount(0);
     for candidate in candidates {
