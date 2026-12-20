@@ -59,11 +59,17 @@ fn test_a_block_that_would_pass_the_signature_cap_starts_the_next_range() {
         policy.next_block(3, MAX_RANGE_SIGNATURES - 10, 10),
         NextBlock::Add { close: true }
     );
-    // A block alone is always added to an empty range, here at the most a range holds.
+    // A block alone is added to an empty range, up to the most a range holds.
     assert_eq!(
         policy.next_block(0, 0, MAX_RANGE_SIGNATURES),
         NextBlock::Add { close: true }
     );
+    for num_signatures in [0, 1] {
+        assert_eq!(
+            policy.next_block(0, num_signatures, MAX_RANGE_SIGNATURES + 1),
+            NextBlock::OverSignatureCap
+        );
+    }
 }
 
 #[test]

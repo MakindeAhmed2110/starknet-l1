@@ -346,9 +346,9 @@ through them (`Executor::apply_kinds`, item 34):
       decide which copy a block's is, not the keys it runs under.
     - **Authorization records.** Execution maps the listed public keys to logical
       key positions under the policies in force. The compact record represents
-      at most one signer per role among its first eight logical keys. The node
-      fetches and verifies the entire signed copy when the record or the proof
-      scheme cannot cover every signature (8.2–8.3).
+      the signers of each role among its first eight logical keys, one bit each.
+      The node fetches and verifies the entire signed copy when the record or the
+      proof scheme cannot cover every signature (8.2–8.3).
     - **Devnet.** Genesis funds the demo faucet and one simulator source.
       Each simulator funds its own worker accounts using transfers. Worker
       indices start at zero in each instance. Even accounts keep the initial policy.
@@ -2720,13 +2720,13 @@ A **record** is what a node needs beyond the block and its own state: which keys
 ```
 record   one per transaction, in block order
          covered        whether the proof covers this transaction
-         owner_keys     one bit for the sender's logical key, zero for guardian-only authorization
-         custody_keys   one bit for the guardian's logical key, zero when the guardian does not sign
+         owner_keys     one bit per sender logical key that signed, zero for guardian-only authorization
+         custody_keys   one bit per guardian logical key that signed, zero when the guardian does not sign
 ```
 
 - A record uses one to three bytes. A covered record requires every signature
-  to use a proven scheme, with at most one key per role and each selected key
-  at a logical index from 0 through 7. A policy may have twelve logical keys.
+  to use a proven scheme and each selected key to be at a logical index from 0
+  through 7, any number of them in each role. A policy may have twelve logical keys.
   An initial key occupies position 0. The first byte specifies which bitmaps follow.
 
   | First byte | Then | Meaning |
@@ -2737,9 +2737,9 @@ record   one per transaction, in block order
 
   Any other first byte is refused, and so is a record of tag 2 with no custody bit, which is the record of
   one the owner signs alone. A set bit beyond the policy's last logical key invalidates the checkpoint.
-- If a selected key has index 8 through 11, either role needs multiple keys, or a scheme
-  lacks proof support, use `NotCovered` for the entire transaction. Fetch its signed copy
-  and verify all its signatures.
+- If a selected key has index 8 through 11, or a scheme lacks proof support, use
+  `NotCovered` for the entire transaction. Fetch its signed copy and verify all its
+  signatures.
 
 ### 8.3 Authorization by account policy
 
@@ -3177,8 +3177,9 @@ protocol role: it is trusted by no one, and any node may run one.
   If the block threshold (at most 1,024) passes without one, the range stays open until a
   block brings one (8.4).
   A range closes before a block that would take it over the worker limit of 16,384 covered
-  signatures. This limit is independent of the peer transaction list limit and accommodates
-  a whole block of 8,192 transactions with one owner and one guardian signature each.
+  signatures. No range splits a block, so the prover stops with `BlockOverSignatureCap`
+  at a block that holds more. Gas pays for each signature, so a block under the devnet's
+  gas limit holds at most 600.
 - **Proving on several machines** (built: `spq-prover work`, `worker_pool`, `worker_protocol`). One proof
   hardly speeds up past 16 threads, so a prover gives its ranges to **proving workers**, each on a machine of
   its own. A worker has no node and no chain. It connects to the prover, proves the ranges it is given, one at

@@ -115,10 +115,10 @@ fn test_signers_give_the_proof_its_entries_owner_first() {
 }
 
 #[test]
-fn test_only_single_signers_in_the_first_eight_positions_are_representable() {
-    let policy = policy(&[1, 2, 3, 4, 5, 6, 7, 8, 9], Delay::Zero, vec![]);
-    let view = PolicyRef::Stored(&policy);
-    let keys: Vec<_> = policy
+fn test_signers_in_the_first_eight_positions_are_representable_and_no_others() {
+    let nine_keys = policy(&[1, 2, 3, 4, 5, 6, 7, 8, 9], Delay::Zero, vec![]);
+    let view = PolicyRef::Stored(&nine_keys);
+    let keys: Vec<_> = nine_keys
         .keys()
         .iter()
         .map(|key| key.slots().next().unwrap().clone())
@@ -130,8 +130,33 @@ fn test_only_single_signers_in_the_first_eight_positions_are_representable() {
             Some(KeyBits::from_byte(1 << i))
         );
     }
+    // Several keys of a role give a bit each.
+    assert_eq!(
+        KeyBits::for_role(&[keys[0].clone(), keys[3].clone(), keys[6].clone()], view),
+        Some(KeyBits::from_byte(0b0100_1001))
+    );
+    assert_eq!(
+        KeyBits::for_role(&keys[..8], view),
+        Some(KeyBits::from_byte(0xff))
+    );
+    // The ninth key has no bit, alone or after keys that have one.
     assert_eq!(KeyBits::for_role(&keys[8..], view), None);
-    assert_eq!(KeyBits::for_role(&keys[..2], view), None);
+    assert_eq!(KeyBits::for_role(&keys[..9], view), None);
+    // One logical key listed twice is not two keys.
+    assert_eq!(
+        KeyBits::for_role(&[keys[1].clone(), keys[1].clone()], view),
+        None
+    );
+    // A key that is not the policy's has no position.
+    let one_other_key = policy(&[20], Delay::Zero, vec![]);
+    let stranger = one_other_key.keys()[0].slots().next().unwrap().clone();
+    assert_eq!(KeyBits::for_role(&[keys[0].clone(), stranger], view), None);
+    // The initial policy has one key, at position 0.
+    assert_eq!(
+        KeyBits::for_role(&keys[3..4], PolicyRef::Initial),
+        Some(KeyBits::from_byte(0b1))
+    );
+    assert_eq!(KeyBits::for_role(&keys[..2], PolicyRef::Initial), None);
     let empty = SignerKeys::default();
     assert_eq!(
         record_of(&transaction(1, 0, 1, 2, 10), empty, |_| true),

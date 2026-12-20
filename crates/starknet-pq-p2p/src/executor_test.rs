@@ -1,7 +1,8 @@
 use ledger_core::{
-    AccountPolicy, AccountPolicyState, Action, BLOCK_GAS_LIMIT, Delay, Digest, GasEffect, Height,
-    NetworkId, PreparationError, SchemeSet, SignaturePosition, SignerError, TransactionVersion,
-    TxBody, TxBodyError, action_gas, num_required_signatures,
+    AccountPolicy, AccountPolicyState, Action, BLOCK_GAS_LIMIT, BoundedVec, Delay, Digest,
+    GasEffect, Height, LogicalKey, NetworkId, PreparationError, SchemeSet, SignaturePosition,
+    SignerError, TransactionVersion, Triplet, TxBody, TxBodyError, action_gas,
+    num_required_signatures,
 };
 use proptest::prelude::*;
 use std::collections::HashMap;
@@ -288,6 +289,61 @@ fn apply_moves_amounts_burns_the_base_fee_and_pays_the_producer_the_priority_fee
     // The table agrees with the cache.
     assert_eq!(*storage.account(address(1)).balance, FUNDS - 100 - 3 * gas);
     assert_eq!(*storage.account(address(9)).balance, REWARD + 2 * gas);
+}
+
+#[test]
+fn test_apply_records_a_bit_for_each_of_several_keys_that_signed() {
+    // Account 1 has a policy of four keys, any two of which sign a transfer.
+    let mut keys = [key(1), key(2), key(3), key(4)];
+    keys.sort();
+    let logical_keys = keys
+        .iter()
+        .map(|key| LogicalKey::new(key.clone(), None).unwrap())
+        .collect();
+    let two_of_four = Triplet::new(false, 2, Delay::Zero).unwrap();
+    let policy = AccountPolicy::new(
+        BoundedVec::new(logical_keys).unwrap(),
+        BoundedVec::new(vec![two_of_four]).unwrap(),
+        BoundedVec::new(vec![two_of_four]).unwrap(),
+        None,
+        BoundedVec::new(vec![]).unwrap(),
+        Some(1),
+        None,
+    )
+    .unwrap();
+    let mut storage = funded(&[(1, FUNDS)]);
+    storage.write(vec![WriteOp::PutStateRow(StateRow::AccountPolicyState(
+        address(1),
+        Some(configured(policy)),
+    ))]);
+    let mut executor = Executor::new(16);
+    // The second and the fourth key of the policy sign.
+    let tx = Tx {
+        body: body(1, 0, 2, 2, 100),
+        signers: Signers::new(
+            BoundedVec::new(vec![keys[1].clone(), keys[3].clone()]).unwrap(),
+            BoundedVec::new(vec![]).unwrap(),
+        )
+        .unwrap(),
+    };
+    let mut header = block(9, 0);
+    let Err(StateFailure::GasMismatch { found, .. }) =
+        apply(&mut executor, &storage, &header, std::slice::from_ref(&tx))
+    else {
+        panic!("a block that names no gas is refused with the gas it uses");
+    };
+    header.gas_used = found;
+    let ops = apply(&mut executor, &storage, &header, &[tx]).unwrap();
+    assert_eq!(
+        ops[ops.len() - 2],
+        WriteOp::PutBlockSignerKeys {
+            block_hash: header.hash(),
+            signer_keys: vec![SignerKeys {
+                owner_keys: KeyBits::from_byte(0b1010),
+                custody_keys: KeyBits::NONE,
+            }],
+        }
+    );
 }
 
 #[test]

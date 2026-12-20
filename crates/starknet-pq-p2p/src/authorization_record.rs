@@ -54,22 +54,25 @@ impl KeyBits {
         self.0.count_ones()
     }
 
-    /// Resolve an already authorized role. The proof tree currently handles
-    /// at most one signature per role. Never truncate a list or a position.
+    /// Resolve an already authorized role, one bit per key. `None` where the bits
+    /// cannot name every key. Never truncate a list or a position.
     pub(crate) fn for_role(keys: &[PublicKey], policy: PolicyRef<'_>) -> Option<Self> {
-        let key = match keys {
-            [] => return Some(Self::NONE),
-            [key] => key,
-            _ => return None,
-        };
-        let index = match policy {
-            PolicyRef::Initial => 0,
-            PolicyRef::Stored(policy) => policy
-                .keys()
-                .iter()
-                .position(|logical| logical.slots().any(|slot| slot == key))?,
-        };
-        1u8.checked_shl(u32::try_from(index).ok()?).map(Self)
+        let mut bits = Self::NONE;
+        for key in keys {
+            let index = match policy {
+                PolicyRef::Initial => 0,
+                PolicyRef::Stored(policy) => policy
+                    .keys()
+                    .iter()
+                    .position(|logical| logical.slots().any(|slot| slot == key))?,
+            };
+            let bit = 1u8.checked_shl(u32::try_from(index).ok()?)?;
+            if bits.0 & bit != 0 {
+                return None;
+            }
+            bits.0 |= bit;
+        }
+        Some(bits)
     }
 }
 
@@ -140,7 +143,7 @@ impl Decode for SignerKeys {
 /// owner signs alone, which has its own encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AuthorizationRecord {
-    /// A signature scheme, key position or signer count exceeds proof coverage.
+    /// A signature scheme or key position exceeds proof coverage.
     /// Fetch the complete transaction and verify every signature directly.
     NotCovered,
     /// The proof covers every signature of the transaction.

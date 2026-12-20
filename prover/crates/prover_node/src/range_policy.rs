@@ -7,9 +7,8 @@ use starknet_pq_p2p::proven_ranges_reply::MAX_RECORDS_PER_REPLY;
 /// Most blocks a policy closes a range at. A range with no signature has no such limit: it
 /// stays open until one comes (design §8.4).
 pub const MAX_RANGE_BLOCKS: usize = 1_024;
-/// Signature limit on a range sent to a worker. It must fit one whole block.
-/// Each of 8,192 wire entries can contribute up to two proof-covered signatures.
-/// Keep this worker limit independent of the peer transaction list limit.
+/// Signature limit on a range sent to a worker. No range splits a block, so a block with
+/// more cannot be proven ([`NextBlock::OverSignatureCap`]).
 pub const MAX_RANGE_SIGNATURES: usize = 16_384;
 
 /// A prover's settings for closing ranges (design §8.9).
@@ -49,6 +48,9 @@ impl RangePolicy {
         num_signatures: usize,
         block_signatures: usize,
     ) -> NextBlock {
+        if block_signatures > MAX_RANGE_SIGNATURES {
+            return NextBlock::OverSignatureCap;
+        }
         let would_hold = num_signatures + block_signatures;
         // Only a range that already holds a signature can close without the block.
         if num_signatures > 0 && would_hold > MAX_RANGE_SIGNATURES {
@@ -69,6 +71,8 @@ pub enum NextBlock {
     /// Close the open range without it, which it would carry past a cap, and start the
     /// next range with it.
     CloseBefore,
+    /// It holds more signatures than [`MAX_RANGE_SIGNATURES`], so no range can take it.
+    OverSignatureCap,
 }
 
 /// Whether the records of a range leave room for the next block's. A range is listed whole,

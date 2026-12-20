@@ -287,6 +287,17 @@ impl ChainProver {
                     // The block is taken again, by the next range.
                     range = self.close(work, range);
                 }
+                NextBlock::OverSignatureCap => {
+                    error!(
+                        target: "prover",
+                        height = next_height.0,
+                        num_signatures = block_signatures.len(),
+                        "the block holds more signatures than a range: no range can take it"
+                    );
+                    return Err(ProverStopped::BlockOverSignatureCap {
+                        height: next_height,
+                    });
+                }
                 NextBlock::Add { close } => {
                     range.records.extend(block_records);
                     range.signatures.extend(block_signatures);
@@ -586,6 +597,9 @@ pub enum ProverStopped {
     /// closes only with a signature (design §8.4) and is listed whole, so no listing can hold
     /// the range that would take this block, and the proven chain cannot pass it.
     RangeCannotBeListed { height: Height },
+    /// The block at `height` holds more covered signatures than a range, which is given to
+    /// a worker whole, so the proven chain cannot pass it.
+    BlockOverSignatureCap { height: Height },
     /// The node holds, for the block at `height`, signer keys that are not one per
     /// transaction: its storage breaks its own rule.
     SignerKeysCount { height: Height },
@@ -600,6 +614,11 @@ impl fmt::Display for ProverStopped {
                 formatter,
                 "the open range holds no signature, and with the transactions of the block at \
                  height {} it has more records than a listing holds",
+                height.0
+            ),
+            Self::BlockOverSignatureCap { height } => write!(
+                formatter,
+                "the block at height {} holds more signatures than a range",
                 height.0
             ),
             Self::SignerKeysCount { height } => write!(

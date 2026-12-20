@@ -1,5 +1,6 @@
 use circuit_proofs::TxSignature;
 use fakes::{FAKE_NETWORK, FakeAccount, FakeTxGenerator};
+use ledger_core::{BoundedVec, PublicKey, RoleLists};
 use starknet_pq_authorization_proof::AuthorizationEntry;
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
 use starknet_pq_p2p::transaction::{SignatureScheme, Transaction};
@@ -9,6 +10,10 @@ use crate::chain_prover::PROVEN_SCHEME;
 
 fn account(scheme: SignatureScheme, seed_byte: u8) -> FakeAccount {
     FakeAccount::from_seed(scheme, &vec![seed_byte; scheme.seed_bytes()]).unwrap()
+}
+
+fn public_key(account: &FakeAccount) -> &PublicKey {
+    account.signing_key().public_key()
 }
 
 /// The entry of `signer`'s signature on `transaction`, from the account's own key.
@@ -105,6 +110,70 @@ fn test_only_transactions_signed_wholly_under_the_proven_scheme_are_covered() {
             .map(|signature| signature.authorization.scheme())
             .collect::<Vec<_>>(),
         [PROVEN_SCHEME; 3]
+    );
+}
+
+#[test]
+fn test_every_signature_of_a_transaction_several_keys_sign_in_each_role_is_covered() {
+    let mut generator = FakeTxGenerator::new(3);
+    let sender = account(PROVEN_SCHEME, 1);
+    let mut owners = [
+        account(PROVEN_SCHEME, 6),
+        account(PROVEN_SCHEME, 7),
+        account(PROVEN_SCHEME, 8),
+    ];
+    let mut guardians = [account(PROVEN_SCHEME, 9), account(PROVEN_SCHEME, 10)];
+    // A role's list is in the order of its public keys.
+    owners.sort_by(|left, right| public_key(left).cmp(public_key(right)));
+    guardians.sort_by(|left, right| public_key(left).cmp(public_key(right)));
+    let body = generator.tx_body(&sender);
+    let tx_hash = body.tx_hash(FAKE_NETWORK);
+    let authorizations = |signers: &[FakeAccount]| {
+        signers
+            .iter()
+            .map(|signer| signer.signing_key().authorize_tx(&tx_hash).unwrap())
+            .collect()
+    };
+    let transaction = Transaction {
+        body,
+        authorization: RoleLists::new(
+            BoundedVec::new(authorizations(&owners)).unwrap(),
+            BoundedVec::new(authorizations(&guardians)).unwrap(),
+        )
+        .unwrap(),
+    };
+    // Three of the account's keys and two of its guardian's, as execution found them.
+    let signer_keys = SignerKeys {
+        owner_keys: KeyBits::from_byte(0b1011),
+        custody_keys: KeyBits::from_byte(0b110),
+    };
+
+    let BlockAuthorizations {
+        records,
+        signatures,
+    } = block_authorizations(
+        FAKE_NETWORK,
+        std::slice::from_ref(&transaction),
+        &[signer_keys],
+    );
+    assert_eq!(
+        records,
+        [AuthorizationRecord::Covered {
+            owner_keys: signer_keys.owner_keys,
+            custody_keys: signer_keys.custody_keys,
+        }]
+    );
+    // One signature per key: the owners' in list order, then the guardians'.
+    assert_eq!(
+        signatures
+            .iter()
+            .map(TxSignature::entry)
+            .collect::<Vec<_>>(),
+        owners
+            .iter()
+            .chain(&guardians)
+            .map(|signer| entry(&transaction, signer))
+            .collect::<Vec<_>>()
     );
 }
 
