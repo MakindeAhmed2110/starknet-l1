@@ -48,9 +48,11 @@ simulator combines it with its StatefulSet ordinal to derive its own accounts.
 Genesis funds only the shared simulator source and the demo faucet. Start with
 fresh data when switching to this genesis.
 
-Change `simulator.accounts` or `simulator.targetTps` to adjust a running simulator.
+Change `simulator.accounts`, `simulator.targetTps` or `simulator.signingWorkers`
+to adjust a running simulator. Budget one CPU per busy signer in
+`simulator.resources.requests.cpu` when sizing the pod.
 These values update a dedicated ConfigMap. Once Kubernetes projects the file,
-the simulator picks up the settings without a restart. Set either value to zero
+the simulator picks up the settings without a restart. Set accounts or targetTps to zero
 to pause. See [simulator settings](../../../docs/DEVNET.md#configure-a-simulator).
 
 Leave `prover.enabled: false` in all clusters but one so only one prover handles

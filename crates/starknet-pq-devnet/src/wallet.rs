@@ -575,6 +575,22 @@ pub struct UnsignedOrder {
 }
 
 impl UnsignedOrder {
+    /// A refreshed wallet must still choose the same transaction and signing keys.
+    pub(crate) fn matches(&self, transaction: &Transaction) -> bool {
+        let roles = &transaction.authorization;
+        self.body == transaction.body
+            && self
+                .owner
+                .iter()
+                .map(|key| key.public_key())
+                .eq(roles.sender().iter().map(|entry| entry.public_key()))
+            && self
+                .guardian
+                .iter()
+                .map(|key| key.public_key())
+                .eq(roles.guardian().iter().map(|entry| entry.public_key()))
+    }
+
     /// Signs the order with the keys selected for it.
     ///
     /// # Errors

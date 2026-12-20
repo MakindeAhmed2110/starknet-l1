@@ -6,7 +6,7 @@ kind: ConfigMap
 metadata:
   name: {{ $name }}-simulator-load
 data:
-  load.json: {{ dict "active_accounts" .Values.simulator.accounts "target_tps" .Values.simulator.targetTps | toJson | quote }}
+  load.json: {{ dict "active_accounts" .Values.simulator.accounts "target_tps" .Values.simulator.targetTps "signing_workers" .Values.simulator.signingWorkers | toJson | quote }}
 ---
 apiVersion: v1
 kind: Service

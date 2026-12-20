@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ledger_core::transaction::Transaction;
 use ledger_core::{Address, Nonce, TxHash};
@@ -14,9 +14,12 @@ use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::node::SubmitOutcome;
 use starknet_pq_p2p::units::PeerId;
+use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 
-use crate::wallet::{Order, OrderError, TransferEnd, Wallet, WalletStats, WalletTimings};
+use crate::wallet::{
+    Order, OrderError, SignedOrder, TransferEnd, Wallet, WalletStats, WalletTimings,
+};
 
 /// What the wallet sends next from an account.
 pub trait OrderSource: Send + 'static {
@@ -68,11 +71,22 @@ pub fn timings(wallet: &SharedWallet) -> WalletTimings {
     lock(wallet).timings().clone()
 }
 
+/// Signing never mutates the wallet. Only the loop can submit a completed order.
+pub struct SigningResult {
+    account: usize,
+    nonce: Nonce,
+    order: Order,
+    result: Result<SignedOrder, OrderError>,
+    elapsed: Duration,
+}
+
 /// Drives wallet reconciliation independently of the pace of new orders.
 pub struct WalletLoop {
     wallet: SharedWallet,
     routing: Routing,
     next_account: usize,
+    signing: JoinSet<SigningResult>,
+    reserved: HashSet<usize>,
     failed_at: Vec<Option<Nonce>>,
     num_peers: usize,
     refreshed_at_head: Option<BlockHash>,
@@ -84,6 +98,8 @@ impl WalletLoop {
             wallet,
             routing,
             next_account: 0,
+            signing: JoinSet::new(),
+            reserved: HashSet::new(),
             failed_at: Vec::new(),
             num_peers: 0,
             refreshed_at_head: None,
@@ -130,22 +146,27 @@ impl WalletLoop {
         Ok(self.refreshed_at_head)
     }
 
-    /// Whether the node accepted a new order from the first `num_active_accounts` workers.
-    pub async fn send(
+    /// Includes completed jobs until the loop collects them.
+    pub fn num_signing(&self) -> usize {
+        self.signing.len()
+    }
+
+    /// Reserve one eligible sender and sign off the async runtime and outside the wallet lock.
+    pub fn start_signing(
         &mut self,
-        handle: &NodeHandle,
         orders: &mut impl OrderSource,
         num_active_accounts: usize,
-    ) -> Result<bool, ServiceStopped> {
+    ) -> bool {
         let wallet = &self.wallet;
         let sender = next_sender(
             &lock(wallet),
             orders,
             self.next_account,
             &self.failed_at[..num_active_accounts],
+            &self.reserved,
         );
         let Some(sender) = sender else {
-            return Ok(false);
+            return false;
         };
         let account = sender.account;
         if !sender.urgent {
@@ -156,34 +177,105 @@ impl WalletLoop {
         }
         let nonce = lock(wallet).record(account).nonce;
         let order = orders.next_order(account, nonce);
-        let unsigned = match lock(wallet).prepare(account, order) {
+        let unsigned = match lock(wallet).prepare(account, order.clone()) {
             Ok(unsigned) => unsigned,
-            Err(OrderError::Busy) => return Ok(false),
+            Err(OrderError::Busy) => return false,
             Err(error) => {
                 self.failed_at[account] = Some(nonce);
                 warn!(target: "wallet", account, %error, "order not sent");
-                return Ok(false);
+                return false;
             }
         };
-        // Signing takes long enough under the hash-based schemes to keep it off the async
-        // workers, and outside the wallet's lock, which the status reads take.
-        let signed = tokio::task::spawn_blocking(move || {
+        self.reserved.insert(account);
+        self.signing.spawn_blocking(move || {
             let started = Instant::now();
-            let signed = unsigned.sign();
-            (signed, started.elapsed())
-        });
-        let signed = match signed.await {
-            Ok((Ok(signed), signing_time)) => {
-                lock(wallet).record_signing(signing_time);
-                signed
+            let result = unsigned.sign();
+            SigningResult {
+                account,
+                nonce,
+                order,
+                result,
+                elapsed: started.elapsed(),
             }
-            Ok((Err(error), _)) => {
+        });
+        true
+    }
+
+    /// Returns `Ok(None)` when no signing job is in flight or awaiting collection.
+    /// Cancel-safe. Collecting releases the sender even on a pause, disconnect or failed signature.
+    pub async fn next_signature(&mut self) -> Result<Option<SigningResult>, ServiceStopped> {
+        let Some(job) = self.signing.join_next().await else {
+            return Ok(None);
+        };
+        let completion = job.map_err(|_| ServiceStopped)?;
+        self.reserved.remove(&completion.account);
+        if completion.result.is_ok() {
+            lock(&self.wallet).record_signing(completion.elapsed);
+        }
+        Ok(Some(completion))
+    }
+
+    /// After refresh, discard work invalidated by a new head or a smaller active set.
+    fn revalidate(
+        &mut self,
+        completion: SigningResult,
+        num_ready_accounts: usize,
+    ) -> Option<SignedOrder> {
+        let SigningResult {
+            account,
+            nonce,
+            order,
+            result,
+            ..
+        } = completion;
+        if num_ready_accounts < 2 || account >= num_ready_accounts {
+            warn!(target: "wallet", account, num_ready_accounts, "discarding signing result: active accounts changed");
+            return None;
+        }
+        let signed = match result {
+            Ok(signed) => signed,
+            Err(error) => {
                 self.failed_at[account] = Some(nonce);
                 warn!(target: "wallet", account, %error, "order not sent");
-                return Ok(false);
+                return None;
             }
-            Err(_) => return Err(ServiceStopped),
         };
+        let wallet = lock(&self.wallet);
+        if !wallet.may_send(account) {
+            warn!(target: "wallet", account, ?nonce, "discarding signing result: sender no longer eligible");
+            return None;
+        }
+        let current_nonce = wallet.record(account).nonce;
+        if current_nonce != nonce {
+            warn!(target: "wallet", account, ?nonce, ?current_nonce, "discarding signing result: nonce changed");
+            return None;
+        }
+        let current = match wallet.prepare(account, order) {
+            Ok(current) => current,
+            Err(error) => {
+                warn!(target: "wallet", account, ?nonce, %error, "discarding signing result: cannot prepare order");
+                return None;
+            }
+        };
+        if !current.matches(&signed.transaction) {
+            warn!(target: "wallet", account, ?nonce, "discarding signing result: transaction or signing keys changed");
+            return None;
+        }
+        Some(signed)
+    }
+
+    /// Submit a collected result before selecting another sender.
+    pub async fn submit(
+        &mut self,
+        handle: &NodeHandle,
+        completion: SigningResult,
+        num_ready_accounts: usize,
+    ) -> Result<(), ServiceStopped> {
+        let account = completion.account;
+        let Some(signed) = self.revalidate(completion, num_ready_accounts) else {
+            return Ok(());
+        };
+        let wallet = &self.wallet;
         let transaction = signed.transaction.clone();
         let tx_hash = transaction.tx_hash(lock(wallet).network());
         let tx_nonce = signed.nonce;
@@ -195,13 +287,12 @@ impl WalletLoop {
                 debug!(target: "wallet", account, %tx_hash, ?outcome, "transaction sent");
             }
             outcome => {
-                self.failed_at[account] = Some(nonce);
+                self.failed_at[account] = Some(tx_nonce);
                 lock(wallet).forget(account, tx_nonce);
                 warn!(target: "wallet", account, %tx_hash, ?outcome, "the node did not take the transaction");
-                return Ok(false);
             }
         }
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -241,9 +332,10 @@ struct Sender {
     urgent: bool,
 }
 
-/// The account that sends the next order, of those that may send one ([`Wallet::may_send`]): the
-/// first, by number, whose order is urgent, or else the first from `next_account` on, in
-/// turn, wrapping around. `None` when none may send one.
+/// Choose among senders that [`Wallet::may_send`] accepts and that no signing job
+/// has reserved. Return `None` if no such sender exists. The lowest-numbered urgent
+/// sender goes first. Otherwise take the first eligible sender from `next_account`,
+/// wrapping around.
 ///
 /// `failed_at[account]` is the nonce at which the last order of account `account` was not
 /// sent, if one was not: the wallet or the node refused it. At that nonce its order is not
@@ -251,12 +343,13 @@ struct Sender {
 /// round from the other accounts.
 fn next_sender(
     wallet: &Wallet,
-    orders: &impl OrderSource,
+    orders: &dyn OrderSource,
     next_account: usize,
     failed_at: &[Option<Nonce>],
+    reserved: &HashSet<usize>,
 ) -> Option<Sender> {
     let num_accounts = failed_at.len();
-    let may_send = |account: &usize| wallet.may_send(*account);
+    let may_send = |account: &usize| !reserved.contains(account) && wallet.may_send(*account);
     let urgent = (0..num_accounts).filter(may_send).find(|account| {
         let nonce = wallet.record(*account).nonce;
         failed_at[*account] != Some(nonce) && orders.is_urgent(*account, nonce)

@@ -85,14 +85,16 @@ async fn test_two_simulators_fund_independent_accounts_and_reload_without_a_rese
         .unwrap();
     let directory = tempdir().unwrap();
     let path = directory.path().join("load.json");
-    let set_load = |count: usize, tps: u32| {
+    let set_load = |count: usize, tps: u32, workers: usize| {
         fs::write(
             &path,
-            format!(r#"{{"active_accounts":{count},"target_tps":{tps}}}"#),
+            format!(
+                r#"{{"active_accounts":{count},"target_tps":{tps},"signing_workers":{workers}}}"#
+            ),
         )
         .unwrap()
     };
-    set_load(3, 20);
+    set_load(3, 20, 8);
     let mut first_config = config(vec![address], None, 1);
     first_config.simulator.settings = Some(path.clone());
     let first = launch(&first_config).await.unwrap();
@@ -116,7 +118,7 @@ async fn test_two_simulators_fund_independent_accounts_and_reload_without_a_rese
         }
     );
 
-    set_load(0, 0);
+    set_load(0, 0, 1);
     wait_for(&first, 0, 4).await;
     let before = first.status().await.unwrap().tx_simulator.unwrap();
     fs::write(&path, "{").unwrap();
@@ -131,7 +133,7 @@ async fn test_two_simulators_fund_independent_accounts_and_reload_without_a_rese
         producer.handle().account(new_worker).await.unwrap(),
         AccountRecord::default()
     );
-    set_load(5, 25);
+    set_load(5, 25, 2);
     wait_for(&first, 5, before.sent + 5).await;
     let start = Instant::now();
     while producer.handle().account(new_worker).await.unwrap().nonce == Nonce(0) {

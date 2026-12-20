@@ -435,7 +435,16 @@ spend from the demo faucet. Use a fresh chain when switching to this genesis.
 The default is 256 workers. Set `--tx-simulator-accounts` or `TX_SIMULATOR_ACCOUNTS`
 for a fixed count. For live control pass `--simulator-settings FILE` or set
 `SIMULATOR_SETTINGS` when running `scripts/devnet.sh`. Replace the file with a
-complete JSON object such as `{"active_accounts":500,"target_tps":2.35}`.
+complete JSON object such as
+`{"active_accounts":500,"target_tps":2.35,"signing_workers":4}`.
+
+The optional `signing_workers` setting limits concurrent workload signatures
+to 1 through 64 orders (default 1). The target is shared across all signers.
+The simulator reserves a different sender for each job and checks the order
+and signing keys again before submission. Orders can finish out of order.
+Reducing the limit lets existing jobs finish before filling free slots.
+A paused simulator discards results it collects while paused. Funding and
+worker key generation are separate from this limit.
 
 The file overrides both startup settings. Use 2 to 8,192 accounts and 0.001 to
 100 transactions per second. Set either value to zero to pause new orders.
@@ -443,7 +452,9 @@ An invalid initial file stops startup. After startup the simulator checks for
 changes once a second and keeps the last valid settings on read or parse errors.
 
 Shrinking the active set leaves earlier orders under observation. Growing it
-reactivates those accounts and funds new ones. The target paces new submissions.
+reactivates those accounts and funds new ones. The target paces new signing jobs.
+After missing a full interval, the simulator resumes at the target rate without
+starting extra jobs to catch up.
 Signing speed, available senders and block capacity limit actual throughput.
 
 ## Reading the logs
@@ -463,6 +474,7 @@ mining RPC" above:
 | `peer connected` / `peer disconnected … peers=N` | a connection opened or closed, with the count after it |
 | `configured peer unreachable … attempts=N` (warning) | a `--peer` address refuses connections; it is dialed again every 5 s |
 | `no peer: payments paused` (warning) / `connected: payments running` | the transaction simulator lost or regained its producers |
+| `discarding signing result: …` | The simulator paused, the node was not ready, too few accounts were ready, the sender became inactive, or the refreshed wallet no longer accepted the order or its signing keys. |
 | `the transaction simulator recovers this account by its guardian account=5 address=… recovery_key_hash=… nonce=1` | at the transaction simulator's start: the account it has recovered, the hash of the key the recovery installs and the nonce it is sent at (above) |
 
 `--verbose` adds the per-transaction and per-connection detail.

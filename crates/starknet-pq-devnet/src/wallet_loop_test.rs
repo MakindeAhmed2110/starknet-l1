@@ -217,7 +217,7 @@ async fn test_a_refresh_carries_a_pending_change_through_to_the_hold() {
 }
 
 #[tokio::test]
-async fn test_a_refresh_takes_in_the_policy_in_force_the_node_shows() {
+async fn test_a_refresh_changes_the_signing_key_and_invalidates_the_old_signature() {
     // Account 0 guards account 1, which its guardian recovers to the key of seed 7.
     let guardian = single_key_account(1);
     let key = SigningKey::slh_blake2s_128s(&[3; 48]);
@@ -243,9 +243,23 @@ async fn test_a_refresh_takes_in_the_policy_in_force_the_node_shows() {
     node.policy_states.insert(address, observed(recovered));
     refresh(&node, &wallet, &mut None).await.unwrap();
     assert_eq!(owner_of_payment(&wallet), Some(recovery_key_hash));
+
+    // Roll back the recovery while a payment at the same nonce is in flight.
+    let mut driver = WalletLoop::new(Arc::clone(&wallet), Routing::AllPeers);
+    driver.failed_at.resize(2, None);
+    driver.next_account = 1;
+    let transfer = payment();
+    let mut orders = move |_: usize, _: Nonce| transfer.clone();
+    assert!(driver.start_signing(&mut orders, 2));
     node.policy_states.remove(&address);
     refresh(&node, &wallet, &mut None).await.unwrap();
     assert_eq!(owner_of_payment(&wallet), Some(key_hash));
+    let completion = driver.next_signature().await.unwrap().unwrap();
+    assert_eq!(completion.account, 1);
+    completion.result.as_ref().unwrap();
+    assert!(lock(&wallet).may_send(1));
+    assert_eq!(lock(&wallet).record(1).nonce, completion.nonce);
+    assert_eq!(driver.revalidate(completion, 2), None);
 }
 
 /// The hash of the key that signs a payment of `wallet`'s account 1 for its owner.
@@ -289,6 +303,10 @@ fn test_an_urgent_order_goes_first_until_it_fails_and_the_others_take_turns() {
             urgent: false,
         })
     };
+    let next_sender =
+        |wallet: &Wallet, orders: &dyn OrderSource, next_account, failed_at: &[Option<Nonce>]| {
+            super::next_sender(wallet, orders, next_account, failed_at, &HashSet::new())
+        };
     // No order is urgent: the turn goes on from `next_account`.
     let none_urgent = |_: usize, _: Nonce| Order::Cancel {
         price: GasPrice(3),
@@ -525,4 +543,61 @@ fn single_key_account(seed: u8) -> WalletAccount {
     let key = SigningKey::slh_blake2s_128s(&[seed; 48]);
     let policy = AccountPolicy::single_key(key.public_key().clone());
     WalletAccount::new(key, policy).unwrap()
+}
+
+#[tokio::test]
+async fn test_parallel_signing_reserves_distinct_senders_until_collection() {
+    let mut wallet = Wallet::new((1..=3).map(single_key_account), CONFIG);
+    for account in 0..3 {
+        wallet.observe_account(account, record(5), 1_000, |_| true);
+    }
+    let shared = Arc::new(Mutex::new(wallet));
+    let mut driver = WalletLoop::new(Arc::clone(&shared), Routing::OnePeerPerAccount);
+    driver.failed_at.resize(3, None);
+    let transfer = payment();
+    let mut orders = move |_: usize, _: Nonce| transfer.clone();
+    for _ in 0..3 {
+        assert!(driver.start_signing(&mut orders, 3));
+    }
+    assert!(!driver.start_signing(&mut orders, 3));
+    assert_eq!(driver.num_signing(), 3);
+    assert_eq!(driver.reserved, HashSet::from([0, 1, 2]));
+    assert_eq!(stats(&shared).sent, 0);
+
+    // One nonce moved while signing. The last sender is no longer active.
+    lock(&shared).observe_account(1, record(6), 1_001, |_| true);
+    let mut accepted = Vec::new();
+    for _ in 0..3 {
+        let completion = driver.next_signature().await.unwrap().unwrap();
+        completion.result.as_ref().unwrap();
+        let account = completion.account;
+        if let Some(signed) = driver.revalidate(completion, 2) {
+            accepted.push((account, signed.nonce));
+        }
+    }
+    assert_eq!(accepted, [(0, Nonce(5))]);
+    assert_eq!(driver.num_signing(), 0);
+    assert_eq!(driver.reserved, HashSet::new());
+    // Even a still-active sender cannot pay if there is no other ready account.
+    assert!(driver.start_signing(&mut orders, 2));
+    let completion = driver.next_signature().await.unwrap().unwrap();
+    assert_eq!(completion.account, 0);
+    completion.result.as_ref().unwrap();
+    assert_eq!(driver.revalidate(completion, 1), None);
+    driver.next_account = 0;
+    assert!(driver.start_signing(&mut orders, 2));
+    let completion = driver.next_signature().await.unwrap().unwrap();
+    assert_eq!(completion.account, 0);
+    // A balance change can invalidate a payment even at the same nonce.
+    lock(&shared).observe_account(
+        0,
+        AccountRecord {
+            balance: Amount(0),
+            ..record(5)
+        },
+        1_002,
+        |_| true,
+    );
+    assert_eq!(driver.revalidate(completion, 2), None);
+    assert_eq!(stats(&shared).sent, 0);
 }

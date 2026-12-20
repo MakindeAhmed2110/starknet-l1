@@ -23,6 +23,7 @@ use crate::wallet_loop::{self, Routing, SharedWallet, WalletLoop};
 /// A per-process bound on retained keys and wallet state.
 pub const MAX_SIMULATOR_ACCOUNTS: u64 = 8_192;
 const RELOAD_INTERVAL: Duration = Duration::from_secs(1);
+const MAX_SIGNING_WORKERS: usize = 64;
 const MAX_SETTINGS_BYTES: u64 = 1_024;
 const REBROADCAST_AFTER_INTERVALS: u64 = 6;
 const KEEP_NONCES: u64 = 16;
@@ -53,16 +54,33 @@ struct Settings {
     #[serde(rename = "active_accounts")]
     num_active_accounts: usize,
     target_tps: f64,
+    #[serde(default = "default_signing_workers")]
+    signing_workers: usize,
+}
+
+const fn default_signing_workers() -> usize {
+    1
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Load {
+    signing_workers: usize,
     num_active_accounts: usize,
     interval: Duration,
 }
 
 impl Load {
-    fn new(num_active_accounts: usize, interval: Duration) -> io::Result<Self> {
+    fn new(
+        num_active_accounts: usize,
+        interval: Duration,
+        signing_workers: usize,
+    ) -> io::Result<Self> {
+        if !(1..=MAX_SIGNING_WORKERS).contains(&signing_workers) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("signing_workers must be 1 to {MAX_SIGNING_WORKERS}"),
+            ));
+        }
         if num_active_accounts == 1
             || !u64::try_from(num_active_accounts)
                 .is_ok_and(|count| count <= MAX_SIMULATOR_ACCOUNTS)
@@ -73,6 +91,7 @@ impl Load {
             ));
         }
         Ok(Self {
+            signing_workers,
             num_active_accounts,
             interval: if interval.is_zero() {
                 Duration::ZERO
@@ -103,6 +122,7 @@ impl Load {
         let Settings {
             num_active_accounts,
             target_tps,
+            signing_workers,
         } = serde_json::from_slice(&bytes)?;
         // Only the local pacing timer uses fractional seconds.
         let interval = if target_tps == 0.0 {
@@ -115,15 +135,34 @@ impl Load {
                 "target_tps must be 0 or 0.001 to 100",
             ));
         };
-        Self::new(num_active_accounts, interval)
+        Self::new(num_active_accounts, interval, signing_workers)
     }
 
-    fn next_send(self, deadline: Instant, now: Instant, sent: bool) -> Instant {
-        if sent {
-            (deadline + self.interval).max(now)
-        } else {
-            now + self.interval.min(RELOAD_INTERVAL)
+    /// One turn of the signing loop. A full queue leaves the deadline due so
+    /// the first completion can refill a slot without waiting another tick.
+    fn start_if_due(
+        self,
+        next_send: &mut Instant,
+        now: Instant,
+        num_signing: usize,
+        start: impl FnOnce() -> bool,
+    ) {
+        if now >= *next_send && num_signing < self.signing_workers {
+            *next_send = self.next_send(*next_send, now, start());
         }
+    }
+
+    fn next_send(self, deadline: Instant, now: Instant, started: bool) -> Instant {
+        if !started {
+            return now + self.interval.min(RELOAD_INTERVAL);
+        }
+        // Keep the cadence across timer jitter, but never catch up a missed tick
+        // with a second immediate start when several signing slots free up.
+        let next = deadline + self.interval;
+        if next <= now {
+            return now + self.interval;
+        }
+        next
     }
 
     fn paused(self) -> bool {
@@ -175,7 +214,11 @@ impl Workload {
     ) -> io::Result<Self> {
         let load = match &config.simulator.settings {
             Some(path) => Load::read(path)?,
-            None => Load::new(config.simulator.num_accounts, interval)?,
+            None => Load::new(
+                config.simulator.num_accounts,
+                interval,
+                default_signing_workers(),
+            )?,
         };
         let payments = FakePayments::new(config.seed, config.params.min_price).ok_or_else(|| {
             io::Error::new(
@@ -238,7 +281,16 @@ impl Workload {
         let mut next_send = Instant::now();
         let mut reconciled = None;
         loop {
-            tokio::time::sleep_until(next_send.min(next_reload)).await;
+            // At capacity, wake on completion or reload. A past send deadline must not spin.
+            let deadline = if driver.num_signing() >= self.load.signing_workers {
+                next_reload
+            } else {
+                next_send.min(next_reload)
+            };
+            let completion = tokio::select! {
+                result = driver.next_signature(), if driver.num_signing() > 0 => result?,
+                () = tokio::time::sleep_until(deadline) => None,
+            };
             if Instant::now() >= next_reload {
                 next_reload = Instant::now() + RELOAD_INTERVAL;
                 if let Some(path) = &self.config.settings {
@@ -293,11 +345,17 @@ impl Workload {
                 next_send = next_reload;
             }
             let Some(head) = driver.refresh(handle).await? else {
+                if completion.is_some() {
+                    warn!(target: "devnet::tx_simulator", "discarding signing result: node not ready");
+                }
                 next_send = Instant::now() + RELOAD_INTERVAL;
                 reconciled = None;
                 continue;
             };
             if self.load.paused() {
+                if completion.is_some() {
+                    info!(target: "devnet::tx_simulator", "discarding signing result: simulator paused");
+                }
                 continue;
             }
             if reconciled != Some(head) {
@@ -330,14 +388,17 @@ impl Workload {
                 }
                 reconciled = Some(head);
             }
-            if Instant::now() >= next_send {
-                let num_ready_accounts = self.payments.recipients.len();
-                let sent = num_ready_accounts >= 2
-                    && driver
-                        .send(handle, &mut self.payments, num_ready_accounts)
-                        .await?;
-                next_send = self.load.next_send(next_send, Instant::now(), sent);
+            let num_ready_accounts = self.payments.recipients.len();
+            if let Some(completion) = completion {
+                driver
+                    .submit(handle, completion, num_ready_accounts)
+                    .await?;
             }
+            self.load
+                .start_if_due(&mut next_send, Instant::now(), driver.num_signing(), || {
+                    num_ready_accounts >= 2
+                        && driver.start_signing(&mut self.payments, num_ready_accounts)
+                });
         }
     }
 }

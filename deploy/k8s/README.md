@@ -291,8 +291,9 @@ What to expect:
 - The pool keeps a transaction for an hour, or for 60 block intervals where that is longer.
   The block-interval histogram's buckets end at 10 minutes and the dashboard turns "Last
   block age" red at 5: both suit intervals of a minute or two, not of an hour.
-- Each simulator signs one payment at a time. Signing speed limits the offered
-  load even when the simulator has spare accounts.
+- Set `signing_workers` in `load.json` to sign orders for different senders
+  concurrently. The default is one. Allow roughly one CPU per busy signer in
+  the pod's resource request. Changing that request can restart the pod.
 - The adjustment reads header timestamps. A timestamp must be later than its parent's and not
   far ahead of a node's clock (`docs/agents/WORKING_DESIGN.md`, 6.3); within that a producer sets
   it, so this is a rule for a network whose producers are all yours.

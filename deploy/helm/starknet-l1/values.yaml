@@ -90,9 +90,10 @@ miner:
 # Each simulator derives its own workers from the producer number and pod ordinal.
 simulator:
   enabled: true
-  # Changes to accounts or targetTps reach the running simulator through its mounted file.
+  # Changes to accounts, targetTps or signingWorkers reach the running simulator through its mounted file.
   accounts: 500
   targetTps: 2.35
+  signingWorkers: 1
   splitAccounts: true
   storage:
     size: 20Gi
