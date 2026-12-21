@@ -19,4 +19,4 @@ impl_digest_newtype!(AuthorizationDigest);
 
 #[cfg(test)]
 #[path = "hash_test.rs"]
-mod tests;
+mod hash_test;

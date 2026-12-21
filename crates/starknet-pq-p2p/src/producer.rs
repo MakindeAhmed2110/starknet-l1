@@ -209,4 +209,4 @@ pub(crate) fn select_transactions(
 
 #[cfg(test)]
 #[path = "producer_test.rs"]
-mod tests;
+mod producer_test;

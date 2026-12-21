@@ -381,4 +381,4 @@ pub fn ban_key(ip: IpAddr) -> String {
 
 #[cfg(test)]
 #[path = "table_rows_test.rs"]
-mod tests;
+mod table_rows_test;

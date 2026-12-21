@@ -879,4 +879,4 @@ impl Storage for MemoryStorage {
 
 #[cfg(test)]
 #[path = "storage_test.rs"]
-mod tests;
+mod storage_test;

@@ -484,4 +484,4 @@ const _: () = assert!(MAX_PROVEN_RANGES_REPLY_BYTES <= MAX_MESSAGE_BYTES);
 
 #[cfg(test)]
 #[path = "message_test.rs"]
-mod tests;
+mod message_test;

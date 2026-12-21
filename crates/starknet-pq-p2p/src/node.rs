@@ -1327,4 +1327,4 @@ fn row_signers<S: Storage>(storage: &S, tx_hash: TxHash) -> Option<RecordSigners
 
 #[cfg(test)]
 #[path = "node_test.rs"]
-mod tests;
+mod node_test;

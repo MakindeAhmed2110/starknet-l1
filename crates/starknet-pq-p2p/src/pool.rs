@@ -273,4 +273,4 @@ impl TxPool {
 
 #[cfg(test)]
 #[path = "pool_test.rs"]
-mod tests;
+mod pool_test;

@@ -35,4 +35,4 @@ pub(crate) mod test_support;
 
 #[cfg(test)]
 #[path = "transaction_test.rs"]
-mod tests;
+mod transaction_test;

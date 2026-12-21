@@ -23,7 +23,7 @@ use crate::node::fast_sync::fast_sync_test::{
 use crate::node::interval_sync::{
     INTERVAL_REPLY_TIMEOUT_SECS, IntervalState, MAX_INTERVAL_SYNCS_PER_HEAD,
 };
-use crate::node::tests::{
+use crate::node::node_test::{
     FUNDS, NOW, TestNode, announce, balance, block_on, connect_with_work, deliver, deliver_listed,
     disconnects, funded, messages_to, node_with, pool_peer, with_producer,
 };

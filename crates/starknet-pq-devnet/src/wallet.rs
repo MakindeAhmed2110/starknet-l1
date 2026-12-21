@@ -1304,4 +1304,4 @@ fn one_transfer(recipient: Address, amount: Amount) -> Transfers {
 
 #[cfg(test)]
 #[path = "wallet_test.rs"]
-mod tests;
+mod wallet_test;

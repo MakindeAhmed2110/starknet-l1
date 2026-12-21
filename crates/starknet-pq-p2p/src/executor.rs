@@ -485,4 +485,4 @@ fn close_block(
 
 #[cfg(test)]
 #[path = "executor_test.rs"]
-mod tests;
+mod executor_test;

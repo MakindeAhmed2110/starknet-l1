@@ -194,4 +194,4 @@ impl InFlightRequest {
 
 #[cfg(test)]
 #[path = "peer_test.rs"]
-mod tests;
+mod peer_test;

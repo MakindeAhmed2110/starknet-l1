@@ -21,7 +21,7 @@ use crate::hash::{BlockHash, Digest, DomainTag};
 use crate::interval_size::IntervalSize;
 use crate::message::Message;
 use crate::node::fast_sync::{DerivedRange, listed_size_and_output};
-use crate::node::tests::{
+use crate::node::node_test::{
     FUNDS, NOW, TestNode, announce, block_on, block_with_gas, connect_with_work, deliver,
     disconnects, funded, messages_to, node_with, pool_peer, txs_reply,
 };
@@ -451,7 +451,7 @@ pub(crate) fn guarded_node(config: NodeConfig) -> TestNode {
         None,
     )
     .unwrap();
-    crate::node::tests::node_with_policy(config, 8, policy)
+    crate::node::node_test::node_with_policy(config, 8, policy)
 }
 
 pub(crate) fn config_with_a_guarded_account() -> NodeConfig {
@@ -554,7 +554,7 @@ pub(crate) fn guarded_account_digests(txs: &[Transaction]) -> [ProofOutput; 2] {
 /// Account 5 has already added key 6. Either key can sign alone.
 pub(crate) fn two_key_node(config: NodeConfig) -> TestNode {
     let policy = policy(&[5, 6], Delay::Zero, vec![]);
-    crate::node::tests::node_with_policy(config, 5, policy)
+    crate::node::node_test::node_with_policy(config, 5, policy)
 }
 
 pub(crate) fn config_with_a_two_key_account() -> NodeConfig {

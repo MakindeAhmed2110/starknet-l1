@@ -155,4 +155,4 @@ pub(crate) mod test_support;
 
 #[cfg(test)]
 #[path = "block_test.rs"]
-mod tests;
+mod block_test;

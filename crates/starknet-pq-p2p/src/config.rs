@@ -328,4 +328,4 @@ pub(crate) mod test_support;
 
 #[cfg(test)]
 #[path = "config_test.rs"]
-mod tests;
+mod config_test;

@@ -471,4 +471,4 @@ pub(crate) mod test_support;
 
 #[cfg(test)]
 #[path = "chain_test.rs"]
-mod tests;
+mod chain_test;

@@ -1080,4 +1080,4 @@ fn decoded<T, E: From<DecodeError> + fmt::Display>(
 
 #[cfg(test)]
 #[path = "redb_storage_test.rs"]
-mod tests;
+mod redb_storage_test;

@@ -69,6 +69,10 @@ jobs:
         run: |
           python3 -m unittest discover -s .github/scripts -p 'workspace_lints_test.py'
           python3 .github/scripts/workspace_lints.py
+      - name: Each module's tests are in its own test file
+        run: |
+          python3 -m unittest discover -s .github/scripts -p 'test_modules_test.py'
+          python3 .github/scripts/test_modules.py
       - name: The test selection's own tests
         run: python3 -m unittest discover -s .github/scripts -p 'test_selection_test.py'
       - name: Rust files that build paths to read are declared in .github/test-inputs.txt

@@ -50,4 +50,4 @@ impl fmt::Display for PeerId {
 
 #[cfg(test)]
 #[path = "units_test.rs"]
-mod tests;
+mod units_test;

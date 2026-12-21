@@ -488,4 +488,4 @@ impl NodeReads for NodeHandle {
 
 #[cfg(test)]
 #[path = "wallet_loop_test.rs"]
-mod tests;
+mod wallet_loop_test;

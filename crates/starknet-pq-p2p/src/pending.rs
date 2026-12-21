@@ -422,4 +422,4 @@ impl PendingBlocks {
 
 #[cfg(test)]
 #[path = "pending_test.rs"]
-mod tests;
+mod pending_test;
