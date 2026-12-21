@@ -91,7 +91,7 @@ let onKeep: ReturnType<typeof vi.fn> | undefined;
 
 function node(account: unknown, error?: { code: number; message: string }, edgeRefusesSubmit = false): typeof fetch {
   return (async (_url: string | URL | Request, init?: RequestInit) => {
-    const calls = JSON.parse(String(init?.body)) as { id: number; method: string }[];
+    const calls = [JSON.parse(String(init?.body))].flat() as { id: number; method: string }[];
     // The network's edge refuses the submission before any node sees it.
     if (edgeRefusesSubmit && calls.some((call) => call.method === "spq_submitTransaction")) {
       return new Response("Forbidden", { status: 403 });

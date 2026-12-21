@@ -66,7 +66,7 @@ const signed: SignedAction = { hash: "0x" + "cd".repeat(32), raw: "0x0a0b0c", bo
 
 function node(account: unknown, error?: { code: number; message: string; data?: unknown }): typeof fetch {
   return (async (_url: string | URL | Request, init?: RequestInit) => {
-    const calls = JSON.parse(String(init?.body)) as { id: number; method: string }[];
+    const calls = [JSON.parse(String(init?.body))].flat() as { id: number; method: string }[];
     const answers = calls.map((call) =>
       call.method === "spq_submitTransaction"
         ? error === undefined

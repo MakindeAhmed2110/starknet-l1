@@ -21,22 +21,30 @@ import {
   parseStatus,
   parseSubmit,
   parseHead,
+  submitEndpoint,
 } from "./nodeApi";
 
 type SentCall = { id: number; method: string; params?: Record<string, unknown> };
 
-/** A fetch that answers each JSON-RPC call in the batch with `answer(method, params)`. */
+/**
+ * A fetch that answers each JSON-RPC call with `answer(method, params)`: a batch with a batch,
+ * one call alone with one answer, as the node does. `batches` holds each request's calls,
+ * one alone as a list of one, and `alone` whether each request was one call outside a batch.
+ */
 function nodeFetch(answer: (method: string, params: Record<string, unknown> | undefined) => unknown) {
   const batches: SentCall[][] = [];
+  const alone: boolean[] = [];
   const urls: string[] = [];
   const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
     urls.push(String(url));
-    const calls = JSON.parse(String(init?.body)) as SentCall[];
+    const sent = JSON.parse(String(init?.body)) as SentCall | SentCall[];
+    const calls = Array.isArray(sent) ? sent : [sent];
     batches.push(calls);
+    alone.push(!Array.isArray(sent));
     const answers = calls.map((call) => ({ jsonrpc: "2.0", id: call.id, ...(answer(call.method, call.params) as object) }));
-    return new Response(JSON.stringify(answers), { status: 200 });
+    return new Response(JSON.stringify(Array.isArray(sent) ? answers : answers[0]), { status: 200 });
   }) as typeof fetch;
-  return { batches, urls, fetchImpl };
+  return { batches, alone, urls, fetchImpl };
 }
 
 const hash = "0x" + "ab".repeat(32);
@@ -389,18 +397,26 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
 });
 
 describe("NodeApi", () => {
-  it("posts to the endpoint, with params by name and none where a method takes none", async () => {
-    const { batches, urls, fetchImpl } = nodeFetch((method) =>
+  it("posts reads to the endpoint and a submission alone to its own path, with params by name", async () => {
+    const { batches, alone, urls, fetchImpl } = nodeFetch((method) =>
       method === "spq_getHead"
         ? { result: { hash, height: "1", timestamp: "2", next_base_price: "1" } }
         : { result: { hash, status: "pool" } },
     );
     const api = new NodeApi(endpoint, fetchImpl);
     await api.head();
-    await api.submit("0xabcd");
-    expect(urls).toEqual([endpoint, endpoint]);
+    expect(await api.submit("0xabcd")).toEqual({ kind: "accepted", hash, where: "pool" });
+    expect(urls).toEqual([endpoint, `${endpoint}/submit`]);
+    expect(alone).toEqual([false, true]);
     expect(batches[0]?.[0]).not.toHaveProperty("params");
-    expect(batches[1]?.[0]).toMatchObject({ method: "spq_submitTransaction", params: { transaction: "0xabcd" } });
+    expect(batches[1]).toEqual([
+      { jsonrpc: "2.0", id: 2, method: "spq_submitTransaction", params: { transaction: "0xabcd" } },
+    ]);
+  });
+
+  it("finds the submission path beside an endpoint with or without a trailing slash", () => {
+    expect(submitEndpoint("https://node.test/v0")).toBe("https://node.test/v0/submit");
+    expect(submitEndpoint("https://node.test/v0/")).toBe("https://node.test/v0/submit");
   });
 
   it("reads every account of a list in one batch", async () => {
@@ -855,7 +871,7 @@ describe("NodeApi.blocks", () => {
   it("recovers a window of twenty blocks with two smaller reads in request order", async () => {
     const sizes: number[] = [];
     const api = new NodeApi(endpoint, async (_url, init) => {
-      const calls = JSON.parse(String(init?.body)) as SentCall[];
+      const calls = [JSON.parse(String(init?.body))].flat() as SentCall[];
       sizes.push(calls.length);
       return Response.json(calls.length > 10 ? tooLarge : calls.reverse().map((call) => ({
         id: call.id, result: { ...BLOCK_1, height: call.params?.block_id },
@@ -871,7 +887,7 @@ describe("NodeApi.blocks", () => {
   it("splits only the oversized half and reports a single block that still fails", async () => {
     const batches: number[][] = [];
     const api = new NodeApi(endpoint, async (_url, init) => {
-      const calls = JSON.parse(String(init?.body)) as SentCall[];
+      const calls = [JSON.parse(String(init?.body))].flat() as SentCall[];
       const heights = calls.map((call) => Number(call.params?.block_id));
       batches.push(heights);
       return Response.json(heights.includes(4) ? tooLarge : calls.map((call) => ({
@@ -888,7 +904,7 @@ describe("NodeApi.blocks", () => {
 
   it("keeps the other half when a split read fails in transit", async () => {
     const api = new NodeApi(endpoint, async (_url, init) => {
-      const calls = JSON.parse(String(init?.body)) as SentCall[];
+      const calls = [JSON.parse(String(init?.body))].flat() as SentCall[];
       if (calls.length > 1) return Response.json(tooLarge);
       if (calls[0]?.params?.block_id === "2") throw new Error("connection lost");
       return Response.json([{ id: calls[0]?.id, result: BLOCK_1 }]);
@@ -902,7 +918,7 @@ describe("NodeApi.blocks", () => {
   it("does not replay a submission or calls that got individual errors", async () => {
     const methods: string[] = [];
     const api = new NodeApi(endpoint, async (_url, init) => {
-      const calls = JSON.parse(String(init?.body)) as SentCall[];
+      const calls = [JSON.parse(String(init?.body))].flat() as SentCall[];
       methods.push(...calls.map((call) => call.method));
       return Response.json(calls[0]?.method === "spq_submitTransaction"
         ? tooLarge

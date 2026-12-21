@@ -66,7 +66,7 @@ function node(
   submit: { error?: { code: number; message: string; data?: unknown }; submitted?: string[] } = {},
 ): typeof fetch {
   return (async (_url: string | URL | Request, init?: RequestInit) => {
-    const calls = JSON.parse(String(init?.body)) as {
+    const calls = [JSON.parse(String(init?.body))].flat() as {
       id: number;
       method: string;
       params?: { address?: string; transaction?: string; hash?: string };
@@ -587,7 +587,7 @@ describe("SendSheet on an account with a guardian", () => {
   /** A node where the guarded account waits 10 min. */
   function guardedNode(submit: { error?: { code: number; message: string; data?: unknown } } = {}, current = guardedPolicy) {
     return (async (_url: string | URL | Request, init?: RequestInit) => {
-      const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params?: { address?: string } }[];
+      const calls = [JSON.parse(String(init?.body))].flat() as { id: number; method: string; params?: { address?: string } }[];
       const answers = calls.map((call) => {
         if (call.method === "spq_getTransactionStatus") {
           return { jsonrpc: "2.0", id: call.id, result: { head, inclusion: null } };
@@ -721,7 +721,7 @@ describe("SendSheet on an account that follows a watchtower", () => {
       threshold_as_guardian: 1, threshold_as_watcher: null, watchers: [TOWER], guardian: null,
     };
     return (async (_url: string | URL | Request, init?: RequestInit) => {
-      const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params?: { address?: string } }[];
+      const calls = [JSON.parse(String(init?.body))].flat() as { id: number; method: string; params?: { address?: string } }[];
       const answers = calls.map((call) => {
         const address = call.params?.address;
         const result =

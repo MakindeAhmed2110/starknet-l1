@@ -3,6 +3,7 @@
 use std::io;
 use std::net::SocketAddr;
 
+use jsonrpsee::core::middleware::RpcServiceBuilder;
 use jsonrpsee::server::{BatchRequestConfig, Server, ServerConfig, ServerHandle};
 use starknet_pq_net::service::NodeHandle;
 use tokio::net::TcpListener;
@@ -10,6 +11,7 @@ use tracing::info;
 
 use crate::http_layer::ApiHttpLayer;
 use crate::network_info::NetworkInfo;
+use crate::path_rules::PathRulesLayer;
 use crate::rpc_methods::rpc_module;
 
 /// What the server allows its clients. The defaults suit a node behind a load balancer; a
@@ -87,6 +89,7 @@ pub fn serve(
     let server = Server::builder()
         .set_config(config)
         .set_http_middleware(tower::ServiceBuilder::new().layer(http_layer))
+        .set_rpc_middleware(RpcServiceBuilder::new().layer(PathRulesLayer))
         .build_from_tcp(listener.into_std()?)?;
     let server = server.start(methods);
     info!(target: "api", %local_addr, "API listening");

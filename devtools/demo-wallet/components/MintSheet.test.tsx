@@ -57,7 +57,7 @@ const signed: SignedTransfer = {
 /** A node with the faucet funded, whose submit answers with `submitResponse`. */
 function fakeNodeFetch(submitResponse: () => Response): typeof fetch {
   return (async (_url: string | URL | Request, init?: RequestInit) => {
-    const calls = JSON.parse(String(init?.body)) as { id: number; method: string }[];
+    const calls = [JSON.parse(String(init?.body))].flat() as { id: number; method: string }[];
     if (calls.some((call) => call.method === "spq_submitTransaction")) {
       return submitResponse();
     }
@@ -161,7 +161,7 @@ describe("MintSheet", () => {
   it("stamps a mint when it is submitted, not when the answer comes back", async () => {
     let submittedAt = 0;
     const slowSubmit = (async (_url: string | URL | Request, init?: RequestInit) => {
-      const calls = JSON.parse(String(init?.body)) as { id: number; method: string }[];
+      const calls = [JSON.parse(String(init?.body))].flat() as { id: number; method: string }[];
       if (calls.some((call) => call.method === "spq_submitTransaction")) {
         submittedAt = Date.now();
         await new Promise((resolve) => setTimeout(resolve, 30));

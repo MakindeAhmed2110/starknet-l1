@@ -182,8 +182,13 @@ curl --user "$(cat DATA_DIR/.cookie)" --data-binary \
 With `--api-listen ADDR` a process serves the node's API for wallets and explorers on `ADDR`
 (`crates/starknet-pq-api`; its design is the "RPC API" part of the implementation design, which
 is not published).
-`API_PORT=9545 scripts/devnet.sh` gives it to the first producer. It is JSON-RPC 2.0 at
-`POST /v0`, with parameters by name and batches of up to 50 calls. The default 1 MiB HTTP limit
+`API_PORT=9545 scripts/devnet.sh` gives it to the first producer. It is JSON-RPC 2.0 with
+parameters by name on two paths. `POST /v0/submit` takes `spq_submitTransaction`, one call per
+request and never in a batch (`SUBMISSION_BATCH`, 35, even for a batch of one). `POST /v0` takes
+every other method, alone or in batches of up to 50 calls. A method sent on the other path is
+refused with `WRONG_PATH` (34), whose `path` names the one that serves it. Submissions have a
+path of their own because each costs a signature check: a load balancer in front can limit them
+per client apart from the reads, and one request is one submission. The default 1 MiB HTTP limit
 covers the entire request, including a batch. Larger requests receive HTTP 413. Each hex
 transaction must also fit the protocol byte limit or the call returns `-32602`.
 
@@ -361,6 +366,8 @@ should check for inclusion after a submission returns an internal error.
 | 31 | `INVALID_RECIPIENT_ORDER` |  |
 | 32 | `PRIORITY_ABOVE_PRICE` |  |
 | 33 | `PRICE_BELOW_MINIMUM` |  |
+| 34 | `WRONG_PATH` | `path` |
+| 35 | `SUBMISSION_BATCH` |  |
 
 A priority above the price (32) is refused first, for every action.
 A transfer accepts zero to 16 recipients. Sign an empty list to advance the nonce

@@ -1,7 +1,7 @@
 {{- if .Values.api.enabled }}
 {{- $name := include "spq.name" . -}}
 # The API node (deploy/k8s/api.yaml): a node that follows the chain without producing blocks
-# and serves the JSON-RPC API (POST /v0, docs/DEVNET.md). The API is not authenticated.
+# and serves the JSON-RPC API (POST /v0 and POST /v0/submit, docs/DEVNET.md). The API is not authenticated.
 apiVersion: v1
 kind: Service
 metadata:

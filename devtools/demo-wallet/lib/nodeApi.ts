@@ -1,6 +1,6 @@
 /**
- * The node API as the wallet calls it: JSON-RPC 2.0 at `POST /v0`, straight from the browser,
- * with params by name. These are the methods `docs/DEVNET.md` lists under "The JSON-RPC API",
+ * The node API as the wallet calls it: JSON-RPC 2.0 at `POST /v0`, and a submission alone at
+ * `POST /v0/submit`, straight from the browser, with params by name. These are the methods `docs/DEVNET.md` lists under "The JSON-RPC API",
  * with the shapes and error codes given there: this file is the only place that knows the wire
  * format, with `networkSchemes.mjs` for the scheme names, which the devnet script shares. Fields
  * are snake_case on the wire; the parsers also take camelCase. The node names a scheme, a delay
@@ -18,6 +18,14 @@ export const NODE_API_URL = process.env.NEXT_PUBLIC_SPQ_RPC_URL ?? "http://127.0
 
 /** The version the signer puts in each transaction (`TransactionVersion::V1`). */
 export const WALLET_TX_VERSION = 1;
+
+/**
+ * Where the node takes a submission, beside `endpoint`, the path of its other methods
+ * (`…/v0` → `…/v0/submit`): one call per request, never in a batch.
+ */
+export function submitEndpoint(endpoint: string): string {
+  return `${endpoint.replace(/\/+$/, "")}/submit`;
+}
 
 /** The most calls the node takes in one batch (the part's "Limits"); longer lists go in several. */
 export const MAX_BATCH_CALLS = 50;
@@ -415,7 +423,11 @@ export class NodeApi {
 
   /** Returns an admission decision. Throws on internal errors and unreliable responses. */
   async submit(raw: string): Promise<SubmitOutcome> {
-    const [outcome] = await this.batch([{ method: "spq_submitTransaction", params: { transaction: raw } }]);
+    // One call, not a batch, on the path of submissions, which refuses batches.
+    const [outcome] = await this.exchange(
+      [{ method: "spq_submitTransaction", params: { transaction: raw } }],
+      submitEndpoint(this.endpoint),
+    );
     if (outcome === undefined) {
       throw new NodeApiError(-32603, "the node answered no result", undefined);
     }
@@ -557,6 +569,14 @@ export class NodeApi {
 
   /** Sends one batch, splitting only oversized block reads, and returns outcomes in request order. */
   private async oneBatch(calls: Call[]): Promise<Outcome[]> {
+    return this.exchange(calls);
+  }
+
+  /**
+   * Posts `calls` to `url`: as a batch to the endpoint, or, with a `url` of its own, as one call
+   * alone, which `calls` must then be. Returns outcomes in request order.
+   */
+  private async exchange(calls: Call[], url?: string): Promise<Outcome[]> {
     if (calls.length === 0) {
       return [];
     }
@@ -570,10 +590,10 @@ export class NodeApi {
     const signal = AbortSignal.timeout(this.timeoutMs);
     let answer: unknown;
     try {
-      const response = await this.fetchImpl(this.endpoint, {
+      const response = await this.fetchImpl(url ?? this.endpoint, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(requests),
+        body: JSON.stringify(url === undefined ? requests : requests[0]),
         signal,
       });
       if (response.status === 403) {

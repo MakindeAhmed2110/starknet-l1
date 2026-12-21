@@ -1,5 +1,5 @@
 # The API node: one pod that follows the chain without producing blocks and serves the JSON-RPC
-# API for wallets and explorers (POST /v0, docs/DEVNET.md). It answers reads from its own
+# API for wallets and explorers (POST /v0 and POST /v0/submit, docs/DEVNET.md). It answers reads from its own
 # chain and state, and relays the transactions it is sent to the producers. More replicas are
 # more API nodes behind the one Service; each has its own volume.
 #

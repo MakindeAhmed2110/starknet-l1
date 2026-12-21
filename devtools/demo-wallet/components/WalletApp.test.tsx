@@ -266,7 +266,7 @@ class BytesKeysWorker extends FundedKeysWorker {
 function fakeNode(networkGate: Promise<void> = Promise.resolve()) {
   const node = { accountsDown: true, accountReads: 0, statusReads: 0, blockReads: 0, blockReadsInFlight: 0, mostBlockReadsInFlight: 0 };
   const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
-    const calls = JSON.parse(String(init?.body)) as {
+    const calls = [JSON.parse(String(init?.body))].flat() as {
       id: number;
       method: string;
       params?: Record<string, unknown>;

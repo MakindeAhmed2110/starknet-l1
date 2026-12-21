@@ -46,7 +46,7 @@ payment to all producers.
 ## The API
 
 `api-0` is a node that produces nothing: it follows the chain, serves the JSON-RPC API for
-wallets and explorers on port 9545 (`POST /v0`; the methods are in
+wallets and explorers on port 9545 (`POST /v0`, and `POST /v0/submit` for a submission; the methods are in
 [`docs/DEVNET.md`](../../docs/DEVNET.md)), and relays the transactions it is sent to the
 producers. Inside the cluster it is `http://api:9545/v0`. From a laptop:
 
@@ -72,6 +72,8 @@ The load balancer keeps port 80 open and answers it with a redirect, so an issue
 validates over HTTP (ACME HTTP-01) can fill the certificate, now and at each renewal, and the
 API itself is served on HTTPS only. Whoever reaches the address can call the API (see
 "Limits"); to limit who does, or how often, attach a Cloud Armor policy in the BackendConfig.
+Submissions come on a path of their own, `POST /v0/submit`, one per request, so a rule on
+`request.path == '/v0/submit'` can limit them per client more tightly than the reads on `/v0`.
 
 With a Let's Encrypt issuer over HTTP-01, expect the load balancer's address and the
 certificate within about ten minutes of the apply, and the load balancer to serve the

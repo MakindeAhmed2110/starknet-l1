@@ -62,7 +62,7 @@
 #   SPLIT_ACCOUNTS    (tx-simulator) true: each account's payments go to one producer
 #                     (default true)
 #   SIMULATOR_SETTINGS (tx-simulator) path of the live load file
-#   API_PORT          (api) the port that serves the JSON-RPC API, POST /v0, and GET /health
+#   API_PORT          (api) the port that serves the JSON-RPC API, POST /v0 and /v0/submit, and GET /health
 #                     (default 9545)
 #   PROOFS            (every role but miner) the proof format: standard (the default),
 #                     insecure-test (no security at all, for trying the prover on small

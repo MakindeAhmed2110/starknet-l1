@@ -53,9 +53,10 @@ function signWith(request, owners, guardians = []) {
   return signed;
 }
 
-/** One JSON-RPC call; a refusal throws with its name and data. */
+/** One JSON-RPC call, a submission on its own path; a refusal throws with its name and data. */
 async function call(method, params) {
-  const response = await fetch(url, {
+  const path = method === "spq_submitTransaction" ? `${url.replace(/\/+$/, "")}/submit` : url;
+  const response = await fetch(path, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: nextId++, method, ...(params === undefined ? {} : { params }) }),

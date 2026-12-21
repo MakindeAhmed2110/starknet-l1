@@ -460,7 +460,8 @@ canonical bytes of its header, of its transactions' bodies and of its AuxPoW bes
 them against the block's hash and its transactions' hashes itself, each the hash of those bytes, and check the
 block's proof of work),
 transaction status and submission of canonical transaction bytes. Transfers, policy changes and alerts
-share the same submission method. A submission first gets admission's checks before the authorization
+share the same submission method, served on a path of its own, one call per request and never in a
+batch, so a load balancer can limit submissions per client apart from the reads. A submission first gets admission's checks before the authorization
 (4.4 steps 2 and 4) in one turn of the service loop, so one the state refuses, such as one from an account
 that cannot pay, is answered without its signatures checked; a replacement the margin refuses is not,
 since that answer names the sender's pool transaction. One that passes them has its signatures

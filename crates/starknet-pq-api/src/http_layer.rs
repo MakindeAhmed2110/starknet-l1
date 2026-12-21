@@ -1,9 +1,10 @@
 //! What stands in front of the methods on the HTTP port: the paths, the health check, and the
 //! CORS headers that let a web page of any origin call the API.
 //!
-//! - `POST /v0`: JSON-RPC, passed on to the methods.
+//! - `POST /v0` and `POST /v0/submit`: JSON-RPC, passed on to the methods with the path they
+//!   came on, whose rules ([`crate::path_rules`]) say which methods each serves.
 //! - `GET /health`: 200 when the API is ready for traffic, 503 otherwise.
-//! - `OPTIONS` on either: the answer to a browser's CORS preflight.
+//! - `OPTIONS` on any of the three: the answer to a browser's CORS preflight.
 //!
 //! Any origin is allowed: the API has no cookies and no credentials, so a page gains nothing
 //! by calling it that it could not get by any other client.
@@ -24,8 +25,8 @@ use starknet_pq_net::service::{NodeHandle, SyncState};
 use starknet_pq_p2p::units::Height;
 use tower::{Layer, Service};
 
-/// The path of the JSON-RPC methods. Its number is the API's major version.
-const RPC_PATH: &str = "/v0";
+use crate::path_rules::{RPC_PATH, RpcPath, SUBMIT_PATH};
+
 /// The path of the health check.
 const HEALTH_PATH: &str = "/health";
 /// How long a browser may reuse a preflight's answer, in seconds.
@@ -125,10 +126,14 @@ where
         self.inner.poll_ready(context)
     }
 
-    fn call(&mut self, request: HttpRequest) -> Self::Future {
-        let is_rpc = request.uri().path() == RPC_PATH;
+    fn call(&mut self, mut request: HttpRequest) -> Self::Future {
+        let rpc_path = match request.uri().path() {
+            RPC_PATH => Some(RpcPath::Methods),
+            SUBMIT_PATH => Some(RpcPath::Submit),
+            _ => None,
+        };
         let is_health = request.uri().path() == HEALTH_PATH;
-        if !is_rpc && !is_health {
+        if rpc_path.is_none() && !is_health {
             let not_found = response(StatusCode::NOT_FOUND, HttpBody::empty());
             return Box::pin(async move { Ok(not_found) });
         }
@@ -144,6 +149,10 @@ where
         }
         if request.method() != Method::POST {
             return Box::pin(async move { Ok(method_not_allowed("POST, OPTIONS")) });
+        }
+        // Every request passed on carries its path, which the methods' rules read.
+        if let Some(path) = rpc_path {
+            request.extensions_mut().insert(path);
         }
         let answered = self.inner.call(request);
         Box::pin(async move {

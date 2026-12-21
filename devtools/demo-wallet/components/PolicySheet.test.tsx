@@ -79,7 +79,7 @@ const signed: SignedAction = { hash: "0x" + "cd".repeat(32), raw: "0x0a0b0c", bo
 /** A node where `me` and account 0 are `account`; its submit answers with `error` when given one. */
 function node(account: unknown, error?: { code: number; message: string; data?: unknown }): typeof fetch {
   return (async (_url: string | URL | Request, init?: RequestInit) => {
-    const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params?: { address?: string } }[];
+    const calls = [JSON.parse(String(init?.body))].flat() as { id: number; method: string; params?: { address?: string } }[];
     const answers = calls.map((call) => {
       if (call.method === "spq_getHead") {
         return { jsonrpc: "2.0", id: call.id, result: { hash: ME, height: "119", timestamp: "1050", next_base_price: "1" } };

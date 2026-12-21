@@ -209,6 +209,13 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
         ),
         (ApiError::PriceBelowMinimum, 33, "PRICE_BELOW_MINIMUM", None),
         (
+            ApiError::WrongPath { path: "/v0/submit" },
+            34,
+            "WRONG_PATH",
+            Some(json!({"path":"/v0/submit"})),
+        ),
+        (ApiError::SubmissionBatch, 35, "SUBMISSION_BATCH", None),
+        (
             ApiError::from(BlockReadError::MissingTxList(head_ref().hash)),
             -32603,
             "Internal error",

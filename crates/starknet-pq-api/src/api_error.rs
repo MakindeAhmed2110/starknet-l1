@@ -93,6 +93,10 @@ pub enum ApiError {
     PriorityAbovePrice,
     /// No block on the network can include a transaction at this price.
     PriceBelowMinimum,
+    /// The method is served on another path, `path` ([`crate::path_rules`]).
+    WrongPath { path: &'static str },
+    /// A batch on the submission path, which takes one call per request.
+    SubmissionBatch,
     /// An internal failure. Its reason is logged locally and omitted from the response.
     Internal { reason: String },
 }
@@ -132,6 +136,8 @@ impl ApiError {
             Self::InvalidRecipientOrder => 31,
             Self::PriorityAbovePrice => 32,
             Self::PriceBelowMinimum => 33,
+            Self::WrongPath { .. } => 34,
+            Self::SubmissionBatch => 35,
             Self::Internal { .. } => INTERNAL_ERROR_CODE,
         }
     }
@@ -169,6 +175,8 @@ impl ApiError {
             Self::InvalidRecipientOrder => "INVALID_RECIPIENT_ORDER",
             Self::PriorityAbovePrice => "PRIORITY_ABOVE_PRICE",
             Self::PriceBelowMinimum => "PRICE_BELOW_MINIMUM",
+            Self::WrongPath { .. } => "WRONG_PATH",
+            Self::SubmissionBatch => "SUBMISSION_BATCH",
             Self::Internal { .. } => INTERNAL_ERROR_MSG,
         }
     }
@@ -218,6 +226,7 @@ impl ApiError {
                 Some(json!({"pool_tx_hash":pool_tx_hash}))
             }
             Self::HeadMoved { head } => Some(json!({"head":head})),
+            Self::WrongPath { path } => Some(json!({"path":path})),
             Self::MalformedTransaction
             | Self::InvalidTripletIndex
             | Self::InsufficientFunds
@@ -234,6 +243,7 @@ impl ApiError {
             | Self::InvalidAlertLevel
             | Self::AlertLevelUnchanged
             | Self::PoolFull
+            | Self::SubmissionBatch
             | Self::Internal { .. } => None,
         }
     }

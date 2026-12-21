@@ -1,7 +1,8 @@
 //! The node's JSON-RPC API (the "RPC API" part of the implementation design): what a wallet or
 //! an explorer asks a node, and how it submits a transaction.
 //!
-//! JSON-RPC 2.0 over HTTP at `POST /v0`, with parameters by name, and `GET /health` for a load
+//! JSON-RPC 2.0 over HTTP, with parameters by name: `POST /v0/submit` for a transaction's
+//! submission, one per request, and `POST /v0` for every other method; `GET /health` for a load
 //! balancer. Every node can serve it; whoever starts the process chooses the address, and a
 //! public one belongs behind a load balancer that ends TLS and limits clients. Nothing here is
 //! authenticated: the reads show what the requirements make public, and the one method that
@@ -23,6 +24,7 @@
 //! - [`api_error`]: the errors, one code per reason the node refuses a transaction.
 //! - [`network_info`]: what `spq_getNetwork` answers, which the process supplies.
 //! - [`http_layer`]: the paths, the health check and the CORS headers in front of the methods.
+//! - [`path_rules`]: which methods each JSON-RPC path serves.
 //! - [`api_server`]: the server and its limits.
 //!
 //! The calls of mining pools (design §6.8) are served apart, on a port of their own that asks
@@ -62,5 +64,6 @@ pub mod mining_http_layer;
 pub mod mining_server;
 pub mod network_info;
 pub mod node_build;
+pub mod path_rules;
 pub mod policy_state_result;
 pub mod rpc_methods;

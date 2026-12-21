@@ -183,10 +183,24 @@ async fn http(
     }
 }
 
-/// One JSON-RPC call: the whole response object.
+/// The path that serves `method`: submissions have one of their own.
+fn path_of(method: &str) -> &'static str {
+    if method == "spq_submitTransaction" {
+        "/v0/submit"
+    } else {
+        "/v0"
+    }
+}
+
+/// One JSON-RPC call on the path that serves it: the whole response object.
 async fn call(api_addr: SocketAddr, method: &str, params: Value) -> Value {
+    call_on(api_addr, path_of(method), method, params).await
+}
+
+/// One JSON-RPC call on `path`: the whole response object.
+async fn call_on(api_addr: SocketAddr, path: &str, method: &str, params: Value) -> Value {
     let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-    let answer = http(api_addr, "POST", "/v0", &[], Some(&request.to_string())).await;
+    let answer = http(api_addr, "POST", path, &[], Some(&request.to_string())).await;
     assert_eq!(answer.status, 200, "{method}: {}", answer.body);
     serde_json::from_str(&answer.body).unwrap_or_else(|_| panic!("not JSON: {}", answer.body))
 }
@@ -937,6 +951,79 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             .all(|answer| answer["result"] == head),
         "{answers}"
     );
+    // --- Paths: a submission only on its own, one call per request; every read only on /v0.
+    let paid_hex = to_prefixed_hex(&paid.encode());
+    let wrong_path =
+        |path: &str| json!({"code": 34, "message": "WRONG_PATH", "data": {"path": path}});
+    let submitted_on_reads = call_on(
+        api,
+        "/v0",
+        "spq_submitTransaction",
+        json!({"transaction": paid_hex}),
+    )
+    .await;
+    assert_eq!(submitted_on_reads["error"], wrong_path("/v0/submit"));
+    let read_on_submit = call_on(api, "/v0/submit", "spq_getHead", json!({})).await;
+    assert_eq!(read_on_submit["error"], wrong_path("/v0"));
+    let submit_call = json!({
+        "jsonrpc": "2.0", "id": 7, "method": "spq_submitTransaction",
+        "params": {"transaction": paid_hex},
+    });
+    // Even a batch of one submission is refused on the submission path.
+    let one_in_a_batch = Value::Array(vec![submit_call.clone()]);
+    let answer = http(
+        api,
+        "POST",
+        "/v0/submit",
+        &[],
+        Some(&one_in_a_batch.to_string()),
+    )
+    .await;
+    let answers: Value = serde_json::from_str(&answer.body).unwrap();
+    assert_eq!(
+        answers,
+        json!([{"jsonrpc": "2.0", "id": 7, "error": {"code": 35, "message": "SUBMISSION_BATCH"}}])
+    );
+    // In a batch of reads, the submission alone is refused.
+    let mixed = Value::Array(vec![head_call(6), submit_call]);
+    let answer = http(api, "POST", "/v0", &[], Some(&mixed.to_string())).await;
+    let answers: Value = serde_json::from_str(&answer.body).unwrap();
+    assert_eq!(answers[0]["result"], head, "{answers}");
+    assert_eq!(answers[1]["error"], wrong_path("/v0/submit"), "{answers}");
+    // A submission sent as a notification, with no id, is never run: not alone on /v0, and not
+    // fifty in a batch on /v0/submit. The node checks no signature and holds nothing new.
+    let unsent = transfer(&api_node, 1, recipient_address, AMOUNT);
+    let notification = json!({
+        "jsonrpc": "2.0", "method": "spq_submitTransaction",
+        "params": {"transaction": to_prefixed_hex(&unsent.encode())},
+    });
+    let before = api_node.handle().metrics().await.unwrap();
+    let answer = http(api, "POST", "/v0", &[], Some(&notification.to_string())).await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let notifications = Value::Array(vec![notification; 50]);
+    let answer = http(
+        api,
+        "POST",
+        "/v0/submit",
+        &[],
+        Some(&notifications.to_string()),
+    )
+    .await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let after = api_node.handle().metrics().await.unwrap();
+    assert_eq!(
+        (
+            after.signatures_verified,
+            after.txs_pooled,
+            after.txs_refused
+        ),
+        (
+            before.signatures_verified,
+            before.txs_pooled,
+            before.txs_refused
+        )
+    );
+
     let over_cap = Value::Array((0..51).map(head_call).collect());
     let answer = http(api, "POST", "/v0", &[], Some(&over_cap.to_string())).await;
     let refused_batch: Value = serde_json::from_str(&answer.body).unwrap();
@@ -1192,12 +1279,12 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
     let mut body = request.to_string();
     body.push_str(&" ".repeat(1024 * 1024 - body.len()));
     assert_eq!(body.len(), 1024 * 1024);
-    let answer = http(api, "POST", "/v0", &[], Some(&body)).await;
+    let answer = http(api, "POST", "/v0/submit", &[], Some(&body)).await;
     assert_eq!(answer.status, 200);
     let submitted: Value = serde_json::from_str(&answer.body).unwrap();
     assert_eq!(submitted["result"]["hash"], setup_hash, "{submitted}");
     body.push(' ');
-    let too_long = http(api, "POST", "/v0", &[], Some(&body)).await;
+    let too_long = http(api, "POST", "/v0/submit", &[], Some(&body)).await;
     assert_eq!(too_long.status, 413);
     wait_for("the policy to take effect", || async {
         let account = result(
@@ -1307,30 +1394,32 @@ async fn the_api_port_answers_health_checks_and_preflights_and_nothing_else() {
     );
     assert_eq!(health.header("access-control-allow-origin"), Some("*"));
 
-    // What a browser asks before a page of another origin posts JSON.
-    let preflight = http(
-        api,
-        "OPTIONS",
-        "/v0",
-        &[
-            "Origin: https://wallet.example",
-            "Access-Control-Request-Method: POST",
-            "Access-Control-Request-Headers: content-type",
-        ],
-        None,
-    )
-    .await;
-    assert_eq!(preflight.status, 204);
-    assert_eq!(preflight.header("access-control-allow-origin"), Some("*"));
-    assert_eq!(
-        preflight.header("access-control-allow-methods"),
-        Some("POST, GET, OPTIONS")
-    );
-    assert_eq!(
-        preflight.header("access-control-allow-headers"),
-        Some("content-type")
-    );
-    assert_eq!(preflight.body, "");
+    // What a browser asks before a page of another origin posts JSON, on either JSON-RPC path.
+    for path in ["/v0", "/v0/submit"] {
+        let preflight = http(
+            api,
+            "OPTIONS",
+            path,
+            &[
+                "Origin: https://wallet.example",
+                "Access-Control-Request-Method: POST",
+                "Access-Control-Request-Headers: content-type",
+            ],
+            None,
+        )
+        .await;
+        assert_eq!(preflight.status, 204, "{path}");
+        assert_eq!(preflight.header("access-control-allow-origin"), Some("*"));
+        assert_eq!(
+            preflight.header("access-control-allow-methods"),
+            Some("POST, GET, OPTIONS")
+        );
+        assert_eq!(
+            preflight.header("access-control-allow-headers"),
+            Some("content-type")
+        );
+        assert_eq!(preflight.body, "");
+    }
 
     // The answer to the call itself carries the header the browser checks.
     let request = json!({"jsonrpc": "2.0", "id": 1, "method": "spq_getHead"}).to_string();
@@ -1345,12 +1434,14 @@ async fn the_api_port_answers_health_checks_and_preflights_and_nothing_else() {
     assert_eq!(answer.status, 200);
     assert_eq!(answer.header("access-control-allow-origin"), Some("*"));
 
-    // Nothing else is served: other paths, and other methods on the two paths.
+    // Nothing else is served: other paths, and other methods on the three paths.
     for (method, path, body, status) in [
         ("POST", "/", Some(request.as_str()), 404),
         ("POST", "/v1", Some(request.as_str()), 404),
         ("GET", "/metrics", None, 404),
+        ("POST", "/v0/submit/", Some(request.as_str()), 404),
         ("GET", "/v0", None, 405),
+        ("GET", "/v0/submit", None, 405),
         ("POST", "/health", Some(request.as_str()), 405),
     ] {
         let answer = http(api, method, path, &[], body).await;
