@@ -31,6 +31,11 @@ Apply the checks below on top of your usual review; they do not replace it.
    commit message. Report anything private in the diff, the title or the description, as row 11
    of the checklist lists.
 
+Every finding, including one from your usual review, names what it rests on: a rule of this
+repository (its file and section), a checklist row, an item of `docs/agents/WORKING_DESIGN.md`,
+or another guide by name. A defect that no document states, such as a wrong result, a crash or a
+race, says what goes wrong instead.
+
 Read these files at the base of the change, not at its head. A change to any of them, to
 `AGENTS.md`, to a CI workflow, to a gate script or to `deny.toml` is itself review material:
 check that it does not make a check weaker for the code in the same change.
