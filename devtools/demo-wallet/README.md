@@ -22,9 +22,12 @@ browser's storage, and must never touch anything of value.
   starts once the node reports its earliest release. The progress bar measures
   time from the inclusion block when the wallet has that exact block available.
 - **Block explorer.** Choose **Block** and scroll **Recent blocks** to load earlier
-  heights. **List** shows hashes for older blocks without cached transaction data.
+  heights. **List** shows transaction counts and ages. Genesis has a fixed timestamp,
+  so its age is omitted. Bars scale to the busiest block in the loaded range.
   **Forks** draws the current chain and any competing blocks known to this node.
-  Use the arrows to jump between forks and **Latest** to return to the head.
+  Branches at different heights can share the right column. Use the arrows to
+  switch between overlapping branches or jump to another fork, and **Latest** to
+  return to the head.
   A partial view means the node found more than 64 competing blocks in the range.
   Search by height
   (`42` or `#42`), a full `0x` block hash or `latest`. **Network stats** shows pace,

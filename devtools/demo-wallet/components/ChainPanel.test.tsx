@@ -3,18 +3,21 @@ import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { summarize } from "@/lib/chain";
-import type { AccountState, BlockInfo, BlockTx, Head, TxStatus } from "@/lib/nodeApi";
+import { POLL_MS, summarize } from "@/lib/chain";
+import type { AccountState, BlockInfo, BlockTx, Head, NodeApi, TxStatus } from "@/lib/nodeApi";
 
 import { ChainPanel, type ExplorerMode } from "./ChainPanel";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 const controls = {
   mode: "Block" as const,
   onMode: vi.fn(),
   resolveAccount: vi.fn(),
-  api: { forks: vi.fn(), blockByHash: async () => undefined, transactionStatus: vi.fn(), account: vi.fn() },
+  api: { forks: vi.fn(), blocks: vi.fn(), blockByHash: async () => undefined, transactionStatus: vi.fn(), account: vi.fn() },
   networkId: 1, unavailable: new Set<number>(), labelOf: String, onClose: () => {},
 };
 
@@ -295,6 +298,7 @@ describe("Explorer search", () => {
   function setup(held: BlockInfo = block) {
     const api = {
       forks: vi.fn(),
+      blocks: vi.fn(),
       blockByHash: vi.fn(async (): Promise<BlockInfo | undefined> => block),
       transactionStatus: vi.fn(async (): Promise<{ headHeight: number; status: TxStatus }> => ({
         headHeight: 10, status: { ...inclusion, delayed: { releaseAt: 600, state: "waiting", reason: undefined } },
@@ -467,6 +471,7 @@ describe("Explorer search", () => {
 it("scrolls past the live window with bounded ranges, selects an older block and returns to latest", async () => {
   const blocks = Array.from({ length: 106 }, (_, height) => ({
     ...oldHeadBlock, height, hash: "block-" + height, parentHash: "block-" + (height - 1),
+    txHashes: height === 66 ? ["mine", "other"] : height === 85 ? ["one"] : [],
   }));
   const latest = { ...head, hash: "block-105", height: 105 };
   const recent = blocks.slice(-20);
@@ -474,32 +479,120 @@ it("scrolls past the live window with bounded ranges, selects an older block and
     current: blocks.slice(fromHeight, toHeight + 1), blocks: [], head: latest, truncated: false,
     olderHeight: null, newerHeight: null,
   }));
+  const read = vi.fn(async (heights: number[]) => ({
+    blocks: new Map(heights.map(height => [height, blocks[height]!])),
+    missing: [], failed: [], problem: undefined,
+  }));
   const onSelect = vi.fn();
   render(<ChainPanel
-    {...controls} api={{ ...controls.api, forks }} head={latest} now={1_000_000} window={recent}
+    {...controls} api={{ ...controls.api, forks, blocks: read }} head={latest} now={1_000_000} window={recent}
     summary={summarize(recent, undefined)} held={new Map(recent.map(block => [block.height, block]))}
     targetSecs={10} blockGasLimit={undefined} selectedHeight={undefined} onSelect={onSelect}
-    me={undefined} myHashes={new Set()}
+    me="account" myHashes={new Set(["mine"])}
   />);
   expect(forks).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
   const list = screen.getByRole("region", { name: "Block history" });
   Object.defineProperties(list, { clientHeight: { value: 400 }, scrollHeight: { value: 900 } });
   fireEvent.scroll(list, { target: { scrollTop: 498 } });
-  await screen.findByText("#66");
+  const row = await screen.findByLabelText("Block 66, 2 transactions, with one of yours");
+  expect(row.querySelector(".height-cell")?.textContent).toBe("#66");
   expect(forks).toHaveBeenCalledWith({ fromHeight: 66, toHeight: 105 });
-  fireEvent.click(screen.getByText("#66"));
+  expect(read).toHaveBeenCalledWith(blocks.slice(66, 86).map(block => block.height), false);
+  expect(row.querySelector(".count-cell")?.textContent).toBe("2 tx");
+  expect(row.querySelector(".block-age")?.textContent).toBe("10 s");
+  expect(row.querySelector<HTMLElement>(".mini-hist span")?.style.width).toBe("100%");
+  const half = screen.getByLabelText("Block 85, 1 transaction");
+  expect(half.querySelector<HTMLElement>(".mini-hist span")?.style.width).toBe("50%");
+  expect(screen.getByLabelText("Block 67, 0 transactions").textContent).toContain("0 tx");
+  fireEvent.click(row);
   expect(onSelect).toHaveBeenCalledWith(66);
   for (const height of [46, 26, 6, 0]) {
     fireEvent.click(screen.getByText("Older blocks"));
-    await screen.findByText("#" + height);
+    await screen.findByLabelText("Block " + height + ", 0 transactions");
   }
+  const genesis = screen.getByLabelText("Block 0, 0 transactions");
+  expect(genesis.querySelector(".block-age")?.textContent).toBe("—");
+  expect(genesis.querySelector(".count-cell")?.textContent).toBe("0 tx");
+  expect(read.mock.calls.map(([heights]) => heights.length)).toEqual([20, 20, 20, 20, 6]);
   expect(list.querySelectorAll("[data-height]")).toHaveLength(80);
   expect(screen.queryByText("Older blocks")).toBeNull();
   fireEvent.scroll(list, { target: { scrollTop: 0 } });
   await screen.findByText("#99");
   expect(forks).toHaveBeenLastCalledWith({ fromHeight: 20, toHeight: 99 });
-  fireEvent.click(screen.getByRole("button", { name: "Show latest blocks" }));
+  fireEvent.click(screen.getByLabelText("Show latest blocks", { selector: "button" }));
   expect(onSelect).toHaveBeenLastCalledWith(undefined);
   expect(list.querySelectorAll("[data-height]")).toHaveLength(20);
   expect(screen.getByText("#105")).toBeDefined();
+});
+
+it("retries missing counts, discards another branch’s answer and reuses matching blocks on refresh", async () => {
+  vi.useFakeTimers();
+  const current = { ...oldHeadBlock, hash: head.hash, txHashes: ["first", "second"] };
+  const latest = { ...current, height: 11, hash: "latest", parentHash: head.hash, txHashes: [] };
+  const { height, hash, parentHash } = current;
+  const forks = vi.fn(async () => ({
+    head: latest, current: [{ height, hash, parentHash }, latest], blocks: [],
+    olderHeight: null, newerHeight: null, truncated: false,
+  }));
+  const answer = (block: BlockInfo) => ({
+    blocks: new Map([[height, block]]), missing: [], failed: [], problem: undefined,
+  });
+  const blocks = vi.fn<NodeApi["blocks"]>()
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(answer(oldHeadBlock))
+    .mockResolvedValueOnce(answer(current));
+  render(<ChainPanel
+    {...controls} api={{ ...controls.api, forks, blocks }} head={{ ...head, ...latest }} now={1_000_000}
+    window={[latest]} summary={summarize([latest], undefined)} held={new Map([[10, oldHeadBlock], [11, latest]])}
+    targetSecs={10} blockGasLimit={undefined} selectedHeight={undefined} onSelect={vi.fn()}
+    me={undefined} myHashes={new Set()}
+  />);
+  const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  fireEvent.click(screen.getByText("Older blocks"));
+  await advance(0);
+  const row = screen.getByText("#10").closest("button")!;
+  expect(row.querySelector(".count-cell")).toBeNull();
+  await advance(POLL_MS);
+  expect(row.querySelector(".count-cell")).toBeNull();
+  await advance(POLL_MS);
+  expect(row.querySelector(".count-cell")?.textContent).toBe("2 tx");
+  await advance(POLL_MS);
+  expect(blocks.mock.calls).toEqual([[[10], false], [[10], false], [[10], false]]);
+});
+
+it("keeps counts as a block leaves the live window while the next history snapshot is pending", async () => {
+  const chain = Array.from({ length: 22 }, (_, height) => ({
+    ...oldHeadBlock, height, hash: "b" + height, parentHash: "b" + (height - 1),
+    txHashes: height === 1 ? ["first", "second"] : [],
+  }));
+  const snapshot = (height: number) => ({
+    head: chain[height]!, blocks: [], truncated: false, olderHeight: null, newerHeight: null,
+    current: chain.slice(0, 21).map(({ height, hash, parentHash }) => ({ height, hash, parentHash })),
+  });
+  let refresh!: () => void;
+  const forks = vi.fn<NodeApi["forks"]>().mockResolvedValueOnce(snapshot(20))
+    .mockReturnValueOnce(new Promise(resolve => { refresh = () => resolve(snapshot(21)); }));
+  const blocks = vi.fn<NodeApi["blocks"]>().mockResolvedValue({
+    blocks: new Map([[0, chain[0]!]]), missing: [], failed: [], problem: undefined,
+  });
+  const api = { ...controls.api, forks, blocks };
+  function panel(height: number) {
+    const recent = chain.slice(height - 19, height + 1);
+    return <ChainPanel {...controls} api={api} head={{ ...head, ...chain[height]! }} now={1_000_000}
+      window={recent} summary={summarize(recent, undefined)} held={new Map(recent.map(block => [block.height, block]))}
+      targetSecs={10} blockGasLimit={undefined} selectedHeight={undefined} onSelect={vi.fn()}
+      me={undefined} myHashes={new Set()} />;
+  }
+  const { rerender } = render(panel(20));
+  fireEvent.click(screen.getByText("Older blocks"));
+  await screen.findByLabelText("Block 0, 0 transactions");
+  rerender(panel(21));
+  const row = screen.getByText("#1").closest("button")!;
+  expect(row.querySelector(".count-cell")?.textContent).toBe("2 tx");
+  expect(row.querySelector(".block-age")?.textContent).toBe("10 s");
+  expect(row.querySelector<HTMLElement>(".mini-hist span")?.style.width).toBe("100%");
+  await act(async () => refresh());
+  expect(screen.getByLabelText("Block 1, 2 transactions")).toBe(row);
+  expect(blocks.mock.calls).toEqual([[[0], false]]);
 });

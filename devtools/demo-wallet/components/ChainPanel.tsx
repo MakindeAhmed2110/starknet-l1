@@ -28,7 +28,7 @@ import {
 } from "./ExplorerResults";
 import { ForkGraph } from "./ForkGraph";
 import { HistoryRows } from "./HistoryRows";
-import { useBlockHistory, type BlockHistory } from "./useBlockHistory";
+import { useBlockHistory, useBlockRows, type BlockHistory } from "./useBlockHistory";
 import { ExplorerLink, type explorerTarget } from "./ExplorerLink";
 import { CopyChip, CopyFull } from "./Copy";
 import { Icon, MiniButton, type IconName } from "./Icons";
@@ -146,7 +146,7 @@ interface PanelProps {
   selectedHeight: number | undefined;
   onSelect: (selection: number | BlockInfo | undefined) => void;
   exact?: BlockInfo;
-  api: Pick<NodeApi, "forks" | "blockByHash" | "transactionStatus" | "account">;
+  api: Pick<NodeApi, "forks" | "blocks" | "blockByHash" | "transactionStatus" | "account">;
   unavailable: ReadonlySet<number>;
   networkId: number | undefined;
   labelOf: (address: string) => string;
@@ -549,10 +549,11 @@ function BlockList(props: SelectionProps) {
 
 function BlockOptions(props: SelectionProps & { history: BlockHistory }) {
   const { history } = props;
-  const blocks = [...history.current].reverse();
-  const most = Math.max(1, ...props.window.map(block => block.txHashes.length));
+  const { rows, loading } = useBlockRows(props.api, history.current, props.held);
+  const most = Math.max(1, ...rows.map(row => row.block?.txHashes.length ?? 0));
   const mine = (block: BlockInfo) => props.me !== undefined && touches(block, props.me, props.myHashes);
-  const age = (block: BlockInfo) => timeAgo(block.timestamp * 1000, props.now);
+  // Genesis has a fixed timestamp shared by every devnet.
+  const age = (block: BlockInfo) => block.height === 0 ? "—" : timeAgo(block.timestamp * 1000, props.now).replace(" ago", "");
   const description = (block: BlockInfo) =>
     `Block ${fmt(block.height)}, ${counted(block.txHashes.length, "transaction")}${mine(block) ? ", with one of yours" : ""}`;
   const { scroller } = history;
@@ -573,34 +574,30 @@ function BlockOptions(props: SelectionProps & { history: BlockHistory }) {
     <>
       <span className="with-dot"><span className="mine-dot" /> Yours</span>
       <HistoryRows history={history}>
-        {blocks.map(({ hash, height }) => {
-          const held = props.held.get(height);
-          const block = held?.hash === hash ? held : undefined;
-          return (
-            <button
-              key={hash}
-              data-height={height}
-              className="block-option num"
-              aria-label={block ? description(block) : `Block ${fmt(height)}, ${hash}`}
-              aria-pressed={props.block?.hash === hash}
-              onClick={() => props.onSelect(height)}
-            >
-              <span className="height-cell">
-                #{height}
-                {block && mine(block) && <span className="mine-dot" />}
-              </span>
-              {block ? (
-                <>
-                  <span className="block-age">{age(block).replace(" ago", "")}</span>
-                  <span className="mini-hist" aria-hidden="true">
-                    <span style={{ width: Math.min(100, block.txHashes.length / most * 100) + "%" }} />
-                  </span>
-                  <span className="count-cell">{block.txHashes.length} tx</span>
-                </>
-              ) : <span className="history-hash mono">{shortAddress(hash)}</span>}
-            </button>
-          );
-        })}
+        {[...rows].reverse().map(({ hash, height, block }) => (
+          <button
+            key={hash}
+            data-height={height}
+            className="block-option num"
+            aria-label={block ? description(block) : `Block ${fmt(height)}, ${loading ? "loading transactions" : hash}`}
+            aria-pressed={props.block?.hash === hash}
+            onClick={() => props.onSelect(height)}
+          >
+            <span className="height-cell">
+              #{height}
+              {block && mine(block) && <span className="mine-dot" />}
+            </span>
+            {block ? (
+              <>
+                <span className="block-age">{age(block)}</span>
+                <span className="mini-hist" aria-hidden="true">
+                  <span style={{ width: block.txHashes.length / most * 100 + "%" }} />
+                </span>
+                <span className="count-cell">{block.txHashes.length} tx</span>
+              </>
+            ) : <span className="history-hash mono">{loading ? "…" : shortAddress(hash)}</span>}
+          </button>
+        ))}
       </HistoryRows>
     </>
   );

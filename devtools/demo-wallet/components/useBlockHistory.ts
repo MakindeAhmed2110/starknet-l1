@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { forkPaths } from "@/lib/forks";
 import { CHAIN_WINDOW, POLL_MS } from "@/lib/chain";
-import type { ForkBlock, ForkRange, Forks, Head, NodeApi } from "@/lib/nodeApi";
+import type { BlockInfo, ForkBlock, ForkRange, Forks, Head, NodeApi } from "@/lib/nodeApi";
 
 // Keep overlapping windows so scrolling costs bounded memory even on a long chain.
 const WINDOW_SIZE = 4 * CHAIN_WINDOW;
@@ -151,3 +151,63 @@ export function useBlockHistory(
 }
 
 export type BlockHistory = ReturnType<typeof useBlockHistory>;
+
+/** Fill older list rows without fetching transaction bodies or changing the wallet's live window. */
+export function useBlockRows(
+  api: Pick<NodeApi, "blocks">,
+  current: ForkBlock[],
+  held: ReadonlyMap<number, BlockInfo>,
+) {
+  const [cache, setCache] = useState(() => new Map<string, BlockInfo>());
+  const [attempted, setAttempted] = useState<ForkBlock[]>();
+  const reading = useRef(false);
+  const rows = useMemo(() => current.map(({ height, hash }) => {
+    const live = held.get(height);
+    const block = live?.hash === hash ? live : cache.get(hash);
+    return { height, hash, block: block?.height === height ? block : undefined };
+  }), [current, held, cache]);
+
+  useEffect(() => {
+    // Keep matching live rows before the wallet drops them on a head advance, even
+    // while a batch is in flight. Only retain this page, without bodies or releases.
+    const visible = new Map<string, BlockInfo>();
+    const missing: number[] = [];
+    let added = false;
+    for (const { height, hash, block } of rows) {
+      if (!block) {
+        missing.push(height);
+        continue;
+      }
+      const cached = cache.get(hash);
+      if (!cached) added = true;
+      visible.set(hash, cached ?? { ...block, transactions: undefined, releases: undefined });
+    }
+    if (added || visible.size !== cache.size) setCache(visible);
+
+    // Serialize reads even if another page arrives first. A fresh snapshot retries missing rows.
+    if (reading.current || attempted === current || !missing.length) return;
+    reading.current = true;
+    async function read() {
+      try {
+        const result = await api.blocks(missing, false);
+        // A height lookup can cross a reorganization. Merge by hash so a late
+        // answer cannot replace a different block at the same height.
+        setCache(previous => {
+          const next = new Map(previous);
+          for (const { height, hash } of current) {
+            const block = result.blocks.get(height);
+            if (block?.hash === hash) next.set(hash, block);
+          }
+          return next;
+        });
+      } catch {
+        // Keep the overlapping rows and retry the rest on the next history poll.
+      }
+      reading.current = false;
+      setAttempted(current);
+    }
+    void read();
+  }, [api, attempted, cache, current, rows]);
+
+  return { rows, loading: attempted !== current };
+}
