@@ -11,10 +11,11 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use starknet_pq_devnet::chain_params::{BLOCK_REWARD, CHAIN_ID, ChainParams, reward_address};
+use starknet_pq_devnet::chain_params::{
+    BLOCK_REWARD, CHAIN_ID, ChainParams, DEFAULT_FEE_PARAMS, reward_address,
+};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
-use starknet_pq_ledger_core::NonZeroGasPrice;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
@@ -33,8 +34,8 @@ const MINER_IDS: [u64; 3] = [71, 72, 73];
 const PARAMS: ChainParams = ChainParams {
     network: NetworkId(48),
     difficulty: TEST_DIFFICULTY,
+    fee_params: DEFAULT_FEE_PARAMS,
     // The scheme the devnet runs by default.
-    min_price: NonZeroGasPrice::MIN,
     schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
     block_interval_secs: 10,
     difficulty_period_blocks: None,

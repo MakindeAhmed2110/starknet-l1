@@ -13,7 +13,6 @@ workspace = true
 [dependencies]
 hashlink = "0.12.2"
 starknet-pq-ledger-core = { path = "../starknet-pq-ledger-core" }
-ruint.workspace = true
 starknet-pq-authorization-proof = { path = "../starknet-pq-authorization-proof" }
 starknet-pq-pow = { path = "../starknet-pq-pow" }
 tracing = { version = "0.1.0", default-features = false, features = ["std"] }

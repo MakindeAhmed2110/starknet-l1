@@ -6,7 +6,7 @@ import { useState } from "react";
 
 import { type ActiveAccount, withSender } from "@/lib/accounts";
 import { type SigningPlan, prepareSigning } from "@/lib/guardian";
-import { formatAmount, formatCount, offeredPriceAtLeast } from "@/lib/amounts";
+import { formatAmount, formatCount } from "@/lib/amounts";
 import {
   ALERT_FAULTS,
   type AlertContext,
@@ -21,7 +21,7 @@ import {
   levelText,
 } from "@/lib/alerts";
 import { type Expectation, pendingStop, tamperRaw } from "@/lib/faults";
-import { type AccountState, type DelayParams, type NodeApi, withOwnerKey } from "@/lib/nodeApi";
+import { type AccountState, type FeeParams, type NodeApi, withOwnerKey } from "@/lib/nodeApi";
 import { type SentTransaction, describeSent, utcTime } from "@/lib/sentLog";
 import type { ActionPreview, ActionRequest } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
@@ -34,7 +34,7 @@ interface AlertSheetProps {
   signer: SignerClient;
   networkId: number;
   scheme: string;
-  delayParams: DelayParams;
+  feeParams: FeeParams;
   timestamp: number;
   /** The watchtower that raises the alert. */
   me: ActiveAccount;
@@ -42,7 +42,6 @@ interface AlertSheetProps {
   myAccount: AccountState;
   /** A submission from this wallet still awaiting inclusion for this account. */
   submission?: Pick<SentTransaction, "nonce" | "status"> | undefined;
-  nextBasePrice: string;
   /** Whether the wallet's checks are off: it then sends what it would stop, with a fault if one is picked. */
   checksOff: boolean;
   onClose: () => void;
@@ -74,10 +73,9 @@ type Step =
 
 /** Sets a watcher's level; then a review, then sign. */
 export function AlertSheet(props: AlertSheetProps) {
-  const params = props.delayParams;
   const active = props.myAccount.alert;
-  const choices = (each: number) => brokenAlertRule(each, "0", {
-    threshold: props.myAccount.policyState.inForce.thresholdAsWatcher, alert: active, now: props.timestamp, params,
+  const choices = (each: number) => brokenAlertRule(each, {
+    threshold: props.myAccount.policyState.inForce.thresholdAsWatcher, alert: active, now: props.timestamp,
   });
   const [level, setLevel] = useState<number | undefined>(() =>
     ALERT_LEVELS.find((each) => each > (active?.level ?? 0)) ?? (choices(0) ? undefined : 0),
@@ -97,9 +95,9 @@ export function AlertSheet(props: AlertSheetProps) {
       const hasPending = props.submission?.nonce === read.nonce;
       const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
       if (pendingError !== undefined) return fail(pendingError);
-      const context: AlertContext = { threshold: read.policyState.inForce.thresholdAsWatcher, alert: read.alert, now, params };
-      const built: AlertDraft = { nonce: read.nonce, priority: "1", level };
-      const broken = brokenAlertRule(built.level, built.priority, context);
+      const context: AlertContext = { threshold: read.policyState.inForce.thresholdAsWatcher, alert: read.alert, now };
+      const built: AlertDraft = { nonce: read.nonce, level };
+      const broken = brokenAlertRule(built.level, context);
       if (broken !== undefined) {
         if (!props.checksOff) return fail(broken.text);
         warnings.push(broken.text);
@@ -107,13 +105,12 @@ export function AlertSheet(props: AlertSheetProps) {
       const nowActive = read.alert;
       const unavailable = alertFaultUnavailable(fault, read.nonce, nowActive);
       if (unavailable !== undefined) return fail(unavailable);
-      const draft = applyAlertFault(fault, built, read.nonce, nowActive, params);
-      const request = withSender(props.me, actionOf(draft, props.networkId, props.nextBasePrice));
+      const draft = applyAlertFault(fault, built, read.nonce, nowActive);
+      const request = withSender(props.me, actionOf(draft, props.networkId, props.feeParams.minPrice));
       const plan = await prepareSigning(props, read, request);
       const preview = await props.signer.previewAction(props.me.key, request, {
         // A key that signs for an account not its own prices by that account's policy.
         ...(props.me.sender === undefined ? {} : { policy: withOwnerKey(read.policyState.inForce, props.me.keySlot) }),
-        basePrice: props.nextBasePrice,
         balance: read.balance,
         ...plan.counts,
       });
@@ -289,15 +286,17 @@ function ReviewStep(props: {
       </ul>
       {review.draft.level !== 0 && <p className="note">The minimum duration starts in the inclusion block.</p>}
       <dl className="facts">
-        <dt>Fee, at most</dt>
-        <dd>{formatAmount(preview.maxFee)}</dd>
+        <dt>Price per gas</dt>
+        <dd>{formatAmount(review.request.price)}</dd>
+        <dt>Fee</dt>
+        <dd>{formatAmount(preview.estimatedFee)}</dd>
         <dt className="small">Gas</dt>
         <dd className="small">{formatCount(preview.gas)}</dd>
         <dt>Balance after</dt>
         <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
       </dl>
       {!covered && (
-        <p className={unchecked ? "note warn" : "error"}>The balance does not cover a fee of up to {formatAmount(preview.maxFee)}.</p>
+        <p className={unchecked ? "note warn" : "error"}>The balance does not cover a fee of {formatAmount(preview.estimatedFee)}.</p>
       )}
       {review.warnings.map((warning) => (
         <p key={warning} className="note warn">
@@ -308,9 +307,9 @@ function ReviewStep(props: {
         <dl className="facts unchecked">
           <dt>Fault</dt>
           <dd>{ALERT_FAULTS.find((fault) => fault.id === review.fault)?.label}</dd>
-          <dt>Nonce, priority, level</dt>
+          <dt>Nonce, level</dt>
           <dd className="num">
-            {review.draft.nonce} · {formatAmount(review.draft.priority)} · {review.draft.level}
+            {review.draft.nonce} · {review.draft.level}
           </dd>
           <dt>Expected</dt>
           <dd>{review.expectation.text}</dd>
@@ -332,16 +331,11 @@ function ReviewStep(props: {
   );
 }
 
-/**
- * The action of `draft` on network `networkId`, at twice the next base price (or 1), as Send prices a
- * payment, and at least at its priority, which the node refuses above the price.
- */
-function actionOf(draft: AlertDraft, networkId: number, nextBasePrice: string): ActionRequest {
+function actionOf(draft: AlertDraft, networkId: number, price: string): ActionRequest {
   return {
     network: networkId,
     nonce: draft.nonce,
-    price: offeredPriceAtLeast(nextBasePrice, draft.priority),
-    priority: draft.priority,
+    price,
     signingMode: "owner",
     action: { kind: "alert", level: draft.level },
   };

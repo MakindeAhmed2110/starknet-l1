@@ -8,10 +8,10 @@ use std::collections::HashMap;
 use starknet_pq_ledger_core::transaction::total_amount;
 use starknet_pq_ledger_core::{
     AccountPolicyState, Action, Address, Amount, BalanceError, DelayParams, DelayedTransfer,
-    GasAmount, GasEffect, GasPrice, MAX_BLOCK_TIMESTAMP, NetworkId, Nonce, PolicyRef,
+    FeeParams, GasAmount, GasEffect, MAX_BLOCK_TIMESTAMP, NetworkId, Nonce, PolicyRef,
     PreparationError, PreparedAction, PublicKey, RoleLists, SchemeSet, Transfers, TxBody,
-    TxBodyError, WatcherState, action_gas, balance_after, fee_in_block, max_fee,
-    num_new_recipients, num_required_signatures, prepare_action, priority_fee_per_gas,
+    TxBodyError, WatcherState, action_gas, balance_after, num_new_recipients,
+    num_required_signatures, prepare_action,
 };
 
 use crate::authorization_record::{RecordSigners, SignerKeys};
@@ -39,18 +39,10 @@ pub struct ExecutionParams {
     pub network: NetworkId,
     /// Signature schemes enabled for key selection and policy validation.
     pub signature_schemes: SchemeSet,
-    /// The network's parameters of delays, alerts and releases.
+    /// Network bounds on the price per gas.
+    pub fee_params: FeeParams,
+    /// Release budget per block.
     pub delay_params: DelayParams,
-}
-
-/// What a transaction is charged for its gas.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pricing {
-    /// In a block at `base_price`: the gas at the base price and at the priority fee.
-    InBlock { base_price: GasPrice },
-    /// Before any block: the most the transaction can pay, its gas at its `price`. What
-    /// admission holds a transaction to.
-    AtMost,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,10 +52,9 @@ pub enum TxFailure {
     Nonce { expected: u64, found: u64 },
     BrokenInvariant(BrokenInvariant),
     Preparation(PreparationError),
-    PriorityFeeAboveCap { priority: GasPrice, cap: GasPrice },
+    PriceAboveMaximum,
     TimestampPastBound { timestamp: u64 },
     PriceBelowMinimum,
-    PriceBelowBase,
     Balance,
     Overflow,
 }
@@ -94,27 +85,10 @@ impl From<BalanceError> for TxFailure {
 pub struct TxOutcome {
     /// Its gas, in the state it executed against.
     pub gas: GasAmount,
-    /// The part of its fee that is the block producer's: its gas at its priority fee. Zero
-    /// under [`Pricing::AtMost`], where no block gives a priority fee.
-    pub priority_fee: Amount,
+    /// Full fee paid to the block's reward address.
+    pub fee: Amount,
     /// The initial deadline in Unix seconds, only for a transfer queued by this action.
     pub release_time: Option<u64>,
-}
-
-/// The fee of a transaction of `gas` units under `pricing`, and the producer's part of it.
-struct Fee {
-    total: Amount,
-    priority_fee: Amount,
-}
-
-impl Fee {
-    const fn outcome(&self, gas: GasAmount, release_time: Option<u64>) -> TxOutcome {
-        TxOutcome {
-            gas,
-            priority_fee: self.priority_fee,
-            release_time,
-        }
-    }
 }
 
 /// The sum of the amounts of a delayed transfer's `transfers`, which its request found to fit a
@@ -150,8 +124,19 @@ pub(crate) const fn check_block_timestamp(now: u64) -> Result<(), TxFailure> {
     Ok(())
 }
 
-pub(crate) fn check_body(enabled: SchemeSet, body: &TxBody) -> Result<(), TxFailure> {
-    body.check(enabled).map_err(TxFailure::Body)
+pub(crate) fn check_body(
+    enabled: SchemeSet,
+    fee_params: FeeParams,
+    body: &TxBody,
+) -> Result<(), TxFailure> {
+    body.check(enabled)?;
+    if body.price < fee_params.min_price() {
+        return Err(TxFailure::PriceBelowMinimum);
+    }
+    if !matches!(body.action, Action::Alert { .. }) && body.price > fee_params.max_price() {
+        return Err(TxFailure::PriceAboveMaximum);
+    }
+    Ok(())
 }
 
 /// Executes the action with `body`, signed by `signers`, against `state` in a block whose
@@ -160,13 +145,12 @@ pub(crate) fn check_body(enabled: SchemeSet, body: &TxBody) -> Result<(), TxFail
 pub(crate) fn execute_tx(
     state: &mut BlockState<'_, impl StateStorage>,
     params: &ExecutionParams,
-    pricing: Pricing,
     now: u64,
     body: &TxBody,
     signers: &Signers,
 ) -> Result<TxOutcome, TxFailure> {
     check_block_timestamp(now)?;
-    execute_signed_tx(state, params, pricing, now, body, signers).map(|(outcome, _)| outcome)
+    execute_signed_tx(state, params, now, body, signers).map(|(outcome, _)| outcome)
 }
 
 /// [`execute_tx`], which also returns the keys that signed, as the policies in force at the
@@ -174,15 +158,14 @@ pub(crate) fn execute_tx(
 pub(crate) fn execute_signed_tx(
     state: &mut BlockState<'_, impl StateStorage>,
     params: &ExecutionParams,
-    pricing: Pricing,
     now: u64,
     body: &TxBody,
     signers: &Signers,
 ) -> Result<(TxOutcome, ResolvedSigners), TxFailure> {
     // Nothing is written before the checks of the body on its own.
-    check_body(params.signature_schemes, body)?;
+    check_body(params.signature_schemes, params.fee_params, body)?;
     state.checkpoint();
-    let outcome = execute_action(state, params, pricing, now, body, signers);
+    let outcome = execute_action(state, params, now, body, signers);
     if outcome.is_err() {
         state.rollback();
     }
@@ -204,7 +187,6 @@ pub(crate) fn load_watchers(
 fn execute_action(
     state: &mut BlockState<'_, impl StateStorage>,
     params: &ExecutionParams,
-    pricing: Pricing,
     now: u64,
     body: &TxBody,
     signers: &Signers,
@@ -259,21 +241,6 @@ fn execute_action(
         signer_keys: SignerKeys::for_signers(signers, active, guardian_policy),
         key_hashes: RecordSigners::of_signatures(signers),
     };
-    let caps = params.delay_params.tip_caps();
-    let cap = match body.action {
-        Action::ChangePolicy { .. } => Some(caps.max_policy_change_tip),
-        Action::Alert { .. } => Some(caps.max_alert_tip),
-        Action::Transfer { .. } => None,
-    };
-    if let Some(cap) = cap
-        && body.priority > cap
-    {
-        return Err(TxFailure::PriorityFeeAboveCap {
-            priority: body.priority,
-            cap,
-        });
-    }
-
     let mut delayed = None;
     let effect = match (&body.action, &prepared) {
         (Action::Transfer { transfers, .. }, PreparedAction::Pay { .. }) => {
@@ -312,9 +279,9 @@ fn execute_action(
         _ => unreachable!("the prepared action matches the body"),
     };
     let gas = action_gas(body, num_required_signatures(signers), effect);
-    let fee = fee_of(pricing, gas, body.price, body.priority)?;
+    let fee = gas.checked_mul(body.price).ok_or(TxFailure::Overflow)?;
     sender.nonce = Nonce(sender.nonce.checked_add(1).ok_or(TxFailure::Overflow)?);
-    sender.balance = balance_after(sender.balance, prepared.amount_due_now(), fee.total)?;
+    sender.balance = balance_after(sender.balance, prepared.amount_due_now(), fee)?;
     state.set_account(body.sender, sender);
     let release_time = delayed.as_ref().map(|(time, _)| *time);
     match prepared {
@@ -335,34 +302,14 @@ fn execute_action(
         }
         PreparedAction::Alert(watcher) => state.set_watcher(body.sender, watcher),
     }
-    Ok((fee.outcome(gas, release_time), resolved))
-}
-
-fn fee_of(
-    pricing: Pricing,
-    gas: GasAmount,
-    price: GasPrice,
-    priority: GasPrice,
-) -> Result<Fee, TxFailure> {
-    match pricing {
-        Pricing::InBlock { base_price } => {
-            let priority_fee_per_gas = priority_fee_per_gas(price, priority, base_price)
-                .ok_or(TxFailure::PriceBelowBase)?;
-            let total =
-                fee_in_block(gas, price, priority, base_price).ok_or(TxFailure::Overflow)?;
-            let priority_fee = gas
-                .checked_mul(priority_fee_per_gas)
-                .expect("the priority fee is part of the total fee, which fits a u128");
-            Ok(Fee {
-                total,
-                priority_fee,
-            })
-        }
-        Pricing::AtMost => Ok(Fee {
-            total: max_fee(gas, price).ok_or(TxFailure::Overflow)?,
-            priority_fee: Amount(0),
-        }),
-    }
+    Ok((
+        TxOutcome {
+            gas,
+            fee,
+            release_time,
+        },
+        resolved,
+    ))
 }
 
 #[cfg(test)]

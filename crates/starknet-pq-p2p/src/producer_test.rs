@@ -5,11 +5,11 @@ use crate::tx_list_entry::test_support::entry_of_hash;
 use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_pow::work::Work;
 
-fn candidate(byte: u8, gas: u64, priority_fee: u128, first_seen: u64) -> TemplateCandidate {
+fn candidate(byte: u8, gas: u64, price: u128, first_seen: u64) -> TemplateCandidate {
     TemplateCandidate {
         tx_hash: TxHash::from([byte; 32]),
         gas: GasAmount(gas),
-        priority_fee: GasPrice(priority_fee),
+        price: GasPrice(price),
         first_seen,
     }
 }
@@ -32,11 +32,10 @@ fn shared(tx_list: Vec<TxListEntry>, gas: u64) -> SharedTemplate {
         gas_used: GasAmount(gas),
         tx_list_commitment: tx_list_root(&tx_list),
         release_commitment: RELEASE_COMMITMENT,
-        priority_fees: Amount(110),
+        fees: Amount(110),
     };
     SharedTemplate::new(
         parent_head(),
-        GasPrice(7),
         CompactTarget::from_bits(0x1d00_ffff).unwrap(),
         TIMESTAMP,
         tx_list,
@@ -54,7 +53,7 @@ fn entries(bytes: &[u8]) -> Vec<TxListEntry> {
 }
 
 #[test]
-fn selection_follows_priority_fee_then_age_and_respects_gas_and_count() {
+fn selection_follows_price_then_age_and_respects_gas_and_count() {
     let candidates = vec![
         candidate(1, 40, 5, 10),
         candidate(2, 40, 9, 10),
@@ -100,7 +99,6 @@ fn template_header_fields_come_from_the_shared_part_and_the_address() {
     assert_eq!(header.tx_list_commitment, tx_list_root(&template.tx_list));
     assert_eq!(header.gas_used, GasAmount(55));
     assert_eq!(header.release_commitment, RELEASE_COMMITMENT);
-    assert_eq!(header.base_price, GasPrice(7));
     assert_eq!(header.reward_address, Address::from([5; 32]));
     assert_eq!(header.timestamp, TIMESTAMP);
     assert_eq!(
@@ -119,7 +117,7 @@ fn test_a_built_block_is_given_only_for_its_parent_its_selection_and_its_timesta
         gas_used: GasAmount(55),
         tx_list_commitment: tx_list_root(&entries(&[2, 1])),
         release_commitment: RELEASE_COMMITMENT,
-        priority_fees: Amount(110),
+        fees: Amount(110),
     };
     // Transaction 3 was selected and did not fit the block.
     let built = BuiltBlock {
@@ -160,7 +158,6 @@ fn headers_of_one_shared_part_differ_only_in_what_the_caller_names() {
             tx_list_commitment: tx_list_root(&entries(&[2, 1])),
             release_commitment: RELEASE_COMMITMENT,
             gas_used: GasAmount(55),
-            base_price: GasPrice(7),
             reward_address: first_address,
             timestamp: TIMESTAMP,
             difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),

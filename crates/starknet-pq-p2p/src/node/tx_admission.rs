@@ -1,7 +1,7 @@
 //! Admission, replacement and expiry in the local transaction pool (design §4.4).
 
 use crate::pool_replacement::{PoolAction, ReplacementBid, ReplacementRefusal};
-use starknet_pq_ledger_core::{Action, GasAmount, GasPrice, PolicyRef, SchemeSet};
+use starknet_pq_ledger_core::{Action, FeeParams, GasAmount, PolicyRef, SchemeSet};
 
 use crate::authorization_record::RecordSigners;
 use crate::hash::TxHash;
@@ -20,17 +20,13 @@ use crate::node::{CopySource, Node, NotAdmitted, Offer, Refusal, SubmitOutcome, 
 #[derive(Clone, Copy, Debug)]
 pub struct AdmissionRules {
     pub signature_schemes: SchemeSet,
-    min_price: GasPrice,
+    fee_params: FeeParams,
 }
 
 impl AdmissionRules {
-    /// Validate `body` against the network rules, including the minimum price.
+    /// Validate `body` against the network rules, including the price bounds.
     pub fn check_body(&self, body: &TxBody) -> Result<(), TxFailure> {
-        check_body(self.signature_schemes, body)?;
-        if body.price < self.min_price {
-            return Err(TxFailure::PriceBelowMinimum);
-        }
-        Ok(())
+        check_body(self.signature_schemes, self.fee_params, body)
     }
 }
 
@@ -75,7 +71,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     pub fn admission_rules(&self) -> AdmissionRules {
         AdmissionRules {
             signature_schemes: self.config.signature_schemes,
-            min_price: self.rules.base_price_rule().minimum(),
+            fee_params: self.config.fee_params,
         }
     }
 
@@ -263,7 +259,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             Some(ReplacementBid {
                 action,
                 price: body.price,
-                priority: body.priority,
             })
         };
         let old = if let Some(checked) = cached.filter(|checked| checked.head == head) {
@@ -286,7 +281,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .replaces(
                 old,
                 self.config.replace_bump_percent,
-                self.config.delay_params.tip_caps(),
+                self.config.fee_params.max_price(),
             )
             .map_err(|reason| match reason {
                 ReplacementRefusal::NotAllowed => Refusal::ReplacementNotAllowed,
@@ -349,7 +344,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return SubmitOutcome::AlreadyIncluded;
         }
         // Pending blocks may have changed the head. Keep a valid local copy, but let a
-        // valid new authorization replace a stale one without a fee bump.
+        // valid new authorization replace a stale one without a price bump.
         if offer.from.is_none()
             && let Some(held) = self.pool.transaction(tx_hash)
         {
@@ -419,10 +414,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
             self.remove_from_pool(id);
         } else {
-            let fee = self.pool.priority_fee(body.price, body.priority);
             let evicted = self
                 .pool
-                .room_for(size_bytes, fee)
+                .room_for(size_bytes, body.price)
                 .ok_or(Refusal::PoolFull)?;
             for id in evicted {
                 let entry = self.pool.evict(id).expect("selected for eviction");
@@ -577,7 +571,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         for tx_hash in old {
             self.remove_from_pool(tx_hash);
         }
-        self.pool.release_eviction_fee_if_room();
+        self.pool.clear_eviction_price_if_room();
     }
 }
 

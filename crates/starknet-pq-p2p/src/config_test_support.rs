@@ -1,18 +1,16 @@
-use starknet_pq_ledger_core::{BLOCK_GAS_LIMIT, GasPrice, TipCaps};
+use starknet_pq_ledger_core::{BLOCK_GAS_LIMIT, GasPrice};
 
 use super::*;
 use crate::transaction::test_support::TEST_SCHEME;
 
-/// Cap both tips at 1,000 and allow up to a full block of releases.
+pub(crate) const MAX_PRICE: u128 = 1_000;
+
+pub(crate) fn fee_params() -> FeeParams {
+    FeeParams::new(GasPrice(1), GasPrice(MAX_PRICE)).unwrap()
+}
+
 pub(crate) fn delay_params() -> DelayParams {
-    DelayParams::new(
-        TipCaps {
-            max_policy_change_tip: GasPrice(1_000),
-            max_alert_tip: GasPrice(1_000),
-        },
-        BLOCK_GAS_LIMIT,
-    )
-    .expect("a full block covers the heaviest delayed transfer")
+    DelayParams::new(BLOCK_GAS_LIMIT).expect("a full block covers the heaviest delayed transfer")
 }
 
 /// A config for tests: a pool peer, no producer, the easiest target, an empty genesis
@@ -26,12 +24,12 @@ pub(crate) fn config() -> NodeConfig {
         // Stamped before the clock of the tests, so that a block stamped at it is valid.
         genesis: GenesisParams {
             timestamp: 1_600_000_000,
-            base_price: GasPrice(1),
             difficulty_target: CompactTarget::EASIEST,
         },
         genesis_accounts: Vec::new(),
         signature_schemes: SchemeSet::single(TEST_SCHEME),
         block_gas_limit: KIND_GAS_MAX,
+        fee_params: fee_params(),
         delay_params: delay_params(),
         max_txs_per_block: 8,
         max_headers_per_reply: 3,

@@ -26,7 +26,7 @@ const faucetKey: KeyInfo = { address: faucetAddress, publicKey: "0x00", keySlot:
 const faucetState: AccountState = {
   address: faucetAddress,
   exists: true,
-  balance: "1000000000000000",
+  balance: "100000000000000000000",
   nonce: 4,
   headHeight: 10,
   headHash: "0x" + "22".repeat(32),
@@ -35,22 +35,20 @@ const faucetState: AccountState = {
 
 const preview: TransferPreview = {
   waits: false,
-  bodyBytes: 133,
-  gas: 53_128,
-  leastGas: 53_128,
-  maxGas: 93_128,
-  totalAmount: "1000000000",
-  maxFee: "106256",
-  feeAtBasePrice: "106256",
-  burnedAtBasePrice: "53128",
-  tipAtBasePrice: "53128",
-  balanceAfter: "998999999893744",
+  bodyBytes: 109,
+  gas: 52_744,
+  leastGas: 52_744,
+  maxGas: 92_744,
+  totalAmount: "10000000000000000000",
+  maxFee: "92744",
+  estimatedFee: "52744",
+  balanceAfter: "89999999999999947256",
 };
 const signed: SignedTransfer = {
   hash: "0x" + "cd".repeat(32),
   raw: "0x00",
-  bodyBytes: 133,
-  transactionBytes: 8_023,
+  bodyBytes: 109,
+  transactionBytes: 8_000,
   signingMs: 260,
 };
 
@@ -66,7 +64,7 @@ function fakeNodeFetch(submitResponse: () => Response): typeof fetch {
       id: call.id,
       result:
         call.method === "spq_getHead"
-          ? { hash: "0x" + "22".repeat(32), height: "10", timestamp: "1764750000", next_base_price: "1" }
+          ? { hash: "0x" + "22".repeat(32), height: "10", timestamp: "1764750000" }
           : {
               head: { hash: faucetState.headHash, height: String(faucetState.headHeight) },
               exists: true,
@@ -85,6 +83,7 @@ function renderSheet(signer: Partial<SignerClient>, api: NodeApi, onMinted = vi.
       api={api}
       signer={signer as SignerClient}
       networkId={1}
+      feeParams={{ minPrice: "1", maxPrice: "10" }}
       schemes={[scheme]}
       faucetIndex={511}
       blockIntervalSeconds={60}
@@ -106,7 +105,7 @@ describe("MintSheet", () => {
       { loadKey: vi.fn<SignerClient["loadKey"]>().mockResolvedValue(faucetKey), previewTransfer },
       new NodeApi("https://node.test/v0", fakeNodeFetch(() => new Response("[]"))),
     );
-    await screen.findByText("0.001 STRK");
+    await screen.findByText("100 STRK");
     expect(screen.getByText("At most 1,000 STRK at a time.")).toBeDefined();
     const input = screen.getByLabelText("Amount (STRK)");
     const mint = screen.getByRole("button", { name: "Mint" });
@@ -117,7 +116,7 @@ describe("MintSheet", () => {
 
     fireEvent.change(input, { target: { value: "1,000" } });
     fireEvent.click(mint);
-    await screen.findByText(/The faucet holds 0.001 STRK/);
+    await screen.findByText(/The faucet holds 100 STRK/);
     expect(previewTransfer.mock.calls[0]?.[1].transfers).toEqual([
       { recipient: me.address, amount: "1000000000000000000000" },
     ]);
@@ -133,7 +132,7 @@ describe("MintSheet", () => {
     await screen.findByText("Cannot load the faucet: the signer did not load: its script failed");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
-    await screen.findByText("0.001 STRK");
+    await screen.findByText("100 STRK");
     expect(screen.getByRole("button", { name: "Mint" })).toHaveProperty("disabled", false);
     expect(loadKey).toHaveBeenCalledTimes(2);
   });
@@ -147,7 +146,7 @@ describe("MintSheet", () => {
     const api = new NodeApi("https://node.test/v0", fakeNodeFetch(() => new Response("Forbidden", { status: 403 })));
     const onMinted = renderSheet(signer, api);
 
-    await screen.findByText("0.001 STRK");
+    await screen.findByText("100 STRK");
     fireEvent.click(screen.getByRole("button", { name: "Mint" }));
 
     await screen.findByText("the node's endpoint refused this request (403): it may answer only some networks");
@@ -177,10 +176,11 @@ describe("MintSheet", () => {
     };
     const onMinted = renderSheet(signer, new NodeApi("https://node.test/v0", slowSubmit));
 
-    await screen.findByText("0.001 STRK");
+    await screen.findByText("100 STRK");
     fireEvent.click(screen.getByRole("button", { name: "Mint" }));
     await waitFor(() => expect(onMinted).toHaveBeenCalledTimes(1));
     const minted = onMinted.mock.calls[0]?.[0] as SentTransaction;
+    expect(minted.amount).toBe("10000000000000000000");
     expect(minted.sentAt).toBeLessThanOrEqual(submittedAt);
     expect(minted.answer).toEqual({ kind: "accepted", hash: signed.hash, where: "pool" });
   });

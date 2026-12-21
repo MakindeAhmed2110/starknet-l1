@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use starknet_pq_ledger_core::{GasPrice, NonZeroGasPrice};
+use starknet_pq_ledger_core::{FeeParams, GasPrice, PriceBoundsError};
 use starknet_pq_p2p::checkpoint_cap::{CheckpointCap, MAX_CHECKPOINT_CAP, MIN_CHECKPOINT_CAP};
 use starknet_pq_p2p::scheme_set::{SchemeSet, SchemeSetError};
 use starknet_pq_p2p::transaction::SignatureScheme;
@@ -16,8 +16,8 @@ use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_proof_verifier::ProofFormat;
 
 use crate::chain_params::{
-    ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, DIFFICULTY_PERIOD_BLOCKS, MAX_BLOCK_INTERVAL_SECS,
-    MIN_DIFFICULTY,
+    ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, DEFAULT_FEE_PARAMS, DIFFICULTY_PERIOD_BLOCKS,
+    MAX_BLOCK_INTERVAL_SECS, MIN_DIFFICULTY,
 };
 use crate::devnet_producer::DevnetConfig;
 use crate::mining_rpc_config::{MiningFlags, MiningFlagsError, MiningPassword};
@@ -66,7 +66,8 @@ macro_rules! node_flags {
                         the block interval, 1 to 86400 (default 20). Every 60 blocks the
                         difficulty is set again from the time they took, so as to hold it,
                         and the timeouts are multiples of it
-  --min-price N         minimum base units per unit of gas, 1 or more (default 1)
+  --min-price N         minimum bid in base units per gas (default 10000000000)
+  --max-price N         maximum transfer and policy bid (default 200000000000000)
   --difficulty N        expected hashes per block at the start, 2 or more (default 36000000).
                         The adjustment corrects it; a value near miners x hash rate x block
                         interval starts at the right pace
@@ -123,7 +124,7 @@ macro_rules! network_rule {
     () => {
         "\
 Every process of a network must be started with the same --network, --block-interval-secs,
---difficulty, --fixed-difficulty, --min-price and --scheme.
+--difficulty, --fixed-difficulty, --min-price, --max-price and --scheme.
 Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
 "
     };
@@ -133,7 +134,7 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
 pub const USAGE: &str = concat!(
     "\
 usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--data-dir DIR]
-                      [--block-interval-secs N] [--difficulty N] [--fixed-difficulty] [--min-price N]
+                      [--block-interval-secs N] [--difficulty N] [--fixed-difficulty] [--min-price N] [--max-price N]
                       [--scheme NAME[,NAME]] [--network N]
                       [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
                       [--mining-listen ADDR] [--mining-user USER --mining-password PW]
@@ -199,6 +200,10 @@ pub enum Command<C = DevnetConfig> {
 pub enum CliError {
     /// No command was given.
     MissingCommand,
+    /// The minimum is zero or exceeds the maximum.
+    PriceBounds(PriceBoundsError),
+    /// The price exceeds the largest encodable bid.
+    PriceOverflow { flag: String },
     /// The command is not one `spq-devnet` has.
     UnknownCommand(String),
     /// The flag is not one the command takes.
@@ -242,6 +247,10 @@ pub enum CliError {
 impl fmt::Display for CliError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::PriceBounds(_) => formatter.write_str("require 0 < --min-price <= --max-price"),
+            Self::PriceOverflow { flag } => {
+                write!(formatter, "`{flag}` cannot exceed {}", u128::MAX)
+            }
             Self::MissingCommand => write!(formatter, "missing command"),
             Self::UnknownCommand(command) => write!(formatter, "unknown command `{command}`"),
             Self::UnknownFlag(flag) => write!(formatter, "unknown flag `{flag}`"),
@@ -310,7 +319,7 @@ pub fn default_config() -> DevnetConfig {
         params: ChainParams {
             network: DEFAULT_NETWORK,
             difficulty: DEFAULT_DIFFICULTY,
-            min_price: NonZeroGasPrice::MIN,
+            fee_params: DEFAULT_FEE_PARAMS,
             schemes: SchemeSet::single(DEFAULT_SCHEME),
             block_interval_secs: DEFAULT_BLOCK_INTERVAL_SECS,
             difficulty_period_blocks: Some(DIFFICULTY_PERIOD_BLOCKS),
@@ -387,6 +396,8 @@ fn unicode_args(args: impl IntoIterator<Item = OsString>) -> Result<Vec<String>,
 /// flags if `node_flags` says so.
 fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliError> {
     let mut config = default_config();
+    let mut min_price = config.params.fee_params.min_price();
+    let mut max_price = config.params.fee_params.max_price();
     let mut mining_flags = MiningFlags::default();
     let mut is_checkpoint_cap_given = false;
     let producer = node_flags == NodeFlags::WithProducer;
@@ -427,6 +438,7 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
             "--data-dir" => RunFlag::DataDir,
             "--difficulty" => RunFlag::Difficulty,
             "--min-price" => RunFlag::MinPrice,
+            "--max-price" => RunFlag::MaxPrice,
             "--scheme" => RunFlag::Scheme,
             "--api-listen" => RunFlag::ApiListen,
             "--network" => RunFlag::Network,
@@ -457,10 +469,20 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
                 Err(error) => return Err(error),
             },
             RunFlag::DataDir => config.data_dir = Some(PathBuf::from(value)),
-            RunFlag::MinPrice => {
-                let price = parse_in_range(flag, value, 1, u64::MAX)?;
-                config.params.min_price = NonZeroGasPrice::new(GasPrice(u128::from(price)))
-                    .expect("the command line requires a positive price");
+            RunFlag::MinPrice | RunFlag::MaxPrice => {
+                let price =
+                    GasPrice(value.parse::<u128>().map_err(|error| match error.kind() {
+                        IntErrorKind::PosOverflow => CliError::PriceOverflow { flag: flag.clone() },
+                        _ => CliError::NotAWholeNumber {
+                            flag: flag.clone(),
+                            value: value.clone(),
+                        },
+                    })?);
+                if matches!(run_flag, RunFlag::MinPrice) {
+                    min_price = price;
+                } else {
+                    max_price = price;
+                }
             }
             RunFlag::Difficulty => {
                 config.params.difficulty = parse_in_range(flag, value, MIN_DIFFICULTY, u64::MAX)?;
@@ -495,6 +517,8 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
             }
         }
     }
+    config.params.fee_params =
+        FeeParams::new(min_price, max_price).map_err(CliError::PriceBounds)?;
     // After every flag: the data directory may follow on the command line. A node that
     // produces no blocks serves no mining calls, and takes none of their flags.
     config.produce_blocks = producer;
@@ -573,6 +597,7 @@ enum RunFlag {
     DataDir,
     Difficulty,
     MinPrice,
+    MaxPrice,
     Scheme,
     ApiListen,
     Network,

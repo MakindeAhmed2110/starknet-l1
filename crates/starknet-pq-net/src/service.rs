@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use starknet_pq_authorization_proof::ProofVerifier;
-use starknet_pq_ledger_core::GasPrice;
 use starknet_pq_p2p::authorization_record::SignerKeys;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain::{ChainIndex, ForkRange, Forks};
@@ -120,14 +119,11 @@ pub struct AccountAtHead {
     pub policy_state: PolicyStateAtHead,
 }
 
-/// The head with its header, and the base price of the block after it, read in one turn of the
-/// service.
+/// The head and its header from one snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeadWithHeader {
     pub head: ChainHead,
     pub header: BlockHeader,
-    /// The base price the next block will carry, from the consensus rules.
-    pub next_base_price: GasPrice,
 }
 
 /// A transaction's canonical inclusion and delayed status at one head.
@@ -366,7 +362,7 @@ pub struct NodeHandle {
 }
 
 impl NodeHandle {
-    /// The minimum price and enabled signature schemes at service startup.
+    /// The bid bounds and enabled signature schemes at service startup.
     pub const fn admission_rules(&self) -> AdmissionRules {
         self.admission_rules
     }
@@ -547,7 +543,7 @@ impl NodeHandle {
             .await
     }
 
-    /// The head, its header and the next block's base price; `None` only if the head's header
+    /// The head and its header; `None` only if the head's header
     /// is missing from the node's index, which a sound node never has.
     pub async fn head_with_header(&self) -> Result<Option<HeadWithHeader>, ServiceStopped> {
         self.ask(Command::HeadWithHeader).await
@@ -1161,7 +1157,6 @@ where
                         .map(|stored| HeadWithHeader {
                             head,
                             header: stored.header,
-                            next_base_price: self.node.pool().base_price(),
                         }),
                 );
             }

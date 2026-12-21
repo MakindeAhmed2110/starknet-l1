@@ -11,6 +11,7 @@ describe("isFaucetBusy", () => {
     expect(isFaucetBusy({ kind: "refused", reason: "anything", code: "NONCE_TOO_LOW" })).toBe(true);
     expect(isFaucetBusy({ kind: "refused", reason: "anything", code: "NONCE_TOO_HIGH" })).toBe(true);
     expect(isFaucetBusy({ kind: "refused", reason: "anything", code: "REPLACEMENT_UNDERPRICED" })).toBe(true);
+    expect(isFaucetBusy({ kind: "refused", reason: "anything", code: "REPLACEMENT_NOT_ALLOWED" })).toBe(true);
     expect(isFaucetBusy({ kind: "refused", reason: "nonce", code: "INVALID_SIGNATURE" })).toBe(false);
     expect(isFaucetBusy({ kind: "refused", reason: "pool", code: "INSUFFICIENT_FUNDS" })).toBe(false);
     expect(isFaucetBusy({ kind: "refused", reason: "pool", code: "POOL_FULL" })).toBe(false);
@@ -19,7 +20,7 @@ describe("isFaucetBusy", () => {
   it("reads the reason when the node gives no code", () => {
     expect(isFaucetBusy({ kind: "refused", reason: "nonce 6 is expired", code: undefined })).toBe(true);
     expect(isFaucetBusy({ kind: "refused", reason: "the pool holds a transaction of this account", code: undefined })).toBe(true);
-    expect(isFaucetBusy({ kind: "refused", reason: "price and priority must be 10% higher to replace", code: undefined })).toBe(true);
+    expect(isFaucetBusy({ kind: "refused", reason: "price must be 10% higher to replace", code: undefined })).toBe(true);
     expect(isFaucetBusy({ kind: "refused", reason: "the signature does not verify", code: undefined })).toBe(false);
     expect(isFaucetBusy({ kind: "refused", reason: "the balance does not cover it", code: undefined })).toBe(false);
   });

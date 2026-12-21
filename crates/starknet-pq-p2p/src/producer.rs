@@ -23,7 +23,7 @@ pub struct Template {
 }
 
 /// The part of a template that takes work to find: the commitment to the outcomes of the
-/// block's release phase, the block's gas and its priority fees, all found by running the
+/// block's release phase, the block's gas and its fees, all found by running the
 /// phase and then the ordered transactions from the parent's state at the block's timestamp,
 /// and the root of the transaction list. A template for the same parent, the same transactions and the
 /// same timestamp has the same content, whoever it pays.
@@ -33,10 +33,10 @@ pub struct BlockContent {
     pub tx_list_commitment: Digest,
     pub release_commitment: Digest,
     /// What the block's transactions pay its reward address above the block reward (design
-    /// §6.4): the sum over them of gas times priority fee. A selection whose sum would pass
+    /// §6.4): the sum over them of gas times price. A selection whose sum would pass
     /// `u128::MAX` is not a block: the transaction that would take it there is left out
     /// ([`crate::executor::Executor::block_fields`]).
-    pub priority_fees: Amount,
+    pub fees: Amount,
 }
 
 /// The last block a producer worked out, kept so that the same block is not executed again
@@ -55,7 +55,7 @@ pub struct BuiltBlock {
     pub timestamp: u64,
     /// The transactions of `selection` the block holds, in order: all but those left out
     /// without failing, which are the first that did not fit its gas with every one after it,
-    /// and any whose priority fee would overflow the block's sum of priority fees. Each is
+    /// and any whose fee would overflow the block's sum of fees. Each is
     /// listed with the public keys of the copy the block was worked out with.
     pub tx_list: Vec<TxListEntry>,
     pub content: BlockContent,
@@ -76,15 +76,14 @@ impl BuiltBlock {
 }
 
 /// A mature pool transaction offered for block selection (§6.2).
-/// Its price covers the block's base price, but execution can still fail after releases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TemplateCandidate {
     pub(crate) tx_hash: TxHash,
     /// Its gas at the head's state, which bounds the selection. Its gas inside the block is
     /// found by executing the selection.
     pub(crate) gas: GasAmount,
-    /// What it pays the producer per unit of gas in this block.
-    pub(crate) priority_fee: GasPrice,
+    /// Signed price per gas paid to the block's reward address.
+    pub(crate) price: GasPrice,
     /// Seconds since the Unix epoch.
     pub(crate) first_seen: u64,
 }
@@ -106,12 +105,10 @@ pub struct SharedTemplate {
     /// The block's transactions, in the order `content` was found for, each with the key
     /// hashes of the block's copy.
     pub tx_list: Vec<TxListEntry>,
-    /// The release commitment, the gas and the priority fees of the block's release phase and
+    /// The release commitment, the gas and the fees of the block's release phase and
     /// then `tx_list`, run in order on the parent's state at `timestamp`, and the root of the
     /// list.
     pub content: BlockContent,
-    /// The base price of the parent's child, per unit of gas.
-    pub base_price: GasPrice,
     /// The target of the parent's child.
     pub difficulty_target: CompactTarget,
 }
@@ -123,7 +120,6 @@ impl SharedTemplate {
     /// same parent and selection at the same timestamp ([`BuiltBlock::block_for`]).
     pub fn new(
         parent: ChainHead,
-        base_price: GasPrice,
         difficulty_target: CompactTarget,
         timestamp: u64,
         tx_list: Vec<TxListEntry>,
@@ -135,7 +131,6 @@ impl SharedTemplate {
             timestamp,
             tx_list,
             content,
-            base_price,
             difficulty_target,
         }
     }
@@ -148,7 +143,6 @@ impl SharedTemplate {
             tx_list_commitment: self.content.tx_list_commitment,
             release_commitment: self.content.release_commitment,
             gas_used: self.content.gas_used,
-            base_price: self.base_price,
             reward_address,
             timestamp: self.timestamp,
             difficulty_target: self.difficulty_target,
@@ -172,7 +166,7 @@ impl SharedTemplate {
     }
 }
 
-/// Orders unique pool entries by highest priority fee, then earliest arrival (§6.2).
+/// Orders unique pool entries by highest price, then earliest arrival (§6.2).
 /// The lowest hash breaks remaining ties. Skips entries that would exceed
 /// `block_gas_limit` and keeps looking for smaller ones. Returns up to `max_txs`
 /// hashes in selection order and their total estimated gas at the head.
@@ -184,7 +178,7 @@ pub(crate) fn select_transactions(
 ) -> (Vec<TxHash>, GasAmount) {
     candidates.sort_unstable_by_key(|candidate| {
         (
-            Reverse(candidate.priority_fee),
+            Reverse(candidate.price),
             candidate.first_seen,
             candidate.tx_hash,
         )

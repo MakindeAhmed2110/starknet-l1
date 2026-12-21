@@ -17,7 +17,7 @@ use starknet_pq_ledger_core::transaction::{
 use starknet_pq_ledger_core::{
     AccountPolicy, AccountRecord, Action, Address, Amount, Delay, GasPrice, KeyHash, Metadata,
     NetworkId, Nonce, PolicyRef, RoleLists, SigningError, SigningKey, TransactionVersion, Transfer,
-    Transfers, Triplet, TripletIndex, TxBody, TxHash, action_max_cost, action_max_gas, max_fee,
+    Transfers, Triplet, TripletIndex, TxBody, TxHash, action_max_cost, action_max_gas,
     num_required_signatures,
 };
 use starknet_pq_metrics::histogram::Histogram;
@@ -45,15 +45,13 @@ pub struct WalletTimings {
     pub signing: Histogram,
 }
 
-/// Payment instructions and fee limits for a transfer.
+/// Transfer instructions. The sender signs `price` and pays `gas × price` on inclusion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Payment {
     /// Payments by recipient. The wallet combines duplicates and sorts recipients by address.
     pub transfers: Transfers,
-    /// The most the transaction pays per unit of gas, base price and priority fee together.
+    /// STRK base units per gas, within the network's inclusive `FeeParams` bounds.
     pub price: GasPrice,
-    /// The most of `price` that goes to the block's producer, at most `price`.
-    pub priority: GasPrice,
     /// The transaction's metadata (`docs/agents/WORKING_DESIGN.md`, item 36); `None` sends none.
     pub metadata: Option<Metadata>,
 }
@@ -65,13 +63,11 @@ pub enum Order {
     /// Install the wallet account's policy with an owner-signed change at nonce zero.
     Configure {
         price: GasPrice,
-        priority: GasPrice,
     },
     /// Cancel all outstanding transfers by resubmitting the active policy.
     /// This order requires a change row that one owner can sign alone.
     Cancel {
         price: GasPrice,
-        priority: GasPrice,
     },
     /// Promise the recipient [`OVERDRAFT_AMOUNT`], more than any account holds, from an
     /// account whose transfers wait: its block charges only the fee, and its release always
@@ -80,13 +76,11 @@ pub enum Order {
     Overdraw {
         recipient: Address,
         price: GasPrice,
-        priority: GasPrice,
     },
     /// Replace the account's keys with its recovery key in a guardian-only policy change.
     /// The wallet uses the recovery key once the change takes effect.
     Recover {
         price: GasPrice,
-        priority: GasPrice,
     },
 }
 
@@ -116,8 +110,9 @@ pub enum OrderError {
     /// ([`Order::Overdraw`]), the balance does not cover its most fees, whatever the account
     /// promised.
     InsufficientFunds,
-    /// The body breaks a rule of [`TxBody::check`]: its priority is above its price, or
-    /// its transfer list breaks a payment rule.
+    /// The transfer amounts or maximum transaction cost exceed the amount range.
+    ArithmeticOverflow,
+    /// The transfer list breaks a payment rule.
     InvalidBody(TxBodyError),
     /// A different policy needs the first nonce for its setup change.
     SetupRequired,
@@ -161,6 +156,8 @@ impl fmt::Display for OrderError {
                 "the account's last transaction is not included yet"
             ),
             Self::ChangePending => write!(formatter, "the account's policy change is not due"),
+            Self::ArithmeticOverflow => formatter
+                .write_str("the transfer total or transaction cost exceeds the amount range"),
             Self::InvalidBody(error) => error.fmt(formatter),
             Self::InsufficientFunds => {
                 write!(formatter, "the balance does not cover the transaction")
@@ -985,11 +982,11 @@ impl Wallet {
         let mut is_overdraft = false;
         let active = entry.policy_in_force();
         let first = TripletIndex::new(0).expect("first row");
-        let (action, amounts, price, priority, metadata) = match order {
+        let (action, amounts, price, metadata) = match order {
             Order::Pay(payment) => {
                 let transfers = combine_transfers(payment.transfers)?;
                 let total =
-                    total_amount(transfers.as_slice()).ok_or(OrderError::InsufficientFunds)?;
+                    total_amount(transfers.as_slice()).ok_or(OrderError::ArithmeticOverflow)?;
                 (
                     Action::Transfer {
                         triplet_index: first,
@@ -997,11 +994,10 @@ impl Wallet {
                     },
                     total,
                     payment.price,
-                    payment.priority,
                     payment.metadata,
                 )
             }
-            Order::Configure { price, priority } => {
+            Order::Configure { price } => {
                 if *nonce != 0 {
                     return Err(OrderError::AlreadyUsed);
                 }
@@ -1012,11 +1008,10 @@ impl Wallet {
                     },
                     Amount(0),
                     price,
-                    priority,
                     None,
                 )
             }
-            Order::Cancel { price, priority } => {
+            Order::Cancel { price } => {
                 let policy = current_policy();
                 let index = change_row(policy, |row| {
                     !row.guardian_required() && row.owner_threshold() == 1
@@ -1029,15 +1024,10 @@ impl Wallet {
                     },
                     Amount(0),
                     price,
-                    priority,
                     None,
                 )
             }
-            Order::Overdraw {
-                recipient,
-                price,
-                priority,
-            } => {
+            Order::Overdraw { recipient, price } => {
                 is_overdraft = true;
                 (
                     Action::Transfer {
@@ -1046,11 +1036,10 @@ impl Wallet {
                     },
                     OVERDRAFT_AMOUNT,
                     price,
-                    priority,
                     None,
                 )
             }
-            Order::Recover { price, priority } => {
+            Order::Recover { price } => {
                 let recovery = entry
                     .account
                     .guardian
@@ -1073,7 +1062,6 @@ impl Wallet {
                     },
                     Amount(0),
                     price,
-                    priority,
                     None,
                 )
             }
@@ -1113,32 +1101,25 @@ impl Wallet {
             sender: entry.address,
             nonce,
             price,
-            priority,
             action,
             metadata,
         };
-        if priority > price {
-            return Err(OrderError::InvalidBody(TxBodyError::PriorityAbovePrice));
-        }
         if let Action::Transfer { transfers, .. } = &body.action {
             check_recipients(entry.address, transfers).map_err(OrderError::InvalidBody)?;
         }
         let max_gas = action_max_gas(&body, num_signatures);
-        let needed = if is_overdraft {
-            // Its block charges only its fee, and its release is meant to fail: budget the fee
-            // alone, whatever the account promised before.
-            max_fee(max_gas, price)
+        let (cost, promised_amount) = if is_overdraft {
+            // The overdraft is meant to fail at release. Only its inclusion fee must fit.
+            (max_gas.checked_mul(price), Some(Amount(0)))
         } else {
-            // Inclusion charges a delayed payment only its fee. Budget for release as well:
-            // the order may not spend the amounts the account's delayed transfers that await
-            // their release promise.
-            action_max_cost(&body, max_gas)
-                .zip(self.promised(account))
-                .and_then(|(max_cost, promised)| max_cost.checked_add(promised))
+            // Ordinary orders must leave enough for outstanding delayed payments.
+            (action_max_cost(&body, max_gas), self.promised(account))
         };
-        match needed {
-            Some(needed) if needed <= entry.record.balance => {}
-            _ => return Err(OrderError::InsufficientFunds),
+        let cost = cost.ok_or(OrderError::ArithmeticOverflow)?;
+        let spendable_balance =
+            promised_amount.and_then(|amount| entry.record.balance.checked_sub(amount));
+        if spendable_balance.is_none_or(|balance| balance < cost) {
+            return Err(OrderError::InsufficientFunds);
         }
         Ok(UnsignedOrder {
             body,
@@ -1322,7 +1303,7 @@ fn combine_transfers(transfers: Transfers) -> Result<Transfers, OrderError> {
         let total = totals.entry(transfer.recipient).or_insert(Amount(0));
         *total = total
             .checked_add(transfer.amount)
-            .ok_or(OrderError::InsufficientFunds)?;
+            .ok_or(OrderError::ArithmeticOverflow)?;
     }
     let entries = totals
         .into_iter()

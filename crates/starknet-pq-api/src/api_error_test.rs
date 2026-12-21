@@ -112,15 +112,7 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             Some(json!({"expected_nonce":"7"})),
         ),
         (ApiError::InsufficientFunds, 12, "INSUFFICIENT_FUNDS", None),
-        (
-            ApiError::PriorityAboveCap {
-                priority: GasPrice(7),
-                cap: GasPrice(4),
-            },
-            13,
-            "PRIORITY_ABOVE_CAP",
-            Some(json!({"priority":"7","cap":"4"})),
-        ),
+        (ApiError::PriceAboveMaximum, 13, "PRICE_ABOVE_MAXIMUM", None),
         (
             ApiError::ArithmeticOverflow,
             14,
@@ -199,12 +191,6 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             ApiError::InvalidRecipientOrder,
             31,
             "INVALID_RECIPIENT_ORDER",
-            None,
-        ),
-        (
-            ApiError::PriorityAbovePrice,
-            32,
-            "PRIORITY_ABOVE_PRICE",
             None,
         ),
         (ApiError::PriceBelowMinimum, 33, "PRICE_BELOW_MINIMUM", None),

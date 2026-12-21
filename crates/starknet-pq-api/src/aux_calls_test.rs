@@ -1,5 +1,5 @@
 use serde_json::json;
-use starknet_pq_ledger_core::{Amount, GasAmount, GasPrice};
+use starknet_pq_ledger_core::{Amount, GasAmount};
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::units::Height;
 use starknet_pq_pow::aux_pow::AuxPowError;
@@ -32,7 +32,6 @@ fn candidate(credit: u128, difficulty_target: CompactTarget) -> AddressCandidate
             tx_list_commitment: Digest([1; DIGEST_BYTES]),
             release_commitment: Digest([2; DIGEST_BYTES]),
             gas_used: GasAmount(3),
-            base_price: GasPrice(4),
             reward_address: Address(Digest([5; DIGEST_BYTES])),
             timestamp: 6,
             difficulty_target,

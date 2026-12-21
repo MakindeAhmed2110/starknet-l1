@@ -1,4 +1,4 @@
-use starknet_pq_ledger_core::{GasAmount, GasPrice};
+use starknet_pq_ledger_core::GasAmount;
 use starknet_pq_p2p::hash::{Address, Digest};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::Height;
@@ -211,7 +211,6 @@ fn head_header() -> BlockHeader {
         tx_list_commitment: Digest::default(),
         release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
         gas_used: GasAmount(4_200),
-        base_price: GasPrice(15),
         reward_address: Address::default(),
         timestamp: 1_794_753_000,
         // 2^228, or 2^256 / (2^228 + 1) expected hashes, one under 2^28: over three times where
@@ -269,7 +268,6 @@ fn a_node_exposes_every_figure_under_its_own_name() {
         "spq_chain_height 30",
         "spq_chain_head_hash_prefix 4328719365",
         "spq_chain_head_timestamp_seconds 1794753000",
-        "spq_chain_head_base_price 15",
         "spq_chain_head_gas_used 4200",
         "spq_chain_gas 987654",
         "spq_chain_blocks_with_txs 21",
@@ -396,18 +394,17 @@ fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
         assert!(index > first_sample, "{name} has no sample");
         num_metrics += 1;
     }
-    // 26 of every process, 9 new with the chain's and the messages', and 4 of the proofs and
+    // 26 of every process, 8 new with the chain's and the messages', and 4 of the proofs and
     // the interval syncs.
-    assert_eq!(num_metrics, 26 + 9 + 4);
+    assert_eq!(num_metrics, 26 + 8 + 4);
 }
 
 #[test]
-fn a_missing_head_header_drops_its_three_figures() {
+fn a_missing_head_header_drops_its_two_figures() {
     let exposition = render(&info(Role::Node), &snapshot(None));
     // Without the head's header, the difficulty is the one the chain started at.
     assert!(exposition.contains("\nspq_difficulty_hashes 75000000\n"));
     assert!(!exposition.contains("spq_chain_head_timestamp_seconds"));
-    assert!(!exposition.contains("spq_chain_head_base_price"));
     assert!(!exposition.contains("spq_chain_head_gas_used"));
     assert!(exposition.contains("\nspq_chain_head_hash_prefix 4328719365\n"));
 }

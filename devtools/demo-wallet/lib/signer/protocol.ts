@@ -13,7 +13,6 @@ export interface TransferRequest {
   /** The nonce the sender is at. */
   nonce: number;
   price: string;
-  priority: string;
   transfers: { recipient: string; amount: string }[];
   /** Exercise the node's rejection of a zero amount with checks off. */
   allowZeroAmounts?: boolean;
@@ -46,7 +45,6 @@ export interface ActionRequest {
   /** The sender's nonce. */
   nonce: number;
   price: string;
-  priority: string;
   signingMode: SigningMode;
   /**
    * The account that sends; absent for the key's own account. A recovery, which the guardian
@@ -70,7 +68,6 @@ export interface PreviewContext {
    * delay.
    */
   waits?: boolean;
-  basePrice: string;
   balance: string;
   /** How many owner keys sign, 1 to 12; absent for one. Counted only when the owner signs. */
   numOwnerSignatures?: number;
@@ -140,9 +137,7 @@ export interface ActionPreview {
   /** The sum of the amounts; "0" for an action that is not one of transfers. */
   totalAmount: string;
   maxFee: string;
-  feeAtBasePrice: string | null;
-  burnedAtBasePrice: string | null;
-  tipAtBasePrice: string | null;
+  estimatedFee: string;
   balanceAfter: string | null;
 }
 
@@ -189,7 +184,6 @@ export interface TransactionView {
   sender: string;
   nonce: number;
   price: string;
-  priority: string;
   /** Who signs: `owner`, `both` (the owner and the guardian) or `guardian`. */
   tripletIndex: number | null;
   action: "transfer" | "change_policy" | "alert";

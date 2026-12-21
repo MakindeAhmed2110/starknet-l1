@@ -174,8 +174,6 @@ export interface BlockStats {
    * genesis, whose timestamp is fixed.
    */
   intervalSecs: number | undefined;
-  /** What its transactions burned: its gas times its base price. */
-  burned: bigint;
   /** The sum of its transfers' amounts; `undefined` without the bodies. */
   valueMoved: bigint | undefined;
 }
@@ -193,7 +191,6 @@ export function blockStats(block: BlockInfo, parent: BlockInfo | undefined): Blo
       parent !== undefined && parent.height > 0 && parent.hash === block.parentHash
         ? block.timestamp - parent.timestamp
         : undefined,
-    burned: BigInt(block.gas) * BigInt(block.basePrice),
     valueMoved: transactions?.reduce(
       (sum, tx) => sum + tx.transfers.reduce((txSum, transfer) => txSum + BigInt(transfer.amount), 0n),
       0n,

@@ -39,7 +39,8 @@
 #                     process: the difficulty is adjusted to it
 #   DIFFICULTY        expected hashes per block at the start (default: the binary's), the
 #                     same in every process; the adjustment corrects it
-#   MIN_PRICE         minimum base units per unit of gas (default 1), the same in every process
+#   MIN_PRICE         minimum bid in base units per gas (default: the binary's)
+#   MAX_PRICE         maximum transfer and policy bid (default: the binary's)
 #   PRODUCER_PREFIX   the producers' StatefulSet name (default producer)
 #   PEER_DOMAIN       the producers' headless Service (default producers)
 #   PORT              the port every node listens on (default 9000)
@@ -98,10 +99,16 @@ port=${PORT:-9000}
 mining_port=${MINING_PORT:-9550}
 
 args=(--listen "0.0.0.0:$port" --network "$network" --scheme "$scheme"
-    --block-interval-secs "${BLOCK_INTERVAL_SECS:-20}" --min-price "${MIN_PRICE:-1}"
+    --block-interval-secs "${BLOCK_INTERVAL_SECS:-20}"
     --data-dir "${DATA_DIR:-/data}" --status-secs "${STATUS_SECS:-30}")
 if [ -n "${DIFFICULTY:-}" ]; then
     args+=(--difficulty "$DIFFICULTY")
+fi
+if [ -n "${MIN_PRICE:-}" ]; then
+    args+=(--min-price "$MIN_PRICE")
+fi
+if [ -n "${MAX_PRICE:-}" ]; then
+    args+=(--max-price "$MAX_PRICE")
 fi
 metrics_port=${METRICS_PORT:-9464}
 if [ "$metrics_port" != 0 ]; then

@@ -79,7 +79,7 @@ const network = {
   max_future_timestamp_seconds: "60",
   funded_accounts: "512",
   node_commit: "1697780",
-  delay_params: { max_alert_tip: "10", max_policy_change_tip: "1" },
+  fee_params: { max_price: "10", min_price: "1" },
 };
 
 describe("parsers, on the shapes docs/DEVNET.md lists", () => {
@@ -94,7 +94,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       maxFutureTimestampSeconds: 60,
       fundedAccounts: 512,
       nodeCommit: "1697780",
-      delayParams: { maxAlertTip: "10", maxPolicyChangeTip: "1" },
+      feeParams: { maxPrice: "10", minPrice: "1" },
     });
     const offDevnet = parseNetwork({ ...network, funded_accounts: null, node_commit: null });
     expect(offDevnet.fundedAccounts).toBeUndefined();
@@ -130,16 +130,15 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
   });
 
   it("read a head", () => {
-    expect(parseHead({ hash, height: "1234", timestamp: "1764750000", next_base_price: "25" })).toEqual({
+    expect(parseHead({ hash, height: "1234", timestamp: "1764750000" })).toEqual({
       hash,
       height: 1234,
       timestamp: 1764750000,
-      nextBasePrice: "25",
     });
   });
 
   it("read a 64-bit integer only from its canonical decimal string, up to the largest a number holds exactly", () => {
-    const head = { hash, height: "1234", timestamp: "1764750000", next_base_price: "25" };
+    const head = { hash, height: "1234", timestamp: "1764750000" };
     const largestSafe = "9007199254740991";
     expect(parseHead({ ...head, height: largestSafe }).height).toBe(Number.MAX_SAFE_INTEGER);
     expect(parseHead({ ...head, height: "0" }).height).toBe(0);
@@ -159,7 +158,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
   });
 
   it("refuse a network that lacks a field the node always sends, or holds a malformed one", () => {
-    for (const missing of ["api_version", "genesis_hash", "block_interval_seconds", "max_future_timestamp_seconds", "delay_params"]) {
+    for (const missing of ["api_version", "genesis_hash", "block_interval_seconds", "max_future_timestamp_seconds", "fee_params"]) {
       expect(() => parseNetwork({ ...network, [missing]: undefined })).toThrow(NodeApiError);
       expect(() => parseNetwork({ ...network, [missing]: null })).toThrow(NodeApiError);
     }
@@ -306,12 +305,12 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     expect(() => parseAccount(hash, accountAnswer({ policy_state: { in_force: policy, pending_change: { ...pending, proposed_policy: { ...policy, keys: null } } } }))).toThrow("the node's keys is not a list");
   });
 
-  it("reads the two tip caps together", () => {
-    for (const delay_params of [[], { max_alert_tip: "1" }, { max_policy_change_tip: "1" }]) {
-      expect(() => parseNetwork({ ...network, delay_params })).toThrow(NodeApiError);
+  it("requires ordered positive price bounds", () => {
+    for (const fee_params of [[], { min_price: "1" }, { max_price: "2" }, { min_price: "0", max_price: "10" }, { min_price: "2", max_price: "1" }]) {
+      expect(() => parseNetwork({ ...network, fee_params })).toThrow(NodeApiError);
     }
-    expect(parseNetwork({ ...network, delay_params: { max_alert_tip: "2", max_policy_change_tip: "3" } }).delayParams)
-      .toEqual({ maxAlertTip: "2", maxPolicyChangeTip: "3" });
+    expect(parseNetwork({ ...network, fee_params: { min_price: "3", max_price: "3" } }).feeParams)
+      .toEqual({ minPrice: "3", maxPrice: "3" });
   });
 
   it("bounds each policy list, scheme slot and mandatory threshold", () => {
@@ -400,7 +399,7 @@ describe("NodeApi", () => {
   it("posts reads to the endpoint and a submission alone to its own path, with params by name", async () => {
     const { batches, alone, urls, fetchImpl } = nodeFetch((method) =>
       method === "spq_getHead"
-        ? { result: { hash, height: "1", timestamp: "2", next_base_price: "1" } }
+        ? { result: { hash, height: "1", timestamp: "2" } }
         : { result: { hash, status: "pool" } },
     );
     const api = new NodeApi(endpoint, fetchImpl);
@@ -472,10 +471,8 @@ describe("NodeApi", () => {
       [19, "CHANGE_DELAY_LONGER_THAN_PENDING"], [20, "CHANGE_REPLACEMENT_TOO_EARLY"], [22, "ALERT_LEVEL_UNCHANGED"],
       [23, "ALERT_LOWERING_TOO_EARLY"], [28, "HEAD_MOVED"],
       [29, "SELF_TRANSFER"], [30, "DUPLICATE_RECIPIENT"], [31, "INVALID_RECIPIENT_ORDER"],
-      [32, "PRIORITY_ABOVE_PRICE"], [33, "PRICE_BELOW_MINIMUM"],
+      [13, "PRICE_ABOVE_MAXIMUM"], [33, "PRICE_BELOW_MINIMUM"],
     ] as const) expect(await refusal({ code, message })).toMatchObject({ kind: "refused", code: message });
-    expect(await refusal({ code: 13, message: "PRIORITY_ABOVE_CAP", data: { priority: "2000", cap: "1000" } }))
-      .toMatchObject({ kind: "refused", reason: expect.stringContaining("1000") });
     const unknownCode = nodeFetch(() => ({ error: { code: 77, message: "something new" } }));
     expect(await new NodeApi(endpoint, unknownCode.fetchImpl).submit("0x00")).toEqual({
       kind: "refused",
@@ -651,7 +648,7 @@ describe("NodeApi.submitSigned", () => {
     const refused = nodeFetch(() => ({ error: { code: 12, message: "INSUFFICIENT_FUNDS" } }));
     expect(await new NodeApi(endpoint, refused.fetchImpl).submitSigned(raw, hash)).toEqual({
       kind: "refused",
-      reason: "the balance does not cover the most this transaction can cost (INSUFFICIENT_FUNDS)",
+      reason: "the balance does not cover the fee and immediate payments (INSUFFICIENT_FUNDS)",
       code: "INSUFFICIENT_FUNDS",
     });
   });
@@ -746,7 +743,6 @@ const PAYMENT = {
   sender: "0xfb4339ff0ef353c21c54172a49d29729a6460a05c386211f3ca9c4be1f0d4aa9",
   nonce: "0",
   price: "2",
-  priority: "1",
   action: "transfer",
   transfers: [{ recipient: "0xfd3c701871f975836fd8fcfa5567c515a3cf80557a9f14fb2331aa7de19feabc", amount: "10000000" }],
 
@@ -757,8 +753,8 @@ const entry = (body: unknown) => ({ tx_hash: txHash, sender_signers: [slotForPay
 const slotForPayment = { scheme: "slh_blake2s_128s", public_key: hash };
 
 function parsedTx(body: typeof PAYMENT) {
-  const { sender, nonce, price, priority, action, transfers } = body;
-  return { sender, nonce: Number(nonce), price, priority, action, transfers, hash: txHash };
+  const { sender, nonce, price, action, transfers } = body;
+  return { sender, nonce: Number(nonce), price, action, transfers, hash: txHash };
 }
 
 const BLOCK_1 = {
@@ -767,7 +763,6 @@ const BLOCK_1 = {
   parent_hash: "0xb7ef3561cd8fd4e74b8469edfe95c1d090149e9866e9d454f21f84ebe608da93",
   timestamp: "1796841337",
   gas_used: "78408",
-  base_price: "1",
   reward_address: "0x0000000000000000000000000000000000000000000000000000000000000001",
   tx_list_commitment: "0xc81dccc17ad39cd05e3b6b41b8a933dd8e56cfbe4bdcc2c5c36e83bd15858c3f",
   tx_entries: [entry(PAYMENT)],
@@ -839,7 +834,6 @@ describe("parseBlockTx", () => {
       "the node's nonce is not a whole number in decimal",
     );
     expect(() => parseBlockTx(entry({ ...PAYMENT, price: null }))).toThrow("the node's price is not a decimal amount");
-    expect(() => parseBlockTx(entry({ ...PAYMENT, priority: "1.5" }))).toThrow("the node's priority is not a decimal amount");
     // The largest u128 is accepted; one more, of the same 39 digits, and a 40-digit value are refused.
     const largestU128 = (2n ** 128n - 1n).toString();
     expect(parseBlockTx(entry({ ...PAYMENT, price: largestU128 })).price).toBe(largestU128);
@@ -937,7 +931,7 @@ describe("NodeApi.blocks", () => {
       timestamp: 1796841337,
       // The payment's 58,408 and 20,000 for its recipient's new record.
       gas: 78_408,
-      basePrice: "1",
+
       rewardAddress: BLOCK_1.reward_address,
       txHashes: [txHash],
       transactions: [parsedTx(PAYMENT)],

@@ -1363,12 +1363,12 @@ export function WalletApp() {
           api={api}
           signer={signer}
           networkId={network.networkId}
+          feeParams={network.feeParams}
           schemes={network.schemes}
 
           me={current}
           myAccount={myAccount}
           submission={submitted}
-          nextBasePrice={head.nextBasePrice}
           checksOff={checksOff}
           onClose={() => setSheet(undefined)}
           onSent={(entry) => setSent((previous) => withSent(previous, entry))}
@@ -1380,6 +1380,7 @@ export function WalletApp() {
           api={api}
           signer={signer}
           networkId={network.networkId}
+          feeParams={network.feeParams}
           schemes={network.schemes}
           faucetIndex={people.faucet}
           blockIntervalSeconds={network.blockIntervalSeconds}
@@ -1407,13 +1408,12 @@ export function WalletApp() {
             api={api}
             signer={signer}
             networkId={network.networkId}
+          feeParams={network.feeParams}
             scheme={activeScheme}
             schemes={network.schemes}
-            delayParams={network.delayParams}
             me={current}
             myAccount={myAccount}
             submission={submitted}
-            nextBasePrice={head.nextBasePrice}
             checksOff={checksOff}
             labelOf={labelOf}
             onClose={() => setSheet(undefined)}
@@ -1436,13 +1436,12 @@ export function WalletApp() {
             api={api}
             signer={signer}
             networkId={network.networkId}
+          feeParams={network.feeParams}
             scheme={activeScheme}
             schemes={network.schemes}
-            delayParams={network.delayParams}
             me={current}
             myAccount={myAccount}
             submission={submitted}
-            nextBasePrice={head.nextBasePrice}
             checksOff={checksOff}
             onClose={() => setSheet(undefined)}
             onSent={(entry) => setSent((previous) => withSent(previous, entry))}
@@ -1464,12 +1463,11 @@ export function WalletApp() {
             api={api}
             signer={signer}
             networkId={network.networkId}
+          feeParams={network.feeParams}
             scheme={activeScheme}
-            delayParams={network.delayParams}
             me={active}
             myAccount={myAccount}
             submission={submitted}
-            nextBasePrice={head.nextBasePrice}
             checksOff={checksOff}
             onClose={() => setSheet(undefined)}
             onSent={(entry) => setSent((previous) => withSent(previous, entry))}

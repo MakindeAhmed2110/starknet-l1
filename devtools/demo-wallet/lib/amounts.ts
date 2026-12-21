@@ -68,22 +68,3 @@ export function describeAmountInputError(error: AmountInputError): string {
       return "That is more than the ledger holds.";
   }
 }
-
-/**
- * The price per unit of gas the wallet offers at base price `nextBasePrice` (a decimal string):
- * twice the base price, with a minimum offer of 1.
- */
-export function offeredPrice(nextBasePrice: string): string {
-  return (BigInt(nextBasePrice) * 2n || 1n).toString();
-}
-
-/**
- * `offeredPrice` at base price `nextBasePrice`, or `priority` (a decimal string) where that is
- * higher: the node refuses a priority above the price (`PRIORITY_ABOVE_PRICE`), so a fault that
- * raises the priority past a cap raises the price with it.
- */
-export function offeredPriceAtLeast(nextBasePrice: string, priority: string): string {
-  const offered = BigInt(offeredPrice(nextBasePrice));
-  const floor = BigInt(priority);
-  return (offered > floor ? offered : floor).toString();
-}

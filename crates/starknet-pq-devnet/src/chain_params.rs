@@ -8,15 +8,14 @@ use std::sync::Arc;
 pub use starknet_pq_devnet_accounts::{FUNDED_KEY_TAG, RECOVERED_ACCOUNT_INDEX, has_long_delay};
 use starknet_pq_devnet_accounts::{devnet_seed, funded_policy, funded_seed};
 use starknet_pq_ledger_core::{
-    AccountPolicy, Amount, BLOCK_GAS_LIMIT, DelayParams, GasPrice, NonZeroGasPrice, SigningKey,
-    TipCaps, UNIT_DECIMALS,
+    AccountPolicy, Amount, BLOCK_GAS_LIMIT, DelayParams, FeeParams, GasPrice, SigningKey,
+    UNIT_DECIMALS,
 };
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
 use starknet_pq_p2p::config::{GenesisParams, NodeConfig, ProducerConfig};
 use starknet_pq_p2p::hash::{Address, DomainTag};
 use starknet_pq_p2p::pool::PoolLimits;
-use starknet_pq_p2p::rules::BasePriceRule;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{NetworkId, ProtocolVersion};
@@ -31,12 +30,12 @@ use crate::difficulty_adjustment::DifficultyAdjustment;
 
 /// The one version of the peer protocol a devnet node speaks.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V1;
-/// The most a policy change names as its priority fee per unit of gas, in base units: the
-/// network's [`TipCaps::max_policy_change_tip`]. A placeholder: the production value is open.
-pub const MAX_POLICY_CHANGE_TIP: GasPrice = GasPrice(1_000);
-/// The most an alert names as its priority fee per unit of gas, in base units: the network's
-/// [`TipCaps::max_alert_tip`]. A placeholder: the production value is open.
-const MAX_ALERT_TIP: GasPrice = GasPrice(1_000);
+/// Devnet bids are in STRK base units per gas.
+pub const DEFAULT_FEE_PARAMS: FeeParams =
+    match FeeParams::new(GasPrice(10_000_000_000), GasPrice(200_000_000_000_000)) {
+        Ok(params) => params,
+        Err(_) => panic!("the default prices must be positive and ordered"),
+    };
 /// The most transactions a block holds (`max_txs_per_block`, design §4.5 step 3).
 const MAX_TXS_PER_BLOCK: usize = 1_024;
 /// The block interval of a network that names none, in seconds.
@@ -56,7 +55,7 @@ pub const MIN_DIFFICULTY: u64 = 2;
 /// Blocks per difficulty adjustment: 20 minutes of blocks 20 seconds apart. Bitcoin's 2016 are
 /// two weeks of its blocks; a devnet is watched for hours.
 pub const DIFFICULTY_PERIOD_BLOCKS: u64 = 60;
-/// The reward minted per block, on top of the priority fees of its transactions.
+/// The reward minted per block, on top of the fees of its transactions.
 pub const BLOCK_REWARD: Amount = Amount(1_000_000);
 
 // The genesis block and state of a devnet.
@@ -69,7 +68,7 @@ pub const SIMULATOR_SOURCE: usize = 1;
 /// The faucet and simulator source each start with 10 billion STRK.
 pub const FUNDED_BALANCE: Amount = Amount(10_000_000_000 * 10_u128.pow(UNIT_DECIMALS));
 /// Each simulator worker starts with this amount.
-pub const WORKER_BALANCE: Amount = Amount(1_000_000_000_000_000);
+pub const WORKER_BALANCE: Amount = Amount(1_000 * 10_u128.pow(UNIT_DECIMALS));
 const WORKER_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-WORKER/v0");
 /// Domain tag of the seed of the key a recovery of [`RECOVERED_ACCOUNT_INDEX`] installs,
 /// `H(tag, network id, index, counter)` as a funded account's key seed is under
@@ -96,8 +95,8 @@ const POOL_TX_TTL_SECS: u64 = 3_600;
 /// drop a transaction before a block is likely to take it.
 const POOL_TX_TTL_INTERVALS: u64 = 60;
 /// A transaction that ranks with the sender's pooled one (the same kind of action, and for a
-/// transfer or a policy change the same delay) replaces it only if both its price and its
-/// priority are higher by at least this many percent. One that outranks it needs no bump.
+/// transfer or a policy change the same delay) replaces it only if its price is higher
+/// by at least this many percent. One that outranks it needs no bump.
 const REPLACE_BUMP_PERCENT: u64 = 10;
 /// Records the executor's account cache holds.
 const ACCOUNT_CACHE_SIZE: usize = 100_000;
@@ -111,7 +110,7 @@ const MATURITY_SECS: u64 = 0;
 /// Minimum interval between on-demand template refreshes, in seconds.
 const REBUILD_INTERVAL_SECS: u64 = 1;
 
-/// A development network's id, initial difficulty, minimum gas price, signature schemes,
+/// A development network's id, initial difficulty, gas price bounds, signature schemes,
 /// block interval and difficulty adjustment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainParams {
@@ -119,8 +118,8 @@ pub struct ChainParams {
     /// Expected hashes per block at the genesis block's target, at least [`MIN_DIFFICULTY`].
     /// With a difficulty adjustment it is where the difficulty starts.
     pub difficulty: u64,
-    /// The network's minimum base price per unit of gas, also its price at genesis.
-    pub min_price: NonZeroGasPrice,
+    /// Network bid bounds.
+    pub fee_params: FeeParams,
     /// The signature schemes the network accepts. The funded accounts take them in turn
     /// ([`Self::funded_account`]).
     pub schemes: SchemeSet,
@@ -159,13 +158,12 @@ impl ChainParams {
             .expect("the target of a difficulty from 2 to 2^64 - 1 is in range")
     }
 
-    /// What the devnet picks for its genesis header: the fixed timestamp, the base price and the
+    /// What the devnet picks for its genesis header: the fixed timestamp and the
     /// starting target. The header itself also carries the digest of the network's config
     /// ([`Self::genesis_header`]).
     pub fn genesis_params(&self) -> GenesisParams {
         GenesisParams {
             timestamp: GENESIS_TIMESTAMP,
-            base_price: self.min_price.get(),
             difficulty_target: self.target(),
         }
     }
@@ -173,14 +171,14 @@ impl ChainParams {
     /// The genesis header of this network when its genesis funds `genesis_accounts`: no
     /// parent, no transactions, no reward, and the digest of the network's config in place of a
     /// reward address ([`NodeConfig::genesis_header`]), so that networks that differ in their
-    /// id, schemes, funded accounts or delay parameters have different genesis hashes.
-    /// The header also binds the starting target and the minimum price directly.
+    /// id, schemes, funded accounts, fee or delay parameters have different genesis hashes.
+    /// The header also binds the starting target directly.
     pub fn genesis_header(&self, genesis_accounts: Vec<(Address, Amount)>) -> BlockHeader {
         self.node_config(genesis_accounts, false, None)
             .genesis_header()
     }
 
-    /// Common fee limits and budget for the release phase.
+    /// Budget for the release phase.
     pub fn delay_params(&self) -> DelayParams {
         delay_params()
     }
@@ -235,7 +233,6 @@ impl ChainParams {
             chain_id: CHAIN_ID,
             start_target: self.target(),
             difficulty_adjustment: self.difficulty_adjustment(),
-            base_price: BasePriceRule::constant(self.min_price),
             reward: BLOCK_REWARD,
         }
     }
@@ -258,6 +255,7 @@ impl ChainParams {
             genesis_accounts,
             signature_schemes: self.schemes,
             block_gas_limit: BLOCK_GAS_LIMIT,
+            fee_params: self.fee_params,
             delay_params: self.delay_params(),
             max_txs_per_block: MAX_TXS_PER_BLOCK,
             max_headers_per_reply: 500,
@@ -463,16 +461,9 @@ pub fn account_index(position: usize) -> u64 {
     u64::try_from(position).expect("a funded account index fits in u64")
 }
 
-/// The network caps and release budget. Delays are fixed by the ledger.
+/// Release budget. Delays are fixed by the ledger.
 pub fn delay_params() -> DelayParams {
-    DelayParams::new(
-        TipCaps {
-            max_policy_change_tip: MAX_POLICY_CHANGE_TIP,
-            max_alert_tip: MAX_ALERT_TIP,
-        },
-        BLOCK_GAS_LIMIT,
-    )
-    .expect("a full block holds the heaviest delayed transfer")
+    DelayParams::new(BLOCK_GAS_LIMIT).expect("a full block holds the heaviest delayed transfer")
 }
 
 /// The reward address of the producer numbered `producer_id`: the id in the last eight bytes,
@@ -485,7 +476,7 @@ pub fn reward_address(producer_id: u64) -> Address {
 
 /// What a stored chain of `config`'s network depends on, as one line: the genesis hash, which
 /// covers the network id, the signature schemes, the accounts the genesis state funds, the
-/// minimum price, the delay parameters and the block limits ([`NodeConfig::genesis_header`]), and
+/// price bounds, the delay parameters and the block limits ([`NodeConfig::genesis_header`]), and
 /// `difficulty_adjustment`, the rule the targets of its blocks follow, if it has one, which the
 /// genesis hash does not cover. A data directory is bound to it, so a later run with other
 /// parameters is refused instead of continuing a chain it cannot extend.

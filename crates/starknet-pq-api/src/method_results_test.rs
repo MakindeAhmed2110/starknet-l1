@@ -4,8 +4,9 @@ use proptest::prelude::*;
 use serde_json::{Value, json};
 use starknet_pq_ledger_core::domain_tags::{BLOCK_HASH_TAG, TX_HASH_TAG};
 use starknet_pq_ledger_core::{
-    AccountPolicy, BoundedVec, Delay, GasAmount, GasPrice, LogicalKey, METADATA_BYTES, Metadata,
-    NetworkId, PublicKey, RoleLists, SignatureScheme, TransactionVersion, Triplet, TripletIndex,
+    AccountPolicy, BoundedVec, Delay, DelayParams, FeeParams, GasAmount, GasPrice, LogicalKey,
+    METADATA_BYTES, Metadata, NetworkId, PublicKey, RoleLists, SignatureScheme, TransactionVersion,
+    Triplet, TripletIndex,
 };
 use starknet_pq_ledger_core::{Decode, decode_exact};
 use starknet_pq_ledger_core::{LedgerHash, LedgerHasher};
@@ -25,7 +26,7 @@ use starknet_pq_pow::work::Work;
 use super::*;
 use crate::api_error::Role;
 use crate::hex_param::from_hex;
-use crate::network_info::{API_VERSION, DelayParamsInfo, NetworkInfo};
+use crate::network_info::{API_VERSION, NetworkInfo};
 use crate::policy_state_result::PendingChangeResult;
 
 fn hex_of(byte: u8) -> String {
@@ -50,7 +51,6 @@ fn header() -> BlockHeader {
         tx_list_commitment: Digest([2; 32]),
         release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
         gas_used: GasAmount(52_048),
-        base_price: GasPrice(u128::MAX),
         reward_address: Address(Digest([3; 32])),
         timestamp: 1_764_750_000,
         difficulty_target: CompactTarget::EASIEST,
@@ -82,7 +82,6 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
     let head_result = HeadResult::from(HeadWithHeader {
         head: head(7),
         header: header(),
-        next_base_price: GasPrice(u128::MAX),
     });
     assert_eq!(
         serde_json::to_value(head_result).unwrap(),
@@ -90,7 +89,6 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
             "hash": hex_of(0xaa),
             "height": "7",
             "timestamp": "1764750000",
-            "next_base_price": "340282366920938463463374607431768211455",
         })
     );
 }
@@ -352,7 +350,6 @@ fn body_with(action: Action) -> TxBody {
         sender: Address(Digest([7; 32])),
         nonce: Nonce(3),
         price: GasPrice(30),
-        priority: GasPrice(2),
         action,
         metadata: None,
     }
@@ -431,7 +428,6 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         "parent_hash": hex_of(1),
         "timestamp": "1764750000",
         "gas_used": "52048",
-        "base_price": u128::MAX.to_string(),
         "reward_address": hex_of(3),
         "tx_list_commitment": hex_of(2),
         "release_commitment": hex_of(4),
@@ -457,7 +453,6 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         "sender": hex_of(7),
         "nonce": "3",
         "price": "30",
-        "priority": "2",
         "action":"transfer","triplet_index":0,"transfers": [
             {"recipient": hex_of(8), "amount": "340282366920938463463374607431768211455"},
             {"recipient": hex_of(9), "amount": "1"},
@@ -900,7 +895,6 @@ fn any_header() -> impl Strategy<Value = BlockHeader> {
     (
         any::<[[u8; 32]; 4]>(),
         any::<[u64; 3]>(),
-        any::<u128>(),
         prop_oneof![Just(CompactTarget::EASIEST), Just(CompactTarget::HARDEST)],
     )
         .prop_map(
@@ -912,7 +906,6 @@ fn any_header() -> impl Strategy<Value = BlockHeader> {
                     reward_address,
                 ],
                 [height, gas, timestamp],
-                base_price,
                 difficulty_target,
             )| BlockHeader {
                 parent_hash: BlockHash(Digest(parent_hash)),
@@ -920,7 +913,6 @@ fn any_header() -> impl Strategy<Value = BlockHeader> {
                 tx_list_commitment: Digest(tx_list_commitment),
                 release_commitment: Digest(release_commitment),
                 gas_used: GasAmount(gas),
-                base_price: GasPrice(base_price),
                 reward_address: Address(Digest(reward_address)),
                 timestamp,
                 difficulty_target,
@@ -928,7 +920,7 @@ fn any_header() -> impl Strategy<Value = BlockHeader> {
         )
 }
 
-/// A body of any sender, nonce, prices and metadata, that pays one recipient or raises an
+/// A body of any sender, nonce, price and metadata, that pays one recipient or raises an
 /// alert.
 fn any_body() -> impl Strategy<Value = TxBody> {
     let action = prop_oneof![
@@ -949,20 +941,17 @@ fn any_body() -> impl Strategy<Value = TxBody> {
     (
         any::<[u8; 32]>(),
         any::<u64>(),
-        any::<[u128; 2]>(),
+        any::<u128>(),
         any::<Option<[u8; METADATA_BYTES]>>(),
         action,
     )
-        .prop_map(
-            |(sender, nonce, [price, priority], metadata, action)| TxBody {
-                sender: Address(Digest(sender)),
-                nonce: Nonce(nonce),
-                price: GasPrice(price),
-                priority: GasPrice(priority),
-                metadata: metadata.map(Metadata),
-                ..body_with(action)
-            },
-        )
+        .prop_map(|(sender, nonce, price, metadata, action)| TxBody {
+            sender: Address(Digest(sender)),
+            nonce: Nonce(nonce),
+            price: GasPrice(price),
+            metadata: metadata.map(Metadata),
+            ..body_with(action)
+        })
 }
 
 /// What `spq_getBlock` asks for with `bodies` alone.
@@ -1020,10 +1009,9 @@ const NUMBER_FIELDS: [&str; 10] = [
 
 /// The fields wider than 32 bits that the results of this test hold, none of which is a
 /// number.
-const WIDE_FIELDS: [&str; 26] = [
+const WIDE_FIELDS: [&str; 23] = [
     "amount",
     "balance",
-    "base_price",
     "block_interval_seconds",
     "block_release_gas_limit",
     "depth",
@@ -1034,15 +1022,13 @@ const WIDE_FIELDS: [&str; 26] = [
     "height",
     "level_set_at",
     "lowering_allowed_at",
-    "max_alert_tip",
-    "max_policy_change_tip",
+    "max_price",
+    "min_price",
     "max_future_timestamp_seconds",
     "network_id",
-    "next_base_price",
     "nonce",
     "own_due_at",
     "price",
-    "priority",
     "release_at",
     "replacement_allowed_at",
     "requested_at",
@@ -1061,16 +1047,12 @@ fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
         max_future_timestamp_seconds: DecimalU64(7_200),
         funded_accounts: Some(DecimalU64(8)),
         node_commit: None,
-        delay_params: DelayParamsInfo {
-            max_policy_change_tip: GasPrice(1),
-            max_alert_tip: GasPrice(2),
-            block_release_gas_limit: GasAmount(u64::MAX),
-        },
+        fee_params: FeeParams::new(GasPrice(1), GasPrice(u128::MAX)).unwrap(),
+        delay_params: DelayParams::new(GasAmount(u64::MAX)).unwrap(),
     };
     let head_result = HeadResult::from(HeadWithHeader {
         head: head(7),
         header: header(),
-        next_base_price: GasPrice(1),
     });
     let mut account = AccountAtHead {
         head: head(7),

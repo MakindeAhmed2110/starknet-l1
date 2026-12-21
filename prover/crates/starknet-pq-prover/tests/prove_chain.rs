@@ -30,11 +30,10 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_authorization_proof::AuthorizationEntry;
-use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
+use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_ledger_core::Digest;
-use starknet_pq_ledger_core::NonZeroGasPrice;
 use starknet_pq_net::service::{BlockParts, BlockSelector, NodeHandle};
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::interval_size::IntervalSize;
@@ -73,7 +72,7 @@ fn params() -> ChainParams {
     ChainParams {
         network: NetworkId(44),
         difficulty: TEST_DIFFICULTY,
-        min_price: NonZeroGasPrice::MIN,
+        fee_params: DEFAULT_FEE_PARAMS,
         schemes: SchemeSet::new(&[PROVEN_SCHEME, UNPROVEN_SCHEME]).expect("two distinct schemes"),
         block_interval_secs: 10,
         difficulty_period_blocks: None,

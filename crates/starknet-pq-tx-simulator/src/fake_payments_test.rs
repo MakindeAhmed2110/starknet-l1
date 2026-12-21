@@ -1,4 +1,3 @@
-use starknet_pq_ledger_core::NonZeroGasPrice;
 use starknet_pq_ledger_core::{AccountRecord, RoleLists};
 use starknet_pq_p2p::node::PolicyStateAtHead;
 use starknet_pq_p2p::scheme_set::SchemeSet;
@@ -7,16 +6,22 @@ use starknet_pq_p2p::units::NetworkId;
 use std::ops::Range;
 use std::sync::Arc;
 
-/// The gas of a fabricated payment signed by the owner alone: one signature verification, the
-/// fee's balance change and the transfer's, and a body of 125 bytes at 16 gas a byte.
-const PINNED_GAS: u64 = 50_000 + 2 * 500 + 125 * 16;
-
 use super::*;
 use crate::wallet::{Wallet, WalletConfig, wallet_accounts_from};
-use starknet_pq_devnet::chain_params::{ChainParams, FundedAccounts, WORKER_BALANCE};
+use starknet_pq_devnet::chain_params::{
+    ChainParams, DEFAULT_FEE_PARAMS, FundedAccounts, WORKER_BALANCE,
+};
+
+/// The gas of a fabricated payment signed by the owner alone: one signature verification, the
+/// fee's balance change and the transfer's, and a body of 109 bytes at 16 gas a byte.
+const PINNED_GAS: u64 = 50_000 + 2 * 500 + 109 * 16;
+/// A delayed row and a new recipient on top of the ordinary payment.
+const MAX_OWNER_GAS: u64 = PINNED_GAS + 20_000 + 20_000;
+/// One additional guardian signature.
+const MAX_GUARDED_GAS: u64 = MAX_OWNER_GAS + 50_000;
 
 fn default_payments(accounts: Arc<FundedAccounts>, range: Range<usize>, seed: u64) -> FakePayments {
-    let mut payments = FakePayments::new(seed, NonZeroGasPrice::MIN, false).unwrap();
+    let mut payments = FakePayments::new(seed, DEFAULT_FEE_PARAMS.min_price(), false).unwrap();
     payments.recipients = range.map(|index| accounts.address(index)).collect();
     payments
 }
@@ -26,7 +31,7 @@ fn accounts() -> Arc<FundedAccounts> {
         &ChainParams {
             network: NetworkId(7),
             difficulty: 2,
-            min_price: NonZeroGasPrice::MIN,
+            fee_params: DEFAULT_FEE_PARAMS,
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             block_interval_secs: 10,
             difficulty_period_blocks: None,
@@ -39,7 +44,7 @@ fn accounts() -> Arc<FundedAccounts> {
 #[test]
 #[should_panic(expected = "a payment requires a ready sender and a distinct recipient")]
 fn test_a_single_ready_worker_cannot_make_a_payment() {
-    let mut payments = FakePayments::new(1, NonZeroGasPrice::MIN, false).unwrap();
+    let mut payments = FakePayments::new(1, GasPrice(1), false).unwrap();
     payments.recipients.push(Address::from([1; 32]));
     payments.payment(0, Nonce(0));
 }
@@ -58,32 +63,30 @@ fn the_same_seed_account_and_nonce_give_the_same_payment() {
 }
 
 #[test]
-fn simulator_budgets_the_guardian_and_the_fees_before_the_overdraft() {
-    let affordable = |price| {
-        let min = NonZeroGasPrice::new(GasPrice(price)).unwrap();
-        FakePayments::new(1, min, false).is_some()
-    };
-    // Four fees at p + 20 and one at 2p + 20, plus the outstanding amount.
-    // 143,000 × (6p + 100) + 1,000,000,000 must leave at least one unit to send.
-    assert!(affordable(1_165_499_983));
-    assert!(!affordable(1_165_499_984));
-    assert!(!affordable(u128::MAX / 2));
+fn each_workload_accepts_its_highest_affordable_price_and_rejects_higher_bids() {
+    let single_key_limit =
+        (WORKER_BALANCE.0 - MAX_PAYMENT_AMOUNT.0 - 1) / u128::from(MAX_OWNER_GAS);
+    let mixed_limit = (WORKER_BALANCE.0 - OVERDRAWN_AMOUNT.0 - 1)
+        / (NUM_FIRST_CYCLE_ORDERS * u128::from(MAX_GUARDED_GAS));
+    for (single_key, limit) in [(true, single_key_limit), (false, mixed_limit)] {
+        let accepts_price = |price| FakePayments::new(1, GasPrice(price), single_key).is_some();
+        assert!(accepts_price(limit));
+        assert!(!accepts_price(limit + 1));
+        assert!(!accepts_price(u128::MAX));
+    }
 }
 
 #[test]
 fn payments_are_within_the_fake_limits_and_go_to_another_funded_account() {
     let accounts = accounts();
-    let mut payments =
-        FakePayments::new(1, NonZeroGasPrice::new(GasPrice(7)).unwrap(), false).unwrap();
+    let mut payments = FakePayments::new(1, GasPrice(7), false).unwrap();
     payments.recipients = (0..accounts.len())
         .map(|index| accounts.address(index))
         .collect();
     for account in 0..accounts.len() {
         for nonce in 0..4 {
             let payment = payments.payment(account, Nonce(nonce));
-            assert!((1..=MAX_PAYMENT_PRIORITY.0).contains(&payment.priority.0));
-            // The price leaves room for the whole priority at the highest base price.
-            assert_eq!(payment.price.0, 14 + payment.priority.0);
+            assert_eq!(payment.price, GasPrice(7));
             assert_eq!(payment.transfers.len(), 1);
             let transfer = payment.transfers.as_slice()[0];
             assert!((1..=*MAX_PAYMENT_AMOUNT).contains(&*transfer.amount));
@@ -109,7 +112,6 @@ fn every_payment_has_the_fake_payment_gas() {
             sender: accounts.address(account),
             nonce: Nonce(nonce),
             price: payment.price,
-            priority: payment.priority,
             action: Action::Transfer {
                 triplet_index: TripletIndex::new(0).unwrap(),
                 transfers: payment.transfers,
@@ -178,7 +180,6 @@ fn test_an_account_with_a_long_delay_cancels_a_payment_and_overdraws_another() {
         let expected = if account % 2 == 1 {
             Order::Configure {
                 price: payment.price,
-                priority: payment.priority,
             }
         } else {
             Order::Pay(payment)
@@ -188,18 +189,17 @@ fn test_an_account_with_a_long_delay_cancels_a_payment_and_overdraws_another() {
     }
     for (phase, nonce) in (1..=8).enumerate() {
         // Accounts 3 and 7 wait long: a payment, a cancel, a payment of the overdrawn amount
-        // and an overdraft, the last three at the price and priority of the payment at their
-        // nonce. The cancel and the overdraft go ahead of the other accounts' turns.
+        // and an overdraft. The cancel and the overdraft go ahead of the other accounts' turns.
         for account in [3, 7] {
             let payment = payments.payment(account, Nonce(nonce));
-            let (price, priority) = (payment.price, payment.priority);
+            let price = payment.price;
             let [only] = payment.transfers.as_slice() else {
                 unreachable!("each fabricated payment has one transfer");
             };
             let recipient = only.recipient;
             let expected = match phase % 4 {
                 0 => Order::Pay(payment),
-                1 => Order::Cancel { price, priority },
+                1 => Order::Cancel { price },
                 2 => Order::Pay(Payment {
                     transfers: Transfers::new(vec![Transfer {
                         recipient,
@@ -208,11 +208,7 @@ fn test_an_account_with_a_long_delay_cancels_a_payment_and_overdraws_another() {
                     .unwrap(),
                     ..payment
                 }),
-                _ => Order::Overdraw {
-                    recipient,
-                    price,
-                    priority,
-                },
+                _ => Order::Overdraw { recipient, price },
             };
             assert_eq!(payments.next_order(account, Nonce(nonce)), expected);
             assert_eq!(payments.is_urgent(account, Nonce(nonce)), nonce % 2 == 0);
@@ -232,12 +228,10 @@ fn test_an_account_with_a_long_delay_cancels_a_payment_and_overdraws_another() {
 fn test_account_5_recovers_after_setup_and_then_pays() {
     let mut payments = default_payments(accounts(), 0..8, 3);
     for nonce in 1..=8 {
-        // The recovery takes the price and the priority of the payment at its nonce, and waits
-        // its turn like a payment.
         let payment = payments.payment(5, Nonce(nonce));
-        let (price, priority) = (payment.price, payment.priority);
+        let price = payment.price;
         let expected = if nonce == 1 {
-            Order::Recover { price, priority }
+            Order::Recover { price }
         } else {
             Order::Pay(payment)
         };
@@ -318,10 +312,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
 }
 
 #[test]
-fn test_a_worker_s_overdraft_promises_the_overdraft_amount() {
-    // Account 3, whose transfers wait long, overdraws at the highest price a fabricated payment
-    // names: the overdraft promises more than the network holds, and a worker's balance covers
-    // its fee.
+fn test_a_worker_can_pay_the_overdraft_fee_at_the_default_price() {
     let accounts = accounts();
     let mut wallet = Wallet::new(
         wallet_accounts_from(&accounts, 0),
@@ -331,7 +322,7 @@ fn test_a_worker_s_overdraft_promises_the_overdraft_amount() {
             keep_nonces: 2,
         },
     );
-    let balance = starknet_pq_ledger_core::AccountRecord {
+    let balance = AccountRecord {
         balance: WORKER_BALANCE,
         nonce: Nonce(5),
     };
@@ -344,14 +335,13 @@ fn test_a_worker_s_overdraft_promises_the_overdraft_amount() {
             ..PolicyStateAtHead::default()
         },
     );
-    let highest_price = 2 + MAX_PAYMENT_PRIORITY.0;
+    let price = DEFAULT_FEE_PARAMS.min_price();
     let overdraft = wallet
         .send(
             3,
             Order::Overdraw {
                 recipient: accounts.address(0),
-                price: GasPrice(highest_price),
-                priority: MAX_PAYMENT_PRIORITY,
+                price,
             },
             1_000,
         )
@@ -371,7 +361,7 @@ fn test_a_worker_s_overdraft_promises_the_overdraft_amount() {
 
 #[test]
 fn single_key_workers_only_pay_even_at_setup_recovery_and_overdraft_nonces() {
-    let mut payments = FakePayments::new(1, NonZeroGasPrice::MIN, true).unwrap();
+    let mut payments = FakePayments::new(1, DEFAULT_FEE_PARAMS.min_price(), true).unwrap();
     payments.recipients = (0..6).map(|index| Address::from([index; 32])).collect();
     for account in [1, 3, 5] {
         for nonce in (0..=5).map(Nonce) {
@@ -382,15 +372,4 @@ fn single_key_workers_only_pay_even_at_setup_recovery_and_overdraft_nonces() {
             assert!(!payments.is_urgent(account, nonce));
         }
     }
-}
-
-#[test]
-fn single_key_budget_covers_one_owner_signature_and_the_maximum_payment() {
-    // The first payment reserves 93,000 gas at twice the minimum plus 20 and transfers 100.
-    let affordable = |price| {
-        let min = NonZeroGasPrice::new(GasPrice(price)).unwrap();
-        FakePayments::new(1, min, true).is_some()
-    };
-    assert!(affordable(5_376_344_076));
-    assert!(!affordable(5_376_344_077));
 }

@@ -26,10 +26,6 @@ use starknet_pq_ledger_core::{
 pub(crate) const TEST_NETWORK: NetworkId = NetworkId(1);
 
 pub(crate) const TEST_SCHEME: SignatureScheme = SignatureScheme::SlhBlake2s128s;
-/// The highest base price at which a test transaction pays its whole priority: its price
-/// is this plus its priority. The test rules hold the base price at 1.
-pub(crate) const MAX_BASE_PRICE: u128 = 3;
-
 /// The signing key of test account `seed`, derived on the first call.
 pub(crate) fn signing_key(seed: u8) -> &'static SigningKey {
     static SIGNING_KEYS: [OnceLock<SigningKey>; 256] = [const { OnceLock::new() }; 256];
@@ -160,16 +156,12 @@ pub(crate) fn policy(seeds: &[u8], delay: Delay, watchers: Vec<Address>) -> Acco
     .unwrap()
 }
 
-/// A body of account `from` paying `amount` to account `to`, with a `priority` per unit of
-/// gas and a price that leaves room for all of it at any base price up to
-/// [`MAX_BASE_PRICE`]. Signed by the owner alone, for [`TEST_NETWORK`].
-pub(crate) fn body(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> TxBody {
+pub(crate) fn body(from: u8, nonce: u64, price: u128, to: u8, amount: u128) -> TxBody {
     TxBody {
         version: TransactionVersion::V1,
         sender: address(from),
         nonce: Nonce(nonce),
-        price: GasPrice(MAX_BASE_PRICE + priority),
-        priority: GasPrice(priority),
+        price: GasPrice(price),
         action: Action::Transfer {
             triplet_index: TripletIndex::new(0).unwrap(),
             transfers: Transfers::new(vec![Transfer {
@@ -192,14 +184,8 @@ pub(crate) fn signed_by(signer: u8, body: TxBody) -> Transaction {
 }
 
 /// A transaction of account `from` paying `amount` to account `to`, signed by `from`.
-pub(crate) fn transaction(
-    from: u8,
-    nonce: u64,
-    priority: u128,
-    to: u8,
-    amount: u128,
-) -> Transaction {
-    signed_by(from, body(from, nonce, priority, to, amount))
+pub(crate) fn transaction(from: u8, nonce: u64, price: u128, to: u8, amount: u128) -> Transaction {
+    signed_by(from, body(from, nonce, price, to, amount))
 }
 
 /// `body` under a signature of its sender's that is on another transaction: the key is

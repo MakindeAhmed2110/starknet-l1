@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ActiveAccount, ReplacementKey } from "@/lib/accounts";
-import { type AccountState, DELAY_NAMES, type DelayParams, NodeApi, parseAccount } from "@/lib/nodeApi";
+import { type AccountState, DELAY_NAMES, type FeeParams, NodeApi, parseAccount } from "@/lib/nodeApi";
 import type { SentTransaction } from "@/lib/sentLog";
 import type { ActionPreview, SignedAction } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
@@ -28,9 +28,9 @@ const alone: ActiveAccount = {
 };
 const guarded: ActiveAccount = { ...alone, guardian: { address: GUARDIAN, label: "Account 0", keys: [guardianKey] } };
 
-const PARAMS: DelayParams = {
-  maxPolicyChangeTip: "10",
-  maxAlertTip: "10",
+const PARAMS: FeeParams = {
+  minPrice: "1",
+  maxPrice: "10",
 };
 
 /** A key as the node writes it. */
@@ -69,9 +69,7 @@ const preview: ActionPreview = {
   maxGas: 80_000,
   totalAmount: "0",
   maxFee: "120000",
-  feeAtBasePrice: "120000",
-  burnedAtBasePrice: "60000",
-  tipAtBasePrice: "60000",
+  estimatedFee: "120000",
   balanceAfter: "999880000",
 };
 const signed: SignedAction = { hash: "0x" + "cd".repeat(32), raw: "0x0a0b0c", bodyBytes: 100, transactionBytes: 8_000, signingMs: 260 };
@@ -82,7 +80,7 @@ function node(account: unknown, error?: { code: number; message: string; data?: 
     const calls = [JSON.parse(String(init?.body))].flat() as { id: number; method: string; params?: { address?: string } }[];
     const answers = calls.map((call) => {
       if (call.method === "spq_getHead") {
-        return { jsonrpc: "2.0", id: call.id, result: { hash: ME, height: "119", timestamp: "1050", next_base_price: "1" } };
+        return { jsonrpc: "2.0", id: call.id, result: { hash: ME, height: "119", timestamp: "1050" } };
       }
       if (call.method === "spq_getTransactionStatus") {
         return { jsonrpc: "2.0", id: call.id, result: { head: { hash: "0x" + "22".repeat(32), height: "119" }, inclusion: null } };
@@ -119,10 +117,9 @@ function sheetProps(
     timestamp: 1_050,
     watcherChoices: [TOWER],
 
-    delayParams: PARAMS,
+    feeParams: PARAMS,
     me: account,
     myAccount,
-    nextBasePrice: "1",
     checksOff: options.checksOff ?? false,
     labelOf: (address: string) => (address === TOWER ? "Account 252" : address === GUARDIAN ? "Account 0" : address),
     onClose: () => {},
@@ -643,17 +640,17 @@ describe("PolicySheet", () => {
     expect(signer.signAction).toHaveBeenCalledWith(alone.key, request, { owners: [alone.key], guardians: [] });
   });
 
-  it("signs the same request when the base price moves after review", async () => {
+  it("signs the same request when the network props change after review", async () => {
     const signer = signerMock();
     const props = sheetProps(signer, alone, accountJson(null, 0));
     const { rerender } = render(<PolicySheet {...props} />);
     cancelAndReview();
     await screen.findByRole("button", { name: "Confirm" });
-    rerender(<PolicySheet {...props} nextBasePrice="5" />);
+    rerender(<PolicySheet {...props} feeParams={{ minPrice: "5", maxPrice: "10" }} />);
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
     expect(signer.signAction.mock.calls[0]?.[1]).toBe(signer.previewAction.mock.calls[0]?.[1]);
-    expect(signer.signAction.mock.calls[0]?.[1]).toMatchObject({ price: "2" });
+    expect(signer.signAction.mock.calls[0]?.[1]).toMatchObject({ price: "1" });
   });
 
   it("accepts a full address and a demo account number outside suggestions, catching duplicate and incomplete input", async () => {

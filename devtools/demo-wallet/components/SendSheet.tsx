@@ -7,7 +7,7 @@ import { errorText } from "@/lib/errorText";
 import { useState } from "react";
 
 import { type ActiveAccount, fundedKeyRef, withSender } from "@/lib/accounts";
-import { MAX_AMOUNT, describeAmountInputError, formatAmount, formatCount, offeredPrice, parseAmountInput } from "@/lib/amounts";
+import { MAX_AMOUNT, describeAmountInputError, formatAmount, formatCount, parseAmountInput } from "@/lib/amounts";
 import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
 import {
   type Expectation,
@@ -25,6 +25,7 @@ import {
 import { followedAlertStep } from "@/lib/alerts";
 import {
   type AccountState,
+  type FeeParams,
   type NodeApi,
   accountIn,
   withOwnerKey,
@@ -63,7 +64,7 @@ interface SendSheetProps {
   myAccount: AccountState;
   /** A submission from this wallet still awaiting inclusion for this account. */
   submission?: Pick<SentTransaction, "nonce" | "status"> | undefined;
-  nextBasePrice: string;
+  feeParams: FeeParams;
   /**
    * Whether the wallet's checks are off: it then sends what it would stop, with a fault put in on
    * purpose if one is picked, and shows the node's answer against the one its rules give.
@@ -132,7 +133,7 @@ export function SendSheet(props: SendSheetProps) {
   const polledContext: FaultContext = {
     nonce: props.myAccount.nonce,
     balance: props.myAccount.balance,
-    nextBasePrice: props.nextBasePrice,
+    ...props.feeParams,
     hasPending: props.submission?.nonce === props.myAccount.nonce,
     guardianRequired: rules[index]?.guardianRequired === true,
     hasRecipient: rows.length > 0,
@@ -240,15 +241,14 @@ export function SendSheet(props: SendSheetProps) {
         ...(props.checksOff && transfers.some((transfer) => transfer.amount === "0") ? { allowZeroAmounts: true } : {}),
         ...(byAddress.has(props.me.address) ? { allowSelfTransfer: true } : {}),
         nonce: mine.nonce,
-        price: offeredPrice(props.nextBasePrice),
-        priority: "1",
+        price: props.feeParams.minPrice,
         transfers: transfers.map((transfer) => ({ recipient: transfer.recipient, amount: transfer.amount })),
         ...(metadataInput.kind === "metadata" ? { metadata: metadataInput.metadata } : {}),
       };
       const context: FaultContext = {
         nonce: mine.nonce,
         balance: mine.balance,
-        nextBasePrice: props.nextBasePrice,
+        ...props.feeParams,
         hasPending,
         guardianRequired: row.guardianRequired,
         hasRecipient: transfers.length > 0,
@@ -268,7 +268,6 @@ export function SendSheet(props: SendSheetProps) {
         policy: withOwnerKey(mine.policyState.inForce, props.me.keySlot),
         newRecipients,
         ...(alertStepSeconds === undefined ? {} : { waits: true }),
-        basePrice: props.nextBasePrice,
         balance: mine.balance,
         ...plan.counts,
       });
@@ -501,7 +500,6 @@ export function SendSheet(props: SendSheetProps) {
         {(step.kind === "review" || step.kind === "signing") && (
           <ReviewStep
             review={step.review}
-            nextBasePrice={props.nextBasePrice}
             signing={step.kind === "signing"}
             scheme={step.review.signingMode === "guardian" ? "guardian key" : props.scheme}
             onBack={() => setStep({ kind: "form", error: undefined, busy: false })}
@@ -558,7 +556,6 @@ async function heldExpectation(api: NodeApi, review: Review, hash: string): Prom
 
 function ReviewStep(props: {
   review: Review;
-  nextBasePrice: string;
   signing: boolean;
   scheme: string;
   onBack: () => void;
@@ -598,16 +595,12 @@ function ReviewStep(props: {
       {review.rule && <p>Transfer rule · {review.rule}</p>}
       <p className="note">{timingText(review, many)}</p>
       <dl className="facts">
-        <dt>Fee, at most</dt>
+        <dt>Price per gas</dt>
+        <dd>{formatAmount(review.request.price)}</dd>
+        <dt>Estimated fee</dt>
+        <dd>{formatAmount(preview.estimatedFee)}</dd>
+        <dt>Maximum fee</dt>
         <dd>{formatAmount(preview.maxFee)}</dd>
-        {preview.burnedAtBasePrice !== null && preview.tipAtBasePrice !== null && (
-          <>
-            <dt className="small">Base price</dt>
-            <dd className="small">
-              {formatAmount(props.nextBasePrice)} per gas unit. {formatAmount(preview.burnedAtBasePrice)} burned, {formatAmount(preview.tipAtBasePrice)} to the producer
-            </dd>
-          </>
-        )}
         <dt className="small">Gas</dt>
         <dd className="small">
           {formatCount(preview.gas)}
@@ -629,8 +622,8 @@ function ReviewStep(props: {
       {!covered && (
         <p className={unchecked ? "note warn" : "error"}>
           {preview.waits
-            ? `The balance does not cover a fee of up to ${formatAmount(preview.maxFee)}.`
-            : `The balance does not cover ${formatAmount(preview.totalAmount)} plus a fee of up to ${formatAmount(preview.maxFee)}.`}
+            ? `The balance does not cover an estimated fee of ${formatAmount(preview.estimatedFee)}.`
+            : `The balance does not cover ${formatAmount(preview.totalAmount)} plus an estimated fee of ${formatAmount(preview.estimatedFee)}.`}
         </p>
       )}
       {preview.waits && preview.balanceAfter !== null && BigInt(preview.balanceAfter) < BigInt(preview.totalAmount) && (
@@ -645,9 +638,9 @@ function ReviewStep(props: {
         <dl className="facts unchecked">
           <dt>Fault</dt>
           <dd>{FAULTS.find((fault) => fault.id === review.fault)?.label}</dd>
-          <dt>Nonce, prices</dt>
+          <dt>Nonce</dt>
           <dd className="num">
-            {review.request.nonce} · {formatAmount(review.request.price)} · {formatAmount(review.request.priority)}
+            {review.request.nonce}
           </dd>
           <dt>Expected</dt>
           <dd>{review.expectation.text}</dd>

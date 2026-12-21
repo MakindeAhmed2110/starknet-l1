@@ -38,9 +38,7 @@ use crate::rules::ConsensusRules;
 use crate::storage::{
     AccountRecord, BlockStatus, ChainHead, StateRow, Storage, StoredHeader, WriteOp,
 };
-use crate::transaction::{
-    Action as TxAction, Amount, Nonce, Transaction, TxBody, have_positive_amounts,
-};
+use crate::transaction::{Amount, Nonce, Transaction};
 use crate::transfer_status::{self, DelayedStatus, DelayedStatusError};
 use crate::tx_execution::TxFailure;
 use crate::tx_list_entry::TxListEntry;
@@ -117,8 +115,6 @@ pub enum DisconnectReason {
     InvalidProofOfWork,
     /// A header carrying a target other than the one the difficulty rule prescribes.
     WrongTarget,
-    /// A header carrying a base price other than the one computed from its parent.
-    WrongBasePrice,
     /// A header whose height is not its parent's plus one.
     WrongHeight,
     /// A header whose timestamp is not after its parent's.
@@ -280,12 +276,12 @@ pub enum Refusal {
     InsufficientFunds,
     /// The transaction cannot fit under the pool limits.
     PoolFull,
-    /// Both fee bumps are attainable but the bid falls short.
+    /// The price increase is attainable but the bid falls short.
     ReplacementUnderpriced,
-    /// The action ranks lower or the required bump cannot fit the cap.
+    /// The action ranks lower or the required price exceeds the applicable maximum.
     ReplacementNotAllowed,
     /// Execution rejected the offer at the current head. A different policy or balance
-    /// can change the result. A priority above the network cap always fails.
+    /// can change the result.
     RuleNotMet(TxFailure),
 }
 
@@ -376,7 +372,7 @@ pub struct AddressCandidate {
     /// The height of the candidate's block.
     pub height: Height,
     /// What the block credits the reward address when it is applied (design §6.4): the block
-    /// reward and the priority fees of its transactions.
+    /// reward and the fees of its transactions.
     pub credit: Amount,
     /// The hash of the oldest candidate remembered, which this call made the node forget: the
     /// cap on remembered candidates was reached, which no honest use does, so the caller logs
@@ -390,7 +386,7 @@ impl AddressCandidate {
         let credit = candidate
             .template()
             .content
-            .priority_fees
+            .fees
             .checked_add(rules.block_reward(candidate.header()))
             .ok_or(CandidateRefusal::IncomeOverflows)?;
         Ok(Self {
@@ -410,7 +406,7 @@ pub enum CandidateRefusal {
     /// is stopped, as while a block on the head would be stamped further ahead of the clock
     /// than nodes accept.
     NoTemplate,
-    /// The block reward and the priority fees of the template's transactions pass
+    /// The block reward and the fees of the template's transactions pass
     /// `u128::MAX` together: applying a block of the template would fail (design §4.2).
     IncomeOverflows,
 }
@@ -449,8 +445,7 @@ enum BlockOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BlockRuleFailure {
     GasAboveLimit,
-    PriceBelowBase,
-    NonPositiveAmount,
+    InvalidBody,
     MissingTx,
 }
 
@@ -1320,20 +1315,6 @@ fn check_timestamp(header: &BlockHeader, parent: &StoredHeader) -> Result<(), He
         return Err(HeaderRefusal::Violation(
             DisconnectReason::TimestampPastBound,
         ));
-    }
-    Ok(())
-}
-
-/// The stateless rules one transaction of a block must meet (design §4.1): the second half of
-/// the Price rule and the Amount rule.
-fn check_tx_rules(header: &BlockHeader, body: &TxBody) -> Result<(), BlockRuleFailure> {
-    if body.price < header.base_price {
-        return Err(BlockRuleFailure::PriceBelowBase);
-    }
-    if let TxAction::Transfer { transfers, .. } = &body.action
-        && !have_positive_amounts(transfers.as_slice())
-    {
-        return Err(BlockRuleFailure::NonPositiveAmount);
     }
     Ok(())
 }

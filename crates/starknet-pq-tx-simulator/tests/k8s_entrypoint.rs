@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::process::Command as Process;
 use std::time::Duration;
 
-use starknet_pq_devnet::chain_params::reward_address;
+use starknet_pq_devnet::chain_params::{DEFAULT_FEE_PARAMS, reward_address};
 use starknet_pq_devnet::cli::{Command, parse_args};
 use starknet_pq_devnet::devnet_producer::DevnetConfig;
 use starknet_pq_devnet::mining_rpc_config::DEFAULT_MINING_LISTEN;
@@ -391,6 +391,7 @@ fn test_the_network_s_block_interval_and_start_difficulty_reach_every_pod() {
     let settings = [
         ("BLOCK_INTERVAL_SECS", "60"),
         ("MIN_PRICE", "7"),
+        ("MAX_PRICE", "99"),
         ("TXS_PER_BLOCK", "141"),
     ];
     let mut producer_env = vec![("ROLE", "producer"), ("POD_NAME", "producer-1")];
@@ -401,7 +402,8 @@ fn test_the_network_s_block_interval_and_start_difficulty_reach_every_pod() {
     // All are of the same network.
     assert_eq!(producer.params, tx_simulator.params);
     assert_eq!(producer.params.block_interval_secs, 60);
-    assert_eq!(producer.params.min_price.get().0, 7);
+    assert_eq!(producer.params.fee_params.min_price().0, 7);
+    assert_eq!(producer.params.fee_params.max_price().0, 99);
     assert_eq!(producer.params.difficulty, 5000);
     // A pod's difficulty is adjusted: the entrypoint has no way to fix it.
     assert_eq!(producer.params.difficulty_period_blocks, Some(60));
@@ -416,6 +418,7 @@ fn test_the_network_s_block_interval_and_start_difficulty_reach_every_pod() {
     let default = parsed(&default_env);
     assert_eq!(default.params.block_interval_secs, 20);
     assert_eq!(default.params.difficulty, 36_000_000);
+    assert_eq!(default.params.fee_params, DEFAULT_FEE_PARAMS);
     assert_eq!(
         parsed_simulator(&default_env).payment_interval,
         Duration::from_secs(4)
@@ -447,6 +450,7 @@ fn test_the_network_configuration_sets_twenty_seconds_per_block_without_the_simu
             "BLOCK_INTERVAL_SECS",
             "DIFFICULTY",
             "MIN_PRICE",
+            "MAX_PRICE",
             "SCHEME",
             "PRODUCERS",
             "PORT",
@@ -470,6 +474,7 @@ fn test_the_network_configuration_sets_twenty_seconds_per_block_without_the_simu
     assert_eq!(tx_simulator.params.block_interval_secs, 20);
     assert_eq!(tx_simulator.params.difficulty_period_blocks, Some(60));
     assert_eq!(tx_simulator.params.difficulty, 36_000_000);
+    assert_eq!(tx_simulator.params.fee_params, DEFAULT_FEE_PARAMS);
     assert_eq!(tx_simulator.api_listen, None);
     assert_eq!(tx_simulator.peer_names.len(), 3);
     assert_eq!(

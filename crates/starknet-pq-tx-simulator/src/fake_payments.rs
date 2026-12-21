@@ -4,14 +4,13 @@
 //! that fail at release, and for the account with recovery on, one recovery by its
 //! guardian. They exercise relay, signature verification, the pool, templates, the executor
 //! and its release phase.
-//! The `MAX_PAYMENT_*` bounds and [`OVERDRAWN_AMOUNT`] shape the fabricated payments; they are
-//! not protocol values.
+//! The simulator bids the network minimum on every order.
 
 use std::time::Duration;
 
 use starknet_pq_ledger_core::{
-    GasAmount, GasPrice, NonZeroGasPrice, RoleLists, TransactionVersion, TripletIndex,
-    action_max_cost, action_max_gas, num_required_signatures,
+    GasAmount, GasPrice, RoleLists, TransactionVersion, TripletIndex, UNIT_DECIMALS,
+    action_max_gas, num_required_signatures,
 };
 use starknet_pq_p2p::hash::Address;
 use starknet_pq_p2p::transaction::{
@@ -21,20 +20,21 @@ use starknet_pq_p2p::transaction::{
 use crate::wallet::{OVERDRAFT_AMOUNT, Order, Payment};
 use crate::wallet_loop::OrderSource;
 use starknet_pq_devnet::chain_params::{
-    BLOCK_REWARD, FUNDED_BALANCE, MAX_POLICY_CHANGE_TIP, NUM_FUNDED_ACCOUNTS,
-    RECOVERED_ACCOUNT_INDEX, WORKER_BALANCE, account_index, has_long_delay,
+    BLOCK_REWARD, FUNDED_BALANCE, NUM_FUNDED_ACCOUNTS, RECOVERED_ACCOUNT_INDEX, WORKER_BALANCE,
+    account_index, has_long_delay,
 };
 
 /// Amounts are drawn from `1..=MAX_PAYMENT_AMOUNT`.
 const MAX_PAYMENT_AMOUNT: Amount = Amount(100);
-/// Priorities per unit of gas are drawn from `1..=MAX_PAYMENT_PRIORITY`.
-const MAX_PAYMENT_PRIORITY: GasPrice = GasPrice(20);
-// A change, a recovery included, takes the priority of the payment it stands in place of, so
-// the cap of a change holds every priority drawn.
-const _: () = assert!(MAX_PAYMENT_PRIORITY.0 <= MAX_POLICY_CHANGE_TIP.0);
-/// The payment a release phase pays before it drops the overdraft that follows it: a
-/// millionth of a worker's balance.
-pub const OVERDRAWN_AMOUNT: Amount = Amount(1_000_000_000);
+/// Setup, payment, cancellation, payment and overdraft.
+const NUM_FIRST_CYCLE_ORDERS: u128 = 5;
+/// The 1 STRK payment queued just before the overdraft.
+pub const OVERDRAWN_AMOUNT: Amount = Amount(10_u128.pow(UNIT_DECIMALS));
+/// Leave one base unit after the largest single-key payment and its fee.
+const SINGLE_KEY_FEE_BUDGET: Amount = Amount(WORKER_BALANCE.0 - MAX_PAYMENT_AMOUNT.0 - 1);
+/// Leave one base unit after the 1 STRK payment and the fees for the first mixed cycle.
+const MIXED_FEE_BUDGET_PER_ORDER: Amount =
+    Amount((WORKER_BALANCE.0 - OVERDRAWN_AMOUNT.0 - 1) / NUM_FIRST_CYCLE_ORDERS);
 // No devnet account covers an overdraft at its release, whatever it receives while the
 // overdraft waits: genesis funds the funded accounts, and every block of a height a header
 // can name mints at most its reward. Fees move existing funds and mint nothing.
@@ -48,30 +48,23 @@ pub const MIN_PAYMENT_INTERVAL: Duration = Duration::from_millis(10);
 /// after its owner installs the guardian and recovery delay.
 pub const RECOVERY_NONCE: Nonce = Nonce(1);
 
-/// The gas of a fabricated payment from an account whose transfers do not wait: one
-/// transfer to a funded recipient, signed by the owner. An account whose transfers wait
-/// (every other funded account) pays its guardian's signature and the weight of its
-/// release on top. It is computed on a stand-in body with different sender and recipient
-/// addresses, with [`action_least_gas`], which charges no record creation whatever the
-/// recipient. The body's encoding is fixed-width, so the network, the sender, the recipient,
-/// the nonce, the amount and the priority do not change it.
+/// Gas for one owner-signed payment to an existing worker without delay.
 pub fn fake_payment_gas() -> GasAmount {
-    action_least_gas(&sample_payment(MAX_PAYMENT_PRIORITY, MAX_PAYMENT_AMOUNT))
+    action_least_gas(&sample_payment())
 }
 
-/// One transfer at the maximum priority for computing gas and the initial budget.
-fn sample_payment(price: GasPrice, amount: Amount) -> TxBody {
+/// One transfer for gas estimates. The price and amount have fixed widths.
+fn sample_payment() -> TxBody {
     TxBody {
         version: TransactionVersion::V1,
         sender: Address::default(),
         nonce: Nonce(1),
-        price,
-        priority: MAX_PAYMENT_PRIORITY,
+        price: GasPrice(1),
         action: Action::Transfer {
             triplet_index: TripletIndex::new(0).expect("the initial transfer row"),
             transfers: Transfers::new(vec![Transfer {
                 recipient: Address::from([1; 32]),
-                amount,
+                amount: MAX_PAYMENT_AMOUNT,
             }])
             .expect("one transfer is within the limit"),
         },
@@ -85,38 +78,28 @@ pub(crate) struct FakePayments {
     pub(crate) recipients: Vec<Address>,
     single_key: bool,
     seed: u64,
-    /// Twice the network's minimum, leaving room for the whole priority.
-    max_base_price: GasPrice,
+    price: GasPrice,
 }
 
 impl FakePayments {
-    /// Returns `None` if a fresh worker cannot cover the first cycle at `min_price`.
-    pub(crate) fn new(seed: u64, min_price: NonZeroGasPrice, single_key: bool) -> Option<Self> {
-        let max_base_price = min_price.get().checked_add(min_price.get())?;
-        let price = max_base_price.checked_add(MAX_PAYMENT_PRIORITY)?;
-        // A single-key worker only needs its first payment. In the mixed workload
-        // reserve four earlier fees and the outstanding amount before the overdraft.
-        let amount = if single_key {
-            MAX_PAYMENT_AMOUNT
+    /// Returns `None` if a fresh worker cannot cover its first payment or mixed cycle at `price`.
+    pub(crate) fn new(seed: u64, price: GasPrice, single_key: bool) -> Option<Self> {
+        let fee_budget = if single_key {
+            SINGLE_KEY_FEE_BUDGET
         } else {
-            OVERDRAWN_AMOUNT
+            MIXED_FEE_BUDGET_PER_ORDER
         };
-        let body = sample_payment(price, amount);
         let roles = RoleLists::from_single_signers(Some(()), (!single_key).then_some(()));
-        let gas = action_max_gas(&body, num_required_signatures(&roles));
-        let mut budget = action_max_cost(&body, gas)?;
-        if !single_key {
-            let fee = gas.checked_mul(min_price.get().checked_add(body.priority)?)?;
-            budget = budget.checked_add(Amount(fee.0.checked_mul(4)?))?;
-        }
-        if budget >= WORKER_BALANCE {
+        let gas = action_max_gas(&sample_payment(), num_required_signatures(&roles));
+        let max_affordable_price = GasPrice(fee_budget.0 / u128::from(gas.0));
+        if price > max_affordable_price {
             return None;
         }
         Some(Self {
             recipients: Vec::new(),
             single_key,
             seed,
-            max_base_price,
+            price,
         })
     }
 
@@ -139,24 +122,20 @@ impl FakePayments {
             .checked_add(offset)
             .expect("two bounded worker indices fit")
             % num_accounts;
-        let priority = GasPrice(generator.in_range(1, MAX_PAYMENT_PRIORITY.0));
         Payment {
             transfers: Transfers::new(vec![Transfer {
                 recipient: self.recipients[recipient],
                 amount: Amount(generator.in_range(1, *MAX_PAYMENT_AMOUNT)),
             }])
             .expect("one transfer is within the limit"),
-            price: self
-                .max_base_price
-                .checked_add(priority)
-                .expect("the maximum priority fits at construction"),
-            priority,
+            price: self.price,
             // The simulator has nothing to say to a reader of its payments.
             metadata: None,
         }
     }
 
-    /// Odd accounts first install their policy at nonce zero. Account [`RECOVERED_ACCOUNT_INDEX`]
+    /// Single-key workers only send payments. In the mixed workload, odd accounts first
+    /// install their policy at nonce zero. Account [`RECOVERED_ACCOUNT_INDEX`]
     /// sends, at [`RECOVERY_NONCE`], a recovery ([`Order::Recover`]): its guardian alone makes the
     /// account's recovery key its one key, and the transaction simulator's wallet signs its later
     /// payments with that key once the recovery is in force. One whose transfers wait long
@@ -170,24 +149,21 @@ impl FakePayments {
     ///    holds: a release phase pays that payment, then always drops the overdraft for
     ///    insufficient funds. The overdraft uses the payment's ordinary funded recipient.
     ///
-    /// A recovery, a change and an overdraft take the price and the priority of the payment at
-    /// their nonce.
-    ///
     /// `account` is a position among the paying accounts; what an account does follows from its
     /// index.
     fn order(&self, account: usize, nonce: Nonce) -> Order {
-        let mut payment = self.payment(account, nonce);
         if self.single_key {
-            return Order::Pay(payment);
+            return Order::Pay(self.payment(account, nonce));
         }
-        let (price, priority) = (payment.price, payment.priority);
+        let price = self.price;
         let index = account_index(account);
         if *nonce == 0 && index % 2 == 1 {
-            return Order::Configure { price, priority };
+            return Order::Configure { price };
         }
         if index == RECOVERED_ACCOUNT_INDEX && nonce == RECOVERY_NONCE {
-            return Order::Recover { price, priority };
+            return Order::Recover { price };
         }
+        let mut payment = self.payment(account, nonce);
         if !has_long_delay(index) {
             return Order::Pay(payment);
         }
@@ -197,7 +173,7 @@ impl FakePayments {
         let recipient = only.recipient;
         match *nonce % 4 {
             1 => Order::Pay(payment),
-            2 => Order::Cancel { price, priority },
+            2 => Order::Cancel { price },
             3 => {
                 payment.transfers = Transfers::new(vec![Transfer {
                     recipient,
@@ -206,11 +182,7 @@ impl FakePayments {
                 .expect("one transfer is within the limit");
                 Order::Pay(payment)
             }
-            _ => Order::Overdraw {
-                recipient,
-                price,
-                priority,
-            },
+            _ => Order::Overdraw { recipient, price },
         }
     }
 }
@@ -236,7 +208,7 @@ fn follows_a_payment(index: u64, nonce: Nonce) -> bool {
 }
 
 /// SplitMix64, the generator of Steele, Lea and Flood (2014); its output is uniform enough
-/// for fabricated amounts and priorities.
+/// for choosing recipients and amounts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SplitMix64(u64);
 

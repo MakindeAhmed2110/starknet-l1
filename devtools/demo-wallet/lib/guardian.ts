@@ -309,7 +309,6 @@ export async function reviewRequest(wallet: GuardianWallet, file: File, me: Acti
     network: network.networkId,
     nonce: tx.nonce,
     price: tx.price,
-    priority: tx.priority,
     signingMode: row.ownerThreshold ? "both" : "guardian",
     sender: tx.sender,
     ...(tx.metadata === null ? {} : { metadata: tx.metadata }),
@@ -333,7 +332,6 @@ export async function reviewRequest(wallet: GuardianWallet, file: File, me: Acti
   const alert = tx.action === "transfer" ? await followedAlertStep(api, account) : undefined;
   const preview = await signer.previewAction(key, request, {
     policy: before,
-    basePrice: "0",
     balance: account.balance,
     newRecipients,
     ...(alert === undefined ? {} : { waits: true }),
@@ -347,7 +345,8 @@ export async function reviewRequest(wallet: GuardianWallet, file: File, me: Acti
     row,
     before,
     numGuardianSignatures: keys.length,
-    fee: preview.maxFee,
+    estimatedFee: preview.estimatedFee,
+    maxFee: preview.maxFee,
     waits: preview.waits,
     async approve() {
       await fresh();

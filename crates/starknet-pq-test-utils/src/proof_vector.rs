@@ -18,8 +18,7 @@ pub fn proof_vector_inputs() -> [(TxHash, SigningKey); 2] {
         0xca, 0xf4, 0xc9, 0x8a, 0x19, 0x2b, 0xfe, 0x9b, 0x19, 0x28, 0xef, 0x2d, 0xc1, 0x7e, 0x0d,
         0x98, 0x7b,
     ]);
-    // The first fake account drew 48 bytes, then five u64 draws for the action kind,
-    // delay, nonce, price and priority. The second account therefore starts at byte 88.
+    // The two fixed signing seeds start at offsets 0 and 88 of this stream.
     let mut stream = FakeRng::from_seed(41);
     let scheme = SignatureScheme::SlhBlake2s128s;
     let first_key = SigningKey::from_seed(scheme, &stream.bytes(scheme.seed_bytes()))

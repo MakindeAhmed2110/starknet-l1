@@ -19,7 +19,7 @@ import {
 } from "@/lib/accounts";
 import { isRecoveryRow, makeNewKeys, type NewKey, newKeysLine, theNewKeys, withNewKeys, withRecoveryRow } from "@/lib/recovery";
 import { KeySchemes } from "./SchemeSelect";
-import { formatAmount, formatCount, offeredPriceAtLeast } from "@/lib/amounts";
+import { formatAmount, formatCount } from "@/lib/amounts";
 import {
   CHANGE_FAULTS,
   MAX_TEST_THRESHOLD,
@@ -41,7 +41,7 @@ import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
 import { type Expectation, pendingStop, refused, tamperRaw } from "@/lib/faults";
 import {
   type AccountState,
-  type DelayParams,
+  type FeeParams,
   MAX_GUARDIAN_SIGNATURES,
   MAX_KEYS,
   MAX_TRIPLETS,
@@ -73,14 +73,13 @@ interface PolicySheetProps {
   guardianChoices?: string[];
   watcherChoices: string[];
 
-  delayParams: DelayParams;
+  feeParams: FeeParams;
   /** The account whose policy changes. */
   me: ActiveAccount;
   /** The account as last read. */
   myAccount: AccountState;
   /** A submission from this wallet still awaiting inclusion for this account. */
   submission?: Pick<SentTransaction, "nonce" | "status"> | undefined;
-  nextBasePrice: string;
   /** Whether the wallet's checks are off: it then sends what it would stop, with a fault if one is picked. */
   checksOff: boolean;
   /** How the wallet names an address: "Account 504", or its short form. */
@@ -210,7 +209,7 @@ function PolicyEditor(props: PolicySheetProps) {
     policy,
     pending: policyState.pendingChange,
     now: props.timestamp,
-    params: props.delayParams,
+    params: props.feeParams,
   };
   const recovery = form.changePolicyTriplets.some(isRecoveryRow);
   const firstChange = form.changePolicyTriplets[0];
@@ -293,14 +292,14 @@ function PolicyEditor(props: PolicySheetProps) {
         fault,
         {
           nonce: mine.nonce,
-          priority: "1",
+          price: props.feeParams.minPrice,
           signingMode: row.guardianRequired ? "both" : "owner",
           tripletIndex: index,
           proposedPolicy,
         },
         context,
       );
-      const request = withSender(props.me, actionOf(draft, props.networkId, props.nextBasePrice));
+      const request = withSender(props.me, actionOf(draft, props.networkId));
       if (props.checksOff) {
         const reason = await props.signer.checkPolicy(draft.proposedPolicy);
         if (reason !== null) {
@@ -322,7 +321,6 @@ function PolicyEditor(props: PolicySheetProps) {
       const plan = await prepareSigning(props, mine, request);
       const preview = await props.signer.previewAction(props.me.key, request, {
         policy,
-        basePrice: props.nextBasePrice,
         balance: mine.balance,
         ...plan.counts,
       });
@@ -945,6 +943,8 @@ function ReviewStep(props: {
           </span>
         </summary>
         <dl className="facts">
+          <dt>Price per gas</dt>
+          <dd>{formatAmount(review.draft.price)}</dd>
           <dt>Gas</dt>
           <dd>{formatCount(preview.gas)}</dd>
           <dt>Balance after</dt>
@@ -953,7 +953,7 @@ function ReviewStep(props: {
       </details>
       {!covered && (
         <p className={unchecked ? "note warn" : "error"}>
-          The balance does not cover a fee of up to {formatAmount(preview.maxFee)}.
+          The balance does not cover a fee of {formatAmount(preview.estimatedFee)}.
         </p>
       )}
       {review.warnings.map((warning) => (
@@ -965,9 +965,9 @@ function ReviewStep(props: {
         <dl className="facts unchecked">
           <dt>Fault</dt>
           <dd>{CHANGE_FAULTS.find((fault) => fault.id === review.fault)?.label}</dd>
-          <dt>Nonce, priority, signers</dt>
+          <dt>Nonce, signers</dt>
           <dd className="num">
-            {review.draft.nonce} · {formatAmount(review.draft.priority)} · {review.draft.signingMode}
+            {review.draft.nonce} · {review.draft.signingMode}
           </dd>
           <dt>Expected</dt>
           <dd>{review.expectation.text}</dd>
@@ -982,16 +982,11 @@ function ReviewStep(props: {
   );
 }
 
-/**
- * The action of `draft` on network `networkId`, at twice the next base price (or 1), as Send prices a
- * payment, and at least at its priority, which the node refuses above the price.
- */
-function actionOf(draft: ChangeDraft, networkId: number, nextBasePrice: string): ActionRequest {
+function actionOf(draft: ChangeDraft, networkId: number): ActionRequest {
   return {
     network: networkId,
     nonce: draft.nonce,
-    price: offeredPriceAtLeast(nextBasePrice, draft.priority),
-    priority: draft.priority,
+    price: draft.price,
     signingMode: draft.signingMode,
     action: { kind: "changePolicy", proposedPolicy: draft.proposedPolicy, tripletIndex: draft.tripletIndex },
   };

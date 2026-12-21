@@ -4,7 +4,7 @@
 use core::cmp::Ordering;
 use core::fmt;
 
-use starknet_pq_ledger_core::{Delay, GasPrice, TipCaps};
+use starknet_pq_ledger_core::{Delay, GasPrice};
 
 /// An action resolved against the policy in force. Delays exclude watcher effects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,8 +18,7 @@ pub enum PoolAction {
 }
 
 impl PoolAction {
-    /// Compare action priority before considering fees. A shorter delay wins
-    /// within the same action. Two alerts always compete on fees.
+    /// Compare action and base delay. A tie goes to the price comparison.
     fn priority_against(self, old: Self) -> Ordering {
         match (self, old) {
             (Self::Transfer(new), Self::Transfer(old))
@@ -36,44 +35,34 @@ impl PoolAction {
 pub struct ReplacementBid {
     /// Kind and base delay at this head.
     pub action: PoolAction,
-    /// Maximum price per gas unit.
+    /// Bid price per gas unit.
     pub price: GasPrice,
-    /// Maximum tip per gas unit.
-    pub priority: GasPrice,
 }
 
 impl ReplacementBid {
     /// Compare a new bid with a valid pooled bid of the same sender and nonce.
     /// Recheck the old bid at the same timestamp before calling. A stale bid
-    /// does not compete. Admission checks the submitted tip against its cap first.
+    /// does not compete.
     ///
     /// # Errors
     ///
-    /// Returns [`ReplacementRefusal::NotAllowed`] when action priority or the
-    /// required fee floor rules out replacement. For an attainable fee floor,
-    /// both price and priority must meet it or [`ReplacementRefusal::Underpriced`]
-    /// is returned.
+    /// Returns [`ReplacementRefusal::NotAllowed`] for lower priority or an impossible
+    /// price bump, and [`ReplacementRefusal::Underpriced`] if the bid falls short.
     pub fn replaces(
         self,
         old: Self,
         bump_percent: u64,
-        caps: TipCaps,
+        max_price: GasPrice,
     ) -> Result<(), ReplacementRefusal> {
         match self.action.priority_against(old.action) {
             Ordering::Greater => return Ok(()),
             Ordering::Less => return Err(ReplacementRefusal::NotAllowed),
             Ordering::Equal => {}
         }
-        let cap = match self.action {
-            PoolAction::Transfer(_) => GasPrice(u128::MAX),
-            PoolAction::Alert => caps.max_alert_tip,
-            PoolAction::ChangePolicy(_) => caps.max_policy_change_tip,
-        };
-        let price = minimum_bump(old.price, bump_percent).ok_or(ReplacementRefusal::NotAllowed)?;
-        let priority = minimum_bump(old.priority, bump_percent)
-            .filter(|required| *required <= cap)
+        let required = minimum_bump(old.price, bump_percent)
+            .filter(|price| self.action == PoolAction::Alert || *price <= max_price)
             .ok_or(ReplacementRefusal::NotAllowed)?;
-        if self.price < price || self.priority < priority {
+        if self.price < required {
             return Err(ReplacementRefusal::Underpriced);
         }
         Ok(())
@@ -83,7 +72,7 @@ impl ReplacementBid {
 /// Why a competing bid cannot take the existing bid's place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplacementRefusal {
-    /// Lower action rank, longer delay, or an unattainable minimum fee.
+    /// Lower action rank, longer delay, or an unattainable price bump.
     NotAllowed,
     /// A required increase was possible but the new bid fell short.
     Underpriced,
@@ -93,7 +82,7 @@ impl fmt::Display for ReplacementRefusal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotAllowed => formatter.write_str("replacement is not allowed"),
-            Self::Underpriced => formatter.write_str("replacement fee increase is insufficient"),
+            Self::Underpriced => formatter.write_str("replacement price increase is insufficient"),
         }
     }
 }

@@ -14,7 +14,6 @@
 //! Gas costs and limits are provisional.
 
 use crate::delayed_transfer::DelayedTransfer;
-use crate::fee::max_fee;
 use crate::quantities::GasAmount;
 use crate::transaction::{
     Action, Address, Amount, MAX_RECIPIENTS, MAX_TX_BODY_BYTES, Transfer, Transfers, TxBody,
@@ -301,7 +300,7 @@ pub fn action_max_gas(body: &TxBody, num_signatures: NumRequiredSignatures) -> G
 /// delayed payment to succeed at release even though inclusion only costs its fee.
 /// Returns `None` if the maximum fee, total principal or their sum overflows `u128`.
 pub fn action_max_cost(body: &TxBody, gas: GasAmount) -> Option<Amount> {
-    let fees = max_fee(gas, body.price)?;
+    let fees = gas.checked_mul(body.price)?;
     match &body.action {
         Action::Transfer { transfers, .. } => total_amount(transfers.as_slice())?.checked_add(fees),
         Action::ChangePolicy { .. } | Action::Alert { .. } => Some(fees),

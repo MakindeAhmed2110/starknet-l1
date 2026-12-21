@@ -16,7 +16,7 @@ const network: NetworkInfo = {
   blockIntervalSeconds: 10,
   maxFutureTimestampSeconds: 60,
   fundedAccounts: 512,
-  delayParams: { maxPolicyChangeTip: "10", maxAlertTip: "10" },
+  feeParams: { minPrice: "1", maxPrice: "10" },
   nodeCommit: undefined,
 };
 const address = hex("ab");
@@ -36,7 +36,6 @@ const request = paymentAction(
     network: 1,
     nonce: 1,
     price: "2",
-    priority: "1",
     transfers: [{ recipient: hex("33"), amount: "5" }],
   },
   "both",
@@ -83,7 +82,7 @@ function fixture() {
   } as unknown as TransactionView;
   const signAction = vi.fn(async () => ({ hash, raw: "0x03" }));
   const decodeTransaction = vi.fn(async () => tx);
-  const previewAction = vi.fn(async () => ({ maxFee: "206000" }));
+  const previewAction = vi.fn(async () => ({ estimatedFee: "205488", maxFee: "285488" }));
   const signer = {
     unsignedAction: async () => ({ hash, raw: "0x01" }),
     decodeTransaction,
@@ -221,7 +220,7 @@ describe("guardian approval", () => {
     tx.guardianSigners = [];
     await expect(reviewRequest(wallet, file(), me)).rejects.toThrow("active guardian");
     const review = await reviewRequest(wallet, file(), selected);
-    expect(review.fee).toBe("206000");
+    expect(review).toMatchObject({ estimatedFee: "205488", maxFee: "285488" });
     sender.policyState.inForce = { ...sender.policyState.inForce, transferTriplets: initialPolicy().transferTriplets };
     await expect(review.approve()).rejects.toThrow("policy changed");
     await expect(reviewRequest(wallet, file(), selected)).rejects.toThrow("does not support");

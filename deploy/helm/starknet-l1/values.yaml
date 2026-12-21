@@ -18,7 +18,7 @@ images:
 
 # The network's parameters, in the ConfigMap every pod reads. They MUST be identical in the
 # values of every cluster of the network: a node with another one is on another chain. A change
-# to id, scheme, blockIntervalSecs, difficulty or minPrice makes another chain, which the
+# to id, scheme, blockIntervalSecs, difficulty, minPrice or maxPrice makes another chain, which the
 # volumes of the old one refuse (deploy/k8s/README.md, "Start over").
 network:
   id: "1"
@@ -29,8 +29,9 @@ network:
   blockIntervalSecs: 20
   # Expected hashes per block at the start; the difficulty adjustment corrects it.
   difficulty: "36000000"
-  # Minimum base units per unit of gas.
-  minPrice: "1"
+  # Bid bounds in base units per gas. Alerts have no maximum.
+  minPrice: "10000000000"
+  maxPrice: "200000000000000"
   # standard, insecure-test or none. Every node and the prover must agree.
   proofs: standard
   # Nodes but producer 1 drop the signatures a verified proof covers.

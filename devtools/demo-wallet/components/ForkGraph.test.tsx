@@ -14,7 +14,7 @@ afterEach(() => {
 const parent = { height: 0, hash: "genesis", parentHash: "zero" };
 const a = { height: 1, hash: "aaaa", parentHash: parent.hash };
 const b = { height: 1, hash: "bbbb", parentHash: parent.hash };
-const head = { ...a, timestamp: 100, nextBasePrice: "1" };
+const head = { ...a, timestamp: 100 };
 const snapshot = { head, current: [parent, a], blocks: [b], truncated: false, olderHeight: null, newerHeight: null };
 
 function Graph({ api, current, head, selected }: {

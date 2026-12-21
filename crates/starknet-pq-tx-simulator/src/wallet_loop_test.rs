@@ -172,10 +172,7 @@ async fn test_a_refresh_carries_a_pending_change_through_to_the_hold() {
     wallet.observe_account(0, record(1), 1_000, |_| true);
     wallet.observe_policy_state(0, observed(delayed_account().policy().clone()));
 
-    let cancel = Order::Cancel {
-        price: GasPrice(3),
-        priority: GasPrice(1),
-    };
+    let cancel = Order::Cancel { price: GasPrice(3) };
     wallet.send(0, cancel, 1_000).unwrap();
     let wallet = Arc::new(Mutex::new(wallet));
     let address = lock(&wallet).address(0);
@@ -284,10 +281,7 @@ fn test_an_urgent_order_goes_first_until_it_fails_and_the_others_take_turns() {
     }
     impl OrderSource for UrgentAt {
         fn next_order(&mut self, _account: usize, _nonce: Nonce) -> Order {
-            Order::Cancel {
-                price: GasPrice(3),
-                priority: GasPrice(1),
-            }
+            Order::Cancel { price: GasPrice(3) }
         }
         fn is_urgent(&self, account: usize, nonce: Nonce) -> bool {
             account == self.account && nonce == self.nonce
@@ -308,10 +302,7 @@ fn test_an_urgent_order_goes_first_until_it_fails_and_the_others_take_turns() {
             super::next_sender(wallet, orders, next_account, failed_at, &HashSet::new())
         };
     // No order is urgent: the turn goes on from `next_account`.
-    let none_urgent = |_: usize, _: Nonce| Order::Cancel {
-        price: GasPrice(3),
-        priority: GasPrice(1),
-    };
+    let none_urgent = |_: usize, _: Nonce| Order::Cancel { price: GasPrice(3) };
     assert_eq!(
         next_sender(&wallet, &none_urgent, 1, &NONE_FAILED),
         in_turn(1)
@@ -524,7 +515,7 @@ const CONFIG: WalletConfig = WalletConfig {
     keep_nonces: 2,
 };
 
-/// A payment of 100 at a price of 3 and a priority of 1.
+/// A payment of 100 at a price of 3.
 fn payment() -> Payment {
     Payment {
         transfers: Transfers::new(vec![Transfer {
@@ -533,7 +524,6 @@ fn payment() -> Payment {
         }])
         .unwrap(),
         price: GasPrice(3),
-        priority: GasPrice(1),
         metadata: None,
     }
 }

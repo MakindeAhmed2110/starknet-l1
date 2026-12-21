@@ -478,7 +478,6 @@ function Network(props: PanelProps) {
       <Facts
         pairs={[
           ["Average gas used", summary.avgFill === undefined ? "—" : percent(summary.avgFill)],
-          ["Next base price", head ? formatAmount(head.nextBasePrice) + " per gas unit" : "—"],
           [
             "Most transactions",
             busiest ? (
@@ -648,8 +647,6 @@ function BlockInfoPanel({ block, props, status }: { block: BlockInfo; props: Pan
           pairs={[
             ["Transfers", number(stats.transfers)],
             ["Value moved", stats.valueMoved === undefined ? "—" : formatAmount(stats.valueMoved)],
-            ["Base price", formatAmount(block.basePrice)],
-            ["Fees burned", formatAmount(stats.burned)],
           ]}
         />
       </div>

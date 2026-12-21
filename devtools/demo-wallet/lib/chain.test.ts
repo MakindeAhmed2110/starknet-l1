@@ -33,7 +33,6 @@ function tx(hash: string, sender: string, transfers: [string, string][], nonce =
     sender,
     nonce,
     price: "2",
-    priority: "1",
     action: "transfer",
     effect: "paid",
     transfers: transfers.map(([recipient, amount]) => ({ recipient, amount })),
@@ -47,8 +46,8 @@ function block(height: number, transactions: BlockTx[] | undefined = [], branch 
     height,
     parentHash: hashOf(height - 1, parentBranch),
     timestamp: 1_000 + height * 10,
-    gas: 53_000 * (transactions?.length ?? 0),
-    basePrice: "3",
+    gas: 52_744 * (transactions?.length ?? 0),
+
     rewardAddress: "0x" + "00".repeat(31) + "01",
     txHashes: transactions?.map((transaction) => transaction.hash) ?? [],
     transactions,
@@ -117,7 +116,7 @@ describe("summarize", () => {
       avgIntervalSecs: 20,
       txPerSec: 3 / 40,
       txsInSpan: 3,
-      avgFill: (53_000 * 4) / 3 / 1_000_000,
+      avgFill: (52_744 * 4) / 3 / 1_000_000,
       busiest: window[1],
       longestGap: { block: window[2], secs: 30 },
     });
@@ -166,7 +165,6 @@ describe("a block with transactions that are not payments", () => {
       // `other` twice, `me` and `faucet` once each.
       senders: 3,
       intervalSecs: 10,
-      burned: 53_000n * 4n * 3n,
       valueMoved: 105n,
     });
   });
@@ -187,7 +185,7 @@ describe("a block with transactions that are not payments", () => {
 });
 
 describe("blockStats", () => {
-  it("counts transfers and senders, burns gas times the base price, and sums the amounts", () => {
+  it("counts transfers and senders, and sums the amounts", () => {
     const parent = block(6);
     const stats = blockStats(
       block(7, [tx("0x01", other, [[me, "100"], [faucet, "20"]]), tx("0x02", other, [[me, "3"]], 1), tx("0x03", me, [[other, "4"]])]),
@@ -198,7 +196,6 @@ describe("blockStats", () => {
       transfers: 4,
       senders: 2,
       intervalSecs: 10,
-      burned: 53_000n * 3n * 3n,
       valueMoved: 127n,
     });
   });
@@ -210,7 +207,6 @@ describe("blockStats", () => {
       transfers: undefined,
       senders: undefined,
       intervalSecs: undefined,
-      burned: 53_000n * 3n,
       valueMoved: undefined,
     });
   });

@@ -14,6 +14,5 @@ pub use fake_account::FakeAccount;
 pub use proof_vector::proof_vector_inputs;
 pub use rng::FakeRng;
 pub use tx_generator::{
-    FAKE_NETWORK, FakeAction, FakeTxGenerator, MAX_FAKE_PRICE, MAX_FAKE_PRIORITY, MIN_FAKE_PRICE,
-    funded_action_record,
+    FAKE_NETWORK, FakeAction, FakeTxGenerator, MAX_FAKE_PRICE, MIN_FAKE_PRICE, funded_action_record,
 };

@@ -22,7 +22,6 @@ fn a_known_header_without_its_transaction_list_fails_even_for_an_empty_block() {
         tx_list_commitment: tx_list_root(&[]),
         release_commitment: release_commitment(&[]),
         gas_used: GasAmount(0),
-        base_price: GasPrice(1),
         reward_address: Address::default(),
         timestamp: 1,
         difficulty_target: CompactTarget::EASIEST,

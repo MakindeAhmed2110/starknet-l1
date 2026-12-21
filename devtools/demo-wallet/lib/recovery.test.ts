@@ -27,7 +27,7 @@ const policy: PolicyView = {
   thresholdAsGuardian: 1,
   thresholdAsWatcher: null,
 };
-const params = { maxPolicyChangeTip: "10", maxAlertTip: "10" };
+const params = { minPrice: "1", maxPrice: "10" };
 
 describe("recovery rules", () => {
   it("finds the first change rule the guardian signs alone", () => {
@@ -94,10 +94,10 @@ describe("recovery rules", () => {
   it("names the rule a recovery breaks, in the node's order", () => {
     const withRecovery = { ...policy, changePolicyTriplets: [owner, recovery] };
     const context = { policy: withRecovery, nonce: 4, pending: undefined, now: 2_000, params };
-    expect(brokenRecoveryRule(1, "1", context)).toBeUndefined();
+    expect(brokenRecoveryRule(1, params.maxPrice, context)).toBeUndefined();
     expect(brokenRecoveryRule(2, "1", context)?.refusal).toBe("INVALID_TRIPLET_INDEX");
     expect(brokenRecoveryRule(0, "1", context)?.refusal).toBe("SIGNATURE_COUNT_MISMATCH");
-    expect(brokenRecoveryRule(1, "11", context)?.refusal).toBe("PRIORITY_ABOVE_CAP");
+    expect(brokenRecoveryRule(1, "11", context)?.refusal).toBe("PRICE_ABOVE_MAXIMUM");
     expect(expectRecoveryAnswer(1, "1", context, false, false).refusals).toEqual(["INSUFFICIENT_FUNDS"]);
     // A change waits: the recovery, a change too, replaces it under the same rules as an owner's.
     const waiting = { proposedPolicy: policy, tripletIndex: 0, requestedAt: 1_900, expectedActivationAt: 2_500 };

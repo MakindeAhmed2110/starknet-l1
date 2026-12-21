@@ -6,8 +6,8 @@ use std::sync::Arc;
 use starknet_pq_devnet_accounts::devnet_seed;
 use starknet_pq_ledger_core::transaction::MAX_RECIPIENTS;
 use starknet_pq_ledger_core::{
-    AccountRecord, Action, Amount, BlockHash, DomainTag, GasPrice, Nonce, RoleLists, SigningKey,
-    Transaction, TransactionVersion, Transfer, Transfers, TripletIndex, TxBody,
+    AccountRecord, Action, Amount, BlockHash, DomainTag, Nonce, RoleLists, SigningKey, Transaction,
+    TransactionVersion, Transfer, Transfers, TripletIndex, TxBody, UNIT_DECIMALS,
 };
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_p2p::node::SubmitOutcome;
@@ -17,7 +17,7 @@ use starknet_pq_devnet::chain_params::{ChainParams, simulator_index};
 
 const DISTRIBUTOR_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-DISTRIBUTOR/v0");
 /// At maximum load, 16 distributors split 8,192 workers and pay their batch fees.
-const DISTRIBUTOR_BALANCE: Amount = Amount(1_000_000_000_000_000_000);
+const DISTRIBUTOR_BALANCE: Amount = Amount(1_000_000 * 10_u128.pow(UNIT_DECIMALS));
 
 /// A sender that spent a nonce has already received its initial credit.
 pub(crate) fn missing_credit(record: &AccountRecord, target: Amount) -> Option<Amount> {
@@ -120,18 +120,11 @@ impl Funding {
         mut transfers: Vec<Transfer>,
     ) -> Result<(), ServiceStopped> {
         transfers.sort_unstable_by_key(|transfer| transfer.recipient);
-        let priority = GasPrice(1);
         let body = TxBody {
             version: TransactionVersion::V1,
             sender: key.address(),
             nonce,
-            priority,
-            price: self
-                .params
-                .min_price
-                .get()
-                .checked_add(priority)
-                .expect("validated simulator fee budget"),
+            price: self.params.fee_params.min_price(),
             action: Action::Transfer {
                 triplet_index: TripletIndex::new(0).expect("the initial transfer row"),
                 transfers: Transfers::new(transfers)

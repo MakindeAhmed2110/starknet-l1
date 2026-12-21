@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 use starknet_pq_ledger_core::{
-    Amount, Delay, Digest, Encode, GasAmount, GasPrice, Nonce, PublicKey, to_prefixed_hex,
+    Amount, Delay, Digest, Encode, GasAmount, Nonce, PublicKey, to_prefixed_hex,
 };
 use starknet_pq_net::service::{
     AccountAtHead, BlockContents, BlockParts, HeadWithHeader, TxStatus,
@@ -101,8 +101,6 @@ pub struct HeadResult {
     pub height: Height,
     /// The head block's timestamp, in seconds since the Unix epoch.
     pub timestamp: DecimalU64,
-    /// The base price the next block will carry, per unit of gas.
-    pub next_base_price: GasPrice,
 }
 
 impl From<HeadWithHeader> for HeadResult {
@@ -111,7 +109,6 @@ impl From<HeadWithHeader> for HeadResult {
             hash: head.head.hash,
             height: head.head.height,
             timestamp: DecimalU64(head.header.timestamp),
-            next_base_price: head.next_base_price,
         }
     }
 }
@@ -439,8 +436,6 @@ pub struct BlockResult {
     pub timestamp: DecimalU64,
     /// The gas of the block's transactions.
     pub gas_used: GasAmount,
-    /// The block's base price, per unit of gas.
-    pub base_price: GasPrice,
     pub reward_address: Address,
     pub tx_list_commitment: Digest,
     /// The header commits to each final transaction hash and outcome, in order.
@@ -482,7 +477,6 @@ impl BlockResult {
             parent_hash: header.parent_hash,
             timestamp: DecimalU64(header.timestamp),
             gas_used: header.gas_used,
-            base_price: header.base_price,
             reward_address: header.reward_address,
             tx_list_commitment: header.tx_list_commitment,
             release_commitment: header.release_commitment,

@@ -24,7 +24,6 @@ fn request(proposed_policy: PolicyView) -> ActionRequest {
         sender: Some(to_hex(&[4; 32])),
         nonce: 42,
         price: "123".into(),
-        priority: "2".into(),
         signing_mode: SigningMode::Owner,
         metadata: None,
         action: ActionKindRequest::ChangePolicy {

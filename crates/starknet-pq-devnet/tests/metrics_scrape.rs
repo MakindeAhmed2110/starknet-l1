@@ -20,7 +20,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use starknet_pq_api::aux_calls::TargetName;
-use starknet_pq_devnet::chain_params::{ChainParams, GENESIS_TIMESTAMP, reward_address};
+use starknet_pq_devnet::chain_params::{
+    ChainParams, DEFAULT_FEE_PARAMS, GENESIS_TIMESTAMP, reward_address,
+};
 use starknet_pq_devnet::devnet_producer::{
     DevnetConfig, RunExtras, STORAGE_FILE_NAME, TaskStopped, run, run_with,
 };
@@ -28,7 +30,6 @@ use starknet_pq_devnet::metrics_endpoint::{MAX_CONCURRENT_SCRAPES, MAX_REQUEST_B
 use starknet_pq_devnet::mining_rpc_config::MiningRpcConfig;
 use starknet_pq_devnet::rpc_miner::RpcMiner;
 use starknet_pq_devnet::rpc_miner_config::{RpcMinerConfig, RpcMinerCredential};
-use starknet_pq_ledger_core::NonZeroGasPrice;
 use starknet_pq_miner::aux_rpc_endpoint::AuxRpcEndpoint;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
@@ -81,8 +82,8 @@ fn relay_config() -> DevnetConfig {
         params: ChainParams {
             network: NetworkId(77),
             difficulty: 100_000,
+            fee_params: DEFAULT_FEE_PARAMS,
             // The scheme the devnet runs by default.
-            min_price: NonZeroGasPrice::MIN,
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             block_interval_secs: 10,
             difficulty_period_blocks: None,

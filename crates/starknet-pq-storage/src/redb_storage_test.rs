@@ -6,8 +6,8 @@ use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_ledger_core::transaction::{Transfer, Transfers};
 use starknet_pq_ledger_core::{
     AccountPolicy, Action, Amount, Authorization, BLOCK_GAS_LIMIT, Delay, DelayParams, Digest,
-    GasAmount, GasPrice, NetworkId, NonZeroGasPrice, Nonce, PublicKey, RoleLists, SchemeSet,
-    Signature, SignatureScheme, TipCaps, TransactionVersion, TripletIndex,
+    FeeParams, GasAmount, GasPrice, NetworkId, Nonce, PublicKey, RoleLists, SchemeSet, Signature,
+    SignatureScheme, TransactionVersion, TripletIndex,
 };
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
 use starknet_pq_p2p::block::BlockHeader;
@@ -16,7 +16,7 @@ use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::executor::{Executor, SignedBody, StateFailure};
 use starknet_pq_p2p::proven_range::ProvenRange;
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
-use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
+use starknet_pq_p2p::rules::FixedTargetRules;
 use starknet_pq_p2p::storage::{BlockStatus, MemoryStorage};
 use starknet_pq_p2p::transfer_status::{TransferEffect, TransferStatusEntry};
 use starknet_pq_p2p::tx_execution::{ExecutionParams, Signers};
@@ -69,7 +69,6 @@ fn transaction(sender: u8, nonce: u64) -> Transaction {
         sender: sender_address(sender),
         nonce: Nonce(nonce),
         price: GasPrice(3),
-        priority: GasPrice(1),
         action: Action::Transfer {
             triplet_index: TripletIndex::new(0).unwrap(),
             transfers: Transfers::new(vec![Transfer {
@@ -97,7 +96,6 @@ fn block(parent_hash: BlockHash, height: u64, salt: u8) -> (BlockHash, StoredHea
         tx_list_commitment: Digest::default(),
         release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
         gas_used: GasAmount(0),
-        base_price: GasPrice(1),
         reward_address: Address::from([salt; 32]),
         timestamp: 1_700_000_000,
         difficulty_target: CompactTarget::EASIEST,
@@ -1449,7 +1447,6 @@ fn generated_txs(
                 sender: generated_address(*sender),
                 nonce: Nonce(nonce),
                 price: GasPrice(4),
-                priority: GasPrice(1),
                 action: Action::Transfer {
                     triplet_index: TripletIndex::new(0).unwrap(),
                     transfers: Transfers::new(vec![Transfer {
@@ -1520,17 +1517,11 @@ proptest::proptest! {
         let rules = FixedTargetRules {
             chain_id: ChainId(1),
             target: CompactTarget::EASIEST,
-            base_price: BasePriceRule::constant(NonZeroGasPrice::MIN),
             reward: Amount(1_000),
         };
         let params=ExecutionParams{network:NetworkId(1),signature_schemes:SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-        delay_params:DelayParams::new(
-                TipCaps {
-                    max_policy_change_tip: GasPrice(1_000),
-                    max_alert_tip: GasPrice(1_000),
-                },
-                BLOCK_GAS_LIMIT,
-            )
+        fee_params: FeeParams::new(GasPrice(1),GasPrice(1_000)).unwrap(),
+        delay_params:DelayParams::new(BLOCK_GAS_LIMIT)
             .unwrap(),
         };
         let directory = TempDir::new().unwrap();
@@ -1576,7 +1567,6 @@ proptest::proptest! {
                 tx_list_commitment: Digest::default(),
                 release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
                 gas_used: GasAmount(0),
-                base_price: GasPrice(1),
                 reward_address: generated_address(block.0),
                 timestamp: 1_700_000_000,
                 difficulty_target: CompactTarget::EASIEST,

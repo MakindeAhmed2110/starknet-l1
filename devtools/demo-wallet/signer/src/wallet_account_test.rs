@@ -67,7 +67,6 @@ fn test_signs_a_transfer_of_an_odd_account_with_account_0_as_its_guardian() {
         network: 7,
         nonce: 1,
         price: "2".to_owned(),
-        priority: "1".to_owned(),
         signing_mode: SigningMode::Both,
         sender: None,
         metadata: None,

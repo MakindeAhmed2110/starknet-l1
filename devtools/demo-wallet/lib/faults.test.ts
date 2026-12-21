@@ -22,7 +22,6 @@ const request: TransferRequest = {
   network: 1,
   nonce: 4,
   price: "2",
-  priority: "1",
   transfers: [
     { recipient, amount: "10" },
     { recipient: other, amount: "5" },
@@ -31,7 +30,8 @@ const request: TransferRequest = {
 const context: FaultContext = {
   nonce: 4,
   balance: "1000",
-  nextBasePrice: "1",
+  minPrice: "1",
+  maxPrice: "10",
   hasPending: false,
   guardianRequired: false,
   transfersBlocked: false,
@@ -55,13 +55,12 @@ describe("applyFault", () => {
     });
     expect(applyFault("spentNonce", request, context).nonce).toBe(3);
     expect(applyFault("nonceAhead", request, context).nonce).toBe(5);
-    expect(applyFault("priceBelowMinimum", request, { ...context, nextBasePrice: "7" })).toEqual({
+    expect(applyFault("priceBelowMinimum", request, { ...context, minPrice: "7" })).toEqual({
       ...request,
       price: "6",
-      priority: "0",
     });
-    expect(applyFault("priorityAbovePrice", request, context)).toEqual({ ...request, priority: "3" });
-    expect(applyFault("replaceNotOutbid", request, context)).toEqual({ ...request, price: "1", priority: "0" });
+    expect(applyFault("priceAboveMaximum", request, context)).toEqual({ ...request, price: "11" });
+    expect(applyFault("replaceNotOutbid", request, context)).toEqual({ ...request, price: "1" });
     // Without the guardian changes who signs, which the send sheet picks, and not the body.
     for (const id of ["withoutGuardian", "badSignature", "truncated", "trailingByte"] as const) {
       expect(applyFault(id, request, context)).toEqual(request);
@@ -111,6 +110,7 @@ describe("faultUnavailable", () => {
     );
     expect(faultUnavailable("spentNonce", context)).toBeUndefined();
     expect(faultUnavailable("priceBelowMinimum", context)).toBeUndefined();
+    expect(faultUnavailable("priceAboveMaximum", { ...context, maxPrice: MAX_AMOUNT.toString() })).toBe("No higher price can be encoded.");
     expect(faultUnavailable("replaceNotOutbid", context)).toBe(
       "Send a transaction from this wallet first, then try again before it reaches a block.",
     );
@@ -145,13 +145,13 @@ describe("expectAnswer", () => {
     expect(expected("none", context, false)).toBe("INSUFFICIENT_FUNDS");
     expect(expected("amountAboveBalance", context, false)).toBe("INSUFFICIENT_FUNDS");
     expect(expected("zeroAmount")).toBe("ZERO_TRANSFER_AMOUNT");
-    expect(expected("priorityAbovePrice")).toBe("PRIORITY_ABOVE_PRICE");
+    expect(expected("priceAboveMaximum")).toBe("PRICE_ABOVE_MAXIMUM");
     expect(expected("spentNonce")).toBe("NONCE_TOO_LOW");
     expect(expected("nonceAhead")).toBe("NONCE_TOO_HIGH");
     expect(expected("badSignature")).toBe("INVALID_SIGNATURE");
     expect(expected("truncated")).toBe("MALFORMED_TRANSACTION");
     expect(expected("trailingByte")).toBe("MALFORMED_TRANSACTION");
-    expect(expected("replaceNotOutbid", { ...context, hasPending: true })).toBe("accepted or REPLACEMENT_UNDERPRICED");
+    expect(expected("replaceNotOutbid", { ...context, hasPending: true })).toBe("accepted or REPLACEMENT_UNDERPRICED or REPLACEMENT_NOT_ALLOWED");
     expect(expected("withoutGuardian", { ...context, guardianRequired: true })).toBe("SIGNATURE_COUNT_MISMATCH");
     expect(expected("none", { ...context, transfersBlocked: true })).toBe("TRANSFER_BLOCKED");
   });
@@ -165,10 +165,12 @@ describe("expectAnswer", () => {
   });
 
   it("refuses a price below the minimum before the signature or a competing bid", () => {
-    const devnet = { ...context, nextBasePrice: "7" };
+    const devnet = { ...context, minPrice: "7" };
     const underpriced = applyFault("priceBelowMinimum", request, devnet);
     expect(expectAnswer("badSignature", underpriced, devnet, immediate(true)).refusals).toEqual(["PRICE_BELOW_MINIMUM"]);
-    expect(expectAnswer("none", { ...request, price: "7" }, devnet, immediate(true)).accepts).toBe(true);
+    for (const price of [devnet.minPrice, devnet.maxPrice]) {
+      expect(expectAnswer("none", { ...request, price }, devnet, immediate(true)).accepts).toBe(true);
+    }
     expect(expected("priceBelowMinimum", { ...context, hasPending: true })).toBe("PRICE_BELOW_MINIMUM");
   });
 
@@ -179,9 +181,6 @@ describe("expectAnswer", () => {
     ]);
     const zeroAndSpent = { ...applyFault("zeroAmount", request, context), nonce: 1 };
     expect(expectAnswer("zeroAmount", zeroAndSpent, context, immediate(false)).refusals).toEqual(["ZERO_TRANSFER_AMOUNT"]);
-    // The node checks the priority, which the body holds before its transfers, first.
-    const priorityAndZero = { ...zeroAndSpent, priority: "3" };
-    expect(expectAnswer("zeroAmount", priorityAndZero, context, immediate(false)).refusals).toEqual(["PRIORITY_ABOVE_PRICE"]);
     expect(expectAnswer("none", { ...request, nonce: 3 }, context, immediate(false)).refusals).toEqual(["NONCE_TOO_LOW"]);
     expect(expectAnswer("none", request, { ...context, hasPending: true }, immediate(false)).refusals).toEqual([
       "INSUFFICIENT_FUNDS",
@@ -190,9 +189,9 @@ describe("expectAnswer", () => {
 
   it("cannot tell whether a transfer outbids the pool transaction it does not know", () => {
     const pooled = { ...context, hasPending: true };
-    expect(expected("none", pooled)).toBe("accepted or REPLACEMENT_UNDERPRICED");
+    expect(expected("none", pooled)).toBe("accepted or REPLACEMENT_UNDERPRICED or REPLACEMENT_NOT_ALLOWED");
     expect(expected("badSignature", pooled)).toBe("INVALID_SIGNATURE");
-    expect(expectAnswer("none", { ...request, priority: "0" }, pooled, immediate(true)).refusals).toEqual(["REPLACEMENT_UNDERPRICED"]);
+    expect(expectAnswer("none", { ...request }, pooled, immediate(true)).refusals).toEqual(["REPLACEMENT_UNDERPRICED", "REPLACEMENT_NOT_ALLOWED"]);
   });
 });
 

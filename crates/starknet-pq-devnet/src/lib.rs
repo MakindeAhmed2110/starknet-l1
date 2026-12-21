@@ -6,8 +6,8 @@
 //! network adds around it, none of which belongs in a real block producer:
 //!
 //! - [`chain_params`]: the genesis, `NodeConfig` and consensus rules every producer of a
-//!   devnet derives from its network id, block interval, starting difficulty, minimum price
-//!   and signature schemes. The base price stays at the minimum.
+//!   devnet derives from its network id, block interval, starting difficulty, gas price bounds
+//!   and signature schemes.
 //!   Anyone can derive the keys of the accounts funded at genesis.
 //! - [`difficulty_adjustment`]: the target set again once per period of blocks from the time
 //!   the period took, as in Bitcoin, so that the network holds its block interval.

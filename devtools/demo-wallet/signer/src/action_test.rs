@@ -60,7 +60,6 @@ fn request(nonce: u64, transfers: &[(u8, &str)]) -> ActionRequest {
         network: NETWORK,
         nonce,
         price: "2".to_owned(),
-        priority: "1".to_owned(),
         signing_mode: SigningMode::Owner,
         sender: None,
         metadata: None,
@@ -84,7 +83,7 @@ fn body(nonce: u64, transfers: &[(u8, &str)]) -> TxBody {
 }
 
 /// The sender uses its initial policy and the recipients `new_recipients` have no record.
-fn context(new_recipients: &[Address], base_price: u128, balance: u128) -> PreviewContext {
+fn context(new_recipients: &[Address], balance: u128) -> PreviewContext {
     PreviewContext {
         policy: None,
         new_recipients: new_recipients
@@ -92,7 +91,6 @@ fn context(new_recipients: &[Address], base_price: u128, balance: u128) -> Previ
             .map(|recipient| to_hex(recipient.as_bytes()))
             .collect(),
         waits: Some(false),
-        base_price: base_price.to_string(),
         balance: balance.to_string(),
         num_owner_signatures: 1,
         num_guardian_signatures: 1,
@@ -103,14 +101,13 @@ fn preview_transfer(
     own_address: Address,
     body: &TxBody,
     new_recipients: &[Address],
-    base_price: u128,
     balance: u128,
 ) -> Result<super::ActionPreview, ActionError> {
     preview_action(
         own_address,
         body,
         SigningMode::Owner,
-        &context(new_recipients, base_price, balance),
+        &context(new_recipients, balance),
     )
 }
 
@@ -170,7 +167,6 @@ fn test_builds_the_action_the_request_names() {
             sender: sender(),
             nonce: Nonce(LATER_NONCE),
             price: GasPrice(2),
-            priority: GasPrice(1),
             action: Action::Transfer {
                 triplet_index: TripletIndex::new(0).unwrap(),
                 transfers: transfers(&[(2, 250_000), (3, 5)])
@@ -195,7 +191,7 @@ fn test_uses_the_same_sender_at_every_nonce() {
 #[test]
 fn test_transfer_list_limits_and_recipient_rules() {
     let body_of = |transfers: &[(u8, &str)]| tx_body(sender(), &request(1, transfers));
-    assert_eq!(body_of(&[]).map(|body| body.encoded_len()), Ok(77));
+    assert_eq!(body_of(&[]).map(|body| body.encoded_len()), Ok(61));
     assert_eq!(
         body_of(&[(2, "10"), (3, "0")]),
         Err(ActionError::ZeroAmount { index: 1 })
@@ -220,7 +216,7 @@ fn test_transfer_list_limits_and_recipient_rules() {
     let sixteen: Vec<(u8, &str)> = (2..18).map(|index| (index, "1")).collect();
     assert_eq!(
         body_of(&sixteen).map(|body| body.encoded_len()),
-        Ok(75 + 1 + 16 * 48 + 1)
+        Ok(59 + 1 + 16 * 48 + 1)
     );
     let max = u128::MAX.to_string();
     assert_eq!(body_of(&[(2, &max), (3, "1")]), Err(ActionError::Overflow));
@@ -299,20 +295,20 @@ fn test_a_request_carries_the_metadata_it_names_and_none_otherwise() {
     );
     // The page sends it as the field `metadata`, and may leave it out.
     let json = format!(
-        r#"{{"network":45,"nonce":7,"price":"2","priority":"1","signingMode":"owner","action":{{"kind":"transfers","tripletIndex":0,"transfers":[{{"recipient":"{}","amount":"250000"}}]}},"metadata":"{METADATA_HEX}"}}"#,
+        r#"{{"network":45,"nonce":7,"price":"2","signingMode":"owner","action":{{"kind":"transfers","tripletIndex":0,"transfers":[{{"recipient":"{}","amount":"250000"}}]}},"metadata":"{METADATA_HEX}"}}"#,
         address_hex(2)
     );
     assert_eq!(serde_json::from_str::<ActionRequest>(&json).unwrap(), with);
 
     // It costs the gas of its 32 bytes, at 16 a byte, and nothing else.
-    let preview = preview_transfer(sender(), &body, &[], 1, 1_000_000).unwrap();
-    assert_eq!(preview.body_bytes, 157);
-    assert_eq!(preview.gas, 50_000 + 157 * 16 + 500 + 500);
-    assert_eq!(preview.gas, 53_512);
-    assert_eq!(preview.least_gas, 53_512);
-    assert_eq!(preview.max_gas, 53_512 + 20_000 + 20_000);
+    let preview = preview_transfer(sender(), &body, &[], 1_000_000).unwrap();
+    assert_eq!(preview.body_bytes, 141);
+    assert_eq!(preview.gas, 50_000 + 141 * 16 + 500 + 500);
+    assert_eq!(preview.gas, 53_256);
+    assert_eq!(preview.least_gas, 53_256);
+    assert_eq!(preview.max_gas, 53_256 + 20_000 + 20_000);
     assert_eq!(preview.total_amount, "250000");
-    assert_eq!(preview.max_fee, "107024");
+    assert_eq!(preview.estimated_fee, "106512");
 
     // It is signed with the rest of the body, and the node reads it back.
     let account = slh_sha2_account();
@@ -322,7 +318,7 @@ fn test_a_request_carries_the_metadata_it_names_and_none_otherwise() {
         signed.hash,
         to_hex(body.tx_hash(NetworkId(NETWORK)).as_bytes())
     );
-    assert_eq!(signed.body_bytes, 157);
+    assert_eq!(signed.body_bytes, 141);
     let transaction = decoded(&signed.raw);
     assert_eq!(transaction.body, body);
     check_signatures(&transaction, Some(account.signing_key()), None);
@@ -339,7 +335,7 @@ fn test_refuses_metadata_that_is_not_32_bytes_of_hex() {
             },
         )
     };
-    assert_eq!(with(METADATA_HEX).map(|body| body.encoded_len()), Ok(157));
+    assert_eq!(with(METADATA_HEX).map(|body| body.encoded_len()), Ok(141));
     // 31 bytes and 33: the largest below and the first above.
     assert_eq!(
         with(&METADATA_HEX[..64]),
@@ -377,7 +373,7 @@ fn test_refuses_metadata_that_is_not_32_bytes_of_hex() {
 #[test]
 fn test_reads_the_request_the_page_sends_and_no_other_field() {
     let json = format!(
-        r#"{{"network":45,"nonce":7,"price":"2","priority":"1","signingMode":"owner","action":{{"kind":"transfers","tripletIndex":0,"transfers":[{{"recipient":"{}","amount":"250000"}}]}}}}"#,
+        r#"{{"network":45,"nonce":7,"price":"2","signingMode":"owner","action":{{"kind":"transfers","tripletIndex":0,"transfers":[{{"recipient":"{}","amount":"250000"}}]}}}}"#,
         address_hex(2)
     );
     assert_eq!(
@@ -426,44 +422,42 @@ fn test_prices_a_later_payment_as_the_node_does() {
     // with no delay and no watchtowers, never waits.
 
     let body = body(LATER_NONCE, &[(2, "250000")]);
-    let preview = preview_transfer(sender(), &body, &[], 1, 1_000_000).unwrap();
-    assert_eq!(preview.body_bytes, 125);
-    assert_eq!(preview.gas, 50_000 + 125 * 16 + 500 + 500);
-    assert_eq!(preview.gas, 53_000);
-    assert_eq!(preview.least_gas, 53_000);
-    assert_eq!(preview.max_gas, 53_000 + 20_000 + 20_000);
+    let preview = preview_transfer(sender(), &body, &[], 1_000_000).unwrap();
+    assert_eq!(preview.body_bytes, 109);
+    assert_eq!(preview.gas, 50_000 + 109 * 16 + 500 + 500);
+    assert_eq!(preview.gas, 52_744);
+    assert_eq!(preview.least_gas, 52_744);
+    assert_eq!(preview.max_gas, 52_744 + 20_000 + 20_000);
     assert_eq!(preview.total_amount, "250000");
-    assert_eq!(preview.max_fee, "106000");
-    assert_eq!(preview.fee_at_base_price.as_deref(), Some("106000"));
-    assert_eq!(preview.burned_at_base_price.as_deref(), Some("53000"));
-    assert_eq!(preview.tip_at_base_price.as_deref(), Some("53000"));
-    assert_eq!(preview.balance_after.as_deref(), Some("644000"));
+    assert_eq!(preview.estimated_fee, "105488");
+    assert_eq!(preview.balance_after.as_deref(), Some("644512"));
 
-    let creating = preview_transfer(sender(), &body, &[address(2)], 1, 1_000_000).unwrap();
-    assert_eq!(creating.gas, 73_000);
-    assert_eq!(creating.least_gas, 53_000);
-    assert_eq!(creating.max_gas, 93_000);
-    assert_eq!(creating.max_fee, "146000");
+    let creating = preview_transfer(sender(), &body, &[address(2)], 1_000_000).unwrap();
+    assert_eq!(preview.max_fee, "185488");
+    assert_eq!(creating.gas, 72_744);
+    assert_eq!(creating.least_gas, 52_744);
+    assert_eq!(creating.max_gas, 92_744);
+    assert_eq!(creating.estimated_fee, "145488");
 }
 
 #[test]
 fn test_prices_the_first_payment_at_the_regular_rate() {
     let body = body(0, &[(2, "250000")]);
-    let preview = preview_transfer(sender(), &body, &[], 1, 1_000_000).unwrap();
-    assert_eq!(preview.body_bytes, 125);
-    assert_eq!(preview.gas, 53_000);
-    assert_eq!(preview.least_gas, 53_000);
-    assert_eq!(preview.max_gas, 53_000 + 20_000 + 20_000);
-    assert_eq!(preview.max_fee, "106000");
-    assert_eq!(preview.balance_after.as_deref(), Some("644000"));
+    let preview = preview_transfer(sender(), &body, &[], 1_000_000).unwrap();
+    assert_eq!(preview.body_bytes, 109);
+    assert_eq!(preview.gas, 52_744);
+    assert_eq!(preview.least_gas, 52_744);
+    assert_eq!(preview.max_gas, 52_744 + 20_000 + 20_000);
+    assert_eq!(preview.estimated_fee, "105488");
+    assert_eq!(preview.balance_after.as_deref(), Some("644512"));
 }
 
 #[test]
 fn test_charges_a_new_record_once_per_distinct_recipient_the_payment_names() {
     let body = body(LATER_NONCE, &[(2, "1003"), (3, "20")]);
-    let two_transfers = 53_000 + 48 * 16 + 500;
+    let two_transfers = 52_744 + 48 * 16 + 500;
     let gas = |new_recipients: &[Address]| {
-        preview_transfer(sender(), &body, new_recipients, 1, 1_000_000)
+        preview_transfer(sender(), &body, new_recipients, 1_000_000)
             .unwrap()
             .gas
     };
@@ -474,7 +468,7 @@ fn test_charges_a_new_record_once_per_distinct_recipient_the_payment_names() {
     // A new address the payment does not name, and one listed twice, change nothing.
     assert_eq!(gas(&[address(9)]), two_transfers);
     assert_eq!(gas(&[address(2), address(2)]), two_transfers + 20_000);
-    let preview = preview_transfer(sender(), &body, &[], 1, 1_000_000).unwrap();
+    let preview = preview_transfer(sender(), &body, &[], 1_000_000).unwrap();
     assert_eq!(preview.total_amount, "1023");
     // Two new records, and the row of a transfer that waits, which `starknet-pq-ledger-core`'s
     // bound counts whatever the account's delays.
@@ -482,26 +476,21 @@ fn test_charges_a_new_record_once_per_distinct_recipient_the_payment_names() {
 }
 
 #[test]
-fn test_says_when_the_price_is_below_the_base_price_or_the_balance_is_short() {
+fn test_preview_checks_the_balance_at_the_estimated_fee() {
     let body = body(LATER_NONCE, &[(2, "250000")]);
-    let above_price = preview_transfer(sender(), &body, &[], 3, 1_000_000).unwrap();
-    assert_eq!(above_price.fee_at_base_price, None);
-    assert_eq!(above_price.burned_at_base_price, None);
-    assert_eq!(above_price.tip_at_base_price, None);
-    // 250,000 plus the most the fee can be, 106,000, is 356,000.
-    let short = preview_transfer(sender(), &body, &[], 1, 355_999).unwrap();
+    let short = preview_transfer(sender(), &body, &[], 355_487).unwrap();
     assert_eq!(short.balance_after, None);
-    let exact = preview_transfer(sender(), &body, &[], 1, 356_000).unwrap();
+    let exact = preview_transfer(sender(), &body, &[], 355_488).unwrap();
     assert_eq!(exact.balance_after.as_deref(), Some("0"));
 }
 
 #[test]
 fn test_refuses_a_payment_whose_amount_and_fee_do_not_fit_a_u128() {
-    // The amount fits, and so does the most the fee can be, 106,000; their sum does not.
+    // The amount fits, and so does the most the fee can be, 105,488; their sum does not.
     let amount = (u128::MAX - 100_000).to_string();
     let body = body(LATER_NONCE, &[(2, &amount)]);
     assert_eq!(
-        preview_transfer(sender(), &body, &[], 1, u128::MAX),
+        preview_transfer(sender(), &body, &[], u128::MAX),
         Err(ActionError::Overflow)
     );
 }
@@ -521,14 +510,14 @@ fn test_signs_a_first_payment_the_node_decodes_and_verifies() {
     );
     let raw = from_hex(&signed.raw).unwrap();
     assert_eq!(raw.len(), signed.transaction_bytes);
-    assert_eq!(signed.body_bytes, 125);
+    assert_eq!(signed.body_bytes, 109);
     // The body, which starts with its version, both role counts and the
     // owner's authorization (the scheme's tag, the key and the signature).
     assert_eq!(raw[0], 1);
     let scheme = SignatureScheme::SlhDsaSha2_128s;
     assert_eq!(
         signed.transaction_bytes,
-        125 + 2 + 1 + scheme.public_key_bytes() + scheme.signature_bytes()
+        109 + 2 + 1 + scheme.public_key_bytes() + scheme.signature_bytes()
     );
     let transaction = decoded(&signed.raw);
     assert_eq!(transaction.body, body);
@@ -550,7 +539,7 @@ fn test_signs_a_later_payment_with_the_key_the_account_s_policy_lists() {
     let account = slh_sha2_account();
     let body = tx_body(account.address(), &request(LATER_NONCE, &[(2, "250000")])).unwrap();
     let signed = sign_transfer(account.signing_key(), body.clone());
-    assert_eq!(signed.body_bytes, 125);
+    assert_eq!(signed.body_bytes, 109);
     let transaction = decoded(&signed.raw);
     assert_eq!(transaction.body, body);
     check_signatures(&transaction, Some(account.signing_key()), None);
@@ -614,7 +603,7 @@ fn test_builds_a_zero_amount_only_when_the_request_allows_it() {
 
 #[test]
 fn test_reads_allow_zero_amounts_from_json_and_takes_its_absence_as_false() {
-    let base = r#"{"network":1,"nonce":1,"price":"2","priority":"1","signingMode":"owner","action":{"kind":"transfers","tripletIndex":0,"transfers":[{"recipient":"0x0101010101010101010101010101010101010101010101010101010101010101","amount":"0"}]"#;
+    let base = r#"{"network":1,"nonce":1,"price":"2","signingMode":"owner","action":{"kind":"transfers","tripletIndex":0,"transfers":[{"recipient":"0x0101010101010101010101010101010101010101010101010101010101010101","amount":"0"}]"#;
     let allows = |json: &str| match serde_json::from_str::<ActionRequest>(json)
         .map(|request| request.action)
     {
@@ -672,7 +661,7 @@ fn later_request(signing_mode: SigningMode, action: ActionKindRequest) -> Action
 fn test_counts_the_guardian_s_signature_beside_the_owner_s() {
     let body = body(LATER_NONCE, &[(2, "1")]);
     let gas_of = |mode| {
-        preview_action(sender(), &body, mode, &context(&[], 1, 1_000_000))
+        preview_action(sender(), &body, mode, &context(&[], 1_000_000))
             .unwrap()
             .gas
     };
@@ -680,7 +669,7 @@ fn test_counts_the_guardian_s_signature_beside_the_owner_s() {
         gas_of(SigningMode::Both),
         gas_of(SigningMode::Owner) + 50_000
     );
-    assert_eq!(gas_of(SigningMode::Both), 103_000);
+    assert_eq!(gas_of(SigningMode::Both), 102_744);
 }
 
 #[test]
@@ -690,7 +679,7 @@ fn test_prices_each_signature_the_context_counts_in_the_lists_the_mode_names() {
         let counted = PreviewContext {
             num_owner_signatures,
             num_guardian_signatures,
-            ..context(&[], 1, 1_000_000)
+            ..context(&[], 1_000_000)
         };
         preview_action(sender(), &body, mode, &counted)
     };
@@ -728,13 +717,12 @@ fn test_prices_each_signature_the_context_counts_in_the_lists_the_mode_names() {
 #[test]
 fn test_reads_the_signature_counts_of_the_context_and_counts_one_when_absent() {
     let read = |json: &str| serde_json::from_str::<PreviewContext>(json).unwrap();
-    let absent = read(r#"{"basePrice":"1","balance":"2"}"#);
+    let absent = read(r#"{"balance":"2"}"#);
     assert_eq!(
         (absent.num_owner_signatures, absent.num_guardian_signatures),
         (1, 1)
     );
-    let counted =
-        read(r#"{"basePrice":"1","balance":"2","numOwnerSignatures":3,"numGuardianSignatures":2}"#);
+    let counted = read(r#"{"balance":"2","numOwnerSignatures":3,"numGuardianSignatures":2}"#);
     assert_eq!(
         (
             counted.num_owner_signatures,
@@ -937,7 +925,7 @@ fn test_a_recovery_is_the_guardian_s_alone_for_the_account_it_names() {
     )
     .unwrap();
     assert_eq!(body.check(schemes()), Ok(()));
-    let mut recovery_context = context(&[], 1, 1_000_000);
+    let mut recovery_context = context(&[], 1_000_000);
     let preview = |ctx: &PreviewContext| {
         preview_action(guardian.address(), &body, SigningMode::Guardian, ctx)
     };
@@ -955,7 +943,7 @@ fn test_a_recovery_is_the_guardian_s_alone_for_the_account_it_names() {
 #[test]
 fn test_refuses_more_new_recipients_than_a_body_pays_for_before_parsing_them() {
     let body = body(LATER_NONCE, &[(2, "1")]);
-    let mut sixteen = context(&[], 1, 1_000_000);
+    let mut sixteen = context(&[], 1_000_000);
     sixteen.new_recipients = (0..16).map(|index| address_hex(index + 1)).collect();
     // Of the sixteen, only the transfer's recipient, address 2, counts.
     assert_eq!(
@@ -964,7 +952,7 @@ fn test_refuses_more_new_recipients_than_a_body_pays_for_before_parsing_them() {
             sender(),
             &body,
             SigningMode::Owner,
-            &context(&[address(2)], 1, 1_000_000)
+            &context(&[address(2)], 1_000_000)
         )
     );
     // The seventeenth is not even an address: the length is refused first.
@@ -1006,7 +994,7 @@ fn test_prices_a_change_by_the_policy_it_leaves() {
         sender(),
         &body,
         SigningMode::Owner,
-        &context(&[], 1, 1_000_000),
+        &context(&[], 1_000_000),
     )
     .unwrap();
     assert_eq!(
@@ -1040,8 +1028,7 @@ fn test_an_alert_names_a_level_and_costs_what_every_action_costs() {
     );
     assert_eq!(alert(2), Err(ActionError::AlertLevel { level: 2 }));
     let body = alert(3).unwrap();
-    let preview =
-        preview_action(sender(), &body, SigningMode::Owner, &context(&[], 1, 10)).unwrap();
+    let preview = preview_action(sender(), &body, SigningMode::Owner, &context(&[], 10)).unwrap();
     assert_eq!(preview.gas, preview.least_gas);
     assert_eq!(preview.gas, preview.max_gas);
     assert_eq!(
@@ -1056,7 +1043,7 @@ fn test_a_transfer_that_waits_pays_for_its_row_of_the_queue() {
     let body = body(LATER_NONCE, &[(2, "1003"), (3, "20")]);
     let waiting = |new_recipients: &[Address]| PreviewContext {
         waits: Some(true),
-        ..context(new_recipients, 1, 1_000_000)
+        ..context(new_recipients, 1_000_000)
     };
     let preview = |context| preview_action(sender(), &body, SigningMode::Owner, &context).unwrap();
     // `starknet-pq-ledger-core`'s bound is the dearest effect: transfers that wait and pay for a
@@ -1067,7 +1054,7 @@ fn test_a_transfer_that_waits_pays_for_its_row_of_the_queue() {
     assert_eq!(preview(waiting(&[address(2)])).gas, both_new.gas - 20_000);
     assert_eq!(preview(waiting(&[])).gas, both_new.gas - 40_000);
     // A transfer that waits costs more than one that pays in its block.
-    assert!(preview(waiting(&[])).gas > preview(context(&[], 1, 1_000_000)).gas);
+    assert!(preview(waiting(&[])).gas > preview(context(&[], 1_000_000)).gas);
     // Admission needs exactly the maximum fee. Release checks the principal later.
     assert_eq!(both_new.total_amount, "1023");
     let mut at_fee = waiting(&[address(2), address(3)]);
@@ -1091,11 +1078,11 @@ fn test_a_transfer_waits_by_the_sender_s_transfer_delay_unless_the_page_says() {
     let unsaid = |policy| PreviewContext {
         policy,
         waits: None,
-        ..context(&[], 1, 1_000_000)
+        ..context(&[], 1_000_000)
     };
     let said = |waits| PreviewContext {
         waits: Some(waits),
-        ..context(&[], 1, 1_000_000)
+        ..context(&[], 1_000_000)
     };
     // The initial policy has no transfer delay, and one in force of ten minutes makes it wait.
     assert_eq!(preview(unsaid(None)), preview(said(false)));

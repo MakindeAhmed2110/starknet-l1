@@ -103,7 +103,7 @@ decimal_string_json!(NetworkId);
 pub const MAX_TX_BODY_BYTES: usize = 1
     + DIGEST_BYTES
     + NONCE_BYTES
-    + 2 * GAS_PRICE_BYTES
+    + GAS_PRICE_BYTES
     + 2
     + AccountPolicy::MAX_ENCODED_BYTES
     + 1
@@ -214,10 +214,8 @@ pub struct TxBody {
     pub sender: Address,
     /// The sender's expected nonce at inclusion.
     pub nonce: Nonce,
-    /// Maximum total price per unit of gas, including the producer's share.
+    /// Price paid per unit of gas.
     pub price: GasPrice,
-    /// Maximum part of the price per unit of gas paid to the producer.
-    pub priority: GasPrice,
     /// The action and any selected triplet index.
     #[cfg_attr(feature = "serde", serde(flatten))]
     pub action: Action,
@@ -241,23 +239,19 @@ impl TxBody {
         };
         1 + DIGEST_BYTES
             + NONCE_BYTES
-            + 2 * GAS_PRICE_BYTES
+            + GAS_PRICE_BYTES
             + 1
             + action_bytes
             + 1
             + self.metadata.map_or(0, |_| METADATA_BYTES)
     }
 
-    /// Validates the action and requires `priority` to be at most `price`.
-    /// Each logical key in a proposed policy must support a scheme in `enabled`.
+    /// Validates the action under the network's enabled signature schemes.
     ///
     /// # Errors
     ///
-    /// A priority above the price takes precedence over an invalid action.
+    /// Returns the first invalid recipient or policy constraint.
     pub fn check(&self, enabled: SchemeSet) -> Result<(), TxBodyError> {
-        if self.priority > self.price {
-            return Err(TxBodyError::PriorityAbovePrice);
-        }
         match &self.action {
             Action::Transfer { transfers, .. } => {
                 if !have_positive_amounts(transfers.as_slice()) {
@@ -320,7 +314,6 @@ impl Encode for TxBody {
         self.sender.encode_to(out);
         self.nonce.encode_to(out);
         self.price.encode_to(out);
-        self.priority.encode_to(out);
         self.action.encode_to(out);
         encode_option(self.metadata.as_ref(), out);
     }
@@ -333,7 +326,6 @@ impl Decode for TxBody {
             sender: Address::decode_from(reader)?,
             nonce: Nonce::decode_from(reader)?,
             price: GasPrice::decode_from(reader)?,
-            priority: GasPrice::decode_from(reader)?,
             action: Action::decode_from(reader)?,
             metadata: decode_option(reader, "TxBody.metadata")?,
         })
@@ -363,8 +355,6 @@ pub fn check_recipients(sender: Address, transfers: &Transfers) -> Result<(), Tx
 /// A decoded body that cannot be included under the network's rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxBodyError {
-    /// The priority per unit of gas is above the price per unit of gas.
-    PriorityAbovePrice,
     /// At least one listed recipient would receive zero units.
     ZeroTransferAmount,
     /// The sender appears among the recipients.
@@ -382,7 +372,6 @@ pub enum TxBodyError {
 impl fmt::Display for TxBodyError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::PriorityAbovePrice => formatter.write_str("the priority exceeds the price"),
             Self::ZeroTransferAmount => {
                 formatter.write_str("every transfer amount must be positive")
             }

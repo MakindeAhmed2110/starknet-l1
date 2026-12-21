@@ -4,9 +4,8 @@ use crate::hash::{Address, BlockHash, Digest};
 use crate::tx_list_entry::TxListEntry;
 use starknet_pq_ledger_core::domain_tags::BLOCK_HASH_TAG;
 use starknet_pq_ledger_core::hash_encoded;
-use starknet_pq_ledger_core::quantities::GAS_PRICE_BYTES;
 use starknet_pq_ledger_core::{
-    Decode, DecodeError, Encode, GasAmount, GasPrice, Height, Reader, decode_list, encode_list,
+    Decode, DecodeError, Encode, GasAmount, Height, Reader, decode_list, encode_list,
 };
 use starknet_pq_pow::aux_pow::AuxPow;
 use starknet_pq_pow::compact_target::CompactTarget;
@@ -32,9 +31,8 @@ pub struct BlockHeader {
     pub release_commitment: Digest,
     /// Gas of the block's transactions. Every one of them executes, so it is also the paid gas.
     pub gas_used: GasAmount,
-    /// The base price in force for this block, computed from the parent's base price and gas.
-    pub base_price: GasPrice,
-    /// The account the block reward is minted into (design §6.4).
+    /// Receives the block subsidy and all transaction fees (design §6.4).
+    /// At genesis this field holds the configuration digest.
     pub reward_address: Address,
     /// Seconds since the Unix epoch.
     pub timestamp: u64,
@@ -43,7 +41,7 @@ pub struct BlockHeader {
 
 impl BlockHeader {
     /// Encoded size, in bytes.
-    pub const ENCODED_BYTES: usize = 32 + 8 + 32 + 32 + 8 + GAS_PRICE_BYTES + 32 + 8 + 4;
+    pub const ENCODED_BYTES: usize = 32 + 8 + 32 + 32 + 8 + 32 + 8 + 4;
 
     /// The block hash: `H(BLOCK_HASH_TAG, encoding)`. It does not cover the AuxPoW, so a block is
     /// the same block under any AuxPoW.
@@ -59,7 +57,6 @@ impl Encode for BlockHeader {
         self.tx_list_commitment.encode_to(out);
         self.release_commitment.encode_to(out);
         self.gas_used.encode_to(out);
-        self.base_price.encode_to(out);
         self.reward_address.encode_to(out);
         self.timestamp.encode_to(out);
         self.difficulty_target.encode_to(out);
@@ -74,7 +71,6 @@ impl Decode for BlockHeader {
             tx_list_commitment: Digest::decode_from(reader)?,
             release_commitment: Digest::decode_from(reader)?,
             gas_used: GasAmount::decode_from(reader)?,
-            base_price: GasPrice::decode_from(reader)?,
             reward_address: Address::decode_from(reader)?,
             timestamp: reader.read_u64()?,
             difficulty_target: CompactTarget::decode_from(reader)?,

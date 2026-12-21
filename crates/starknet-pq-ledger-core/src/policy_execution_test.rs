@@ -228,7 +228,6 @@ fn body(action: Action) -> TxBody {
         sender: key().address(),
         nonce: Nonce(0),
         price: GasPrice(1),
-        priority: GasPrice(0),
         action,
         metadata: None,
     }

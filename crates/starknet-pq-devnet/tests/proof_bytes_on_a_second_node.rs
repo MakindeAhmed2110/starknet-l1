@@ -17,11 +17,10 @@ use std::time::{Duration, Instant};
 use redb::{Database, ReadableDatabase as _, TableDefinition};
 use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_api::mining_credential::MiningAuth;
-use starknet_pq_devnet::chain_params::{CHAIN_ID, ChainParams, reward_address};
+use starknet_pq_devnet::chain_params::{CHAIN_ID, ChainParams, DEFAULT_FEE_PARAMS, reward_address};
 use starknet_pq_devnet::devnet_producer::{
     DevnetConfig, DevnetProducer, STORAGE_FILE_NAME, launch,
 };
-use starknet_pq_ledger_core::NonZeroGasPrice;
 use starknet_pq_ledger_core::{DecodeError, Encode as _, decode_exact};
 use starknet_pq_miner::aux_block::AuxBlock;
 use starknet_pq_miner::aux_rpc_client::AuxRpcClient;
@@ -48,7 +47,7 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool, data_dir: &Path) -> Devn
             network: NetworkId(53),
             // 16 hashes a block, so the test finds a proof in one batch.
             difficulty: 16,
-            min_price: NonZeroGasPrice::MIN,
+            fee_params: DEFAULT_FEE_PARAMS,
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             block_interval_secs: 10,
             difficulty_period_blocks: None,

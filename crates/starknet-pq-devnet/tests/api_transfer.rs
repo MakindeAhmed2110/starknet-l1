@@ -21,9 +21,9 @@ use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, NODE_COM
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_ledger_core::domain_tags::{SIGNERS_TAG, TX_LIST_LEAF_TAG};
 use starknet_pq_ledger_core::{
-    AccountPolicy, BLOCK_GAS_LIMIT, BoundedVec, Delay, Encode, GasPrice, LogicalKey, Metadata,
-    NonZeroGasPrice, RoleLists, SigningKey, TransactionVersion, Triplet, TripletIndex,
-    decode_exact, hash_encoded, to_prefixed_hex,
+    AccountPolicy, BLOCK_GAS_LIMIT, BoundedVec, Delay, Encode, FeeParams, GasPrice, LogicalKey,
+    Metadata, RoleLists, SigningKey, TransactionVersion, Triplet, TripletIndex, decode_exact,
+    hash_encoded, to_prefixed_hex,
 };
 use starknet_pq_ledger_core::{LedgerHash, LedgerHasher};
 use starknet_pq_p2p::block::BlockHeader;
@@ -41,10 +41,13 @@ use tokio::net::{TcpListener, TcpStream};
 
 const WAIT: Duration = Duration::from_secs(120);
 
-const BASE_PRICE: GasPrice = GasPrice(7);
+const MIN_PRICE: GasPrice = GasPrice(7);
 const PARAMS: ChainParams = ChainParams {
     network: NetworkId(45),
-    min_price: NonZeroGasPrice::new(BASE_PRICE).unwrap(),
+    fee_params: match FeeParams::new(MIN_PRICE, GasPrice(1000)) {
+        Ok(params) => params,
+        Err(_) => panic!("the test prices must be positive and ordered"),
+    },
     // Tests run unoptimized but for the hash itself: a block every few hundred milliseconds.
     difficulty: 100_000,
     // The scheme the devnet runs by default.
@@ -52,14 +55,14 @@ const PARAMS: ChainParams = ChainParams {
     block_interval_secs: 10,
     difficulty_period_blocks: None,
 };
-/// The funded account the test pays from, and the priority fee it offers per unit of gas.
+/// The funded account the test pays from, and the price it offers per unit of gas.
 const PAYER: usize = 0;
 /// A funded account of index 1 modulo 4: its transfers, which its guardian co-signs, wait
 /// ten minutes.
 const DELAYED_PAYER: usize = 1;
 /// The guardian of every funded account of odd index.
 const GUARDIAN: usize = 0;
-const PRIORITY: u128 = 3;
+const PRICE: u128 = 10;
 const AMOUNT: u128 = 1_234;
 
 /// A node of the test network: a producer when `produce_blocks`, else one that relays
@@ -237,7 +240,7 @@ fn initial_policy_state() -> Value {
 }
 
 /// A transfer of `amount` from the payer to `recipient` at `nonce`, signed with the payer's
-/// key, whose price leaves room for the whole priority at the devnet's base price.
+/// key.
 fn transfer(node: &DevnetProducer, nonce: u64, recipient: Address, amount: u128) -> Transaction {
     signed(node, transfer_body(node, nonce, recipient, amount))
 }
@@ -247,8 +250,7 @@ fn transfer_body(node: &DevnetProducer, nonce: u64, recipient: Address, amount: 
         version: TransactionVersion::V1,
         sender: node.accounts.address(PAYER),
         nonce: Nonce(nonce),
-        price: GasPrice(BASE_PRICE.0 + PRIORITY),
-        priority: GasPrice(PRIORITY),
+        price: GasPrice(PRICE),
         action: Action::Transfer {
             triplet_index: TripletIndex::new(0).unwrap(),
             transfers: Transfers::new(vec![Transfer {
@@ -343,9 +345,8 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "max_future_timestamp_seconds": "60",
             "funded_accounts": "2",
             "node_commit": NODE_COMMIT.filter(|commit| !commit.is_empty()),
+            "fee_params":{"min_price":"7","max_price":"1000"},
             "delay_params": {
-                "max_policy_change_tip": "1000",
-                "max_alert_tip": "1000",
                 "block_release_gas_limit": BLOCK_GAS_LIMIT.0.to_string(),
             },
         })
@@ -356,7 +357,6 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "hash": genesis_hash,
             "height": "0",
             "timestamp": PARAMS.genesis_params().timestamp.to_string(),
-            "next_base_price": BASE_PRICE.to_string(),
         })
     );
     let genesis_head = json!({"hash": genesis_hash, "height": "0"});
@@ -440,8 +440,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     );
     // The price error takes precedence over the stale signature and the competing bid.
     let mut underpriced = paid.clone();
-    underpriced.body.price = GasPrice(BASE_PRICE.0 - 1);
-    underpriced.body.priority = GasPrice(0);
+    underpriced.body.price = GasPrice(MIN_PRICE.0 - 1);
     assert_eq!(
         refused(api, &underpriced).await,
         (33, "PRICE_BELOW_MINIMUM".to_string(), Value::Null)
@@ -455,14 +454,14 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             json!({"pool_tx_hash": paid_hash})
         )
     );
-    // The maximum fee overflows even though the price fits its own field.
+    // The bid fits the price field but exceeds the network maximum.
     let expensive = TxBody {
         price: GasPrice(u128::MAX),
         ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
     };
     assert_eq!(
         refused(api, &signed(&api_node, expensive)).await,
-        (14, "ARITHMETIC_OVERFLOW".to_string(), Value::Null)
+        (13, "PRICE_ABOVE_MAXIMUM".to_string(), Value::Null)
     );
     // A zero amount fails before the pool conflict.
     assert_eq!(
@@ -668,7 +667,6 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         block["tx_list_commitment"],
         to_prefixed_hex(leaf.as_bytes())
     );
-    assert_eq!(block["base_price"], json!(BASE_PRICE.to_string()));
     assert!(block["tx_entries"][0].get("body").is_none());
     let with_bodies = result(
         api,
@@ -682,8 +680,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "version": 1,
             "sender": payer,
             "nonce": "0",
-            "price": (BASE_PRICE.0 + PRIORITY).to_string(),
-            "priority": PRIORITY.to_string(),
+            "price": PRICE.to_string(),
             "triplet_index": 0,
             "action": "transfer", "transfers": [{"recipient": recipient, "amount": AMOUNT.to_string()}],
             // The payer's transfers wait for nothing: the block paid it.
@@ -791,11 +788,9 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         Value::Null
     );
 
-    // --- The accounts after it: the amount moved, and the payer paid its gas at the base
-    // price and at its priority. The block holds this transaction alone, so its gas is the
-    // transaction's.
+    // This is the only transaction in the block.
     let gas = u128::from(number_of(&block["gas_used"]));
-    let fee = gas * (BASE_PRICE.0 + PRIORITY);
+    let fee = gas * PRICE;
     assert_eq!(
         result(api, "spq_getAccount", json!({"address": payer})).await,
         json!({
@@ -1071,7 +1066,7 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
         ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
     };
     let body_length = body.encoded_len();
-    assert_eq!(body_length, 157);
+    assert_eq!(body_length, 141);
     let sent = signed(&api_node, body);
     let sent_hash = to_prefixed_hex(sent.tx_hash(PARAMS.network).as_bytes());
 
@@ -1122,19 +1117,18 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
             "version": 1,
             "sender": payer,
             "nonce": "0",
-            "price": (BASE_PRICE.0 + PRIORITY).to_string(),
-            "priority": PRIORITY.to_string(),
+            "price": PRICE.to_string(),
             "triplet_index": 0,
             "action": "transfer", "transfers": [{"recipient": recipient, "amount": AMOUNT.to_string()}],
             "metadata": "0x404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
         })
     );
-    // It cost the gas of its bytes and nothing else: one signature, the body of 157 bytes,
+    // It cost the gas of its bytes and nothing else: one signature, the body of 141 bytes,
     // the payer's balance change, and a credit that creates the recipient's record. The block
     // holds this transaction alone.
     assert_eq!(
         block["gas_used"],
-        json!((50_000 + 157 * 16 + 500 + 500 + 20_000).to_string())
+        json!((50_000 + 141 * 16 + 500 + 500 + 20_000).to_string())
     );
 
     api_server.stop().await;
@@ -1168,13 +1162,14 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
         Some(1),
     )
     .unwrap();
-    let make = |nonce, action| {
+    let make = |nonce, action, price| {
         signed_by(
             &api_node,
             watchtower,
             TxBody {
                 sender,
                 action,
+                price: GasPrice(price),
                 ..transfer_body(&api_node, nonce, Address::default(), AMOUNT)
             },
         )
@@ -1185,6 +1180,7 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
             triplet_index: TripletIndex::new(0).unwrap(),
             proposed_policy: policy,
         },
+        PRICE,
     );
     let setup_hash = to_prefixed_hex(setup.tx_hash(PARAMS.network).as_bytes());
     assert_eq!(submit(api, &setup).await["result"]["hash"], setup_hash);
@@ -1201,12 +1197,15 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
         (account["policy_state"]["in_force"]["threshold_as_watcher"] == 1).then_some(())
     })
     .await;
-    let alert = make(
-        1,
-        Action::Alert {
-            level: Delay::TwoHours,
-        },
+    let raise = Action::Alert {
+        level: Delay::TwoHours,
+    };
+    let overflow = make(1, raise.clone(), u128::MAX);
+    assert_eq!(
+        refused(api, &overflow).await,
+        (14, "ARITHMETIC_OVERFLOW".to_string(), Value::Null)
     );
+    let alert = make(1, raise, PARAMS.fee_params.max_price().0 + 1);
     let alert_hash = to_prefixed_hex(alert.tx_hash(PARAMS.network).as_bytes());
     assert_eq!(
         submit(api, &alert).await["result"],

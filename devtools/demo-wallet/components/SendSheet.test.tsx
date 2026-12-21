@@ -38,22 +38,20 @@ const polled: AccountState = {
 /** One transfer to an account that has a record, from an account past its first transaction. */
 const preview: TransferPreview = {
   waits: false,
-  bodyBytes: 133,
-  gas: 53_128,
-  leastGas: 53_128,
-  maxGas: 93_128,
+  bodyBytes: 109,
+  gas: 52_744,
+  leastGas: 52_744,
+  maxGas: 92_744,
   totalAmount: "1",
-  maxFee: "106256",
-  feeAtBasePrice: "106256",
-  burnedAtBasePrice: "53128",
-  tipAtBasePrice: "53128",
-  balanceAfter: "999893743",
+  maxFee: "92744",
+  estimatedFee: "52744",
+  balanceAfter: "999841158",
 };
 const signed: SignedTransfer = {
   hash: "0x" + "cd".repeat(32),
   raw: "0x0a0b0c",
-  bodyBytes: 133,
-  transactionBytes: 8_023,
+  bodyBytes: 109,
+  transactionBytes: 8_000,
   signingMs: 260,
 };
 
@@ -115,7 +113,7 @@ function renderSheet(
 
       me={account}
       myAccount={myAccount}
-      nextBasePrice="1"
+      feeParams={{ minPrice: "1", maxPrice: "10" }}
       submission={submission}
       checksOff={checksOff}
       onClose={() => {}}
@@ -146,7 +144,7 @@ describe("SendSheet", () => {
       me.key,
       signAction.mock.calls[0]?.[1],
       {
-        policy: withOwnerKey(initialPolicy(), me.keySlot), newRecipients: [], basePrice: "1", balance: "999893903",
+        policy: withOwnerKey(initialPolicy(), me.keySlot), newRecipients: [], balance: "999893903",
         numOwnerSignatures: 1, numGuardianSignatures: 0,
       },
     ]);
@@ -155,8 +153,7 @@ describe("SendSheet", () => {
       paymentAction({
         network: 1,
         nonce: 2,
-        price: "2",
-        priority: "1",
+        price: "1",
         transfers: [{ recipient, amount: "1" }],
       }),
     );
@@ -175,17 +172,19 @@ describe("SendSheet", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
     const request = {
-      ...paymentAction({ network: 1, nonce: 2, price: "2", priority: "1", transfers: [{ recipient, amount: "1" }] }),
+      ...paymentAction({ network: 1, nonce: 2, price: "1", transfers: [{ recipient, amount: "1" }] }),
       sender: me.address,
     };
     expect(previewAction.mock.calls[0]?.[1]).toEqual(request);
     expect(signAction.mock.calls[0]?.[1]).toEqual(request);
   });
 
-  it("shows the gas of the payment", async () => {
+  it("shows the gas, estimate and maximum fee of the payment", async () => {
     renderSheet({ previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview) }, node());
     fillAndReview();
-    await screen.findByText("53,128");
+    await screen.findByText("52,744");
+    expect(screen.getByText("0.000000000000052744 STRK")).toBeDefined();
+    expect(screen.getByText("0.000000000000092744 STRK")).toBeDefined();
   });
 
   it("prices and signs the metadata typed, in lower case, and shows it in the review", async () => {
@@ -203,8 +202,7 @@ describe("SendSheet", () => {
     const withMetadata = paymentAction({
       network: 1,
       nonce: 2,
-      price: "2",
-      priority: "1",
+      price: "1",
       transfers: [{ recipient, amount: "1" }],
       metadata,
     });
@@ -348,7 +346,7 @@ describe("SendSheet", () => {
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
     expect(signAction.mock.calls[0]?.[1]).toEqual(
-      paymentAction({ network: 1, nonce: 2, price: "2", priority: "1", transfers: [] }),
+      paymentAction({ network: 1, nonce: 2, price: "1", transfers: [] }),
     );
   });
 
@@ -414,8 +412,7 @@ describe("SendSheet with the checks off", () => {
       paymentAction({
         network: 1,
         nonce: 2,
-        price: "2",
-        priority: "1",
+        price: "1",
         transfers: [{ recipient, amount: "1" }],
       }),
     );
@@ -437,7 +434,7 @@ describe("SendSheet with the checks off", () => {
     fillAndReview();
     await screen.findByRole("button", { name: "Send unchecked" });
     // The balance read now, 999,893,903, plus 1; not the polled 1,000,000,000.
-    const faulted = { network: 1, nonce: 2, price: "2", priority: "1", transfers: [{ recipient, amount: "999893904" }] };
+    const faulted = { network: 1, nonce: 2, price: "1", transfers: [{ recipient, amount: "999893904" }] };
     expect(previewAction.mock.calls[0]?.[1]).toEqual(paymentAction(faulted));
     expect(screen.getByText("0.000000000999893904 STRK")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
@@ -463,8 +460,7 @@ describe("SendSheet with the checks off", () => {
       paymentAction({
         network: 1,
         nonce: 2,
-        price: "2",
-        priority: "1",
+        price: "1",
         transfers: [{ recipient, amount: "999893904" }],
         metadata,
       }),
@@ -490,11 +486,11 @@ describe("SendSheet with the checks off", () => {
     await screen.findByText(
       "This wallet already used this nonce. Submitting again may replace the earlier transaction.",
     );
-    expect(screen.getByText("The earlier submission may still be in the pool. Expect acceptance or REPLACEMENT_UNDERPRICED.")).toBeDefined();
+    expect(screen.getByText("The node may accept this transaction or refuse it as a replacement for an earlier submission.")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
 
     await screen.findByText("As expected");
-    expect(signAction.mock.calls[0]?.[1]).toMatchObject({ nonce: 2, price: "1", priority: "0" });
+    expect(signAction.mock.calls[0]?.[1]).toMatchObject({ nonce: 2, price: "1" });
   });
 
   it("allows an unchecked retry when the earlier submission is absent from the chain", async () => {
@@ -759,7 +755,7 @@ describe("SendSheet on an account that follows a watchtower", () => {
 
         me={me}
         myAccount={polled}
-        nextBasePrice="1"
+        feeParams={{ minPrice: "1", maxPrice: "10" }}
         checksOff={false}
         onClose={() => {}}
         onSent={() => {}}

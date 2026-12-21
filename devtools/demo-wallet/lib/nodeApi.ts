@@ -47,16 +47,14 @@ export interface NetworkInfo {
   maxFutureTimestampSeconds: number;
   /** How many accounts the devnet funds at genesis; `undefined` off a devnet. */
   fundedAccounts: number | undefined;
-  delayParams: DelayParams;
+  feeParams: FeeParams;
   /** The commit the node was built from, when the build recorded one. */
   nodeCommit: string | undefined;
 }
 
-export interface DelayParams {
-  /** The most a policy change may name as its priority, in base units per unit of gas, a decimal string. */
-  maxPolicyChangeTip: string;
-  /** The most an alert may name as its priority, likewise. */
-  maxAlertTip: string;
+export interface FeeParams {
+  minPrice: string;
+  maxPrice: string;
 }
 
 /** The chain's head, from spq_getHead. */
@@ -65,8 +63,6 @@ export interface Head {
   height: number;
   /** The head's block timestamp, in seconds since the Unix epoch. */
   timestamp: number;
-  /** The next block's base price per unit of gas, a decimal string. */
-  nextBasePrice: string;
 }
 
 export type ForkBlock = Pick<BlockInfo, "hash" | "height" | "parentHash">;
@@ -173,10 +169,8 @@ export interface BlockTx {
   /** The account that pays. */
   sender: string;
   nonce: number;
-  /** The most it pays per unit of gas, a decimal string. */
+  /** The bid per unit of gas, a decimal string. */
   price: string;
-  /** The most of that which goes to the producer, a decimal string. */
-  priority: string;
   /** What the action does. */
   action: ActionName;
   /** Present only for a transfer with a canonical inclusion result. */
@@ -223,8 +217,6 @@ export interface BlockInfo {
   timestamp: number;
   /** The gas its transactions used. */
   gas: number;
-  /** The base price per unit of gas in this block, a decimal string. */
-  basePrice: string;
   /** Where the block's reward went: its producer's address. */
   rewardAddress: string;
   /** Its transactions' hashes, in block order. */
@@ -252,7 +244,7 @@ export const REFUSAL_NAMES: Readonly<Record<number, string>> = {
   10: "NONCE_TOO_LOW",
   11: "NONCE_TOO_HIGH",
   12: "INSUFFICIENT_FUNDS",
-  13: "PRIORITY_ABOVE_CAP",
+  13: "PRICE_ABOVE_MAXIMUM",
   14: "ARITHMETIC_OVERFLOW",
   16: "ZERO_TRANSFER_AMOUNT",
   17: "TRANSFER_BLOCKED",
@@ -269,7 +261,6 @@ export const REFUSAL_NAMES: Readonly<Record<number, string>> = {
   29: "SELF_TRANSFER",
   30: "DUPLICATE_RECIPIENT",
   31: "INVALID_RECIPIENT_ORDER",
-  32: "PRIORITY_ABOVE_PRICE",
   33: "PRICE_BELOW_MINIMUM",
 };
 
@@ -288,7 +279,7 @@ export type SubmitOutcome =
       code: string | undefined;
       /** The nonce the account is at, for NONCE_TOO_LOW and NONCE_TOO_HIGH. */
       expectedNonce?: number;
-      /** The account's transaction in the pool, for REPLACEMENT_UNDERPRICED. */
+      /** The competing transaction hash for a refused replacement. */
       poolTxHash?: string;
     };
 
@@ -711,8 +702,6 @@ function refusalText(code: string | undefined, message: string, data: Record<str
       return `combine amounts for the same recipient (${code})`;
     case "INVALID_RECIPIENT_ORDER":
       return `sort recipients by increasing address (${code})`;
-    case "PRIORITY_ABOVE_PRICE":
-      return `the priority is above the price (${code})`;
     case "PRICE_BELOW_MINIMUM":
       return `the price is below the network minimum (${code})`;
     case "ZERO_TRANSFER_AMOUNT":
@@ -722,9 +711,11 @@ function refusalText(code: string | undefined, message: string, data: Record<str
     case "NONCE_TOO_HIGH":
       return `the nonce is ahead of the account's${nonceText}: an account has one transaction in flight at a time (${code})`;
     case "INSUFFICIENT_FUNDS":
-      return `the balance does not cover the most this transaction can cost (${code})`;
+      return `the balance does not cover the fee and immediate payments (${code})`;
     case "POOL_FULL":
       return `the node's pool is full and this transaction pays too little to enter it (${code})`;
+    case "REPLACEMENT_NOT_ALLOWED":
+      return `this transaction cannot replace the one in the pool (${code})`;
     case "REPLACEMENT_UNDERPRICED":
       return `the account already has a transaction in the pool, and this one does not outbid it (${code})`;
     case "TRANSFER_BLOCKED":
@@ -737,11 +728,8 @@ function refusalText(code: string | undefined, message: string, data: Record<str
       return "The number of signatures does not match the selected rule.";
     case "ROLE_DISABLED":
       return "The account has disabled this signing role.";
-    case "PRIORITY_ABOVE_CAP": {
-      const priority = field(data, "priority");
-      const cap = field(data, "cap");
-      return `the priority${typeof priority === "string" ? ` ${priority}` : ""} is above the network's cap${typeof cap === "string" ? ` of ${cap}` : ""} (${code})`;
-    }
+    case "PRICE_ABOVE_MAXIMUM":
+      return `the price is above the network maximum (${code})`;
     case "ALERT_LEVEL_UNCHANGED":
       return "The alert already has this level.";
     case "ALERT_LOWERING_TOO_EARLY":
@@ -903,17 +891,18 @@ export function parseNetwork(value: unknown): NetworkInfo {
     maxFutureTimestampSeconds: asDecimalNumber(field(record, "maxFutureTimestampSeconds"), "future timestamp bound"),
     fundedAccounts: optionalDecimalNumber(field(record, "fundedAccounts")),
     nodeCommit: optionalString(field(record, "nodeCommit")),
-    delayParams: parseDelayParams(field(record, "delayParams")),
+    feeParams: parseFeeParams(field(record, "feeParams")),
   };
 }
 
-/** The policy-change rules of a network's `delay_params`. */
-function parseDelayParams(value: unknown): DelayParams {
-  const record = asRecord(value, "delay parameters");
-  return {
-    maxPolicyChangeTip: asDecimal(field(record, "maxPolicyChangeTip"), "policy change tip cap"),
-    maxAlertTip: asDecimal(field(record, "maxAlertTip"), "alert tip cap"),
-  };
+function parseFeeParams(value: unknown): FeeParams {
+  const record = asRecord(value, "fee parameters");
+  const minPrice = asDecimal(field(record, "minPrice"), "minimum gas price");
+  const maxPrice = asDecimal(field(record, "maxPrice"), "maximum gas price");
+  if (BigInt(minPrice) === 0n || BigInt(minPrice) > BigInt(maxPrice)) {
+    throw new NodeApiError(-32603, "Invalid network price bounds.", value);
+  }
+  return { minPrice, maxPrice };
 }
 
 const MAX_FORK_BLOCKS = 64;
@@ -963,7 +952,6 @@ export function parseHead(value: unknown): Head {
     hash: asHex(field(record, "hash"), "head hash"),
     height: asDecimalNumber(field(record, "height"), "head height"),
     timestamp: asDecimalNumber(field(record, "timestamp"), "head timestamp"),
-    nextBasePrice: asDecimal(field(record, "nextBasePrice"), "base price"),
   };
 }
 
@@ -1177,7 +1165,6 @@ export function parseBlockTx(value: unknown): BlockTx {
     sender: asHex(field(record, "sender"), "sender"),
     nonce: asDecimalNumber(field(record, "nonce"), "nonce"),
     price: asDecimal(field(record, "price"), "price"),
-    priority: asDecimal(field(record, "priority"), "priority"),
     action,
     transfers,
     ...(metadata === null || metadata === undefined ? {} : { metadata: asMetadata(metadata) }),
@@ -1220,7 +1207,6 @@ export function parseBlock(value: unknown): BlockInfo {
     parentHash: asHex(field(record, "parentHash"), "parent hash"),
     timestamp: asDecimalNumber(field(record, "timestamp"), "block timestamp"),
     gas: asDecimalNumber(field(record, "gasUsed"), "block gas"),
-    basePrice: asDecimal(field(record, "basePrice"), "base price"),
     rewardAddress: asHex(field(record, "rewardAddress"), "reward address"),
     txHashes,
     transactions,

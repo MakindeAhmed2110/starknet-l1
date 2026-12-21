@@ -122,7 +122,6 @@ def encode_body(body):
         + from_hex(body["sender"])
         + uint(body["nonce"], 8)
         + uint(body["price"], 16)
-        + uint(body["priority"], 16)
         + encode_action(body["action"])
         + optional(body["metadata"], from_hex)
     )
@@ -181,7 +180,6 @@ def body(action, **fields):
         "sender": address(0xAA),
         "nonce": "7",
         "price": "2000000000",
-        "priority": "1000000000",
         "action": action,
         "metadata": None,
     }
@@ -245,7 +243,6 @@ BODIES = {
             ),
             nonce=str(U64_MAX),
             price=str(U128_MAX),
-            priority=str(U128_MAX),
         ),
     ),
     "change_to_the_initial_policy": ("1", body(change_policy(0, policy()))),
@@ -260,10 +257,9 @@ BODIES = {
 }
 
 # Bytes of the largest body: a full policy change with metadata.
-MAX_BODY_BYTES = 1181
-# Offset of the action in an encoded body: after the version, the sender, the nonce and the two
-# prices.
-ACTION_OFFSET = 1 + 32 + 8 + 16 + 16
+MAX_BODY_BYTES = 1165
+# Offset of the action in an encoded body: after the version, the sender, the nonce and price.
+ACTION_OFFSET = 1 + 32 + 8 + 16
 
 
 def with_byte(data, offset, byte):

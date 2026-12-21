@@ -6,7 +6,7 @@
 import { randomSeedHex, type ReplacementKey } from "./accounts";
 import { type Expectation, expectActionAnswer, refused } from "./faults";
 import { brokenReplacementRule } from "./policyChange";
-import type { DelayParams, PendingChange } from "./nodeApi";
+import type { FeeParams, PendingChange } from "./nodeApi";
 import type { KeySlot, PolicyView, Triplet } from "./signer/protocol";
 import type { SignerClient } from "./signer/signerClient";
 
@@ -97,15 +97,18 @@ export interface RecoveryContext {
   pending: PendingChange | undefined;
   /** The head's timestamp. */
   now: number;
-  params: DelayParams;
+  params: FeeParams;
 }
 
-/** The rule of the node's that a recovery at `tripletIndex` and `priority` breaks; `undefined` for none. */
+/** The rule of the node's that a recovery at `tripletIndex` and `price` breaks; `undefined` for none. */
 export function brokenRecoveryRule(
   tripletIndex: number,
-  priority: string,
+  price: string,
   context: RecoveryContext,
 ): { refusal: string; text: string } | undefined {
+  if (BigInt(price) > BigInt(context.params.maxPrice)) {
+    return { refusal: "PRICE_ABOVE_MAXIMUM", text: "The price exceeds the network maximum." };
+  }
   const row = context.policy.changePolicyTriplets[tripletIndex];
   if (row === undefined) return { refusal: "INVALID_TRIPLET_INDEX", text: "This account has no such change rule." };
   if (!isRecoveryRow(row)) {
@@ -114,23 +117,18 @@ export function brokenRecoveryRule(
       text: "No change rule of this account lets the guardian sign alone: Policy adds one.",
     };
   }
-  const replacement = brokenReplacementRule(row, context.pending, context.now);
-  if (replacement) return replacement;
-  if (BigInt(priority) > BigInt(context.params.maxPolicyChangeTip)) {
-    return { refusal: "PRIORITY_ABOVE_CAP", text: "The priority exceeds the cap on changes." };
-  }
-  return undefined;
+  return brokenReplacementRule(row, context.pending, context.now);
 }
 
 /** What the node answers a recovery at `tripletIndex`, with its fee `covered` or not. */
 export function expectRecoveryAnswer(
   tripletIndex: number,
-  priority: string,
+  price: string,
   context: RecoveryContext,
   covered: boolean,
   hasPending: boolean,
 ): Expectation {
-  const broken = brokenRecoveryRule(tripletIndex, priority, context);
+  const broken = brokenRecoveryRule(tripletIndex, price, context);
   return expectActionAnswer({
     bytes: undefined,
     sentNonce: context.nonce,

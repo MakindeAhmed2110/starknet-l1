@@ -56,7 +56,6 @@ fn draft_bytes(request: &ActionRequest) -> Result<Vec<u8>, ActionError> {
         .encode_to(&mut out);
     Nonce(request.nonce).encode_to(&mut out);
     GasPrice(amount_field("price", &request.price)?).encode_to(&mut out);
-    GasPrice(amount_field("priority", &request.priority)?).encode_to(&mut out);
     out.push(CHANGE_POLICY_TAG);
     TripletIndex::new(*triplet_index)
         .ok_or(ActionError::InvalidTripletIndex)?

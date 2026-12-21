@@ -1,6 +1,4 @@
-use starknet_pq_ledger_core::{
-    Delay, GasAmount, LedgerHash, LedgerHasher, NonZeroGasPrice, PolicyRef, Triplet,
-};
+use starknet_pq_ledger_core::{Delay, GasAmount, LedgerHash, LedgerHasher, PolicyRef, Triplet};
 use starknet_pq_p2p::merkle::tx_list_root;
 
 use super::*;
@@ -11,7 +9,7 @@ fn params(network: u64, difficulty: u64) -> ChainParams {
     ChainParams {
         network: NetworkId(network),
         difficulty,
-        min_price: NonZeroGasPrice::MIN,
+        fee_params: DEFAULT_FEE_PARAMS,
         schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
 
         block_interval_secs: 10,
@@ -60,24 +58,6 @@ fn genesis_differs_per_network_and_carries_the_target_and_no_transactions() {
     assert_ne!(genesis_7.hash(), genesis_8.hash());
     assert_eq!(genesis_7.difficulty_target, compact(0x2019_9999));
     assert_eq!(genesis_7.timestamp, GENESIS_TIMESTAMP);
-    assert_eq!(genesis_7.base_price, GasPrice(1));
-    let priced = ChainParams {
-        min_price: NonZeroGasPrice::new(GasPrice(7)).unwrap(),
-        ..params(7, 10)
-    };
-    let genesis = priced.genesis_header(Vec::new());
-    assert_eq!(
-        genesis,
-        BlockHeader {
-            base_price: GasPrice(7),
-            ..genesis_7
-        }
-    );
-    assert_ne!(genesis.hash(), genesis_7.hash());
-    assert_eq!(
-        priced.rules().base_price.next(GasAmount(0), GasPrice(1)),
-        GasPrice(7)
-    );
     assert_eq!(genesis_7.tx_list_commitment, tx_list_root(&[]));
     assert_eq!(genesis_7.gas_used, GasAmount(0));
     assert_eq!(params(7, 10).genesis_header(Vec::new()), genesis_7);
@@ -448,7 +428,7 @@ fn the_schemes_take_the_funded_accounts_in_turn() {
 }
 
 #[test]
-fn the_rules_are_the_network_s_target_adjustment_base_price_and_reward() {
+fn the_rules_are_the_network_s_target_adjustment_and_reward() {
     let fixed = params(7, 10);
     assert_eq!(fixed.difficulty_adjustment(), None);
     assert_eq!(
@@ -457,7 +437,6 @@ fn the_rules_are_the_network_s_target_adjustment_base_price_and_reward() {
             chain_id: ChainId(0x5350),
             start_target: compact(0x2019_9999),
             difficulty_adjustment: None,
-            base_price: BasePriceRule::constant(NonZeroGasPrice::MIN),
             reward: BLOCK_REWARD,
         }
     );
@@ -512,13 +491,6 @@ fn test_funded_accounts_require_explicit_watcher_opt_in() {
 #[test]
 fn test_every_node_of_a_devnet_has_the_devnet_s_delay_parameters() {
     let delay_params = params(7, 10).delay_params();
-    assert_eq!(
-        delay_params.tip_caps(),
-        TipCaps {
-            max_policy_change_tip: GasPrice(1_000),
-            max_alert_tip: GasPrice(1_000)
-        }
-    );
     assert_eq!(delay_params.block_release_gas_limit(), BLOCK_GAS_LIMIT);
     let accounts = FundedAccounts::derive(&params(7, 10), 8, None);
     for relay_txs in [true, false] {
@@ -549,46 +521,16 @@ fn test_guarded_accounts_use_the_two_funded_delays() {
 }
 
 #[test]
-fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
+fn test_a_stored_chain_is_bound_to_price_bounds_and_release_limit() {
     let accounts = FundedAccounts::derive(&params(7, 10), 8, None);
     let config = params(7, 10).node_config(accounts.genesis_accounts(), true, None);
     let line = network_params(&config, None);
-    // The devnet's own values, written out: 3 minutes to 2 days, a year,
-    // steps of 5, 10 and 20 minutes, tips of at most 1,000 and a release limit of a full block.
-    let build = |tips: [u128; 2], block_release_gas_limit: GasAmount| {
-        DelayParams::new(
-            TipCaps {
-                max_policy_change_tip: GasPrice(tips[0]),
-                max_alert_tip: GasPrice(tips[1]),
-            },
-            block_release_gas_limit,
-        )
-        .expect("a full block covers the heaviest delayed transfer")
-    };
-    let tips = [1_000, 1_000];
-    let line_of = |delay_params: DelayParams| {
-        network_params(
-            &NodeConfig {
-                delay_params,
-                ..config.clone()
-            },
-            None,
-        )
-    };
-    // The same values give the same line.
-    assert_eq!(build(tips, BLOCK_GAS_LIMIT), config.delay_params);
-    assert_eq!(line_of(build(tips, BLOCK_GAS_LIMIT)), line);
-    let others = [
-        ("config tip", build([1_001, 1_000], BLOCK_GAS_LIMIT)),
-        ("alert tip", build([1_000, 1_001], BLOCK_GAS_LIMIT)),
-        ("release gas", build(tips, GasAmount(BLOCK_GAS_LIMIT.0 - 1))),
-    ];
-    let mut lines = vec![line];
-    for (name, other) in others {
-        let other_line = line_of(other);
-        assert!(!lines.contains(&other_line), "{name}");
-        lines.push(other_line);
-    }
+    let mut changed = config.clone();
+    changed.fee_params = FeeParams::new(GasPrice(1), GasPrice(1_000)).unwrap();
+    assert_ne!(network_params(&changed, None), line);
+    let mut changed = config;
+    changed.delay_params = DelayParams::new(GasAmount(BLOCK_GAS_LIMIT.0 - 1)).unwrap();
+    assert_ne!(network_params(&changed, None), line);
 }
 
 #[test]

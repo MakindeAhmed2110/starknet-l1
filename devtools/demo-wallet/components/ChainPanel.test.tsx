@@ -21,7 +21,7 @@ const controls = {
   networkId: 1, unavailable: new Set<number>(), labelOf: String, onClose: () => {},
 };
 
-const head: Head = { hash: "0x" + "22".repeat(32), height: 10, timestamp: 1_000, nextBasePrice: "1" };
+const head: Head = { hash: "0x" + "22".repeat(32), height: 10, timestamp: 1_000 };
 
 /** Block 10 of the branch the head replaced: another hash at the head's height. */
 const oldHeadBlock: BlockInfo = {
@@ -30,7 +30,7 @@ const oldHeadBlock: BlockInfo = {
   parentHash: "0x" + "09".repeat(32),
   timestamp: 990,
   gas: 0,
-  basePrice: "1",
+
   rewardAddress: "0x" + "00".repeat(31) + "01",
   txHashes: [],
   transactions: [],
@@ -206,7 +206,6 @@ describe("ChainPanel", () => {
       sender: "0x" + "aa".repeat(32),
       nonce: 0,
       price: "2",
-      priority: "1",
       action: "transfer",
       transfers: [{ recipient: "0x" + "bb".repeat(32), amount: "5" }],
     });
@@ -265,7 +264,7 @@ describe("Explorer search", () => {
   const block: BlockInfo = {
     ...oldHeadBlock, hash: head.hash, txHashes: [hash],
     transactions: [{
-      hash, sender, nonce: 5, price: "2", priority: "1", action: "transfer", effect: "delayed",
+      hash, sender, nonce: 5, price: "2", action: "transfer", effect: "delayed",
       transfers: [{ recipient, amount: "9007199254740993" }],
     }],
   };

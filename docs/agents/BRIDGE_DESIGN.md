@@ -44,10 +44,10 @@ a restart.
 
    | State | Seen in | Moves on when | If it does not |
    |---|---|---|---|
-   | Taken | The SNBL2: the burn, with its release's SNBL1 nonce and fee values | The burn's block is final on SNL2 (Q-j) | A reorg removes the burn with its burning of the STRK. Nothing was signed |
+   | Taken | The SNBL2: the burn, with its release's SNBL1 nonce and gas price | The burn's block is final on SNL2 (Q-j) | A reorg removes the burn with its burning of the STRK. Nothing was signed |
    | Final | SNL2 | The SNBL1's balance, read as item 4 says, covers it and the releases ahead of it | It waits for a top-up, and so do the burns behind it |
    | Being signed | The registry: fewer than k signatures of its release | The k-th is posted | Fewer than k signers work: it waits, and an alert tells (item 5) |
-   | Signed | The registry | Its SNBL1 nonce is next and a block includes it | Not included for its price: it is submitted again until SNL1's base price falls to its `price`, and the releases behind it wait (D3, item 4) |
+   | Signed | The registry | Its SNBL1 nonce is next and a block includes it | A valid bid can still wait during congestion. Resubmit unchanged if dropped. Later releases wait for its nonce (D3, item 4) |
    | Waiting on SNL1 | Its status: `delayed`, no outcome yet. Only if the row it names has a delay or a watcher's alert holds it (Q-b) | A block's `releases` list shows it as `released` | An alert reschedules it: it still waits. `dropped`, for funds or as canceled: the last row |
    | Paid | Its block, or a `releases` entry `released` | That block is final: the end | A reorg puts it back in the pool, and it is submitted again (item 4) |
    | Not paid, SNBL1 nonce used | A `releases` entry `dropped`, or another transaction with its SNBL1 nonce (D3, item 6) | Nothing: a burn gets no second SNBL1 nonce (D3, item 7) | It stays unpaid, and an alert tells (Open). The burns behind it are not held back |
@@ -83,9 +83,10 @@ a restart.
    The SNBL1's balance is read the same way: a credit counts once final, a debit at once. On `main`
    `spq_getAccount` reads only the head, which `at` pins, so a signer reads the head's balance and subtracts
    every credit to the SNBL1 above the final height: each transfer credited there, in its own block or by a
-   `releases` entry `released` (D4, item 1), and for a block whose `reward_address` is the SNBL1 the most
-   its reward can be: R₀ plus `gas_used` times the largest priority fee among its transactions. What is left
-   is the final balance less the debits since, never more. The releases ahead of one are those not yet
+   `releases` entry `released` (D4, item 1). For each block paying the SNBL1, also subtract an upper
+   bound on its reward, R₀ plus `gas_used` times the highest signed `price` in that block (zero for
+   an empty block). Include alerts, whose bids have no ceiling. What remains is at most the final
+   balance less subsequent debits. The releases ahead of one are those not yet
    paid out: not included yet, or waiting for their release. A read of an account at a block would make this
    one call, which the protocol does not have yet.
 
@@ -167,21 +168,21 @@ them (Q-d).
 
    | Record | Key | Holds |
    |---|---|---|
-   | A burn | Its `burn_seq`, a number the bridge gives in the order of the burns | The caller, the SNL1 recipient, the amount, F, and its release's `snbl1_nonce`, `price` and `priority` (D3, item 4) |
+   | A burn | Its `burn_seq`, a number the bridge gives in the order of the burns | The caller, the SNL1 recipient, the amount, F, and its release's `snbl1_nonce`, `price` (D3, item 4) |
    | A lock | The SNL1 transaction's hash | Each signer's attestation of `(a, amount)`, whether its mint is owed or made, whether an owed mint's last try was refused, and its place in the order in which mints became owed |
-   | An SNBL1 nonce | Its number | The burn it was given to, or that it is a manual one. A manual one also holds whether it is given up, and then its NOP's `price` and `priority` (D3, items 3 and 8) |
+   | An SNBL1 nonce | Its number | The burn it was given to, or that it is a manual one. A manual one also holds whether it is given up, and then its NOP's `price` (D3, items 3 and 8) |
    | The lock rules | A version number | `(start height, min_lock, whitelist)` (D4, item 4) |
    | A signer, in the registry | The SNL2 account | Its SNL1 key and the key's scheme, and whether it was removed or revoked |
    | A signature, in the registry | Its kind, a release or a NOP; the burn's `burn_seq` or the NOP's SNBL1 nonce; the signer | The signature's hash, and the hash of the SNL2 transaction that posted it |
    | The counters | | The next `burn_seq` and the next SNBL1 nonce |
-   | The config | | SNL1's network ID, the SNBL1's address and the triplet index of its releases (D3, item 2), `price`, `priority`, F, `min_burn`, k, the registry, and the address it mints and burns through. The registry's config is the bridge's address. Each scheme's signature length is a constant of the registry's code, not a record |
+   | The config | | SNL1's network ID, the SNBL1's address and the triplet index of its releases (D3, item 2), `price`, F, `min_burn`, k, the registry, and the address it mints and burns through. The registry's config is the bridge's address. Each scheme's signature length is a constant of the registry's code, not a record |
 
 3. **The calls of users and signers.** Views on both contracts give every record above by its key, so a
    restarted signer sends only what is missing.
 
    | Call | By | Refused unless | Does, and emits |
    |---|---|---|---|
-   | `request_burn(amount, recipient)` | A user | Not paused. The caller is whitelisted, if a whitelist applies (Q-a). `min_burn ≤ amount`, `F < amount`, and `amount` fits 128 bits (D3, item 5). The recipient is not the SNBL1. The caller's allowance covers `amount` | Takes the STRK by allowance and burns it (item 7). Records the burn, with the counter's next SNBL1 nonce and the config's fee values. `BurnTaken` |
+   | `request_burn(amount, recipient)` | A user | Not paused. The caller is whitelisted, if a whitelist applies (Q-a). `min_burn ≤ amount`, `F < amount`, and `amount` fits 128 bits (D3, item 5). The recipient is not the SNBL1. The caller's allowance covers `amount` | Takes the STRK by allowance and burns it (item 7). Records the burn, with the counter's next SNBL1 nonce and the config's gas price. `BurnTaken` |
    | `attest_lock(tx_hash, a, amount)` | A signer | Not paused. The caller is a signer and has not attested this `tx_hash`. `a` is a non-zero SNL2 address. `amount` is positive and fits 128 bits | Records it: `LockAttested`. At the k-th attestation equal in `(a, amount)`, a lock neither owed nor minted becomes owed. The bridge tries its mint at once only if no older mint is owed. Otherwise it waits its turn for `mint_owed`. A refusal is recorded, not reverted (item 7). `Minted` or `MintRefused` for that try |
    | `mint_owed(max)` | Anyone | Not paused. A mint is owed | Makes owed mints, oldest first and at most `max` of them, and stops at the first the mint manager refuses, which it records as refused. `Minted`, `MintRefused` |
    | `post_signature(burn_seq, signature)`, on the registry | A signer | Not paused. The caller is a signer and has not posted for this burn. The burn exists, which the registry asks the bridge. The signature has the length of the key's scheme | Stores the signature's hash and the hash of the transaction that posts it. `SignaturePosted` names the burn and the transactions that posted for it so far, each with its signer |
@@ -201,11 +202,11 @@ them (Q-d).
    | Call | Refused unless | Does |
    |---|---|---|
    | `init(config, first_snbl1_nonce)` | Not initialized yet. A value that has a setter passes that setter's check: `init` and the setter run the same code | Sets the config and the counter's first SNBL1 nonce: the SNBL1's next SNL1 nonce at that time (D5). `Initialized` |
-   | `set_fee_values(price, priority)`, `set_fee(F)`, `set_min_burn` | `price`, `priority` and F fit 128 bits, and `priority ≤ price` | Sets the value, for the burns taken and the SNBL1 nonces given up from then on. The bridge cannot see SNL1's minimum base price, so keeping `price` at or above it is governance's care (D3, item 5). `FeeValuesSet`, `FeeSet`, `MinBurnSet` |
+   | `set_price(price)`, `set_fee(F)`, `set_min_burn` | `price` is positive and fits 128 bits. F fits 128 bits | Applies to future burns and manual nonces given up from then on. Governance keeps `price` within SNL1's transfer bounds (D3, item 5). `PriceSet`, `FeeSet`, `MinBurnSet` |
    | `set_quorum(k)` | `k ≥ 1` | Sets k, for the attestations counted from then on (a lock partly attested is under Open). `QuorumSet` |
    | `set_lock_rules(start_height, min_lock, whitelist)` | `start_height` is above the last version's | Appends a version (D4, item 4). The bridge cannot see SNL1's height, so keeping the start ahead is governance's care (D4, item 4). `LockRulesSet` |
    | `take_manual_snbl1_nonce(snbl1_nonce)` | `snbl1_nonce` is the counter's next | Gives it to no burn and records it as manual: for a manual transaction not signed yet, or for one already included outside the counter (D3, item 3). `ManualSnbl1NonceTaken` |
-   | `give_up_manual_snbl1_nonce(snbl1_nonce)` | The record marks the SNBL1 nonce as manual and not given up | Records it as given up, with the config's fee values for its NOP. The signers sign the NOP, which uses the SNBL1 nonce up, unless SNL1 shows it as used already (D3, item 8). `ManualSnbl1NonceGivenUp` |
+   | `give_up_manual_snbl1_nonce(snbl1_nonce)` | The record marks the SNBL1 nonce as manual and not given up | Records it as given up, with the config's gas price for its NOP. The signers sign the NOP, which uses the SNBL1 nonce up, unless SNL1 shows it as used already (D3, item 8). `ManualSnbl1NonceGivenUp` |
    | `register_signer(account, key, scheme)`, on the registry | A non-zero account and key. The key is not revoked. The scheme is one of SNL1's, whose signature lengths the registry holds | Adds the signer. `SignerRegistered` |
    | `remove_signer(account)`, `revoke_signer(account)`, on the registry | The account is a signer | Takes the signer off the list, so it attests and posts no more. The bridge still counts a removed signer's earlier attestations, and not a revoked signer's, whose key is refused from then on. Neither touches a posted signature: SNL1 accepts it while its key is in the SNBL1's policy, and taking the key out is a policy change of the SNBL1 (D5, item 6). `SignerRemoved`, `SignerRevoked` |
 
@@ -261,7 +262,7 @@ nonce after the setup's, which is 0 (D5, item 4). The metadata's value, what bre
 items 5, 6 and 8 are new.
 
 1. **A release's bytes follow from SNBL2 data alone.** For each burn the SNBL2 records its `burn_seq`, its
-   SNL1 recipient, its amount, its F, and its release's SNBL1 nonce and fee values (item 4). A signer builds
+   SNL1 recipient, its amount, its F, and its release's SNBL1 nonce and gas price (item 4). A signer builds
    the body from that record and the SNBL2's config, and reads nothing else for it: no SNL1 state and no
    clock. A body has one encoding, so two signers that read one config get the same bytes and the same hash
    to sign. SNL1 state decides only when a signer signs (D1, item 1), never what.
@@ -273,7 +274,7 @@ items 5, 6 and 8 are new.
    | `version` | 1 | The protocol |
    | `sender` | The SNBL1's address | The SNBL2's config |
    | `nonce` | The burn's `snbl1_nonce` | The SNBL2's counter (item 3) |
-   | `price`, `priority` | The burn's | The SNBL2's config, when it takes the burn (item 4) |
+   | `price` | The burn's | The SNBL2's config, when it takes the burn (item 4) |
    | `action` | `transfer` | The protocol |
    | `triplet_index` | The row of the SNBL1's policy that its releases go through (D5) | The SNBL2's config |
    | `transfers` | One: the burn's recipient, its amount minus F | The burn |
@@ -306,18 +307,17 @@ items 5, 6 and 8 are new.
      nonces have no gaps, so every release behind it waits until a transaction that carries it is included:
      the manual transaction or, once governance gives the SNBL1 nonce up, a NOP (item 8).
 
-4. **A burn has one release, and for now nothing raises its fees (Q-d, Q-e, Q-p). Decided.** The SNBL2
-   fixes the release's SNBL1 nonce, `price` and `priority` when it takes the burn: the counter's next SNBL1
-   nonce and the config's two fee values. The registry keys signatures by the burn's `burn_seq` and the
-   signer. A release that leaves the pools is submitted again unchanged. One whose `price` is under SNL1's
-   base price waits until the base price falls to it, and the releases behind it wait too: new fee values
-   from governance reach only the burns taken after them. Congestion is expected to be rare.
+4. **A burn has one release at a fixed bid (Q-d, Q-e, Q-p). Decided.** The SNBL2 records the next
+   SNBL1 nonce and the configured `price` when it takes a burn. The registry keys signatures by the
+   burn's `burn_seq` and the signer. A release that leaves the pools is submitted again unchanged.
+   If producers prefer higher bids, later releases wait for this nonce too. Changing the configured
+   price only affects future burns.
 
 5. **The SNBL2 takes only a burn whose release can be valid.** A transfer's amount must be positive, so a
-   burn of F or less is refused, and so is an amount beyond 128 bits. Its `priority` must not pass its
-   `price`, which `set_fee_values` checks, and no pool takes a `price` under SNL1's minimum base price
-   (`base_price_min`), which governance keeps to (D2, item 4). Otherwise its SNBL1 nonce could never
-   be used and no later release could be included. F and the minimums are there to make abuse costly, not to
+   burn of F or less is refused, and so is an amount beyond 128 bits. Governance must keep `price`
+   between SNL1's `min_price` and `max_price`, inclusive (D2, item 4). A bid outside this range
+   can never be included on that network and would block all subsequent releases.
+   F and the minimums are there to make abuse costly, not to
    earn: F is governance's estimate of a release's SNL1 fee, and `min_burn`, like `min_lock` (D4, item 3), is
    about $10's worth, set in STRK (the design review).
 
@@ -339,7 +339,7 @@ items 5, 6 and 8 are new.
 8. **A manual SNBL1 nonce that gets no transaction is used up by a NOP.** Governance gives the SNBL1 nonce
    up with a call (D2, item 4). Only a manual one can be given up: a burn's SNBL1 nonce carries its release.
    The signers then sign a NOP as they sign a release: a transfer with no recipient, with that SNBL1 nonce
-   and the fee values the call recorded. A signer signs it, and a submitter sends it, only while final SNL1 data
+   and the gas price the call recorded. A signer signs it, and a submitter sends it, only while final SNL1 data
    shows the SNBL1 nonce as not used. So giving up one that a transaction signed outside the counter already
    used does nothing. A NOP's metadata is its SNBL1 nonce with the top bit set, as 32 bytes, which no
    release carries and no lock can (D4, item 2). Its work is done when it is included: it then waits its
@@ -349,9 +349,8 @@ items 5, 6 and 8 are new.
 
 ### Open
 
-- **The fee values.** The design review proposed a `priority` of SNL1's minimum tip times a factor, 2 say.
-  SNL1 fixes no minimum tip today (`WORKING_DESIGN.md`, item 14), so the minimum and the factor are to be
-  confirmed.
+- **The release bid (Q-p).** Choose the configured price within SNL1's transfer bounds.
+  A bid that meets the minimum has no guarantee of prompt inclusion.
 - **The signatures (Q-b).** Item 1 needs the signed hash not to name which keys sign, so that any k
   signatures assemble. On `main` it names the row and not the keys, and a transaction carries exactly as
   many owner signatures as the row asks for, in the order of their keys. The triplet index in the SNBL2's
@@ -562,11 +561,9 @@ Status: proposed, for Q-n. Item 1 gives the supply, item 2 where it is held, ite
 is counted twice, and item 4 who runs it.
 
 1. **The supply is SNL1's total.** It is the treasury's balance at genesis, G, which is Ethereum's final
-   supply of STRK, plus the block rewards less the burned fees: G + Σ (R₀ − `gas_used` × `base_price`) over
-   SNL1's blocks above genesis (`WORKING_DESIGN.md`, 6.4). G is in the network's config, which the genesis
-   hash commits to (6.6), R₀ is a value of the network's rules, which that hash leaves out, and the rest is
-   in the headers. Whom a transfer on SNL1 pays does not change it, the treasury's and the SNBL1's
-   included: only the base fee it burns does, which the sum has.
+   supply of STRK, plus the subsidies of SNL1's blocks above genesis. At height h this is
+   G + h × R₀ (`WORKING_DESIGN.md`, 6.4). The genesis hash commits to G (6.6). The network's
+   rules specify R₀. Transfers and fees move STRK between addresses and leave total supply unchanged.
 
 2. **The treasury and the SNBL1 hold what Ethereum and SNL2 hold.** Their balances stand for the STRK on
    Ethereum, outside StarkGate's bridge, and on SNL2. A count across the three chains takes one side or the
@@ -608,7 +605,7 @@ design's suggestion, and nobody has agreed to it yet.
 | Q-b | k and n; the signature scheme of the SNBL1's keys, and whether they may be of different schemes; its policy rows: a guardian or none, and the delay; its watchers | 128s keys of one scheme at first. The signer's config and the registry name each key's scheme and assume no one signature length, so a mix later needs no redesign (decided, 20 December). The rest open. An account holds up to 12 keys. Each transfer row of the policy fixes whether the guardian signs, how many owner keys sign and a delay from none to a week, and a release names one row (`ACCOUNT_TX_DESIGN.md`). For mainnet the design review proposed 3 of 5 keys, no guardian and a release delay of about 6 to 12 hours (D5) | The requirements; the team for the schemes |
 | Q-c | What fixes the amount and the SNBL1 nonce of a release, so that all signers sign the same bytes | The SNBL2 fixes them when it takes the burn: the burn's `burn_seq`, its F and its release's SNBL1 nonce. No signer takes an SNBL1 nonce from SNL1 (D3, item 3). Decided, 17 and 20 December | The team |
 | Q-d | How a burn is bound to the one release that pays it | Decided: in the SNBL2 itself, one release for one burn, with no contract beside the bridge and the registry. How: the release's fields are the burn's, and the registry keys signatures by the burn's `burn_seq` and the signer (D3, item 4) | The team |
-| Q-e | When a new attempt may be signed for a burn | Never, for now: decided on 17 and 20 December. A burn has one release, with the SNBL1 nonce and fee values it got at the burn. A release that leaves the pools is sent again unchanged. A burn whose SNBL1 nonce is used without paying it stays unpaid, which is open (D1, Open) | The team |
+| Q-e | When a new attempt may be signed for a burn | Never, for now: decided on 17 and 20 December. A burn has one release, with the SNBL1 nonce and gas price it got at the burn. A release that leaves the pools is sent again unchanged. A burn whose SNBL1 nonce is used without paying it stays unpaid, which is open (D1, Open) | The team |
 | Q-f | Which rules judge a transfer to the SNBL1, when the dust threshold and whitelist can change | The config is journaled on SNL2 by SNL1 height, each version in force from a height still ahead. A transfer is judged by the version at its request (decided, 20 December) | The team |
 | Q-g | How "ignored" is recorded, and how far SNL1 has been scanned | No mark per ignored transfer (decided, 20 December). How far the scan has gone is open and needs further discussion. A cursor that k signers attest, "SNL1 scanned through height N", is one possible way to gauge it (D4, Open) | The team |
 | Q-h | Is an ignored transfer kept or returned? | Open. D4, item 6 proposes that it is kept: dust cannot pay for its return | The requirements |
@@ -619,4 +616,4 @@ design's suggestion, and nobody has agreed to it yet.
 | Q-m | What the first testnet needs of the bridge | Both directions on a stand-in token, with signers the team runs, a pause, and the outcomes of releases followed. Left out on purpose: external signers, an audit, hardware-held keys, screening, and the real STRK on SNL2 (decided, 20 December) | The team, with the project |
 | Q-n | How the supply is counted and audited, once the bridge burns and mints on SNL2 | D7 **(proposed)**: SNL1's own total, and a check that the treasury and the SNBL1 hold what Ethereum and SNL2 hold. Who publishes and audits it is open | The requirements; the owners of STRK |
 | Q-o | Which token the bridge mints on a testnet, before it can mint STRK there | A stand-in token the team deploys, with the bridge as its minter (decided, 20 December) | The team, with the project |
-| Q-p | Where `price` and `priority` of a release come from, and what happens when SNL1's base price passes them | Two values in the SNBL2's config, copied onto each burn and never raised: a release under SNL1's base price waits until it falls (decided, 17 and 20 December). The design review proposed a `priority` of SNL1's minimum tip times a factor. SNL1 fixes no minimum tip today, so both are to be confirmed (D3, Open) | The team, with the protocol's owners |
+| Q-p | How much should a release bid per gas? | The SNBL2 copies its configured `price` onto each burn. Later changes leave existing bids unchanged. Choose a rate within SNL1's transfer bounds, allowing for congestion and the effect on later releases (D3, Open) | The team, with the protocol's owners |

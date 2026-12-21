@@ -9,7 +9,7 @@
 
 use crate::transaction::test_support::TEST_NETWORK;
 use starknet_pq_ledger_core::{
-    AccountPolicy, BoundedVec, Delay, GasPrice, LogicalKey, RoleLists, Triplet, hash_pair,
+    AccountPolicy, BoundedVec, Delay, LogicalKey, RoleLists, Triplet, hash_pair,
 };
 
 use crate::authorization_record::{AuthorizationRecord, KeyBits, RecordSigners, SignerKeys};
@@ -688,7 +688,6 @@ pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHas
             &node.storage,
             &node.config().execution_params(),
             node.config().block_gas_limit,
-            GasPrice(1),
             NOW + 2,
             &signed,
         )

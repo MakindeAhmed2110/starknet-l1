@@ -27,18 +27,18 @@ catch up and compare the hash from `spq_getBlock` at a shared height with a heal
 before restoring traffic. If the history is unavailable, restore a verified backup into
 a separate directory. Leave the other nodes running.
 
-Set the minimum price in base units per unit of gas with `MIN_PRICE=7 scripts/devnet.sh 3`
-or pass `--min-price 7` to every node, including the transaction simulator. The setting
-accepts a positive 64-bit integer and defaults to 1. It sets the genesis base price and
-keeps that price fixed for the chain. Changing it requires a new chain and fresh data
-directories. Wallets read the price from `spq_getHead.next_base_price`.
+Set `MIN_PRICE` and `MAX_PRICE` for `scripts/devnet.sh`, or pass `--min-price` and
+`--max-price` to every node and simulator. The defaults are 10,000,000,000 and
+200,000,000,000,000 STRK base units per gas. Both are positive `u128` values and the
+maximum must cover the minimum. Changing either creates a different chain and
+requires fresh data directories. The demo wallet and simulator bid the minimum by default.
 
-The simulator offers twice the minimum plus its priority. It checks the
-worker balance against a conservative startup budget. Allow for four paid fees
-(setup, payment, cancellation and a second payment), the outstanding amount and
-the maximum fee for an overdraft. Each fee assumes an owner and a guardian
-signature at maximum priority. Workers get one initial allocation. The simulator
-leaves spent balances alone to preserve low-balance and overdraft scenarios.
+Inclusion pays `gas × price` to the block's reward address. The simulator checks that
+each worker can afford the first cycle at the network minimum. The default mixed workload
+budgets for a 1 STRK transfer and five fees. With `single_key: true` it budgets for the
+largest ordinary payment and one fee. Each distributor gets 1,000,000 STRK and funds
+each worker once with 1,000 STRK. Spent balances are left alone to preserve low-balance
+and overdraft scenarios.
 High prices can exhaust that allocation quickly and reduce the number of
 workers able to send.
 This check applies only to the simulator. Set `TXS_PER_BLOCK=0` in
@@ -148,9 +148,8 @@ JSON object with `method`, positional `params` and `id`; its `jsonrpc` member ma
   `coinbasevalue` is what the candidate credits its address in units of 10^-8 STRK, rounded
   down, a whole number, which is the unit and the type pool software expects of the field;
   `coinbasevaluebaseunits` is the same credit exactly, in base units, as a string of decimal
-  digits of any length. A STRK is 10^18 base units (`starknet_pq_ledger_core::UNIT_DECIMALS`), and by that a devnet's `coinbasevalue`
-  is 0: its block reward is 1,000,000 base units and its fees are of that order, far below
-  one unit of 10^-8 STRK. Read the string for a devnet's amounts. With
+  digits. One STRK is 10^18 base units. A block paying only the 1,000,000-base-unit
+  subsidy rounds down to zero in `coinbasevalue`. Read the string for the exact credit. With
   `--mining-target-name _target` the target is answered under the name `_target` in place of
   `target`: Namecoin Core answers that name and some pool software reads no other (Dogecoin
   Core answers `target` by default, as this port does). Errors: -5
@@ -251,13 +250,13 @@ the head is another block. `spq_getNetwork` and `spq_getBlock` name no head and 
 
 | Method | Parameters | Result |
 |---|---|---|
-| `spq_getNetwork` | none | `api_version`, `network_id`, `genesis_hash`, `schemes`, `tx_versions`, `block_interval_seconds`, `max_future_timestamp_seconds`, `funded_accounts`, `node_commit` and `delay_params` |
-| `spq_getHead` | none | `hash`, `height`, `timestamp`, `next_base_price` |
+| `spq_getNetwork` | none | `api_version`, `network_id`, `genesis_hash`, `schemes`, `tx_versions`, `block_interval_seconds`, `max_future_timestamp_seconds`, `funded_accounts`, `node_commit`, `fee_params` and `delay_params` |
+| `spq_getHead` | none | `hash`, `height`, `timestamp` |
 | `spq_getForks` | optional pair `from_height`, `to_height` | `head`, `current`, `blocks`, `older_height`, `newer_height`, `truncated` |
 | `spq_getAccount` | `address`, optional `at` | `head`, `address`, `exists`, `balance`, `nonce`, `policy_state` and `alert` |
 | `spq_submitTransaction` | `transaction`: the canonical encoding, as hex | `hash`, and `status`: `pool` or `included` |
 | `spq_getTransactionStatus` | `hash`, `at` | `head` and `inclusion`. A transaction outside the current chain returns `inclusion: null` and no other fields besides `head`. An inclusion gives `hash`, `height`, zero-based `position` and `depth`. The separate `delayed` field is null unless this transaction requested a delayed transfer. Otherwise it gives `release_at`, `outcome`, `reason` and `release_block` as described below. |
-| `spq_getBlock` | `block_id`, a string (hash, height in decimal or `"latest"`), optional `bodies`, `releases` and `raw` flags | `hash`, `height`, `parent_hash`, `timestamp`, `gas_used`, `base_price`, `reward_address`, `difficulty_target` (compact target as eight hex digits prefixed with `0x`), `tx_list_commitment`, `release_commitment` and `tx_entries`. An unknown block returns `null`. |
+| `spq_getBlock` | `block_id`, a string (hash, height in decimal or `"latest"`), optional `bodies`, `releases` and `raw` flags | `hash`, `height`, `parent_hash`, `timestamp`, `gas_used`, `reward_address`, `difficulty_target` (compact target as eight hex digits prefixed with `0x`), `tx_list_commitment`, `release_commitment` and `tx_entries`. An unknown block returns `null`. |
 
 **Forks.** Supply both heights as decimal strings for an inclusive range of 1 to 256
 heights, for example `{"from_height":"200","to_height":"300"}`. A missing bound, reversed
@@ -283,8 +282,8 @@ Version 1 is supported. The schemes are `slh_dsa_sha2_128s`, `slh_blake2s_128s`,
 scheme position `j` is funded when `i * k + j < funded_accounts`. Devnet genesis
 funds the demo faucet at position 0 and the simulator source at 1 with 10 billion STRK each.
 `node_commit` is
-null unless built with `SPQ_NODE_COMMIT`. `delay_params` gives the priority
-caps `max_policy_change_tip` and `max_alert_tip` and the `block_release_gas_limit`.
+null unless built with `SPQ_NODE_COMMIT`. `fee_params` gives `min_price` and `max_price`
+as decimal strings in base units per gas. `delay_params` gives `block_release_gas_limit`.
 Triplet `delay` and alert `level` name one of the [delays](agents/ACCOUNT_TX_DESIGN.md#triplet-encoding):
 `zero`, `ten_minutes`, `thirty_minutes`, `two_hours`, `six_hours`, `one_day`, `two_days`,
 `four_days`, `one_week`, `two_weeks`, `four_weeks` and `eight_weeks`. An alert sets
@@ -309,7 +308,9 @@ appears in `in_force` and `pending_change` is null. The account's own `alert` is
 null or contains `level` and `level_set_at`.
 
 **Block.** A known block with no stored transaction list returns an internal error
-(`-32603`). A block with no transactions has an empty list.
+(`-32603`). The header's `gas_used` sums transaction gas. Releases use a separate budget.
+A block with only releases has an empty `tx_entries` list and zero `gas_used`.
+Total fees depend on each transaction's gas and signed `price`. The response omits per-transaction gas.
 
 By default each entry gives `tx_hash` and `signer_keys_hash`.
 These two 32-byte values let a client reconstruct `tx_list_commitment`
@@ -320,7 +321,7 @@ is missing. Each signer has `scheme` and `public_key`. The `releases`
 flag is independent.
 
 - `bodies` adds `body` per entry. It includes `version`, `sender`, `nonce`, `price`,
-  `priority`, nullable `metadata` and `action`, the action's name. A `transfer` adds
+  nullable `metadata` and `action`, the action's name. A `transfer` adds
   `triplet_index` and `transfers`. A `change_policy` adds `triplet_index` and
   `proposed_policy`, a policy as the account gives it. An `alert` adds `level`. An
   unavailable body is `null`.
@@ -373,7 +374,7 @@ should check for inclusion after a submission returns an internal error.
 | 10 | `NONCE_TOO_LOW` | `expected_nonce` |
 | 11 | `NONCE_TOO_HIGH` | `expected_nonce` |
 | 12 | `INSUFFICIENT_FUNDS` |  |
-| 13 | `PRIORITY_ABOVE_CAP` | `priority`, `cap` |
+| 13 | `PRICE_ABOVE_MAXIMUM` |  |
 | 14 | `ARITHMETIC_OVERFLOW` |  |
 | 16 | `ZERO_TRANSFER_AMOUNT` |  |
 | 17 | `TRANSFER_BLOCKED` |  |
@@ -390,12 +391,10 @@ should check for inclusion after a submission returns an internal error.
 | 29 | `SELF_TRANSFER` |  |
 | 30 | `DUPLICATE_RECIPIENT` |  |
 | 31 | `INVALID_RECIPIENT_ORDER` |  |
-| 32 | `PRIORITY_ABOVE_PRICE` |  |
 | 33 | `PRICE_BELOW_MINIMUM` |  |
 | 34 | `WRONG_PATH` | `path` |
 | 35 | `SUBMISSION_BATCH` |  |
 
-A priority above the price (32) is refused first, for every action.
 A transfer accepts zero to 16 recipients. Sign an empty list to advance the nonce
 without paying anyone. Inclusion still charges the fee and a delayed transfer still
 enters the queue. For payments, combine amounts for the same address and sort by
@@ -408,7 +407,7 @@ null. Both `replacement_allowed_at` and `lowering_allowed_at` are inclusive Unix
 timestamps. Code 19 compares base delays on chain. Codes 26 and 27 concern the
 local pool.
 
-The price must meet the network minimum. A price below it (33) takes
+All bids must meet the minimum. Transfers and policy changes must also stay at or below the maximum. Either price error (13 or 33) takes
 precedence over signature and replacement errors. A disabled scheme takes
 precedence over an invalid signature. Signing for a different network
 changes the hash and fails signature verification.
@@ -449,7 +448,7 @@ watchers and set separate triplets for transfers and changes.
 The node accepts transaction version 1, speaks peer protocol 1 and uses storage
 format 1. Run matching builds of the nodes and wallets.
 
-Worker indices are local to each simulator. Even workers pay immediately.
+Worker indices are local to each simulator. In the default mixed workload, even workers pay immediately.
 The simulator installs a policy on odd workers
 at nonce zero. The change takes effect immediately. Account 0 co-signs their
 payments. The transfer and owner-only change rows wait ten minutes for an
@@ -467,15 +466,11 @@ account's current policy again. This increments the cancel count and the next
 examination of the transfer drops it (`spq_releases_total{effect="dropped_canceled"}`).
 The simulator waits for the change to activate before issuing another payment.
 
-The same accounts then send a payment of 1,000,000,000. Once a block includes it, the simulator
-sends the remaining balance less the maximum fee to a funded recipient. Inclusion of this second
-request checks only the fee. At the default price, once the first payment settles, the
-second usually fails for insufficient funds
-(`spq_releases_total{effect="dropped_insufficient_funds"}`). Both can settle if the
-account receives enough in the meantime or a higher price leaves enough of the
-maximum fee unspent.
-The transaction simulator sends nothing from the account until neither waits or its balance covers
-both again.
+The same accounts then send a payment of 1 STRK. Once a block includes it, the simulator
+requests a second delayed payment for more than the entire devnet supply. The account
+can cover its inclusion fee. At release, the first payment settles and the overdraft
+fails for insufficient funds (`spq_releases_total{effect="dropped_insufficient_funds"}`).
+The simulator resumes sending from the account once both requests leave the queue.
 
 To issue an alert, install a policy with a positive `threshold_as_watcher`.
 A follower must name this address in its own `watchers`. Upload an alert
@@ -486,9 +481,9 @@ from `level_set_at`. Any strict increase takes effect immediately.
 ### Configure a simulator
 
 Give each concurrent simulator on a network a unique, stable `--simulator-id`
-(`SIMULATOR_ID`, default 0). A restart reuses the same worker addresses. The
-shared genesis source pays 16 distributors per instance. Each funds up to 16
-missing workers per batch. Workers start with their own nonce zero. They never
+(`SIMULATOR_ID`, default 0). A restart with the same worker settings reuses the same addresses. The
+shared genesis source pays 16 distributors per instance 1,000,000 STRK each. Each
+funds up to 16 missing workers per batch with 1,000 STRK per worker. Workers start at nonce zero. They never
 spend from the demo faucet. Use a fresh chain when switching to this genesis.
 
 The default is 256 workers. Set `--tx-simulator-accounts` or `TX_SIMULATOR_ACCOUNTS`
@@ -496,6 +491,10 @@ for a fixed count. For live control pass `--simulator-settings FILE` or set
 `SIMULATOR_SETTINGS` when running `scripts/devnet.sh`. Replace the file with a
 complete JSON object such as
 `{"active_accounts":500,"target_tps":2,"signing_workers":4}`.
+
+Set `single_key` to `true` for payment-only workers. The optional `scheme_probabilities`
+map assigns whole percentages to enabled signature schemes, totaling 100. Both settings
+require a simulator restart. See the [example settings](../crates/starknet-pq-tx-simulator/load.example.json).
 
 The optional `signing_workers` setting limits concurrent workload signatures
 to 1 through 64 orders (default 1). The target is shared across all signers.
@@ -556,7 +555,7 @@ The others are gauges.
 | `spq_process_start_time_seconds` | when the process started |
 | `spq_difficulty_hashes`, `spq_block_interval_target_seconds` | expected hashes per block at the head's target; the network's block interval, which the difficulty adjustment holds and the timeouts are multiples of |
 | `spq_chain_height`, `spq_chain_head_hash_prefix` | the head: its height, and the first six bytes of its hash as a number, equal on processes with the same head |
-| `spq_chain_head_timestamp_seconds`, `spq_chain_head_base_price`, `spq_chain_head_gas_used` | the head's header |
+| `spq_chain_head_timestamp_seconds`, `spq_chain_head_gas_used` | the head's header |
 | `spq_chain_gas`, `spq_chain_blocks_with_txs`, `spq_chain_own_blocks` | the main chain above genesis: its gas, its blocks with transactions, its blocks this node stored from proofs a miner handed in to it with `submitauxblock` since it started, whatever address they pay (those from before a restart are not among them) |
 | `spq_chain_reorgs_total`, `spq_chain_blocks_dropped_total`, `spq_chain_reorg_max_depth` | reorgs, the blocks they took out of the chain, and the deepest one |
 | `spq_proven_height` | the height of the last block of the node's proven chain (design section 8.4), 0 while it has none: a chain proof the node verified attests which keys signed the transactions of the blocks up to it, and nothing of their headers, state or execution |

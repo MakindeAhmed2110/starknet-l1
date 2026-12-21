@@ -16,11 +16,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use starknet_pq_api::aux_calls::TargetName;
-use starknet_pq_devnet::chain_params::{BLOCK_REWARD, CHAIN_ID, ChainParams, reward_address};
+use starknet_pq_devnet::chain_params::{
+    BLOCK_REWARD, CHAIN_ID, ChainParams, DEFAULT_FEE_PARAMS, reward_address,
+};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch, run};
 use starknet_pq_devnet::mining_rpc_config::MiningRpcConfig;
 use starknet_pq_ledger_core::Encode as _;
-use starknet_pq_ledger_core::NonZeroGasPrice;
 use starknet_pq_miner::aux_block::AuxBlock;
 use starknet_pq_miner::aux_rpc_client::{AuxRpcClient, AuxRpcError};
 use starknet_pq_miner::aux_rpc_credentials::AuxRpcCredentials;
@@ -46,7 +47,7 @@ fn config(data_dir: Option<PathBuf>, mining_rpc: MiningRpcConfig) -> DevnetConfi
         params: ChainParams {
             network: NetworkId(46),
             difficulty: 100_000,
-            min_price: NonZeroGasPrice::MIN,
+            fee_params: DEFAULT_FEE_PARAMS,
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             block_interval_secs: 10,
             difficulty_period_blocks: None,

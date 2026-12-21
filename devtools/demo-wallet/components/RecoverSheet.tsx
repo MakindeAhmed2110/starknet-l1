@@ -7,12 +7,12 @@ import { SigningActions } from "./GuardianSigning";
 import { useState } from "react";
 
 import { type ActiveAccount, type ReplacementKey, submitKeepingKeys } from "@/lib/accounts";
-import { formatAmount, formatCount, offeredPrice } from "@/lib/amounts";
+import { formatAmount, formatCount } from "@/lib/amounts";
 import { describeRule, sameRule } from "@/lib/policyChange";
 import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
 import { errorText } from "@/lib/errorText";
 import { type Expectation, pendingStop } from "@/lib/faults";
-import { type AccountState, type DelayParams, type NodeApi, withOwnerKey } from "@/lib/nodeApi";
+import { type AccountState, type FeeParams, type NodeApi, withOwnerKey } from "@/lib/nodeApi";
 import {
   makeNewKeys,
   type NewKey,
@@ -41,14 +41,13 @@ interface RecoverSheetProps {
   scheme: string;
   /** The schemes the network accepts, which the new keys may be of. */
   schemes: string[];
-  delayParams: DelayParams;
+  feeParams: FeeParams;
   /** The account recovered: its guardian signs. */
   me: ActiveAccount;
   /** The account as last read. */
   myAccount: AccountState;
   /** A submission from this wallet still awaiting inclusion for this account. */
   submission?: Pick<SentTransaction, "nonce" | "status"> | undefined;
-  nextBasePrice: string;
   /** Whether the wallet's checks are off: it then sends a recovery the node must refuse. */
   checksOff: boolean;
   onClose: () => void;
@@ -137,9 +136,9 @@ export function RecoverSheet(props: RecoverSheetProps) {
       }
       const tripletIndex = index ?? recoveryRowIndex(current) ?? 0;
       const context: RecoveryContext = {
-        policy: current, nonce: mine.nonce, pending: mine.policyState.pendingChange, now, params: props.delayParams,
+        policy: current, nonce: mine.nonce, pending: mine.policyState.pendingChange, now, params: props.feeParams,
       };
-      const broken = brokenRecoveryRule(tripletIndex, "1", context);
+      const broken = brokenRecoveryRule(tripletIndex, props.feeParams.minPrice, context);
       if (broken !== undefined) {
         if (!props.checksOff) return fail(broken.text);
         warnings.push(broken.text);
@@ -150,8 +149,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
       const request: ActionRequest = {
         network: props.networkId,
         nonce: mine.nonce,
-        price: offeredPrice(props.nextBasePrice),
-        priority: "1",
+        price: props.feeParams.minPrice,
         signingMode: "guardian",
         sender: props.me.address,
         action: { kind: "changePolicy", tripletIndex, proposedPolicy: withNewKeys(current, logicalKeys, true) },
@@ -169,7 +167,6 @@ export function RecoverSheet(props: RecoverSheetProps) {
       }
       const preview = await props.signer.previewAction(props.me.key, request, {
         policy: current,
-        basePrice: props.nextBasePrice,
         balance: mine.balance,
         ...plan.counts,
       });
@@ -187,7 +184,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
           now,
           preview,
           expectation: props.checksOff
-            ? expectRecoveryAnswer(tripletIndex, "1", context, preview.balanceAfter !== null, hasPending)
+            ? expectRecoveryAnswer(tripletIndex, props.feeParams.minPrice, context, preview.balanceAfter !== null, hasPending)
             : undefined,
           warnings,
           replaces: mine.policyState.pendingChange !== undefined,
@@ -359,15 +356,17 @@ function RecoverReview(props: {
         {review.replaces && " It replaces the change that waits."}
       </p>
       <dl className="facts">
-        <dt>Fee, at most</dt>
-        <dd>{formatAmount(preview.maxFee)}</dd>
+        <dt>Price per gas</dt>
+        <dd>{formatAmount(review.request.price)}</dd>
+        <dt>Fee</dt>
+        <dd>{formatAmount(preview.estimatedFee)}</dd>
         <dt className="small">Gas</dt>
         <dd className="small">{formatCount(preview.gas)}</dd>
         <dt>Balance after</dt>
         <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
       </dl>
       {!covered && (
-        <p className={unchecked ? "note warn" : "error"}>The balance does not cover a fee of up to {formatAmount(preview.maxFee)}.</p>
+        <p className={unchecked ? "note warn" : "error"}>The balance does not cover a fee of {formatAmount(preview.estimatedFee)}.</p>
       )}
       {review.warnings.map((warning) => (
         <p key={warning} className="note warn">
@@ -376,9 +375,9 @@ function RecoverReview(props: {
       ))}
       {review.expectation !== undefined && (
         <dl className="facts unchecked">
-          <dt>Nonce, priority, signers</dt>
+          <dt>Nonce, signers</dt>
           <dd className="num">
-            {review.request.nonce} · {formatAmount(review.request.priority)} · guardian
+            {review.request.nonce} · guardian
           </dd>
           <dt>Expected</dt>
           <dd>{review.expectation.text}</dd>

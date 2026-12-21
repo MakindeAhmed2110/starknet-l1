@@ -51,7 +51,7 @@ pub use authorization::{
 pub use block_hash::BlockHash;
 pub use block_time::{MAX_BLOCK_TIMESTAMP, due, read_block_timestamp};
 pub use delay::Delay;
-pub use delay_params::{DelayParams, DelayParamsError, TipCaps};
+pub use delay_params::{DelayParams, DelayParamsError};
 pub use delayed_transfer::{
     DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer, DelayedTransferError, DelayedTransferKey,
 };
@@ -60,7 +60,7 @@ pub use encoding::{
     decode_list, decode_option, decode_option_with, encode_len, encode_list, encode_option,
     encode_option_with,
 };
-pub use fee::{BalanceError, balance_after, fee_in_block, max_fee, priority_fee_per_gas};
+pub use fee::{BalanceError, FeeParams, PriceBoundsError, balance_after};
 pub use gas::{
     BLOCK_GAS_LIMIT, DELAYED_ROW_GAS, GasEffect, KIND_GAS_MAX, MAX_DELAYED_TRANSFER_WEIGHT,
     NumRequiredSignatures, action_gas, action_least_gas, action_max_cost, action_max_gas,
@@ -79,7 +79,7 @@ pub use policy_authorization::{PolicyAction, SignerError};
 pub use policy_execution::{
     PreparationError, PreparedAction, ReleaseDecision, prepare_action, release_decision,
 };
-pub use quantities::{GasAmount, GasPrice, NonZeroGasPrice};
+pub use quantities::{GasAmount, GasPrice};
 pub use role_lists::{MAX_SIGNATURES, RoleListError, RoleLists, SignaturePosition};
 pub use scheme_set::{SchemeSet, SchemeSetError};
 pub use transaction::{

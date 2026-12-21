@@ -5,7 +5,7 @@ use core::fmt;
 
 use starknet_pq_ledger_core::domain_tags::GENESIS_CONFIG_TAG;
 use starknet_pq_ledger_core::{
-    Amount, DelayParams, Encode, GasAmount, GasPrice, Height, KIND_GAS_MAX, LedgerHash,
+    Amount, DelayParams, Encode, FeeParams, GasAmount, Height, KIND_GAS_MAX, LedgerHash,
     LedgerHasher, MAX_BLOCK_TIMESTAMP, SignatureScheme, encode_len, encode_list,
 };
 use starknet_pq_pow::compact_target::CompactTarget;
@@ -43,8 +43,6 @@ pub struct ProducerConfig {
 pub struct GenesisParams {
     /// Unix time in seconds, at most [`MAX_BLOCK_TIMESTAMP`].
     pub timestamp: u64,
-    /// The base price the first block's is computed from.
-    pub base_price: GasPrice,
     /// The target the first block's is computed from.
     pub difficulty_target: CompactTarget,
 }
@@ -72,9 +70,9 @@ pub struct NodeConfig {
     /// The most gas the transactions of one block may have together; at least
     /// [`KIND_GAS_MAX`], so every transaction fits a block of its own.
     pub block_gas_limit: GasAmount,
-    /// What the network sets for delayed actions (design item 30): the bounds on the delays an
-    /// account may set, and the delay of each alert level. Rules of the network, the same on
-    /// every node. The executor's rules for the transaction kinds read them.
+    /// Bid bounds committed at genesis.
+    pub fee_params: FeeParams,
+    /// Release budget per block.
     pub delay_params: DelayParams,
     /// At most this many transactions per block (design §4.5 step 3, size); at most
     /// [`MAX_TXS_PER_BLOCK_WIRE`].
@@ -111,7 +109,7 @@ pub struct NodeConfig {
     /// A pool transaction is dropped this long after it entered the pool (`pool_tx_ttl`,
     /// design §5.3 E6). Housekeeping, not expiry.
     pub pool_tx_ttl_secs: u64,
-    /// Minimum percentage increase in both price and priority when neither
+    /// Minimum percentage increase in price when neither
     /// transaction takes precedence by action or delay (§4.4).
     pub replace_bump_percent: u64,
     /// Records the executor's account cache holds (design §5.2).
@@ -142,11 +140,12 @@ pub struct NodeConfig {
 }
 
 impl NodeConfig {
-    /// What the network fixes for the execution of a transaction: `network` and `delay_params`.
+    /// What the network fixes for transaction execution.
     pub const fn execution_params(&self) -> ExecutionParams {
         ExecutionParams {
             network: self.network,
             signature_schemes: self.signature_schemes,
+            fee_params: self.fee_params,
             delay_params: self.delay_params,
         }
     }
@@ -156,7 +155,7 @@ impl NodeConfig {
     /// besides the header's own fields and the caller's `ConsensusRules`. The preimage is, in
     /// the canonical encoding: `network`; `genesis_accounts` as a `u32` count, then each
     /// address and its balance as a `u128`, in the list's order; `signature_schemes` as a
-    /// `u32` count, then each scheme's tag in tag order; `block_gas_limit`; `delay_params`;
+    /// `u32` count, then each scheme's tag in tag order; `block_gas_limit`; `fee_params`; `delay_params`;
     /// and `max_txs_per_block` as a `u64`.
     pub fn genesis_config_digest(&self) -> Digest {
         let mut preimage = self.network.encode();
@@ -168,6 +167,7 @@ impl NodeConfig {
         let schemes: Vec<SignatureScheme> = self.signature_schemes.iter().collect();
         encode_list(&schemes, &mut preimage);
         self.block_gas_limit.encode_to(&mut preimage);
+        self.fee_params.encode_to(&mut preimage);
         self.delay_params.encode_to(&mut preimage);
         u64::try_from(self.max_txs_per_block)
             .expect("a usize fits a u64")
@@ -187,7 +187,6 @@ impl NodeConfig {
             tx_list_commitment: tx_list_root(&[]),
             release_commitment: release_commitment(&[]),
             gas_used: GasAmount(0),
-            base_price: self.genesis.base_price,
             reward_address: Address(self.genesis_config_digest()),
             timestamp: self.genesis.timestamp,
             difficulty_target: self.genesis.difficulty_target,

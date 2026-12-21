@@ -81,12 +81,11 @@ fn the_first_transfer_costs_the_same_as_a_later_one() {
     // The least gas of a body is its gas where it creates no record.
     assert_eq!(action_least_gas(&first), one_transfer_gas());
     assert_eq!(gas_of(&first, 1), one_transfer_gas_creating());
-    // The test body's price leaves room for its whole priority at the highest base price.
-    assert_eq!(first.price.0, MAX_BASE_PRICE + 5);
+    assert_eq!(first.price.0, 5);
     let gas = u128::from(one_transfer_gas_creating().0);
     assert_eq!(
         action_max_cost(&first, one_transfer_gas_creating()),
-        Some(Amount(100 + gas * (MAX_BASE_PRICE + 5)))
+        Some(Amount(100 + gas * 5))
     );
 }
 

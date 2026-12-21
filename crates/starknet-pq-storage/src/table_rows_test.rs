@@ -1,7 +1,5 @@
 use proptest::prelude::*;
-use starknet_pq_ledger_core::{
-    Delay, Digest, GasAmount, GasPrice, PublicKey, RoleLists, SignatureScheme,
-};
+use starknet_pq_ledger_core::{Delay, Digest, GasAmount, PublicKey, RoleLists, SignatureScheme};
 use starknet_pq_p2p::authorization_record::{KeyBits, SignerKeys};
 use starknet_pq_p2p::hash::{Address, TxHash};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
@@ -22,7 +20,6 @@ fn stored_header(status: BlockStatus) -> StoredHeader {
             tx_list_commitment: Digest([8; 32]),
             release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
             gas_used: GasAmount(9),
-            base_price: GasPrice(10),
             reward_address: Address::from([11; 32]),
             timestamp: 12,
             difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),

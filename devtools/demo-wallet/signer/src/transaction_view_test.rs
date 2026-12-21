@@ -21,7 +21,6 @@ fn request(nonce: u64) -> ActionRequest {
         network: 45,
         nonce,
         price: "3".to_owned(),
-        priority: "2".to_owned(),
         signing_mode: SigningMode::Owner,
         sender: None,
         metadata: None,
@@ -76,7 +75,6 @@ fn later_payment_view(raw: &[u8], hash: String) -> TransactionView {
         sender: to_hex(account().address().as_bytes()),
         nonce: 7,
         price: "3".to_owned(),
-        priority: "2".to_owned(),
         triplet_index: Some(0),
         action: "transfer",
         transfers: vec![TransferView {

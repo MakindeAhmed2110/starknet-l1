@@ -27,7 +27,7 @@ fn run_without_flags_is_a_node_that_produces_blocks() {
     assert_eq!(config.listen, addr("127.0.0.1:0"));
     assert!(config.produce_blocks);
     assert_eq!(config.params.difficulty, DEFAULT_DIFFICULTY);
-    assert_eq!(config.params.min_price.get(), GasPrice(1));
+    assert_eq!(config.params.fee_params, DEFAULT_FEE_PARAMS);
     assert_eq!(config.params.network, DEFAULT_NETWORK);
     assert_eq!(
         config.params.schemes,
@@ -150,6 +150,8 @@ fn every_flag_applies() {
         "1000",
         "--min-price",
         "7",
+        "--max-price",
+        "99",
         "--scheme",
         "slh-dsa-sha2-128s",
         "--network",
@@ -182,7 +184,7 @@ fn every_flag_applies() {
             params: ChainParams {
                 network: NetworkId(42),
                 difficulty: 1000,
-                min_price: NonZeroGasPrice::new(GasPrice(7)).unwrap(),
+                fee_params: FeeParams::new(GasPrice(7), GasPrice(99)).unwrap(),
                 schemes: SchemeSet::single(SignatureScheme::SlhDsaSha2_128s),
                 block_interval_secs: 60,
                 difficulty_period_blocks: None,
@@ -273,12 +275,25 @@ fn numbers_are_checked_for_shape_and_range() {
     );
     assert_eq!(
         parse(&["run", "--min-price", "0"]),
-        Err(CliError::OutOfRange {
-            flag: "--min-price".to_string(),
-            min: 1,
-            max: u64::MAX,
-            value: "0".to_string(),
+        Err(CliError::PriceBounds(PriceBoundsError))
+    );
+    assert_eq!(
+        parse(&["run", "--max-price", "6", "--min-price", "7"]),
+        Err(CliError::PriceBounds(PriceBoundsError))
+    );
+    let too_large = format!("{}0", u128::MAX);
+    assert_eq!(
+        parse(&["run", "--max-price", &too_large]),
+        Err(CliError::PriceOverflow {
+            flag: "--max-price".to_string()
         })
+    );
+    let Ok(Command::Run(config)) = parse(&["run", "--max-price", "1", "--min-price", "1"]) else {
+        panic!("equal positive bounds are valid");
+    };
+    assert_eq!(
+        config.params.fee_params,
+        FeeParams::new(GasPrice(1), GasPrice(1)).unwrap()
     );
     // A difficulty of 2 is the easiest target a header may hold; below it there is none.
     for below in ["0", "1"] {

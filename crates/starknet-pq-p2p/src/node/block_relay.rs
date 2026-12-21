@@ -11,13 +11,11 @@ use crate::message::Message;
 use crate::pending::{BlockOrigin, PendingBlock};
 use crate::rules::ConsensusRules;
 use crate::storage::{BlockStatus, Storage, StoredHeader, WriteOp};
-use crate::transaction::Transaction;
+use crate::transaction::{Transaction, TxBody};
 use crate::tx_list_entry::TxListEntry;
 use crate::units::{Height, PeerId};
 
-use crate::node::{
-    BlockOutcome, BlockRuleFailure, DisconnectReason, HeaderRefusal, Node, Relay, check_tx_rules,
-};
+use crate::node::{BlockOutcome, BlockRuleFailure, DisconnectReason, HeaderRefusal, Node, Relay};
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
     pub(super) fn on_block(
@@ -334,10 +332,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// The stateless rules that read a block's transactions (design §4.1), over the whole
-    /// block (§4.5 step 9): the second half of the Price rule and the Amount rule, with every
-    /// transaction held. The Gas rule needs the state, so it waits for state validation; only
-    /// the header's `gas_used` against the limit is checked here.
+    fn check_block_body(&self, body: &TxBody) -> Result<(), BlockRuleFailure> {
+        self.admission_rules()
+            .check_body(body)
+            .map_err(|_| BlockRuleFailure::InvalidBody)
+    }
+
+    /// Checks the bodies and the declared gas against the block limit (§4.5 step 9).
+    /// State validation checks the exact gas total (§4.1).
     fn check_block_rules(
         &self,
         header: &BlockHeader,
@@ -350,7 +352,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             let Some(body) = self.held_body(entry.tx_hash) else {
                 return Err(BlockRuleFailure::MissingTx);
             };
-            check_tx_rules(header, &body)?;
+            self.check_block_body(&body)?;
         }
         Ok(())
     }
@@ -374,14 +376,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let mut missing = Vec::new();
         for entry in tx_list {
             if let Some(held) = self.in_memory_copy(entry) {
-                check_tx_rules(header, &held.body)?;
+                self.check_block_body(&held.body)?;
                 continue;
             }
             let row = rows
                 .next()
                 .expect("one row is read for each entry without a held copy");
             if let Some((body, _)) = row.filter(|(_, signers)| *signers == entry.signers()) {
-                check_tx_rules(header, &body)?;
+                self.check_block_body(&body)?;
             } else {
                 missing.push(entry.tx_hash);
             }

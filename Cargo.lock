@@ -3249,7 +3249,6 @@ version = "0.1.0"
 dependencies = [
  "hashlink",
  "proptest",
- "ruint",
  "starknet-pq-authorization-proof",
  "starknet-pq-ledger-core",
  "starknet-pq-pow",

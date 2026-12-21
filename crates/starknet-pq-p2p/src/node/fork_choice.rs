@@ -328,10 +328,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     .push(transaction);
             }
         }
-        // The pool's order is by the priority fee at the next block's base price.
-        let head_header = self.chain.get(head.hash).expect("head is stored").header;
-        self.pool
-            .set_base_price(self.rules.next_base_price(&head_header));
         let mut accounts = std::mem::take(&mut self.touched);
         accounts.extend(returning.keys().copied());
         if std::mem::take(&mut self.undone_since_head_change) {
@@ -380,7 +376,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         returned.sort_by_key(|tx| {
             (
                 tx.body.nonce,
-                core::cmp::Reverse(tx.body.priority),
+                core::cmp::Reverse(tx.body.price),
                 tx.tx_hash(self.config.network),
             )
         });

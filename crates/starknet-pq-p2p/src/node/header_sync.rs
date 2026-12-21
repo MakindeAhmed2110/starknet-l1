@@ -102,24 +102,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.send(peer, Message::BlockTxHashes(reply));
     }
 
-    /// The checks of a header that need its parent and nothing of its transactions: the
-    /// target its ancestors prescribe, `aux_pow` as that target's worth of work on the header, and
-    /// the base price (design §4.5 step 3, §3.5 step 1). The block hash does not cover the
-    /// AuxPoW, so an AuxPoW that fails says nothing about the block: the caller must not mark the
-    /// block invalid for it. `ancestor` resolves the headers before
-    /// `parent`, for a difficulty rule that looks at several blocks. A failure is a
-    /// [`HeaderRefusal`]. One function for a relayed block and for a header of a sync, so that
-    /// the two cannot come to disagree.
-    ///
-    /// Then the height must be the parent's plus one (design §6.1), and last of them the
-    /// timestamp must be after the parent's (design §6.3). Whether it is too
-    /// far ahead of the clock is not checked here: that is no refusal of the header
-    /// ([`NodeConfig::is_too_new`](crate::config::NodeConfig::is_too_new)).
-    ///
-    /// A target the rule cannot give ([`HeaderRefusal::UnknownAncestor`]) is reported last: the
-    /// AuxPoW is checked against the target the header carries, and the base price, the height
-    /// and the timestamp against the parent's, none of which needs the missing ancestor, so a header
-    /// that fails any of them is a violation all the same.
+    /// Applies the same target, proof of work, height and timestamp rules to relayed
+    /// blocks and synced headers. A failed AuxPoW does not invalidate the block.
+    /// Returns [`HeaderRefusal::UnknownAncestor`] only if the other checks pass.
     pub(super) fn check_header(
         &self,
         header: &BlockHeader,
@@ -143,7 +128,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 DisconnectReason::InvalidProofOfWork,
             ));
         }
-        self.check_base_price(header, parent)?;
         check_height(header, parent)?;
         check_timestamp(header, parent)?;
         target_check
@@ -164,17 +148,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         Ok(())
     }
 
-    fn check_base_price(
-        &self,
-        header: &BlockHeader,
-        parent: &StoredHeader,
-    ) -> Result<(), HeaderRefusal> {
-        if header.base_price != self.rules.next_base_price(&parent.header) {
-            return Err(HeaderRefusal::Violation(DisconnectReason::WrongBasePrice));
-        }
-        Ok(())
-    }
-
     /// Headers a peer's sync holds: queued, awaiting their transaction lists, or pending blocks.
     fn sync_backlog(&self, peer: PeerId) -> usize {
         let queued = self.peers.get(&peer).map_or(0, |state| {
@@ -184,8 +157,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Design §3.5 steps 1–3: the headers must chain from a block we know, and each must
-    /// pass [`Self::check_header`]: the prescribed target, the proof of work against it, the
-    /// base price its parent prescribes and a timestamp after its parent's. They are queued
+    /// pass [`Self::check_header`]: the prescribed target, the proof of work against it and a timestamp after its parent's. They are queued
     /// until their transaction lists are fetched (step 4). A header stamped too far ahead of
     /// the clock ends the listing there, with no penalty (design §6.3).
     pub(super) fn on_headers(&mut self, peer: PeerId, headers: Vec<HeaderWithAuxPow>, now: u64) {

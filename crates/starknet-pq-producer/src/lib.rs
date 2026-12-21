@@ -13,7 +13,7 @@
 //! proof of work for it (`starknet-pq-miner`).
 //!
 //! What the design leaves open comes from the caller: the consensus rules (chain ID,
-//! difficulty, base price, reward), the genesis and the `NodeConfig`. This crate
+//! difficulty, reward), the genesis and the `NodeConfig`. This crate
 //! links no mock or fake; a development network composes it with those in
 //! `starknet-pq-devnet`, and a real network will compose it with the real ones.
 

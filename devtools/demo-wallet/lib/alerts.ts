@@ -1,7 +1,7 @@
 /** A watcher changes its level explicitly. Lowering waits for the current level's duration. */
 import { DELAY_SECONDS, formatDuration } from "./duration";
 import { type Expectation, expectActionAnswer, refused } from "./faults";
-import { type AccountAlert, type DelayParams, type NodeApi, type AccountState, accountIn } from "./nodeApi";
+import { type AccountAlert, type NodeApi, type AccountState, accountIn } from "./nodeApi";
 
 export const ALERT_LEVELS = [0, 3, 4, 5, 6, 7, 8, 9];
 
@@ -27,12 +27,10 @@ export interface AlertContext {
   alert: AccountAlert | undefined;
   /** The time the node judges a submission at: the head's timestamp, in seconds. */
   now: number;
-  params: DelayParams;
 }
 
-/** The first rule an alert to `level` at `priority` breaks, in the node's order; `undefined` when it keeps them. */
-export function brokenAlertRule(level: number, priority: string, context: AlertContext): BrokenAlertRule | undefined {
-  const { params } = context;
+/** The first rule an alert to `level` breaks, in the node's order; `undefined` when it keeps them. */
+export function brokenAlertRule(level: number, context: AlertContext): BrokenAlertRule | undefined {
   if (!ALERT_LEVELS.includes(level)) {
     return { refusal: "INVALID_ALERT_LEVEL", text: "Select a permitted duration or clear the alert." };
   }
@@ -49,9 +47,6 @@ export function brokenAlertRule(level: number, priority: string, context: AlertC
   if (active && level < active.level && context.now < loweringAllowedAt(active)) {
     return { refusal: "ALERT_LOWERING_TOO_EARLY", text: "Wait for the current alert duration before lowering or clearing it." };
   }
-  if (BigInt(priority) > BigInt(params.maxAlertTip)) {
-    return { refusal: "PRIORITY_ABOVE_CAP", text: `An alert gives the producer at most ${params.maxAlertTip} per unit of gas.` };
-  }
   return undefined;
 }
 
@@ -61,7 +56,6 @@ export type AlertFaultId =
   | "nonceAhead"
   | "clear"
   | "repeatLevel"
-  | "priorityAboveCap"
   | "badSignature"
   | "truncated";
 
@@ -77,7 +71,6 @@ export const ALERT_FAULTS: readonly AlertFault[] = [
   { id: "nonceAhead", label: "Nonce ahead", detail: "The nonce after the account's." },
   { id: "clear", label: "Clear alert", detail: "Request a clear even during the minimum duration." },
   { id: "repeatLevel", label: "Repeat active level", detail: "The level of the alert that is active, again." },
-  { id: "priorityAboveCap", label: "Priority above the cap", detail: "A priority 1 above the network's cap for an alert, at a price as high." },
   { id: "badSignature", label: "Broken signature", detail: "One bit of the last signature flipped." },
   { id: "truncated", label: "Truncated bytes", detail: "The encoding without its last byte." },
 ];
@@ -97,7 +90,6 @@ export function alertFaultUnavailable(id: AlertFaultId, nonce: number, active: A
 /** An alert as the wallet signs it. */
 export interface AlertDraft {
   nonce: number;
-  priority: string;
   level: number;
 }
 
@@ -107,7 +99,6 @@ export function applyAlertFault(
   draft: AlertDraft,
   nonce: number,
   active: AccountAlert | undefined,
-  params: DelayParams,
 ): AlertDraft {
   switch (id) {
     case "spentNonce":
@@ -118,8 +109,6 @@ export function applyAlertFault(
       return { ...draft, level: 0 };
     case "repeatLevel":
       return { ...draft, level: active?.level ?? draft.level };
-    case "priorityAboveCap":
-      return { ...draft, priority: (BigInt(params.maxAlertTip) + 1n).toString() };
     default:
       return draft;
   }
@@ -138,7 +127,7 @@ export function expectAlertAnswer(
   covered: boolean,
   hasPending: boolean,
 ): Expectation {
-  const broken = brokenAlertRule(draft.level, draft.priority, context);
+  const broken = brokenAlertRule(draft.level, context);
   return expectActionAnswer({
     bytes: id === "truncated" ? "malformed" : id === "badSignature" ? "badSignature" : undefined,
     sentNonce: draft.nonce,
@@ -147,7 +136,6 @@ export function expectAlertAnswer(
     covered,
     balanceCovers: "the fee",
     hasPending,
-    // The wallet prices an alert at twice the base price, or 1: only its priority can be 0.
   });
 }
 

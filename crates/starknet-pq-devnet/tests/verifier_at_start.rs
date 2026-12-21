@@ -4,9 +4,8 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use starknet_pq_devnet::chain_params::ChainParams;
+use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
-use starknet_pq_ledger_core::NonZeroGasPrice;
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::transport::accept_peer;
 use starknet_pq_p2p::hash::BlockHash;
@@ -29,7 +28,7 @@ fn config(peers: Vec<SocketAddr>) -> DevnetConfig {
         params: ChainParams {
             network: NETWORK,
             difficulty: 100_000,
-            min_price: NonZeroGasPrice::MIN,
+            fee_params: DEFAULT_FEE_PARAMS,
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             block_interval_secs: 10,
             difficulty_period_blocks: None,

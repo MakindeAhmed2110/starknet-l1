@@ -88,26 +88,24 @@ async function included(hash) {
  * signer previewed: the amount and the fee of the previewed gas. Returns the preview.
  */
 async function pay(what, network, key, recipient, amount) {
-  const [head, sender, receiver] = await Promise.all([
-    call("spq_getHead"),
+  const [sender, receiver] = await Promise.all([
     call("spq_getAccount", { address: key.address }),
     call("spq_getAccount", { address: recipient }),
   ]);
   const request = {
     network: network.network_id,
     nonce: sender.nonce,
-    price: offeredPrice(head.next_base_price),
-    priority: "1",
+    price: network.fee_params.min_price,
     transfers: [{ recipient, amount: amount.toString() }],
   };
   // The owner signs a payment from the key's own account.
-  const { transfers, ...prices } = request;
-  const payment = { ...prices, signingMode: "owner", action: { kind: "transfers", tripletIndex: 0, transfers } };
+  const { transfers, ...fields } = request;
+  const payment = { ...fields, signingMode: "owner", action: { kind: "transfers", tripletIndex: 0, transfers } };
   const newRecipients = receiver.exists ? [] : [recipient];
   const preview = JSON.parse(
     key.previewAction(
       JSON.stringify(payment),
-      JSON.stringify({ newRecipients, basePrice: head.next_base_price, balance: sender.balance }),
+      JSON.stringify({ newRecipients, balance: sender.balance }),
     ),
   );
   check(preview.balanceAfter !== null, `${what}: the balance ${sender.balance} does not cover the payment`);
@@ -122,7 +120,7 @@ async function pay(what, network, key, recipient, amount) {
  * Submits `signed`, the transaction of `request` from the account of `key`, which `sender` read
  * before it, and waits for its block. Checks that the block shows its sender and nonce, that the
  * nonce moved, and that the account paid `amount` and the fee of `gas`, the previewed gas, at
- * the block's base price and the priority fee: equal exactly when the node's gas is the
+ * the signed price: equal exactly when the node's gas is the
  * previewed gas. Returns its status, its block and its body there.
  */
 async function submitAndCheck(what, key, sender, request, signed, gas, amount) {
@@ -140,38 +138,35 @@ async function submitAndCheck(what, key, sender, request, signed, gas, amount) {
 async function coSignedPay(what, network, key, guardian, recipient, amount) {
   const initial = await call("spq_getAccount", { address: key.address });
   if (initial.nonce === 0) {
-    const head = await call("spq_getHead");
     const request = {
       network: network.network_id,
       nonce: 0,
-      price: offeredPrice(head.next_base_price),
-      priority: "1",
+      price: network.fee_params.min_price,
       signingMode: "owner",
       action: { kind: "changePolicy", tripletIndex: 0, proposedPolicy: JSON.parse(key.setupChange()) },
     };
-    const context = { basePrice: head.next_base_price, balance: initial.balance };
+    const context = { balance: initial.balance };
     const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify(context)));
     const signed = signWith(request, [key]);
     await submitAndCheck("install guardian", key, initial, request, signed, preview.gas, 0n);
   }
-  const [head, sender] = await Promise.all([call("spq_getHead"), call("spq_getAccount", { address: key.address })]);
+  const sender = await call("spq_getAccount", { address: key.address });
   const request = {
     network: network.network_id,
     nonce: sender.nonce,
-    price: offeredPrice(head.next_base_price),
-    priority: "1",
+    price: network.fee_params.min_price,
     signingMode: "both",
     action: { kind: "transfers", tripletIndex: 0, transfers: [{ recipient, amount: amount.toString() }] },
   };
   const context = {
     policy: JSON.parse(key.setupChange()),
-    basePrice: head.next_base_price,
+
     balance: sender.balance,
   };
   const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify(context)));
   check(preview.waits, `${what}: the signer prices a transfer that does not wait`);
   check(preview.balanceAfter !== null, `${what}: the balance does not cover the fee`);
-  check(BigInt(preview.balanceAfter) === BigInt(sender.balance) - BigInt(preview.maxFee), "wrong delayed debit");
+  check(BigInt(preview.balanceAfter) === BigInt(sender.balance) - BigInt(preview.estimatedFee), "wrong delayed debit");
   const signed = signWith(request, [key], [guardian]);
   // The block takes the fee alone: the amount moves at the release.
   const { status, block } = await submitAndCheck(what, key, sender, request, signed, preview.gas, 0n);
@@ -192,7 +187,7 @@ async function coSignedPay(what, network, key, guardian, recipient, amount) {
  * before), and waits for its block. Checks that the block carries the signatures `numSignatures`
  * counts in each role (one for each role the signing mode names when left out), that the nonce
  * moved by one and that the account paid `amount` (0 when left out) and the fee of `gas`, the
- * previewed gas, at the block's base price and the priority fee: equal exactly when the node's gas
+ * previewed gas, at the signed price: equal exactly when the node's gas
  * is the previewed gas. Returns its status, its block and the account after it.
  */
 async function settleAction(what, address, sender, request, gas, signed, amount = 0n, numSignatures) {
@@ -215,9 +210,7 @@ async function settleAction(what, address, sender, request, gas, signed, amount 
     `${what}: the block shows ${entry.sender_signers.length} owner and ${entry.guardian_signers.length} guardian ` +
       `signatures, not ${numOwnerSignatures} and ${numGuardianSignatures}`,
   );
-  const aboveBase = BigInt(request.price) - BigInt(block.base_price);
-  const priorityFee = aboveBase < BigInt(request.priority) ? aboveBase : BigInt(request.priority);
-  const fee = BigInt(gas) * (BigInt(block.base_price) + priorityFee);
+  const fee = BigInt(gas) * BigInt(request.price);
   const after = await call("spq_getAccount", { address });
   const taken = BigInt(sender.balance) - BigInt(after.balance);
   check(after.nonce === request.nonce + 1, `${what}: the sender's nonce is ${after.nonce}`);
@@ -243,23 +236,14 @@ async function sendAction(what, key, request, context) {
   return { preview, status, block, after };
 }
 
-/**
- * The price the wallet offers at the base price `nextBasePrice` (a decimal string): twice it, and
- * at least 1, which outbids a pool transaction priced at 0. The wallet's `offeredPrice`.
- */
-function offeredPrice(nextBasePrice) {
-  return (BigInt(nextBasePrice) * 2n || 1n).toString();
-}
-
-/** Submit a complete replacement signed under the current owner rule. */
 async function changePolicy(what, network, key, proposedPolicy) {
-  const [head, sender] = await Promise.all([call("spq_getHead"), call("spq_getAccount", { address: key.address })]);
+  const sender = await call("spq_getAccount", { address: key.address });
   const request = {
-    network: network.network_id, nonce: sender.nonce, price: offeredPrice(head.next_base_price),
-    priority: "1", signingMode: "owner", action: { kind: "changePolicy", tripletIndex: 0, proposedPolicy },
+    network: network.network_id, nonce: sender.nonce, price: network.fee_params.min_price,
+    signingMode: "owner", action: { kind: "changePolicy", tripletIndex: 0, proposedPolicy },
   };
   const { after, status, block, preview } = await sendAction(what, key, request, {
-    basePrice: head.next_base_price, balance: sender.balance,
+    balance: sender.balance,
   });
   check(!preview.waits && preview.totalAmount === "0", "unexpected payment in policy preview");
   check(!("cancel_count" in after.policy_state), "the account view exposed the cancellation counter");
@@ -294,7 +278,9 @@ check(faucetState.exists && BigInt(faucetState.balance) > 0n, `funded account ${
 console.log(`ok  funded account ${faucetIndex} holds ${faucetState.balance} at ${faucet.address}`);
 
 const own = freshKey();
-const mint = await pay("mint to a new account", network, faucet, own.address, 10_000_000n);
+// Cover each account's setup and payments, including the eighteen-signature transfer.
+const funding = 2_000_000n * BigInt(network.fee_params.min_price);
+const mint = await pay("mint to a new account", network, faucet, own.address, funding);
 const first = await pay("the account's first payment", network, own, faucet.address, 1_000n);
 const second = await pay("the account's second payment", network, own, faucet.address, 1_000n);
 check(first.gas === second.gas, "first and second payments must cost the same");
@@ -303,7 +289,7 @@ check(mint.gas === second.gas + 20_000, "the mint costs a new record more than a
 
 const oddIndex = 501;
 const odd = fundedKey(oddIndex);
-await pay("fund a shared demo account", network, faucet, odd.address, 10_000_000n);
+await pay("fund a shared demo account", network, faucet, odd.address, funding);
 const account0 = faucet;
 check(odd.guardian === account0.address, `funded account ${oddIndex} names ${odd.guardian} as its guardian, not account 0`);
 const delayed = await coSignedPay(
@@ -330,7 +316,7 @@ const delay = oddIndex % 4 === 3 ? 1800 : 600;
 check(pendingCancel.own_due_at === cancel.block.timestamp + delay, "unexpected policy deadline");
 
 const watcher = freshKey();
-await pay("fund a watcher", network, faucet, watcher.address, 10_000_000n);
+await pay("fund a watcher", network, faucet, watcher.address, funding);
 const optedIn = await changePolicy("enable alerts", network, watcher, {
   ...JSON.parse(watcher.setupChange()), thresholdAsWatcher: 1,
 });
@@ -340,19 +326,17 @@ const changed = await changePolicy("follow a watcher", network, own, {
 });
 check(changed.after.policy_state.in_force.watchers[0] === watcher.address, "missing watcher");
 
-const head = await call("spq_getHead");
 const raised = await sendAction("raise the two-hour alert", watcher, {
-  network: network.network_id, nonce: optedIn.after.nonce, price: offeredPrice(head.next_base_price),
-  priority: "1", signingMode: "owner", action: { kind: "alert", level: 3 },
-}, { basePrice: head.next_base_price, balance: optedIn.after.balance });
+  network: network.network_id, nonce: optedIn.after.nonce, price: network.fee_params.min_price,
+  signingMode: "owner", action: { kind: "alert", level: 3 },
+}, { balance: optedIn.after.balance });
 check(raised.after.alert?.level === "two_hours" && raised.after.alert.level_set_at === raised.block.timestamp, "incorrect alert");
 
-const afterAlert = await call("spq_getHead");
 const followed = await sendAction("pay under an active alert", own, {
-  network: network.network_id, nonce: changed.after.nonce, price: offeredPrice(afterAlert.next_base_price),
-  priority: "1", signingMode: "owner",
+  network: network.network_id, nonce: changed.after.nonce, price: network.fee_params.min_price,
+  signingMode: "owner",
   action: { kind: "transfers", tripletIndex: 0, transfers: [{ recipient: faucet.address, amount: "1000" }] },
-}, { waits: true, basePrice: afterAlert.next_base_price, balance: changed.after.balance });
+}, { waits: true, balance: changed.after.balance });
 const queued = followed.status.delayed;
 check(queued?.outcome === null && queued.release_at === followed.block.timestamp + 7200, "wrong follower release time");
 console.log("ok  fees match the signer preview and the follower waits exactly two hours");
@@ -361,7 +345,7 @@ console.log("ok  fees match the signer preview and the follower waits exactly tw
 // alone; account 0 then replaces the account's key with a new one, which pays for it. Every rule
 // is immediate, so nothing here waits for a delay.
 const lost = freshKey();
-await pay("fund the account to recover", network, faucet, lost.address, 10_000_000n);
+await pay("fund the account to recover", network, faucet, lost.address, funding);
 const initial = JSON.parse(lost.setupChange());
 const owner = { guardianRequired: false, ownerThreshold: 1, delay: 0 };
 const guarded = {
@@ -378,14 +362,13 @@ const recoveredPolicy = {
   ...guarded,
   keys: [{ slots: [{ schemeType: initial.keys[0].slots[0].schemeType, publicKey: replacement.publicKey }] }],
 };
-const beforeRecovery = await call("spq_getHead");
 const recovery = {
-  network: network.network_id, nonce: recoveryOn.after.nonce, price: offeredPrice(beforeRecovery.next_base_price),
-  priority: "1", signingMode: "guardian", sender: lost.address,
+  network: network.network_id, nonce: recoveryOn.after.nonce, price: network.fee_params.min_price,
+  signingMode: "guardian", sender: lost.address,
   action: { kind: "changePolicy", tripletIndex: 1, proposedPolicy: recoveredPolicy },
 };
 const recoveryPreview = JSON.parse(account0.previewAction(JSON.stringify(recovery), JSON.stringify({
-  policy: guarded, basePrice: beforeRecovery.next_base_price, balance: recoveryOn.after.balance,
+  policy: guarded, balance: recoveryOn.after.balance,
 })));
 const recovered = await settleAction(
   "the guardian alone recovers the account", lost.address, recoveryOn.after, recovery, recoveryPreview.gas,
@@ -398,10 +381,9 @@ check(
 );
 console.log(`ok  the guardian alone recovers the account: gas ${recoveryPreview.gas}, block ${recovered.status.inclusion.height}`);
 
-const afterRecovery = await call("spq_getHead");
 const withReplacement = {
-  network: network.network_id, nonce: recovered.after.nonce, price: offeredPrice(afterRecovery.next_base_price),
-  priority: "1", signingMode: "owner", sender: lost.address,
+  network: network.network_id, nonce: recovered.after.nonce, price: network.fee_params.min_price,
+  signingMode: "owner", sender: lost.address,
   action: { kind: "transfers", tripletIndex: 0, transfers: [{ recipient: faucet.address, amount: "1000" }] },
 };
 const lostKeyPays = signWith(withReplacement, [lost]);
@@ -415,7 +397,7 @@ check(
 );
 console.log(`ok  the replaced key no longer pays: ${lostRefusal}`);
 const replacementPreview = JSON.parse(replacement.previewAction(JSON.stringify(withReplacement), JSON.stringify({
-  policy: recoveredPolicy, basePrice: afterRecovery.next_base_price, balance: recovered.after.balance,
+  policy: recoveredPolicy, balance: recovered.after.balance,
 })));
 const paid = await settleAction(
   "the recovered account pays with its new key", lost.address, recovered.after, withReplacement, replacementPreview.gas,
@@ -433,14 +415,13 @@ const rotatedPolicy = {
   ...recoveredPolicy,
   keys: [{ slots: [{ schemeType: schemeTag(network.schemes[rotatedScheme]), publicKey: rotated.publicKey }] }],
 };
-const beforeRotation = await call("spq_getHead");
 const rotation = {
-  network: network.network_id, nonce: paid.after.nonce, price: offeredPrice(beforeRotation.next_base_price),
-  priority: "1", signingMode: "owner", sender: lost.address,
+  network: network.network_id, nonce: paid.after.nonce, price: network.fee_params.min_price,
+  signingMode: "owner", sender: lost.address,
   action: { kind: "changePolicy", tripletIndex: 0, proposedPolicy: rotatedPolicy },
 };
 const rotationPreview = JSON.parse(replacement.previewAction(JSON.stringify(rotation), JSON.stringify({
-  policy: recoveredPolicy, basePrice: beforeRotation.next_base_price, balance: paid.after.balance,
+  policy: recoveredPolicy, balance: paid.after.balance,
 })));
 const rotatedAccount = await settleAction(
   "the owner rotates the account's key", lost.address, paid.after, rotation, rotationPreview.gas,
@@ -452,14 +433,13 @@ check(
 );
 console.log(`ok  the owner rotates the account's key to ${rotated.scheme}: gas ${rotationPreview.gas}, block ${rotatedAccount.status.inclusion.height}`);
 
-const afterRotation = await call("spq_getHead");
 const withRotated = {
-  network: network.network_id, nonce: rotatedAccount.after.nonce, price: offeredPrice(afterRotation.next_base_price),
-  priority: "1", signingMode: "owner", sender: lost.address,
+  network: network.network_id, nonce: rotatedAccount.after.nonce, price: network.fee_params.min_price,
+  signingMode: "owner", sender: lost.address,
   action: { kind: "transfers", tripletIndex: 0, transfers: [{ recipient: faucet.address, amount: "1000" }] },
 };
 const rotatedPreview = JSON.parse(rotated.previewAction(JSON.stringify(withRotated), JSON.stringify({
-  policy: rotatedPolicy, basePrice: afterRotation.next_base_price, balance: rotatedAccount.after.balance,
+  policy: rotatedPolicy, balance: rotatedAccount.after.balance,
 })));
 const paidRotated = await settleAction(
   "the rotated key pays", lost.address, rotatedAccount.after, withRotated, rotatedPreview.gas,
@@ -480,7 +460,7 @@ const policyKeys = (keys) => keys
 
 const guardianKeys = freshKeys(MAX_GUARDIAN_SIGNATURES);
 const [multiKeyGuardian] = guardianKeys;
-await pay("fund a guardian of six keys", network, faucet, multiKeyGuardian.address, 10_000_000n);
+await pay("fund a guardian of six keys", network, faucet, multiKeyGuardian.address, funding);
 const guardianInForce = await changePolicy("the guardian takes six keys and approves with all six", network, multiKeyGuardian, {
   ...JSON.parse(multiKeyGuardian.setupChange()), keys: policyKeys(guardianKeys), thresholdAsGuardian: MAX_GUARDIAN_SIGNATURES,
 });
@@ -492,7 +472,7 @@ check(
 
 const multiKeys = freshKeys(MAX_OWNER_SIGNATURES);
 const [multiKeyAccount] = multiKeys;
-await pay("fund an account of twelve keys", network, faucet, multiKeyAccount.address, 10_000_000n);
+await pay("fund an account of twelve keys", network, faucet, multiKeyAccount.address, funding);
 const multiPolicy = {
   ...JSON.parse(multiKeyAccount.setupChange()),
   keys: policyKeys(multiKeys),
@@ -502,14 +482,13 @@ const multiPolicy = {
 const multiInForce = await changePolicy("the account takes twelve keys and the guardian of six", network, multiKeyAccount, multiPolicy);
 check(multiInForce.after.policy_state.in_force.keys?.length === MAX_OWNER_SIGNATURES, "the twelve keys are not in force");
 
-const beforeMulti = await call("spq_getHead");
 const multiPayment = {
-  network: network.network_id, nonce: multiInForce.after.nonce, price: offeredPrice(beforeMulti.next_base_price),
-  priority: "1", signingMode: "both", sender: multiKeyAccount.address,
+  network: network.network_id, nonce: multiInForce.after.nonce, price: network.fee_params.min_price,
+  signingMode: "both", sender: multiKeyAccount.address,
   action: { kind: "transfers", tripletIndex: 0, transfers: [{ recipient: faucet.address, amount: "1000" }] },
 };
 const multiPreview = JSON.parse(multiKeyAccount.previewAction(JSON.stringify(multiPayment), JSON.stringify({
-  policy: multiPolicy, basePrice: beforeMulti.next_base_price, balance: multiInForce.after.balance,
+  policy: multiPolicy, balance: multiInForce.after.balance,
   numOwnerSignatures: MAX_OWNER_SIGNATURES, numGuardianSignatures: MAX_GUARDIAN_SIGNATURES,
 })));
 const multiSigned = signWith(multiPayment, multiKeys, guardianKeys);

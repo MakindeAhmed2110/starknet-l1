@@ -1,51 +1,68 @@
-//! What a transaction pays for its gas, and the Balance rule on the account
-//! that pays it.
-//!
-//! A transaction names two prices per unit of gas: `price`, the most it pays, and `priority`,
-//! the most of `price` that goes to the block's producer. In a block at `base_price` it pays
-//! the base price, which is burned, and its priority fee, which is the producer's. A block
-//! includes it only if `price` is at least `base_price`.
-//!
-//! The prices are those of whoever pays: of an action's own body.
+//! Network gas prices and fee accounting.
 
 use core::fmt;
 
-use crate::quantities::{GasAmount, GasPrice};
 use crate::transaction::Amount;
+use crate::{Encode, GasPrice};
 
-/// The priority fee per unit of gas in a block at `base_price`: what `price` leaves above the
-/// base price, up to `priority`. `None` if `price` is below `base_price`: such a block cannot
-/// include the transaction.
-pub fn priority_fee_per_gas(
-    price: GasPrice,
-    priority: GasPrice,
-    base_price: GasPrice,
-) -> Option<GasPrice> {
-    let above_base = price.checked_sub(base_price)?;
-    Some(above_base.min(priority))
+/// Inclusive gas prices in STRK base units per gas, fixed at genesis (design item 19).
+/// Alerts are exempt from the maximum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct FeeParams {
+    min_price: GasPrice,
+    max_price: GasPrice,
 }
 
-/// What a transaction of `gas` units pays in a block at `base_price`: `gas` times the base
-/// price and its priority fee per unit ([`priority_fee_per_gas`]). `None` if `price` is below
-/// `base_price`, or on overflow of a `u128`, which no balance covers.
-pub fn fee_in_block(
-    gas: GasAmount,
-    price: GasPrice,
-    priority: GasPrice,
-    base_price: GasPrice,
-) -> Option<Amount> {
-    let priority_fee = priority_fee_per_gas(price, priority, base_price)?;
-    let paid_per_gas = base_price.checked_add(priority_fee)?;
-    gas.checked_mul(paid_per_gas)
+impl FeeParams {
+    /// Sets the inclusive gas price bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PriceBoundsError`] if the minimum is zero or exceeds the maximum.
+    pub const fn new(min_price: GasPrice, max_price: GasPrice) -> Result<Self, PriceBoundsError> {
+        if min_price.0 == 0 || min_price.0 > max_price.0 {
+            return Err(PriceBoundsError);
+        }
+        Ok(Self {
+            min_price,
+            max_price,
+        })
+    }
+
+    /// Minimum bid per gas for every action.
+    pub const fn min_price(&self) -> GasPrice {
+        self.min_price
+    }
+
+    /// Maximum bid per gas for transfers and policy changes.
+    pub const fn max_price(&self) -> GasPrice {
+        self.max_price
+    }
 }
 
-/// The most a transaction of `gas` units can pay for it in any block that includes it: `gas`
-/// times `price`, which [`fee_in_block`] never exceeds. What the pool holds a transaction to,
-/// since it does not know the base price of the block that will include it. `None` on overflow
-/// of a `u128`, which no balance covers.
-pub fn max_fee(gas: GasAmount, price: GasPrice) -> Option<Amount> {
-    gas.checked_mul(price)
+impl Encode for FeeParams {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        let Self {
+            min_price,
+            max_price,
+        } = self;
+        min_price.encode_to(out);
+        max_price.encode_to(out);
+    }
 }
+
+/// The minimum price is zero or exceeds the maximum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PriceBoundsError;
+
+impl fmt::Display for PriceBoundsError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the minimum gas price must be positive and at most the maximum")
+    }
+}
+
+impl std::error::Error for PriceBoundsError {}
 
 /// Why the Balance rule leaves a transaction's payer no balance ([`balance_after`]): the
 /// transaction is then invalid.
@@ -68,9 +85,8 @@ impl fmt::Display for BalanceError {
 
 impl std::error::Error for BalanceError {}
 
-/// The Balance rule: the balance a transaction leaves its payer with, where the payer's balance
-/// is `balance` before it. It takes `amounts_sent`, what the transaction moves out of the
-/// balance, and `fee`, which is [`fee_in_block`] in a block and [`max_fee`] in the pool.
+/// Returns the payer's balance after deducting immediate payments and the fee.
+/// A queued transfer only deducts its fee at inclusion.
 ///
 /// # Errors
 ///

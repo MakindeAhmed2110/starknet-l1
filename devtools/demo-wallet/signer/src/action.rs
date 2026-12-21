@@ -13,8 +13,7 @@ use starknet_pq_ledger_core::{
     GasPrice, MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, Metadata, NetworkId, Nonce, PolicyRef,
     PublicKey, RoleLists, SignatureScheme, SigningError, SigningKey, TransactionVersion, Transfer,
     Transfers, TripletIndex, TxBody, TxHash, action_gas, action_least_gas, action_max_gas,
-    balance_after, decode_exact, fee_in_block, max_fee, num_new_recipients,
-    num_required_signatures,
+    balance_after, decode_exact, num_new_recipients, num_required_signatures,
 };
 
 use crate::decimal_amount::{AmountError, parse_amount};
@@ -22,9 +21,8 @@ use crate::hex_bytes::{HexError, parse_address, parse_digest, to_hex};
 use crate::policy_fields::{PolicyFieldError, policy_from_view};
 use crate::transaction_view::PolicyView;
 
-/// What the wallet asks an account to do: the network, the sender's nonce, the two prices per
-/// unit of gas, who signs, the action, and the metadata if any. Amounts and prices are decimal
-/// strings, addresses `0x` hex.
+/// An action to sign. Amounts and the price per gas are decimal strings in base units.
+/// Addresses use `0x` hex.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActionRequest {
@@ -33,10 +31,8 @@ pub struct ActionRequest {
     pub network: u64,
     /// The nonce the sender's account is at: the transaction uses it.
     pub nonce: u64,
-    /// The most the transaction pays per unit of gas.
+    /// The signed bid per gas.
     pub price: String,
-    /// The most of `price`, per unit of gas, that goes to the block's producer.
-    pub priority: String,
     /// Who signs: the owner alone, the owner and the guardian, or the guardian alone.
     pub signing_mode: SigningMode,
     /// The account that sends and pays. Absent for the signing key's own account, which is
@@ -131,8 +127,7 @@ pub struct TransferLine {
 /// Why an [`ActionRequest`] gives no action, or an action cannot be priced or signed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActionError {
-    /// The field named `field` (`price`, `priority`, `balance`, `base price` or `amount of
-    /// transfer <index>`) is not an amount.
+    /// An amount, balance or price is malformed.
     Amount { field: String, error: AmountError },
     /// The sender is not an address.
     Sender(HexError),
@@ -261,7 +256,6 @@ pub fn tx_body(own_address: Address, request: &ActionRequest) -> Result<TxBody, 
         sender,
         nonce: Nonce(request.nonce),
         price: GasPrice(amount_field("price", &request.price)?),
-        priority: GasPrice(amount_field("priority", &request.priority)?),
         action: action(sender, &request.action)?,
         metadata,
     })
@@ -361,8 +355,6 @@ pub struct PreviewContext {
     /// page reads.
     #[serde(default)]
     pub waits: Option<bool>,
-    /// The base price of the next block, a decimal string.
-    pub base_price: String,
     /// The sender's balance, a decimal string.
     pub balance: String,
     /// How many of the account's keys sign when the signing mode has the owner sign: the
@@ -397,17 +389,11 @@ pub struct ActionPreview {
     pub max_gas: u64,
     /// The sum of the amounts; "0" for an action that is not one of transfers.
     pub total_amount: String,
-    /// Admission checks gas times price, plus any amount paid immediately.
+    /// Estimated fee in STRK base units, equal to the estimated gas times the signed price.
+    pub estimated_fee: String,
+    /// Maximum fee in STRK base units for this action and signature count.
     pub max_fee: String,
-    /// The fee in a block at the given base price; `None` when the price is below it, since
-    /// such a block cannot include the transaction.
-    pub fee_at_base_price: Option<String>,
-    /// The part of that fee that is burned: gas times the base price.
-    pub burned_at_base_price: Option<String>,
-    /// The part of that fee that goes to the block's producer.
-    pub tip_at_base_price: Option<String>,
-    /// Balance after the maximum fee and immediate payments. Delayed amounts
-    /// stay available until release. None means admission would fail on balance.
+    /// Balance after the estimated fee and any immediate payments.
     pub balance_after: Option<String>,
 }
 
@@ -423,8 +409,8 @@ pub struct ActionPreview {
 /// and a context without its policy, [`ActionError::TooManyNewRecipients`] for more new
 /// recipients than a body holds transfers,
 /// [`ActionError::Amount`] or [`ActionError::NewRecipient`] for a malformed field
-/// of the context, and [`ActionError::Overflow`] when the most the fee can be, or its sum
-/// with the amounts, does not fit a `u128`.
+/// of the context, and [`ActionError::Overflow`] if the transfer total, maximum fee or
+/// estimated debit does not fit a `u128`.
 pub fn preview_action(
     own_address: Address,
     body: &TxBody,
@@ -499,9 +485,12 @@ pub fn preview_action(
         Action::Alert { .. } => GasEffect::NOTHING,
     };
     let gas = action_gas(body, num_signatures, effect);
-    let base_price = GasPrice(amount_field("base price", &context.base_price)?);
     let balance = amount_field("balance", &context.balance)?;
-    let most_fee = max_fee(gas, body.price).ok_or(ActionError::Overflow)?;
+    let fee = gas.checked_mul(body.price).ok_or(ActionError::Overflow)?;
+    let max_gas = action_max_gas(body, num_signatures);
+    let max_fee = max_gas
+        .checked_mul(body.price)
+        .ok_or(ActionError::Overflow)?;
     let amount = match &body.action {
         Action::Transfer { transfers, .. } => {
             total_amount(transfers.as_slice()).ok_or(ActionError::Overflow)?
@@ -509,34 +498,20 @@ pub fn preview_action(
         _ => Amount(0),
     };
     let due_now = if waits { Amount(0) } else { amount };
-    let remaining = match balance_after(Amount(balance), due_now, most_fee) {
+    let remaining = match balance_after(Amount(balance), due_now, fee) {
         Ok(left) => Some(left.to_string()),
         Err(BalanceError::NotCovered) => None,
         Err(BalanceError::Overflow) => return Err(ActionError::Overflow),
     };
-    let fee_at_base = fee_in_block(gas, body.price, body.priority, base_price);
-    // A fee in the block is `gas` times the base price and the priority fee per gas, so the
-    // burned part fits whenever the fee does, and the tip is what is left of it.
-    let burned = fee_at_base.map(|_| {
-        gas.checked_mul(base_price)
-            .expect("gas times the base price is at most the fee in the block, which fits")
-    });
-    let tip = fee_at_base.zip(burned).map(|(fee, burned)| {
-        fee.checked_sub(burned)
-            .expect("the fee in the block is at least gas times the base price")
-    });
     Ok(ActionPreview {
         waits,
         body_bytes: body.encoded_len(),
         gas: gas.0,
         least_gas: action_least_gas(body).0,
-        max_gas: action_max_gas(body, num_signatures).0,
+        max_gas: max_gas.0,
         total_amount: amount.to_string(),
-        max_fee: most_fee.to_string(),
-        fee_at_base_price: fee_at_base.map(|fee| fee.to_string()),
-        burned_at_base_price: burned.map(|burned| burned.to_string()),
-        tip_at_base_price: tip.map(|tip| tip.to_string()),
-        // A balance that does not cover the action is an answer, shown as no balance after it.
+        estimated_fee: fee.to_string(),
+        max_fee: max_fee.to_string(),
         balance_after: remaining,
     })
 }

@@ -1,35 +1,10 @@
-//! Network tip caps and the work available for delayed transfers per block.
+//! The work available for delayed transfers per block.
 
 use core::fmt;
 
 use crate::encoding::Encode;
 use crate::gas::MAX_DELAYED_TRANSFER_WEIGHT;
-use crate::quantities::{GasAmount, GasPrice};
-
-/// The caps on the priority fee per unit of gas of the two actions an account's thief could
-/// burn its balance with (`docs/agents/ACCOUNT_TX_DESIGN.md`, 6.4). An action above its cap
-/// is invalid; it is not lowered to the cap.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct TipCaps {
-    /// `MAX_POLICY_CHANGE_TIP`: the most a policy change names as its priority fee per unit
-    /// of gas, in base units. Inclusive.
-    pub max_policy_change_tip: GasPrice,
-    /// `MAX_ALERT_TIP`: the most an alert names as its priority fee per unit of gas, in base
-    /// units. Inclusive.
-    pub max_alert_tip: GasPrice,
-}
-
-/// The cap of a policy change, then the cap of an alert, each a [`GasPrice`].
-impl Encode for TipCaps {
-    fn encode_to(&self, out: &mut Vec<u8>) {
-        let Self {
-            max_policy_change_tip,
-            max_alert_tip,
-        } = self;
-        max_policy_change_tip.encode_to(out);
-        max_alert_tip.encode_to(out);
-    }
-}
+use crate::quantities::GasAmount;
 
 /// Why values are not a network's [`DelayParams`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,35 +34,26 @@ impl std::error::Error for DelayParamsError {}
 /// A network's parameters of delayed actions. Built only through [`Self::new`], which checks
 /// their bounds, so a value of the type is one a network can run with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct DelayParams {
-    tip_caps: TipCaps,
     block_release_gas_limit: GasAmount,
 }
 
 impl DelayParams {
-    /// Set both priority caps and the release budget.
+    /// Set the release budget.
     ///
     /// # Errors
     ///
     /// Every delayed transfer must fit in one block's release budget.
-    pub const fn new(
-        tip_caps: TipCaps,
-        block_release_gas_limit: GasAmount,
-    ) -> Result<Self, DelayParamsError> {
+    pub const fn new(block_release_gas_limit: GasAmount) -> Result<Self, DelayParamsError> {
         if block_release_gas_limit.0 < MAX_DELAYED_TRANSFER_WEIGHT.0 {
             return Err(DelayParamsError::ReleaseGasLimitBelowHeaviestTransfer {
                 block_release_gas_limit,
             });
         }
         Ok(Self {
-            tip_caps,
             block_release_gas_limit,
         })
-    }
-
-    /// The caps on the priority fee per unit of gas of a policy change and of an alert.
-    pub const fn tip_caps(&self) -> TipCaps {
-        self.tip_caps
     }
 
     /// `block_release_gas_limit`: the most weight of delayed transfers one block examines, in
@@ -97,14 +63,11 @@ impl DelayParams {
     }
 }
 
-/// Both priority caps followed by the block release budget.
 impl Encode for DelayParams {
     fn encode_to(&self, out: &mut Vec<u8>) {
         let Self {
-            tip_caps,
             block_release_gas_limit,
         } = self;
-        tip_caps.encode_to(out);
         block_release_gas_limit.encode_to(out);
     }
 }

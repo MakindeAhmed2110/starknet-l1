@@ -16,8 +16,9 @@ network:
   producers: 3
   blockIntervalSecs: 20
   difficulty: "36000000"
-  # Minimum base units per unit of gas.
-  minPrice: "1"
+  # Bid bounds in base units per gas. Alerts have no maximum.
+  minPrice: "10000000000"
+  maxPrice: "200000000000000"
   proofs: standard
   replaceSignatures: true
 

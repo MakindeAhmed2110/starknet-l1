@@ -1,9 +1,10 @@
+use crate::config::test_support::MAX_PRICE;
 use crate::executor::StateFailure;
 use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use crate::storage::StateStorage;
 use crate::test_world::{
-    DAY, FUNDS, HOUR, PRODUCER, REWARD, START, TIP_CAP, TestAccount, Tx, World, alert, change, fee,
-    fresh, guarded, key, params_with, plain, tower, transfer, trivial_change,
+    DAY, FUNDS, HOUR, PRODUCER, REWARD, START, TestAccount, Tx, World, alert, change, fee, fresh,
+    guarded, key, params_with, plain, tower, transfer, trivial_change,
 };
 use crate::tx_execution::{Signers, TxFailure};
 use proptest::prelude::*;
@@ -188,8 +189,8 @@ fn test_empty_transfers_spend_the_nonce_and_fee_at_inclusion_and_obey_alerts() {
     let [immediate_gas, _, delayed_gas] = block.gas.as_slice() else {
         panic!("expected two transfers and an alert");
     };
-    assert_eq!(*immediate_gas, GasAmount(51_732));
-    assert_eq!(*delayed_gas, GasAmount(71_732));
+    assert_eq!(*immediate_gas, GasAmount(51_476));
+    assert_eq!(*delayed_gas, GasAmount(71_476));
     let balance_after_fees = initial_balance - fee(*immediate_gas) - fee(*delayed_gas);
     assert_eq!(world.balance(owner.address), balance_after_fees);
     assert_eq!(world.nonce(owner.address), 3);
@@ -401,24 +402,25 @@ fn test_an_alert_can_extend_a_pending_change_only_before_it_activates() {
 }
 
 #[test]
-fn test_priority_caps_apply_to_changes_and_alerts() {
-    let (mut world, _, alice) = guarded_world();
+fn price_bounds_apply_to_transfers_and_changes_but_alerts_only_have_a_floor() {
+    let (mut world, guardian, alice) = guarded_world();
     for mut tx in [
         trivial_change(&alice, 1),
-        alert(&tower(1), 1, Delay::OneWeek),
+        transfer(&alice, 1, &[]).by_both(&guardian),
+        transfer(&alice, 1, &[(fresh(5), 1)]).by_both(&guardian),
     ] {
-        tx.body.priority = GasPrice(TIP_CAP + 1);
-        tx.body.price = GasPrice(TIP_CAP + 2);
-        assert_eq!(
-            world.failure(START, &tx),
-            TxFailure::PriorityFeeAboveCap {
-                priority: GasPrice(TIP_CAP + 1),
-                cap: GasPrice(TIP_CAP)
-            }
-        );
-        tx.body.priority = GasPrice(TIP_CAP);
+        tx.body.price = GasPrice(MAX_PRICE + 1);
+        assert_eq!(world.failure(START, &tx), TxFailure::PriceAboveMaximum);
+        tx.body.price = GasPrice(MAX_PRICE);
         world.check(START, &tx).unwrap();
+        tx.body.price = GasPrice(0);
+        assert_eq!(world.failure(START, &tx), TxFailure::PriceBelowMinimum);
     }
+    let mut tx = alert(&tower(1), 1, Delay::OneWeek);
+    tx.body.price = GasPrice(0);
+    assert_eq!(world.failure(START, &tx), TxFailure::PriceBelowMinimum);
+    tx.body.price = GasPrice(MAX_PRICE + 1);
+    world.check(START, &tx).unwrap();
 }
 
 fn release_times(world: &World) -> Vec<u64> {
@@ -487,23 +489,15 @@ fn test_nothing_executes_past_the_last_timestamp_a_block_may_carry() {
 }
 
 #[test]
-fn test_fees_follow_the_base_price_and_a_price_below_it_is_refused() {
+fn inclusion_pays_the_full_signed_fee_to_the_reward_address() {
     let carol = plain(3);
     let mut world = World::new();
     world.seed_configured(&carol);
     let tx = trivial_change(&carol, 1);
-    assert_eq!(
-        world.apply_at_price(START, GasPrice(5), core::slice::from_ref(&tx)),
-        Err(StateFailure::Tx {
-            index: 0,
-            failure: TxFailure::PriceBelowBase
-        })
-    );
-    // At a base price of 4 nothing is left for the producer.
-    let applied = world.apply_at_price(START, GasPrice(4), &[tx]).unwrap();
-    assert_eq!(world.balance(carol.address), FUNDS - fee(applied.gas[0]));
-    assert_eq!(world.balance(PRODUCER), REWARD);
-    assert_eq!(applied.gas_sum(), u128::from(applied.gas[0].0));
+    let applied = world.apply(START, &[tx]).unwrap();
+    let paid = fee(applied.gas[0]);
+    assert_eq!(world.balance(carol.address), FUNDS - paid);
+    assert_eq!(world.balance(PRODUCER), REWARD + paid);
 }
 
 // Blocks of generated actions: the properties of `.claude/rules/testing.md` on this ledger.
@@ -651,7 +645,7 @@ fn valid_txs(
         let num_kept_of_sender = txs.iter().filter(|tx| tx.body.sender == sender).count();
         let nonce = world.nonce(sender) + u64::try_from(num_kept_of_sender).unwrap();
         txs.push(generated_tx(generated, nonce, seeds));
-        let (_, gas) = world.releases_and_gas(now, GasPrice(1), &txs);
+        let (_, gas) = world.releases_and_gas(now, &txs);
         if gas.len() < txs.len() {
             txs.pop();
         }
@@ -664,7 +658,7 @@ proptest! {
 
     /// Applying blocks and undoing them leaves the state exactly as it was, with a queue,
     /// reschedules, alerts and policy changes in the blocks. Each block changes the total
-    /// supply by its reward minus the fees it burns: releases move amounts and create or
+    /// supply by its reward: releases move amounts and create or
     /// destroy none. A policy that is in force stays in force in every later block until the
     /// account's next change is requested.
     #[test]
@@ -694,8 +688,7 @@ proptest! {
             let applied = world.apply(now, &txs).unwrap();
             prop_assert_eq!(applied.gas.len(), txs.len());
 
-            // The base price is 1: a unit of gas burns one base unit.
-            prop_assert_eq!(world.total_supply() + applied.gas_sum(), supply_before + REWARD);
+            prop_assert_eq!(world.total_supply(), supply_before + REWARD);
             for (sender, (row_before, in_force_before)) in senders.iter().zip(configs_before) {
                 // No request of this account in the block, and no change pending before it:
                 // what was in force is in force.

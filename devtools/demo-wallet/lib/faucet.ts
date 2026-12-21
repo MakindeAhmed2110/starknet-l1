@@ -21,19 +21,14 @@ export const DEMO_ACCOUNTS = {
   pickable: Array.from({ length: last - first + 1 }, (_, offset) => first + offset),
 };
 
-/** What Mint sends when the person changes nothing: enough for thousands of transfers' fees. */
-export const DEFAULT_MINT_AMOUNT = "1000000000";
+/** Ten STRK covers thousands of ordinary transfers at the default devnet price. */
+export const DEFAULT_MINT_AMOUNT = 10n * 10n ** BigInt(STRK_DECIMALS);
 /** The most one Mint sends, so one click cannot empty the faucet. */
 export const MAX_MINT_AMOUNT = 1_000n * 10n ** BigInt(STRK_DECIMALS);
 /** How many blocks Mint tries before it gives up on a busy faucet. */
 export const MAX_MINT_ATTEMPTS = 5;
 
-/**
- * The refusals that mean the faucet is busy rather than that the mint is wrong: its nonce moved
- * under the mint (NONCE_TOO_LOW, NONCE_TOO_HIGH), or the pool holds one of its transactions and the
- * mint does not outbid it (REPLACEMENT_UNDERPRICED).
- */
-const BUSY_CODES = new Set(["NONCE_TOO_LOW", "NONCE_TOO_HIGH", "REPLACEMENT_UNDERPRICED"]);
+const BUSY_CODES = new Set(["NONCE_TOO_LOW", "NONCE_TOO_HIGH", "REPLACEMENT_UNDERPRICED", "REPLACEMENT_NOT_ALLOWED"]);
 
 /**
  * Whether `outcome` refuses a mint only because the faucet is busy: its nonce moved under the

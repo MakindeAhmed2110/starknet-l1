@@ -5,6 +5,7 @@
 use crate::block::BlockHeader;
 use crate::block::test_support::header;
 use crate::block_state::BlockState;
+use crate::config::test_support::fee_params;
 use crate::executor::{Executor, SignedBody, StateFailure};
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::release_outcome::{ReleaseListEntry, outcomes_of, release_commitment};
@@ -14,12 +15,12 @@ use crate::storage::{AccountRecord, MemoryStorage, StateRow, StateStorage, Stora
 use crate::transaction::test_support::{TEST_SCHEME, configured, first_row};
 use crate::transaction::{Amount, Nonce, Transfer, Transfers};
 use crate::tx_execution::{
-    ExecutionParams, Pricing, ResolvedSigners, Signers, TxFailure, TxOutcome, execute_tx,
+    ExecutionParams, ResolvedSigners, Signers, TxFailure, TxOutcome, execute_tx,
 };
 use starknet_pq_ledger_core::{
     AccountPolicy, AccountPolicyState, Action, BLOCK_GAS_LIMIT, BoundedVec, Delay, DelayParams,
     DelayedTransfer, DelayedTransferKey, Digest, GasAmount, GasPrice, LogicalKey, NetworkId,
-    PublicKey, SchemeSet, TipCaps, TransactionVersion, Triplet, TripletIndex, TxBody,
+    PublicKey, SchemeSet, TransactionVersion, Triplet, TripletIndex, TxBody,
 };
 
 pub(crate) const NETWORK: NetworkId = NetworkId(9);
@@ -31,12 +32,7 @@ pub(crate) const START: u64 = 1_800_000_000;
 pub(crate) const REWARD: u128 = 1_000_000;
 /// What a funded test account starts with.
 pub(crate) const FUNDS: u128 = 1_000_000_000;
-/// The prices of every test transaction: at the test rules' base price of 1 it pays 4 per
-/// unit of gas, 1 burned and 3 to the producer.
 pub(crate) const PRICE: u128 = 4;
-pub(crate) const PRIORITY: u128 = 3;
-/// The cap of the test network on the tip of a policy change and of an alert.
-pub(crate) const TIP_CAP: u128 = 1_000;
 /// Where the test blocks' reward goes.
 pub(crate) const PRODUCER: Address = Address(Digest([0xee; 32]));
 
@@ -44,14 +40,8 @@ pub(crate) fn params_with(block_release_gas_limit: GasAmount) -> ExecutionParams
     ExecutionParams {
         network: NETWORK,
         signature_schemes: SchemeSet::single(TEST_SCHEME),
-        delay_params: DelayParams::new(
-            TipCaps {
-                max_policy_change_tip: GasPrice(TIP_CAP),
-                max_alert_tip: GasPrice(TIP_CAP),
-            },
-            block_release_gas_limit,
-        )
-        .unwrap(),
+        fee_params: fee_params(),
+        delay_params: DelayParams::new(block_release_gas_limit).unwrap(),
     }
 }
 
@@ -169,7 +159,7 @@ pub(crate) fn transfers(list: &[(Address, u128)]) -> Transfers {
     .expect("within the cap")
 }
 
-/// The action `action` of `sender` at `nonce`, at the test prices,
+/// The action `action` of `sender` at `nonce`, at the test price,
 /// signed by the owner alone: by the key of `sender`.
 pub(crate) fn action(sender: &TestAccount, nonce: u64, action: Action) -> Tx {
     Tx {
@@ -178,7 +168,6 @@ pub(crate) fn action(sender: &TestAccount, nonce: u64, action: Action) -> Tx {
             sender: sender.address,
             nonce: Nonce(nonce),
             price: GasPrice(PRICE),
-            priority: GasPrice(PRIORITY),
             action,
             metadata: None,
         },
@@ -355,39 +344,29 @@ impl World {
     pub(crate) fn releases_and_gas(
         &self,
         now: u64,
-        base_price: GasPrice,
         txs: &[Tx],
     ) -> (Vec<ReleaseListEntry>, Vec<GasAmount>) {
         let mut state = BlockState::new(&self.executor, &self.storage);
         let releases = run_release_phase(&mut state, &self.params, now).unwrap_or_default();
-        let pricing = Pricing::InBlock { base_price };
         let gas = txs
             .iter()
             .map_while(|tx| {
                 let signed = tx.signed();
-                execute_tx(
-                    &mut state,
-                    &self.params,
-                    pricing,
-                    now,
-                    signed.body,
-                    signed.signers,
-                )
-                .ok()
-                .map(|outcome| outcome.gas)
+                execute_tx(&mut state, &self.params, now, signed.body, signed.signers)
+                    .ok()
+                    .map(|outcome| outcome.gas)
             })
             .collect();
         (releases, gas)
     }
 
-    /// The header of a block of `txs` stamped `now` at `base_price`, with the gas and the
+    /// The header of a block of `txs` stamped `now`, with the gas and the
     /// release commitment the state asks of it.
-    pub(crate) fn header_of(&self, now: u64, base_price: GasPrice, txs: &[Tx]) -> Applied {
-        let (releases, gas) = self.releases_and_gas(now, base_price, txs);
+    pub(crate) fn header_of(&self, now: u64, txs: &[Tx]) -> Applied {
+        let (releases, gas) = self.releases_and_gas(now, txs);
         let header = BlockHeader {
             reward_address: PRODUCER,
             gas_used: GasAmount(gas.iter().map(|gas| gas.0).sum()),
-            base_price,
             timestamp: now,
             release_commitment: release_commitment(&outcomes_of(&releases)),
             // Tells the blocks of a test apart, so that each has its own undo record.
@@ -431,21 +410,11 @@ impl World {
         Ok(applied.signers)
     }
 
-    /// Applies a block of `txs` stamped `now` at `base_price` and writes it.
-    pub(crate) fn apply_at_price(
-        &mut self,
-        now: u64,
-        base_price: GasPrice,
-        txs: &[Tx],
-    ) -> Result<Applied, StateFailure> {
-        let applied = self.header_of(now, base_price, txs);
+    /// Applies a block of `txs` stamped `now` and writes it.
+    pub(crate) fn apply(&mut self, now: u64, txs: &[Tx]) -> Result<Applied, StateFailure> {
+        let applied = self.header_of(now, txs);
         self.apply_under(&applied.header, txs)?;
         Ok(applied)
-    }
-
-    /// Applies a block of `txs` stamped `now` at the base price of 1 and writes it.
-    pub(crate) fn apply(&mut self, now: u64, txs: &[Tx]) -> Result<Applied, StateFailure> {
-        self.apply_at_price(now, GasPrice(1), txs)
     }
 
     /// The failure of the one transaction `tx` in a block of its own stamped `now`, which
@@ -503,7 +472,7 @@ pub(crate) fn fresh(byte: u8) -> Address {
     Address(Digest([byte; 32]))
 }
 
-/// The fee of `gas` at the test prices and the base price of 1.
+/// The fee of `gas` at the test price.
 pub(crate) const fn fee(gas: GasAmount) -> u128 {
     gas.0 as u128 * PRICE
 }

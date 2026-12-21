@@ -40,8 +40,7 @@ they apply.
   library look for a counterexample. The properties this ledger has:
   - round trip: decoding an encoding gives back the value, and every other byte string is
     rejected or decodes to a value that encodes to the same bytes;
-  - invariants: executing a block changes the total supply by exactly the reward minus the
-    burned fees; a nonce never decreases; a valid block has no transaction that fails;
+  - invariants: executing a block changes the total supply by exactly the block subsidy; a nonce never decreases; a valid block has no transaction that fails;
   - undo: applying a block and undoing it leaves the state exactly as it was.
 - **Differential tests**: run two implementations of one thing on the same generated inputs and
   compare. Where this repo has two: a signature scheme of ours against the dependency's or the

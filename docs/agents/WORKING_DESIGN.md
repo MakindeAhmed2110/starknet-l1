@@ -29,22 +29,17 @@ To keep it simple:
 9. One transaction per account is a rule of the pool only, not of block validity (item 13).
 10. The pool checks a transaction against the current head. A node can still validate a block
     containing a transaction it refused or replaced. It requests any missing signed copies from peers.
-11. A transaction pays for its gas at two prices: the block's base price, which is burned, and its own
-    priority fee, which goes to the block's producer (the fields: item 14).
-    The block reward is constant.
+11. Each transaction pays its signed `price` per gas. The reward address receives the
+    full transaction fees and a constant block reward (6.4).
 12. The chain starts from a fixed genesis block and an empty state; the first rewards are its first balances (6.6).
 
 Nonce, balance, fees, gas and authorization:
 
-13. Nonce and balance each have two rules, one for the pool and one for a block. Pool: one
-    transaction per account, the one with its next nonce, and a balance that covers the most the transaction can
-    cost. Block: every nonce matches when the transactions run in order, and every balance covers the actual
-    debit. One transaction per account is not a rule of block validity.
-14. The fee fields are `price`, the most the transaction pays per unit of gas, and `priority`, the
-    most of it that goes to the producer. `priority ≤ price`: a larger priority would pay what
-    `price` pays in every block. The rule removes only those: since `base_price` is at least the
-    positive `base_price_min` (item 19), every priority from `price − base_price_min` to `price`
-    also pays what `price` pays in every block.
+13. The pool accepts one transaction per sender at the head's nonce. A block can include
+    several with consecutive nonces. Both require the sender to cover the debit in the
+    state being checked.
+14. The sender signs one `price` in STRK base units per gas. The fee is the gas used at
+    inclusion times that price. The total can change if the state changes after signing.
 15. Gas is a function of the body and of the state the transaction executes against: a transfer that creates a
     record costs more than one that updates it. A block is undone from an undo record the node keeps
     for it: the records the block overwrote and the addresses of the records it created (the layout
@@ -62,33 +57,13 @@ Nonce, balance, fees, gas and authorization:
     signatures. A copy listed by a pending block can skip those admission checks (4.4).
     Banning a peer for an invalid signature is node policy (4.8).
 
-For the base-price update in integers:
+Network bid bounds:
 
-19. **The base-price update.** A block's base price follows its parent's gas `g` and its parent's base
-    price: `base_price = max(base_price_min, base_price_parent · (1 + δ))`, where `base_price_min` is the
-    network's least base price, a positive parameter, and
-    `δ = c↑ · (g − gas_target) / (block_gas_limit − gas_target)` when `g ≥ gas_target` and
-    `δ = −c↓ · (gas_target − g) / gas_target` below it. `c↑ ≥ c↓` are the largest steps per block, each a
-    share of the price: a full block raises the price by `c↑` and an empty one lowers it by `c↓`. A network
-    sets a step as a whole number of thousandths, `step` below, so `c = step / 1000` and a quarter is 250.
-    Only the down-step is held to the whole price (`c↓ ≤ 1`); an up-step may be more, and one of 2,000
-    thousandths triples the price on a full block.
-    Gas above the limit counts as the limit. A result above `u128::MAX` is `u128::MAX`. At the two ends of the
-    target one branch never applies: where `gas_target` equals `block_gas_limit` no gas is above the target and
-    the price never rises, and where `gas_target` is zero no gas is below it and the price never falls.
-    A base price is a whole number of the smallest unit, and the formula is over the reals. The
-    change is rounded down, and is at least one unit whenever the parent's gas is off the target and the step on
-    that side is not zero. Without that unit a price below `1000 / step` would never move: at a price of 1 with
-    an up-step of a quarter, full blocks would leave it at 1 forever. So at such prices one block moves the price
-    by more than the step. The rule refuses some parameters: a target above the
-    limit, a down-step above the whole price, an up-step below the down-step (`c↑ ≥ c↓`), and a minimum of
-    zero. No step or gas is too large for it: a base price is a `u128`, the type of a transaction's `price`,
-    and the update is computed in 256 bits, which hold the largest price times the largest `step` times the
-    largest gas.
-
-    The devnet sets the genesis base price and the minimum to the same positive
-    `--min-price` value (default 1). Both steps are zero, so every block carries that
-    price. The genesis hash binds the setting.
+19. **First-price fees.** Genesis commits to `0 < min_price ≤ max_price`. Every action must
+    meet the minimum. Transfers, including empty and delayed ones, and policy changes must
+    also meet the inclusive maximum. Alerts require an explicitly enabled watcher role and
+    have no upper price bound. The devnet defaults are 10,000,000,000 and 200,000,000,000,000
+    base units per gas. The demo wallet and simulator start at the minimum.
 
 For authorization proofs (section 8):
 
@@ -261,14 +236,10 @@ through them (`Executor::apply_kinds`, item 34):
       changing the weight of a transfer. A pending change can activate and
       change the required signatures. A guardian can change its own threshold.
 
-    **Checks and parameters.** `TxBody::check` checks that `priority ≤ price`,
-    then the transfer list, proposed policy or alert level, independently of account state. Execution
-    checks the nonce, resolves the policies in force at the transaction's block
-    position, authorizes both roles and applies the action rules. The fee and
-    balance checks depend on whether the transfer waits (4.1). `DelayParams`
-    supplies the two priority caps for changes and alerts and the block release
-    budget. The delay tags are fixed by the protocol. The devnet binds the
-    data directory to the network parameters.
+    **Checks and parameters.** Check the body against the enabled schemes and price bounds
+    before signature verification and replacement. Execution enforces the same bounds, checks
+    the nonce and authorizes the action under the policies in force at its block position.
+    `FeeParams` sets the price bounds. `DelayParams` sets the block release budget.
 
 31. **One stored policy and one pending change per account.** The
     [policy state](ACCOUNT_TX_DESIGN.md#policy-storage) stores the full policy,
@@ -299,7 +270,7 @@ through them (`Executor::apply_kinds`, item 34):
     metadata (item 36). A one-byte transfer count precedes up to 16 entries of 48 bytes each.
     The delayed row uses the same count. General lists and byte strings
     retain four-byte lengths. The largest body is a full proposal with metadata
-    (1,181 bytes). `Transaction::MAX_ENCODED_BYTES` adds two one-byte counts
+    (1,165 bytes). `Transaction::MAX_ENCODED_BYTES` adds two one-byte counts
     and up to twelve sender and six guardian authorizations at the largest
     supported size. A test checks that the resulting maximum fits in 1 MiB.
     The current schemes fit the separate default 1 MiB HTTP request limit
@@ -326,7 +297,7 @@ through them (`Executor::apply_kinds`, item 34):
       incumbent before comparing. For the same nonce, ChangePolicy outranks
       Alert, which outranks Transfer. Among changes or among transfers, shorter
       base delays win. Ties and competing alerts require the configured bump on
-      both price and priority. See [pool comparison](ACCOUNT_TX_DESIGN.md#configurable-policy-replacement-in-the-pool).
+      the signed price. See [pool comparison](ACCOUNT_TX_DESIGN.md#configurable-policy-replacement-in-the-pool).
     - **Templates.** `Executor::block_fields` runs the release phase and then the selected
       transactions once, at the template's timestamp, and gives the template's gas, its release
       commitment, the transactions it leaves out and which of those failed; the list root is that
@@ -337,7 +308,7 @@ through them (`Executor::apply_kinds`, item 34):
       A selected transaction that fails leaves the pool (`NodeMetrics::txs_dropped_in_template`).
       The producer keeps the signed copies needed by earlier mining candidates on the
       same head (6.5, 6.8). A transaction that exceeds the remaining gas and all transactions
-      after it stay in the pool. A transaction whose priority fee would overflow the sum
+      after it stay in the pool. A transaction whose fee would overflow the sum
       also stays in the pool. A failed release phase yields no template.
     - **Blocks.** A block is applied by `Executor::apply_kinds`, under the keys the block's transaction
       list names for each transaction (4.4 step 3), whatever copy the node holds: one signed by other
@@ -428,7 +399,7 @@ through them (`Executor::apply_kinds`, item 34):
     covers it. Bitcoin's header has none and a node there counts it; Ethereum's has `number`. It is here so
     that a header given without its ancestors, as a light client or a reader of a chain proof is given one,
     says where it is in the chain, and so that a rule keyed on a height can be checked on one header. A
-    header at another height is refused as one with a wrong base price is (4.5 step 3). A node builds its
+    header at another height is refused (4.5 step 3). A node builds its
     genesis header from its config at height 0 (6.6), so no config gives it another.
 
 For the implementation: storage is behind a general `Storage` trait, with an in-memory implementation
@@ -451,8 +422,7 @@ genesis; replacing `H` on a running chain is not designed.
 
 What follows from these, and is assumed throughout: no aggregators on the network; no anchor, so a transaction expires
 only when its nonce is used (a node still drops what it holds after a TTL); no Lag, Anchor or Uniqueness rules; no
-skipped transactions and no record of charges; the base price is computed from the parent's gas, since every included
-transaction executes.
+skipped transactions and no record of charges. Every included transaction executes.
 
 The default simulator workload uses the worker policies in item 34. It sends transfers, resubmits
 the active policy to cancel queued payments and exercises delayed payments that cannot be
@@ -724,16 +694,14 @@ validation, execution) is section 4.
   authorization list. The two one-byte counts have the same bounds as in `tx_entry`. Each entry holds
   the scheme tag, the full public key and a signature over `tx_hash`. The keys in these two lists,
   in the same order, must match the block's `tx_entry`.
-- The body encodes the version, sender, nonce, `price`, `priority`, action and optional metadata
+- The body encodes the version, sender, nonce, `price`, action and optional metadata
   (item 36), in that order. A transfer (tag 0) carries a one-byte triplet index and the transfers.
   A policy change (tag 1) carries a one-byte triplet index and a complete proposed policy.
   The index selects a row of the corresponding list in the sender's policy in force. That row
   specifies the exact owner count, whether the guardian must sign and the base delay. An alert
   (tag 2) carries just the level. It requires the sender's watcher threshold and an empty guardian
   list. See [the account design](ACCOUNT_TX_DESIGN.md#signatures-under-an-account-policy).
-- What a transaction pays per unit of gas in a block with base price `base_price`: the base price, which is
-  burned, and `priority_fee = min(priority, price − base_price)`, which goes to the producer. Never more than
-  `price`.
+- Inclusion charges the sender `gas × price` and credits the entire fee to the reward address (6.4).
 - `tx_hash` hashes the network ID (eight little-endian bytes) followed by the encoded body under
   `SNPQ/TX/v0`. The node supplies its network ID locally. The authorization lists are
   outside this hash. The block commits to the signer keys through `tx_entry`, leaving the
@@ -1089,7 +1057,7 @@ Copied from Bitcoin's **headers-first sync** (Bitcoin Core since 0.10, 2015). On
 - then `GetListedTxs(List[tx_entry])` → `Txs` + `NotFound` (2.3)
 
 `Headers` carries each header with its AuxPoW, and no transactions. A block's transaction list can be long, so it
-is fetched separately, after the header chain's links and each header's target, proof of work and base price were
+is fetched separately, after the header chain's links and each header's target and proof of work were
 checked (3.5 step 1). An AuxPoW is at most 18,490 bytes (a coinbase transaction of up to 16,384 bytes and two
 Merkle branches), so a reply of 2,000 headers is at most about 37 MB; an AuxPoW from a miner that works on this
 chain alone is under 250 bytes.
@@ -1149,7 +1117,7 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
 
 1. The first header must link to a block we know (the fork point), and each next header to the previous one. Each
    must pass the header checks of a relayed block (4.5 step 3): the target its ancestors prescribe, its AuxPoW as
-   that target's worth of work (6.1), the base price its parent prescribes, the height after its parent's (item 37), and a timestamp after its
+   that target's worth of work (6.1), the height after its parent's (item 37), and a timestamp after its
    parent's and within the bound (6.3). Otherwise → drop, disconnect.
    The AuxPoW is kept with the queued header and becomes the block's.
 2. Store the headers. We now know the peer's chain and its total work, before downloading any transaction.
@@ -1183,8 +1151,8 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
      place a paused sync resumes from, and the headers under it are not. The Work rule (4.1) reads ancestor
      headers, so the target such a page must carry is then unknown. A header whose target cannot be computed is
      not judged by it: the sync ends there in the same way, and the peer is not disconnected for a wrong
-     target. Its AuxPoW, checked against the target it carries, and its base price need no ancestor but the
-     parent, so a header that fails either still disconnects the peer. The same holds for a block whose parent the node holds while an ancestor the rule reads is gone: it is handled
+     target. A bad AuxPoW against the declared target still disconnects the peer.
+     A block whose parent is known but whose required ancestor is missing is handled
      as a block with an unknown parent (4.5 step 2).
 
 *Later optimization* (Bitcoin): download blocks from **several peers in parallel**. Bitcoin uses a moving window of
@@ -1258,7 +1226,7 @@ are marked *policy*. Discovery traffic is handled by `discv5` (section 1).
 | State | Lives in (section 5) |
 |---|---|
 | Authorized transactions | The pool keeps signed copies in memory. Pending blocks keep only listed copies missing from both the pool and `txs`. Stored blocks use `txs`, which can contain a body alone under a proof (8.5, 8.7). |
-| Transaction pool: transactions valid on the head's state, one per sender | In-memory maps `pool`, `by_sender`, `by_priority_fee` (5.2) |
+| Transaction pool: transactions valid on the head's state, one per sender | In-memory maps `pool`, `by_sender`, `by_price` (5.2) |
 | Verdicts on authorizations | The pool and `held_for_pending` hold verified signed copies. `txs` can also hold bodies authorized by a proof (8.7). Separate caches hold valid and invalid results for exact signed copies. |
 | Stored blocks (all forks; stateless validation passed) and their total work | tables `headers`, `block_txs`, `tx_blocks` |
 | Current chain and head | tables `main_chain`, `chain_meta` |
@@ -1284,13 +1252,13 @@ A block is valid when every rule below holds. The rules split by what they read:
 | **Signer lists**. Up to twelve sender keys and six guardian keys, distinct and ordered within each role. | committed transaction list | stateless |
 | **Amount**: every listed recipient receives a positive amount | the block's transactions | stateless |
 | **Recipients**: 0–16 addresses in strictly increasing byte order, excluding the sender | the block's transactions | stateless |
-| **Price**: `base_price` is the value computed from the parent header's base price and gas; every transaction has `price ≥ base_price` and `priority ≤ price` | parent header, the block's transactions | stateless |
+| **Price**. Every bid meets the minimum. Transfers and policy changes also respect the maximum (item 19). | the network bounds and each transaction's action and price | stateless |
 | **Height**: `height` is the parent header's plus one (item 37) | parent header | stateless |
 | **Timestamp**: `timestamp` is greater than the parent header's and at most `MAX_BLOCK_TIMESTAMP`. A timestamp more than `F` ahead of the local clock is not a rule of the block but of when a node accepts it (6.3) | parent header | stateless |
 | **Authorization**. Each signature verifies on the transaction hash using an enabled scheme. Exact counts and selected public keys match the policies in force (item 30). | account state and transaction | signatures stateless, authority **state** |
 | **Release**: the header's `release_commitment` is the root of the final outcomes of the block's release phase (item 30) | account state, the queue of delayed transfers | **state** |
 | **Nonce**: each transaction's nonce equals its sender's nonce at that point of the block | account state | **state** |
-| **Balance**: each sender's balance at that point covers the transaction's debit: amounts sent in that block + `gas × (base_price + priority_fee)`. A transfer that waits sends none in its block (item 30) | account state | **state** |
+| **Balance**: each sender's balance at that point covers the transaction's debit: amounts sent in that block + `gas × price`. A transfer that waits sends none in its block (item 30) | account state | **state** |
 | **Gas**: the header's `gas_used` equals the sum of its transactions' gas, each computed in the state the transaction executes against; the total is `≤ block_gas_limit` | account state, the block's transactions | **state** |
 
 - **Stateless validation** needs the block, its transactions and its ancestors' headers. It runs once for every
@@ -1303,17 +1271,17 @@ A block is valid when every rule below holds. The rules split by what they read:
   Execution checks the signing keys against the sender's and any required guardian's policies
   in force at that transaction's position in the block. A policy change can affect this second
   check even when the signatures still verify.
-- **Pool rules and block rules.** The pool is stricter than a block:
+- **Pool rules and block rules.** The same bid can have a different cost in a different state.
 
   | | Pool (admission, 4.4) | Block (this table) |
   |---|---|---|
-  | Price | `price ≥ min_base_price` | `price ≥ base_price` for this block |
+  | Price | network bounds (item 19) | same network bounds |
   | Nonce | the account's nonce at the head, and one transaction per account | the sender's nonce at that point of the block; an account may have several transactions in a block, with consecutive nonces |
-  | Balance | covers the most the transaction can cost: amounts + `gas × price`, with the gas at the head's state | covers the debit at the block's base price: amounts + `gas × (base_price + priority_fee)`, with the gas at that point of the block |
+  | Balance | immediate amounts + `gas × price` at the head | immediate amounts + `gas × price` at the point of execution |
 
   In both, the amounts are those the transaction sends in its block: none for a transfer that waits, judged by its wait at the head in the pool and at its point in a block.
 
-  In a block that can include the transaction, `base_price + priority_fee ≤ price`. Gas and
+  The bid stays fixed. Gas and
   eligibility can still change after admission. A watcher can raise or clear an
   alert or a new policy can take effect. The producer executes the selection against the
   candidate block's state and timestamp (6.2). E6 describes pool checks after a head change.
@@ -1322,8 +1290,9 @@ A block is valid when every rule below holds. The rules split by what they read:
   the authorization (one signature verification per signer the policy in force asks for), a fixed
   cost per balance change, the size of the body, and the growth of the state. Two things are read from the
   state: the sender's policy, and whether each recipient has a record, since a transfer that creates one
-  pays for it. So the Gas rule is a state rule: it is checked when the block is applied, not when it is stored,
-  and a side-branch block is stored with its `gas_used` unchecked.
+  pays for it. Before forwarding or storing a block, the node checks that the declared `gas_used`
+  fits the block limit. The exact sum requires execution, so it can remain unverified on a stored
+  side branch until the node applies the block.
 - **Each listed payment amount is positive** (Amount rule). The reason: an account exists as
   soon as its address receives a transfer or a reward, and whether it exists decides the gas of the
   transfers that pay it. With positive amounts and a positive reward, a record that was created holds a balance,
@@ -1376,13 +1345,12 @@ Operations:
   header's `release_commitment` (6.1). Then each transaction in block order under the rules of item 30, with
   the keys the block's transaction list names for it (item 35), whatever copy the node holds: a copy the
   node verified on arrival (4.4) is the block's only when signed by those keys, and a row that holds the
-  body alone (8.7) is executed under them too. The base fee (`gas × base_price`) is
-  **burned**: nobody is credited. After the last transaction, the Gas rule on the sum, and `reward_address` is
-  credited with the block reward and the priority fees of the block's transactions (6.4). The changes stay
+  body alone (8.7) is executed under them too. After all transactions pass and the gas
+  total matches the header, credit `reward_address` with the subsidy and all fees (6.4). The changes stay
   in the cache until the whole block passed; E4 then writes them, with the block's undo record: the earlier
   value of every state row the block wrote, in key order. A phase or a transaction that fails leaves the
   state unchanged, and the block is reported invalid.
-  `block_fields` computes gas, priority fees and the root of final releases. `releases`
+  `block_fields` computes gas, fees and the root of final releases. `releases`
   returns each hash and local effect in examination order, including reschedules.
   Both leave storage unchanged.
 - **`revert(block, undo record)`**, for the head block only, with the record the node read from `block_undo`.
@@ -1434,7 +1402,7 @@ Per `tx_hash`:
 
 An exact retry of a local submission in the pool returns `pool`.
 Check a different authorization under the current policy. Keep a valid local copy. A valid
-copy can replace a stale one without a fee bump. If the new authorization does not fit,
+copy can replace a stale one without a price bump. If the new authorization does not fit,
 keep the pooled copy. If this submission completes a pending block
 that joins the current chain, report `included` immediately.
 
@@ -1461,10 +1429,10 @@ below.
 
 1. Malformed or over the size limit → protocol violation (4.8).
 2. **Stateless checks.** Refuse disabled signature schemes and bodies that
-   fail `TxBody::check`. Check that `priority ≤ price`, then the transfer list
+   fail `TxBody::check`. Check the transfer list
    and amounts, the proposed policy or the alert level before reading the account.
    A transfer cannot pay its sender or name recipients out of order or more than once.
-   The price must meet the network minimum, even for a pending block.
+   Enforce the network price bounds (item 19), even for a pending block.
    The verifier supplies the local network ID when it computes the hash.
 3. **A pending block lists this copy** (`listed_by_pending`): its hash with the keys of its signatures
    (`tx_entry`, 2.0) → the block needs the copy whatever the head's state says of it, so its authorization is
@@ -1486,7 +1454,7 @@ below.
    - **Nonce.** Below the account's nonce: expired (5.4) → refuse. Above it → refuse: an account has a single live
      transaction; the wallet sends the next one once this nonce is used.
    - **Authority and action rules.** Check the selected triplet or watcher
-     threshold, required keys, pending changes, delays and priority caps.
+     threshold, required keys, pending changes and delays.
    - **Gas**, computed at the head as the action is: it reads whether each recipient has a record (4.1). No
      refusal is of the gas alone: every transaction's is within `block_gas_limit` (item 33).
    - **Balance.** Require `gas × price`, plus the principal only for immediate
@@ -1516,13 +1484,10 @@ below.
    old transaction must pass admission again. Copies needed for blocks or mining
    candidates are kept separately (5.2).
 
-   If a new sender needs room, its priority fee in the next block must be at least
-   `last_evicted_priority_fee` (if set) and exceed each fee it displaces.
+   If a new sender needs room, its bid must be at least `last_evicted_price`
+   (if set) and exceed every bid it displaces.
    Evict the lowest-paying entries first (E7). Refuse if those entries cannot
    free enough space.
-
-   A bid that meets the network minimum can wait in the pool while the
-   next block's base price exceeds it (6.2).
 6. **Pending blocks waiting for it** (after step 3): look up `waiting_on_tx[entry]`, the entry of this copy (its
    hash and the public keys that signed it): a block that lists the same body under other keys waits on.
    For each pending block there, remove the transaction from its missing set; a block with nothing missing left goes to step 9 of 4.5. This
@@ -1551,7 +1516,6 @@ Steps in the agreed order (2.5), with the local work.
    - **size**: `len(tx_list)` is at most what `block_gas_limit` allows at the minimum gas of a transaction;
    - **Work** rule: the target its ancestors prescribe, and the AuxPoW as that target's worth of work on this
      header (6.1). A block is never marked invalid for its AuxPoW: the hash does not cover it (item 23);
-   - **base price**: equals the value computed from the parent header (Price rule, first half);
    - **height**: the parent header's plus one (item 37);
    - **timestamp**: greater than the parent header's and at most `MAX_BLOCK_TIMESTAMP` (6.3);
    - **Commitment** rule, including no hash twice. It is the last of these: it hashes the whole list, and none
@@ -1564,10 +1528,9 @@ Steps in the agreed order (2.5), with the local work.
 
    A block that passes them all and is stamped more than `F` ahead of the local clock is dropped here, with no
    penalty and no invalid mark (6.3): being ahead of the clock excuses none of the checks above.
-4. **Checks with the transactions the node already holds** (all, some, or none of them): each has
-   `price ≥ base_price` and positive amounts. Their gas is not checked here: it depends on the state (4.1). Any failure →
-   the block is **invalid**: add to `invalid_blocks`, don't forward, **no penalty** (the relayer may not have held
-   that transaction).
+4. **Check the declared gas and available transactions.** Require `gas_used ≤ block_gas_limit`
+   even if no bodies are available. Check each body already held, including its network price bounds.
+   On failure, add the block to `invalid_blocks` and stop without forwarding or penalizing the relayer.
 5. **Missing transactions** lack a copy in `pool`, `txs` or `held_for_pending` signed by the
    keys the block names. A body alone counts if it was written with those keys (8.7).
    → send `GetListedTxs` with their entries to the announcer and don't wait. `NotFound` → while pending
@@ -1638,8 +1601,9 @@ Steps in the agreed order (2.5), with the local work.
      A template or candidate request that rebuilds the template also checks the cap,
      since dropping a pool transaction can leave its signed copy held for a pending block.
 9. **Stateless validation completes** once the parent is stored and each entry is
-   available in `pool`, `txs` or `held_for_pending` (step 5). Check the Amount rule and the
-   second half of the Price rule over the whole block. The Gas rule waits for state validation.
+   available in `pool`, `txs` or `held_for_pending` (step 5). Check the declared gas against the
+   block limit and the Amount and Price rules over the whole block. If the node applies the block
+   in step 10, it verifies the exact gas sum.
    - **Passed → E3:** write the block, its total work and any missing transactions in
      one batch. Remove the block from `pending_blocks` and `listed_by_pending`.
      Release its copies in `held_for_pending` and unblock its children in
@@ -1671,7 +1635,7 @@ Steps in the agreed order (2.5), with the local work.
 | Requirement | Before forwarding to pool peers | Before forwarding to non-pool peers |
 |---|---|---|
 | Parent known | yes (stored or pending) | yes (on the current chain) |
-| Work and Commitment rules, size, base price | yes | yes |
+| Work and Commitment rules, size and declared gas within the block limit | yes | yes |
 | First block received at its height, with no block of the current chain there (else only when it joins the current chain, 2.5 step 7) | yes | yes |
 | Price and Amount rules on the transactions already held | yes | (part of stateless validation) |
 | All transactions held, each authorized (its signature verified, or a row that holds the body alone, 8.7) | **no** | yes |
@@ -1744,7 +1708,7 @@ The actions:
 | Event | Action | Source |
 |---|---|---|
 | Invalid authorization, on a transaction that passed the state checks or that a pending block lists | **Ban** | *policy* |
-| Header failing PoW or its target, or carrying the wrong base price or height | Disconnect | *policy* (open: or a misbehavior counter) |
+| Header failing PoW or its target, or carrying the wrong height | Disconnect | *policy* (open: or a misbehavior counter) |
 | Transaction list not matching the commitment, repeating a hash, or over the size bound | Disconnect | *policy* |
 | Malformed or oversized message; wrong network or no common version | Disconnect | *policy* |
 | No `Headers` or `BlockTxHashes` reply within `request_timeout` of the request | Disconnect | *policy* (3.7) |
@@ -1882,8 +1846,8 @@ retention is *open*: when side-chain blocks are deleted, transactions only they 
 |---|---|---|---|
 | `pool` | `tx_hash` → `PoolEntry` (below) | Starts empty | pool limits (bytes, count, per sender: *policy*) |
 | `by_sender` | sender → its pool transaction (one) | `pool` | same as `pool` |
-| `by_priority_fee` | `(priority fee in the next block, tx_hash)` (ordered set): read highest first for selection, lowest first for eviction. The fee is `min(priority, price − base_price)` at the next block's base price; a transaction with `price` below it is not eligible, would pay nothing and is last. Built again when the head changes (E6) | `pool` | same as `pool` |
-| `last_evicted_priority_fee` | the priority fee, in the next block, of the transaction most recently evicted for lack of room. The node keeps that transaction's `price` and `priority`, so the fee follows the base price as the fees in `by_priority_fee` do | none: empty on restart | — |
+| `by_price` | Ordered pairs of `(price, tx_hash)` for eviction, lowest first | `pool` | same as `pool` |
+| `last_evicted_price` | Bid of the last transaction evicted for lack of room | none, empty on restart | — |
 | `returning` | `{tx_hash}` of blocks disconnected during a reorg, waiting for the reorg to finish | nothing | one reorg |
 | `touched` | `{address}`: accounts a just-applied or just-reverted block changed (senders, recipients, reward address), waiting for E6 | nothing | one head change |
 | `valid_signatures`, `invalid_signatures` | `(tx_hash, H(authorization bytes))` in the set matching the verification result | nothing (pure caches) | each holds up to `invalid_cache_size` entries, oldest insertion evicted first |
@@ -1908,15 +1872,15 @@ retention is *open*: when side-chain blocks are deleted, transactions only they 
 The transaction ID excludes signatures. A verdict can be reused only when the authorization
 digest also matches, so another signed copy of the same body gets a separate check.
 
-**`last_evicted_priority_fee`.** When the pool is full, the node evicts the last transaction of
-`by_priority_fee`, the one that would pay a producer least in the next block (E7). Its priority fee is kept, and
-while the pool is full, a new transaction that would pay less is refused. *Policy:* cleared when the pool drops below its limit again, and on restart.
+**`last_evicted_price`.** While the pool is full, a new sender must match or exceed the
+last evicted price and strictly outbid every entry displaced (E7). Clear the price once
+the pool falls below its limits or the node restarts.
 
 `PoolEntry`:
 
 | Field | Value |
 |---|---|
-| `transaction` | Signed transaction, including the sender, price and priority |
+| `transaction` | Signed transaction, including the sender and price |
 | `gas` | at the head's state, under the cost schedule in force; computed again when the transaction is placed again (E6) |
 
 | `size_bytes` | body + authorization |
@@ -1953,7 +1917,7 @@ pending block, E10): it starts at step 3, with no signature verified again.
    Keep signed copies needed by pending blocks or issued mining candidates in
    `held_for_pending` or `candidate_txs`. This also applies to expiry, failed simulation
    and replacement of a stale authorization. Update `pool`, `by_sender` and
-   `by_priority_fee`. Remove the admitted copy from `held_for_pending`.
+   `by_price`. Remove the admitted copy from `held_for_pending`.
 5. Announce the admitted transaction to pool peers that do not know it (2.2).
    Returning transactions follow E6.
 
@@ -1988,7 +1952,7 @@ of the new branch, oldest first).
    For a newly received block, write its competing copies from E3 to `txs` in this
    batch. For an older block joining through a reorg, write any matching signed
    copies from the pool or pending blocks. Other conflicts use item 35 recovery.
-3. Remove included transactions from `pool`, `by_sender` and `by_priority_fee`.
+3. Remove included transactions from `pool`, `by_sender` and `by_price`.
    Keep displaced copies needed by pending blocks or issued mining candidates as in E1 step 4.
 4. `touched`: add the block's senders, recipients and reward address.
 5. `NodeMetrics` counts the outcomes of the block's release phase (item 30) by effect. A block of an interval
@@ -2021,15 +1985,14 @@ newest first).
 2. Clear `touched` and `returning`.
 3. **Age.** Drop pool transactions older than `pool_tx_ttl` by `first_seen`.
    Other producers can still include them until the nonce expires (5.4).
-4. Pool below its limit again → clear `last_evicted_priority_fee` (*policy*).
-5. Producing: recompute the next block's base price (from the head header's base price and gas), build
-   `by_priority_fee` again at that price, and recompute the `template`; restart the search for an AuxPoW (6.5).
+4. Pool below its limit again → clear `last_evicted_price` (*policy*).
+5. Producing: refresh the `template` on the new head (6.5).
 
 **E7. The pool is over its limit.**
 
-1. Pop the last entry of `by_priority_fee`.
-2. `last_evicted_priority_fee` = its priority fee in the next block.
-3. Remove it from `pool`, `by_sender` and `by_priority_fee`, preserving copies as in E1.
+1. Pop the lowest bid in `by_price`, breaking ties by lowest hash.
+2. Set `last_evicted_price` to its signed price.
+3. Remove it from `pool`, `by_sender` and `by_price`, preserving copies as in E1.
 
 **E8. A block fails state validation** (`apply` reported it invalid: 4.5 step 10 or 4.6 step 4).
 
@@ -2186,8 +2149,7 @@ parameter (`0x5350` on the devnets).
 | `tx_list_commitment` | Merkle root of the ordered transaction list. Each leaf hashes the 32-byte `tx_hash` followed by the 32-byte `signer_keys_hash` under `SNPQ/TX-LIST/LEAF/v0` (item 35). |
 | `release_commitment` | Merkle root of final releases in examination order (item 30). Each leaf contains the original 32-byte transaction hash followed by 0 for released or 1 for dropped. Both drop reasons share the same tag. Reschedules add no leaf. With no final release the root is the empty-list root. Leaf, node and empty-list hashes have their own domain tags (`SNPQ/RELEASE-LIST/...`). Each node derives the list from the parent state and timestamp and checks the root when applying the block (`Executor::apply_kinds`, 4.2). |
 | `gas_used` | sum of the gas of the block's transactions, each in the state it executes against (6.2); ≤ `block_gas_limit` |
-| `base_price` | a `u128`, as a transaction's `price` is; from the parent header: its base price and its `gas_used` (EIP-1559 style). Every included transaction executes, so the parent's `gas_used` is its paid gas; no lagged field is needed. Rounded down, and by at least one unit when the gas is off the target (item 19) |
-| `reward_address` | the account the block reward is minted into: the one the mining call that asked for the candidate named (6.4, 6.8) |
+| `reward_address` | the address named by the mining call to receive the subsidy and all fees (6.4, 6.8) |
 | `timestamp` | the local clock, or one second after the parent's timestamp if that is later (6.3) |
 | `difficulty_target` | the difficulty adjustment over the ancestors, in Bitcoin's compact form (below) |
 
@@ -2199,7 +2161,7 @@ Hash each pair of child digests left to right under `SNPQ/TX-LIST/NODE/v0` and c
 an unpaired digest up unchanged. An empty list hashes the empty byte string under
 `SNPQ/TX-LIST/EMPTY/v0`.
 
-The 172-byte header commits to final releases through `release_commitment`. It has no state
+The 156-byte header commits to final releases through `release_commitment`. It has no state
 root. A difference confined to reschedules or drop reasons cannot be detected from
 the header alone.
 
@@ -2222,15 +2184,15 @@ Bitcoin does.
 
 The producer selects candidates from the pool, at most one per sender (5.2).
 
-Template = pool transactions that are **mature** and **eligible**: `price ≥` the next block's base price (this is
-where it is checked). They fill `block_gas_limit` as fully as possible, in the order of `by_priority_fee`: highest
-priority fee in the next block first, since the priority fees are what a block earns its producer beyond the
-constant reward. *Policy:* ties by earliest `first_seen`. The order inside the block is the selection order.
+The producer ranks mature pool transactions by descending signed `price`, then earliest
+`first_seen`, then lowest transaction hash. This is local selection policy. A received
+block may use any order that passes execution and all other block rules.
 
 The producer uses each candidate's gas estimate at the head for selection. It then runs
 the release phase and executes the selection in order. It drops failing transactions
 from the pool. A transaction that only exceeds the remaining gas stays in the pool.
-The header's `gas_used` counts the transactions that actually fit (item 34).
+The header's `gas_used` sums the gas consumed by the included transactions (item 34).
+Releases use the separate `block_release_gas_limit` (item 30).
 
 A consequence of a single live transaction per account in the pool: through the pools, an account's transactions
 confirm at least one block apart. The wallet sends the next one after the block with the previous one, and it can
@@ -2293,16 +2255,10 @@ when the block is applied (4.2) and removed when the block is reverted. A produc
 
 The reward is a constant, `R₀`, a config value. It does not depend on what the block holds.
 
-What a transaction pays, per unit of its gas (the fields are item 14's):
-
-- the block's **base price**, which is **burned**: it leaves the supply. The transaction names the most it pays
-  per unit of gas in all (`price`), and a block may include it only if `price ≥ base_price`;
-- its **priority fee**, which goes to the block's producer: what `price` leaves above the base price, up to
-  `priority`. `priority_fee = min(priority, price − base_price)`.
-
-So applying a block credits `reward_address` with `R₀ + Σ gas × priority_fee` over its transactions, after the transactions
-(4.2), and reverting it removes the same amount: both are functions of the header and the block's transactions.
-The supply changes by `R₀ − Σ gas × base_price` per block.
+Each included transaction pays `gas × price` once. After execution, credit `reward_address`
+with `R₀ + Σ (gas × price)`. A transfer that waits prepays release work at inclusion.
+Later queue examinations never charge it again. Fees move existing balances, so total
+supply grows by exactly `R₀`. Reverting the block restores the previous balances.
 
 **No waiting period for spending a reward.** A reward can be spent from the next block.
 After a reorg the node rechecks spends against the new balances and drops any it can no longer fund (5.3).
@@ -2350,21 +2306,19 @@ the block cannot be stored and the node refuses the proof.
 
 **The genesis block** is part of the network configuration. It is not mined and not validated: it is valid by
 definition, as in Bitcoin. It has no parent, no transactions and no reward. Its header carries what the rules need
-to start from: the initial difficulty target, the initial base price and a timestamp. Its hash identifies the
+to start from: the initial difficulty target and a timestamp. Its hash identifies the
 network (every block locator ends with it, section 3). It is never reverted: it is the deepest possible fork point.
 
 **The genesis config digest.** A genesis block pays no reward, so its `reward_address` holds instead
 `H("SNPQ/GENESIS-CONFIG/v0", config)` (`NodeConfig::genesis_config_digest`), and the node builds the whole header
 from its config (`NodeConfig::genesis_header`). The preimage is, in the canonical encoding: the network id; the
 genesis accounts as a `u32` count, then each address and its balance as a `u128`, in the configured order; the
-enabled signature schemes as a `u32` count, then each tag in tag order; the block gas limit; the delay parameters;
-and the most transactions per block as a `u64`. So two configs that would start from other balances or judge a
-block differently by any of these have different genesis hashes, and their nodes find no common block (3.3). The
-header format is unchanged. Bitcoin and Ethereum commit the genesis state the same way (a coinbase Merkle root, a
-state root); the header here has no state root, so the digest takes the reward address's place. The digest omits the chain ID,
-target and base-price update rules and block reward. The genesis header directly binds the starting target
-and base price, which the devnet sets to `--min-price`. A devnet also binds the difficulty adjustment to
-its data directory.
+enabled signature schemes as a `u32` count, then each tag in tag order, the block gas limit,
+`min_price` and `max_price` as little-endian `u128` values, the block release gas limit,
+and the most transactions per block as a `u64`. Nodes that differ on any of those fields have
+different genesis hashes and no common block (3.3). The digest omits the chain ID,
+difficulty adjustment rule and block subsidy. The genesis header binds the starting target.
+A devnet also binds the difficulty adjustment to its data directory.
 
 **The state after genesis** is a config value, `genesis_accounts`: a list of (address, balance). It is **empty** on
 a real network: every account has balance 0 and nonce 0. A development network may fill it, to have funded
@@ -2376,7 +2330,7 @@ accounts from the first block.
   AuxPoW);
 - its transaction list is empty. With an empty state it has to be: no account can pay, so any transaction fails
   the Balance rule. An empty block is valid (4.1);
-- its `gas_used` is 0, and its base price is computed from the genesis header like that of any other block;
+- its `gas_used` is 0, and
 - applying it mints `R₀` into its header's `reward_address`, the one the mining call named (6.8). That is the first balance on the chain.
 
 So the rewards create the chain's supply. Blocks stay empty until a producer that was paid sends a transaction;
@@ -2515,7 +2469,7 @@ takes one string, the address as the API writes it (`0x` and 64 lowercase hex di
 Namecoin's seven fields, the full target under the name `target`, or under `_target` on a port told so
 (`aux_calls::TargetName`; `--mining-target-name` on a devnet node): Namecoin Core answers `_target`, and Dogecoin
 Core `target` unless it is told to answer as Namecoin does, so pool software reads one or the other. A node with
-no candidate answers -10. `coinbasevalue` is the candidate's credit, the block reward and the priority fees of
+no candidate answers -10. `coinbasevalue` is the candidate's credit, the block reward and the fees of
 its transactions, in units of 10^-8 STRK and rounded down, a JSON whole number (`coinbase_value`): the reference
 chains put a 64-bit amount of 10^-8 of their coin there, and pool software reads the field as a whole number into
 64 bits, while amounts here are 128-bit and in a finer unit. The exact credit is answered beside it as
@@ -2559,7 +2513,7 @@ interval runs from the time the candidate was made and defaults to 60 s (range 1
 to 1 hour). A candidate's timestamp stays valid as the clock advances on that head (6.3).
 
 The node refuses the call during sync, when it has no template or when the combined
-block reward and priority fees exceed the largest amount (4.2).
+block reward and fees exceed the largest amount (4.2).
 Candidates are remembered by block hash, up to a cap (*policy*, 1,000 by default, at most
 10,000): at the cap the oldest is forgotten and the answer says so, for the caller to log a warning. The same cap
 bounds the signed transactions kept for candidates (6.5). The producer releases each
@@ -3186,7 +3140,7 @@ holds the proof the prover last read from its node, and those it made since.
 ### 8.7 What a node keeps and serves
 
 - Per covered transaction, a record of three or five bytes. Per signature, under a byte of checkpoint proof. That is
-  in place of about 7.9 KB of signature: a transfer to one recipient without metadata has a 125-byte body.
+  in place of about 7.9 KB of signature: a transfer to one recipient without metadata has a 109-byte body.
 - It serves bodies, records, range digests and the chain proofs it holds, so every node can serve a full
   sync of the proven chain: one that kept all its checkpoints an interval a reply, and any other under the
   next proof it holds (8.5, "A proof ahead").

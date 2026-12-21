@@ -57,9 +57,9 @@ let alerts: Record<string, unknown> = {};
 let failingAccounts = new Set<string>();
 /** Each signAction message `FundedKeysWorker` was sent, in order. */
 let signRequests: unknown[] = [];
-const DELAY_PARAMS = {
-  max_policy_change_tip: "10",
-  max_alert_tip: "10",
+const FEE_PARAMS = {
+  min_price: "1",
+  max_price: "10",
 };
 const row = { owner_threshold: 1, guardian_required: false, delay: "zero" };
 const policy = {
@@ -96,7 +96,6 @@ function fakeBlock(height: number): unknown {
               sender,
               nonce: "3",
               price: "2",
-              priority: "1",
               action: { transfers: [{ recipient: releaseRecipient, amount: "700" }] },
             },
           ]
@@ -108,7 +107,6 @@ function fakeBlock(height: number): unknown {
             sender,
             nonce: "4",
             price: "2",
-            priority: "1",
             action: { transfers: [{ recipient: watchedAddress, amount: "2500000" }] },
           },
         ]
@@ -120,12 +118,11 @@ function fakeBlock(height: number): unknown {
     parent_hash: height === 0 ? "0x" + "ff".repeat(32) : (height === chainHead && otherParent) || blockHash(height - 1),
     timestamp: String(Math.floor(Date.now() / 1_000) - (chainHead - height) * 60),
     gas_used: String(53_128 * transactions.length),
-    base_price: "1",
     reward_address: "0x" + "00".repeat(31) + "01",
     tx_list_commitment: "0x" + "00".repeat(32),
-    tx_entries: transactions.map(({ hash, sender, nonce, price, priority, action }) => ({
+    tx_entries: transactions.map(({ hash, sender, nonce, price, action }) => ({
       tx_hash: hash, sender_signers: [], guardian_signers: [], effect: hash === delayedHash ? "delayed" : "paid",
-      body: { version: 1, sender, nonce, price, priority, action: "transfer", triplet_index: 0, transfers: action.transfers },
+      body: { version: 1, sender, nonce, price, action: "transfer", triplet_index: 0, transfers: action.transfers },
     })),
     releases:
       delayedAt !== undefined && height === crowdAt
@@ -202,7 +199,7 @@ class FundedKeysWorker extends SilentWorker {
         id: message.id, ok: true,
         value: {
           waits: false, bodyBytes: 120, gas: 60_000, leastGas: 60_000, maxGas: 80_000, totalAmount: "1", maxFee: "120000",
-          feeAtBasePrice: "60000", burnedAtBasePrice: "60000", tipAtBasePrice: "0", balanceAfter: "130000",
+          estimatedFee: "60000", balanceAfter: "130000",
         },
       });
     }
@@ -316,10 +313,10 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         max_future_timestamp_seconds: "60",
         funded_accounts: "2",
         node_commit: null,
-        delay_params: DELAY_PARAMS,
+        fee_params: FEE_PARAMS,
       };
     case "spq_getHead":
-      return { hash: headHash, height: String(chainHead), timestamp: String(Math.floor(Date.now() / 1_000)), next_base_price: "1" };
+      return { hash: headHash, height: String(chainHead), timestamp: String(Math.floor(Date.now() / 1_000)) };
     case "spq_getAccount":
       return {
         head: { hash: headHash, height: String(chainHead) },

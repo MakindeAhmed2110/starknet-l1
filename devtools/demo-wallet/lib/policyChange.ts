@@ -1,7 +1,8 @@
 /** Build a complete replacement without changing unedited keys, roles, or rule order. */
+import { MAX_AMOUNT } from "./amounts";
 import { DELAY_SECONDS, formatDuration } from "./duration";
 import { type Expectation, expectActionAnswer, refused } from "./faults";
-import { MAX_KEYS, type ActivePolicy, type DelayParams, type PendingChange } from "./nodeApi";
+import { MAX_KEYS, type ActivePolicy, type FeeParams, type PendingChange } from "./nodeApi";
 import type { KeySlot, PolicyView, SigningMode, Triplet } from "./signer/protocol";
 
 /** Include the first count beyond the protocol limit when testing a policy with checks off. */
@@ -156,32 +157,30 @@ export interface ChangeContext {
   nonce: number;
   pending?: PendingChange;
   now: number;
-  params: DelayParams;
+  params: FeeParams;
 }
 
 export interface ChangeDraft {
   nonce: number;
-  priority: string;
+  price: string;
   signingMode: SigningMode;
   tripletIndex: number;
   proposedPolicy: PolicyView;
 }
 
 export function brokenChangeRule(draft: ChangeDraft, context: ChangeContext) {
+  if (draft.proposedPolicy.guardian === context.address) {
+    return { refusal: "INVALID_ACCOUNT_POLICY", text: "An account cannot guard itself." };
+  }
+  if (BigInt(draft.price) > BigInt(context.params.maxPrice)) {
+    return { refusal: "PRICE_ABOVE_MAXIMUM", text: "The price exceeds the network maximum." };
+  }
   const row = context.policy.changePolicyTriplets[draft.tripletIndex];
   if (!row) return { refusal: "INVALID_TRIPLET_INDEX", text: "This account has no such change rule." };
   if (row.ownerThreshold === 0 || row.guardianRequired !== (draft.signingMode === "both")) {
     return { refusal: "SIGNATURE_COUNT_MISMATCH", text: "The selected rule requires different signatures." };
   }
-  if (draft.proposedPolicy.guardian === context.address) {
-    return { refusal: "INVALID_ACCOUNT_POLICY", text: "An account cannot guard itself." };
-  }
-  const replacement = brokenReplacementRule(row, context.pending, context.now);
-  if (replacement) return replacement;
-  if (BigInt(draft.priority) > BigInt(context.params.maxPolicyChangeTip)) {
-    return { refusal: "PRIORITY_ABOVE_CAP", text: "The priority exceeds the cap on changes." };
-  }
-  return undefined;
+  return brokenReplacementRule(row, context.pending, context.now);
 }
 
 /**
@@ -215,7 +214,7 @@ export type ChangeFaultId =
   | "withoutGuardian"
   | "longerDelay"
   | "insideSpacing"
-  | "priorityAboveCap"
+  | "priceAboveMaximum"
   | "badSignature"
   | "truncated";
 
@@ -234,7 +233,7 @@ export const CHANGE_FAULTS: readonly ChangeFault[] = [
   { id: "withoutGuardian", label: "Missing guardian", detail: "Omit a required guardian signature." },
   { id: "longerDelay", label: "Longer delay", detail: "Replace a pending change with a slower one." },
   { id: "insideSpacing", label: "Inside the spacing", detail: "Replace an equal delay before five minutes pass." },
-  { id: "priorityAboveCap", label: "Priority above the cap", detail: "A priority 1 above the network's cap for a change, at a price as high." },
+  { id: "priceAboveMaximum", label: "Price above maximum", detail: "One base unit above the network maximum." },
   { id: "badSignature", label: "Broken signature", detail: "One bit of the last signature flipped." },
   { id: "truncated", label: "Truncated bytes", detail: "The encoding without its last byte." },
 ];
@@ -260,6 +259,7 @@ function faultIndex(id: ChangeFaultId, context: ChangeContext): number | undefin
 
 export function changeFaultUnavailable(id: ChangeFaultId, context: ChangeContext): string | undefined {
   if (id === "spentNonce" && !context.nonce) return "The account has no spent nonce.";
+  if (id === "priceAboveMaximum" && BigInt(context.params.maxPrice) === MAX_AMOUNT) return "No higher price can be encoded.";
   const index = faultIndex(id, context);
   if (index === undefined || index < 0) return "No matching rule or pending change.";
   return undefined;
@@ -281,8 +281,8 @@ export function applyChangeFault(id: ChangeFaultId, draft: ChangeDraft, context:
       const both = context.policy.changePolicyTriplets[tripletIndex]?.guardianRequired && id !== "withoutGuardian";
       return { ...draft, tripletIndex, signingMode: both ? "both" : "owner" };
     }
-    case "priorityAboveCap":
-      return { ...draft, priority: (BigInt(context.params.maxPolicyChangeTip) + 1n).toString() };
+    case "priceAboveMaximum":
+      return { ...draft, price: (BigInt(context.params.maxPrice) + 1n).toString() };
     default:
       return draft;
   }
@@ -296,11 +296,14 @@ export function expectChangeAnswer(
   hasPending: boolean,
 ): Expectation {
   const broken = brokenChangeRule(draft, context);
+  const refusal = broken && refused(broken.refusal, broken.text);
+  const bodyError = broken?.refusal === "INVALID_ACCOUNT_POLICY" || broken?.refusal === "PRICE_ABOVE_MAXIMUM";
   return expectActionAnswer({
     bytes: id === "truncated" ? "malformed" : id === "badSignature" ? "badSignature" : undefined,
     sentNonce: draft.nonce,
     accountNonce: context.nonce,
-    rule: broken && refused(broken.refusal, broken.text),
+    beforeNonce: bodyError ? refusal : undefined,
+    rule: bodyError ? undefined : refusal,
     covered,
     balanceCovers: "the fee",
     hasPending,

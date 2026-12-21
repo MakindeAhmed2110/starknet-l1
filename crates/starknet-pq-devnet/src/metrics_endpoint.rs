@@ -394,11 +394,6 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
             head_header.timestamp,
         );
         out.gauge(
-            "spq_chain_head_base_price",
-            "The base price in force for the head.",
-            head_header.base_price,
-        );
-        out.gauge(
             "spq_chain_head_gas_used",
             "Gas of the head's transactions.",
             head_header.gas_used,

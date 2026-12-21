@@ -1,9 +1,8 @@
-use starknet_pq_devnet::chain_params::ChainParams;
+use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS};
 use starknet_pq_ledger_core::{
-    AccountPolicyState, BLOCK_GAS_LIMIT, BoundedVec, DelayParams, Digest, LogicalKey,
-    METADATA_BYTES, NonZeroGasPrice, NumRequiredSignatures, PendingPolicyChange, PreparationError,
-    PublicKey, SchemeSet, SignaturePosition, SignatureScheme, SignerError, TipCaps, Transfer,
-    Triplet,
+    AccountPolicyState, BLOCK_GAS_LIMIT, BoundedVec, DelayParams, Digest, FeeParams, LogicalKey,
+    METADATA_BYTES, NumRequiredSignatures, PendingPolicyChange, PreparationError, PublicKey,
+    SchemeSet, SignaturePosition, SignatureScheme, SignerError, Transfer, Triplet,
 };
 use starknet_pq_p2p::executor::Executor;
 use starknet_pq_p2p::hash::BlockHash;
@@ -61,7 +60,7 @@ fn record(balance: u128, nonce: u64) -> AccountRecord {
     }
 }
 
-/// A payment of `amount` to account 9 at a price of 3 and a priority of 1.
+/// A payment of `amount` to account 9 at a price of 3.
 fn payment(amount: u128) -> Payment {
     payment_to(key(9).address(), amount)
 }
@@ -71,7 +70,7 @@ fn body_of(transaction: &Transaction) -> &TxBody {
     &transaction.body
 }
 
-/// A payment of `amount` to `recipient` at a price of 3 and a priority of 1.
+/// A payment of `amount` to `recipient` at a price of 3.
 fn payment_to(recipient: Address, amount: u128) -> Payment {
     Payment {
         transfers: Transfers::new(vec![Transfer {
@@ -80,31 +79,42 @@ fn payment_to(recipient: Address, amount: u128) -> Payment {
         }])
         .unwrap(),
         price: GasPrice(3),
-        priority: GasPrice(1),
         metadata: None,
     }
 }
 
 #[test]
-fn test_the_wallet_combines_and_sorts_before_signing_and_rejects_self_payment() {
+fn test_wallet_rejects_self_payment_and_overflow_then_combines_and_sorts_a_valid_batch() {
     let mut wallet = configured_wallet(vec![account(1)], CONFIG);
     wallet.observe(0, record(FUNDS, 0), 1_000);
     let own = payment_to(wallet.address(0), 1);
     assert_eq!(
         wallet.send(0, own, 1_000),
-        Err(OrderError::InvalidBody(
-            starknet_pq_ledger_core::TxBodyError::SelfTransfer
-        ))
+        Err(OrderError::InvalidBody(TxBodyError::SelfTransfer))
     );
     let transfer = |byte, amount| Transfer {
         recipient: Address::from([byte; 32]),
         amount: Amount(amount),
     };
-    let batch = Payment {
-        transfers: Transfers::new(vec![transfer(3, 10), transfer(2, 2), transfer(3, 5)]).unwrap(),
-        ..payment(1)
+    let batch = |entries| Payment {
+        transfers: Transfers::new(entries).unwrap(),
+        price: GasPrice(3),
+        metadata: None,
     };
-    let signed = wallet.send(0, batch, 1_000).unwrap();
+    for second_recipient in [2, 3] {
+        let order = batch(vec![transfer(2, u128::MAX), transfer(second_recipient, 1)]);
+        assert_eq!(
+            wallet.send(0, order, 1_000),
+            Err(OrderError::ArithmeticOverflow)
+        );
+    }
+    assert_eq!(
+        OrderError::ArithmeticOverflow.to_string(),
+        "the transfer total or transaction cost exceeds the amount range"
+    );
+    assert_eq!(wallet.stats().sent, 0);
+    let order = batch(vec![transfer(3, 10), transfer(2, 2), transfer(3, 5)]);
+    let signed = wallet.send(0, order, 1_000).unwrap();
     assert_eq!(
         signed.body.action,
         Action::Transfer {
@@ -133,32 +143,6 @@ fn test_wallet_signs_a_transfer_without_recipients() {
 }
 
 #[test]
-fn test_the_wallet_signs_a_priority_equal_to_the_price_and_refuses_one_above_it() {
-    let mut wallet = configured_wallet(vec![account(1)], CONFIG);
-    wallet.observe(0, record(FUNDS, 0), 1_000);
-    let above = Payment {
-        priority: GasPrice(4),
-        ..payment(1)
-    };
-    assert_eq!(
-        wallet.send(0, above, 1_000),
-        Err(OrderError::InvalidBody(
-            starknet_pq_ledger_core::TxBodyError::PriorityAbovePrice
-        ))
-    );
-    assert!(wallet.is_idle(0));
-    let equal = Payment {
-        priority: GasPrice(3),
-        ..payment(1)
-    };
-    let signed = wallet.send(0, equal, 1_000).unwrap();
-    assert_eq!(
-        (body_of(&signed).price, body_of(&signed).priority),
-        (GasPrice(3), GasPrice(3))
-    );
-}
-
-#[test]
 fn test_a_payment_carries_the_metadata_it_names_and_none_otherwise() {
     let mut wallet = configured_wallet(vec![account(1), account(2), account(3)], CONFIG);
     for account in 0..3 {
@@ -167,7 +151,7 @@ fn test_a_payment_carries_the_metadata_it_names_and_none_otherwise() {
     // No metadata unless the payment names some.
     let without = wallet.send(0, payment(100), 1_000).unwrap();
     assert_eq!(body_of(&without).metadata, None);
-    assert_eq!(body_of(&without).encoded_len(), 125);
+    assert_eq!(body_of(&without).encoded_len(), 109);
     // The metadata the payment names is in the body the key signs, as it is.
     let metadata = Metadata(core::array::from_fn(|index| {
         0x40 + u8::try_from(index).unwrap()
@@ -183,7 +167,7 @@ fn test_a_payment_carries_the_metadata_it_names_and_none_otherwise() {
         )
         .unwrap();
     assert_eq!(body_of(&with).metadata, Some(metadata));
-    assert_eq!(body_of(&with).encoded_len(), 157);
+    assert_eq!(body_of(&with).encoded_len(), 141);
     assert_roles(&with, Some(2), None);
     // 32 zero bytes are metadata like any other, not none.
     let zeros = wallet
@@ -200,7 +184,7 @@ fn test_a_payment_carries_the_metadata_it_names_and_none_otherwise() {
         body_of(&zeros).metadata,
         Some(Metadata([0; METADATA_BYTES]))
     );
-    assert_eq!(body_of(&zeros).encoded_len(), 157);
+    assert_eq!(body_of(&zeros).encoded_len(), 141);
 }
 
 #[test]
@@ -212,11 +196,11 @@ fn test_the_balance_of_a_payment_with_metadata_covers_the_gas_of_its_32_bytes() 
     let mut wallet = configured_wallet(vec![account(1)], CONFIG);
     wallet.observe(0, record(FUNDS, 0), 1_000);
     // The most the payment costs: its amount, and its gas at its price of 3. With no
-    // metadata that is one signature, a body of 125 bytes, the payer's balance change, and a
+    // metadata that is one signature, a body of 109 bytes, the payer's balance change, and a
     // row, a credit and a new record should the transfer wait; the metadata adds 32 bytes.
-    let max_cost_without = 100 + 3 * (50_000 + 125 * 16 + 500 + 20_000 + 500 + 20_000);
+    let max_cost_without = 100 + 3 * (50_000 + 109 * 16 + 500 + 20_000 + 500 + 20_000);
     let max_cost_with = max_cost_without + 3 * 32 * 16;
-    assert_eq!(max_cost_with, 280_636);
+    assert_eq!(max_cost_with, 279_868);
     // A balance that covers the payment with no metadata is short of the one with.
     wallet.observe(0, record(max_cost_without, 0), 1_000);
     assert!(wallet.prepare(0, payment(100)).is_ok());
@@ -366,10 +350,7 @@ fn test_setup_uses_the_initial_key_and_the_guardian_can_cosign_at_nonce_zero() {
         assert_eq!(wallet.send(1, order, 1_000), Err(OrderError::SetupRequired));
     }
     assert_eq!(wallet.stats().sent, 0);
-    let setup = Order::Configure {
-        price: GasPrice(3),
-        priority: GasPrice(1),
-    };
+    let setup = Order::Configure { price: GasPrice(3) };
     let tx = wallet.send(1, setup.clone(), 1_000).unwrap();
     let body = body_of(&tx);
     assert_eq!(body.sender, key(3).address());
@@ -415,7 +396,6 @@ fn a_payment_is_signed_by_the_account_at_its_nonce() {
             sender: key(1).address(),
             nonce: Nonce(7),
             price: GasPrice(3),
-            priority: GasPrice(1),
             action: Action::Transfer {
                 triplet_index: first(),
                 transfers: payment(100).transfers
@@ -467,7 +447,6 @@ fn the_balance_must_cover_the_most_the_payment_can_cost() {
         sender: wallet.address(0),
         nonce: Nonce(0),
         price: GasPrice(3),
-        priority: GasPrice(1),
         action: Action::Transfer {
             triplet_index: first(),
             transfers: payment(100).transfers,
@@ -482,6 +461,22 @@ fn the_balance_must_cover_the_most_the_payment_can_cost() {
         wallet.send(0, payment(100), 1_000),
         Err(OrderError::InsufficientFunds)
     );
+    let price = GasPrice(u128::MAX);
+    for order in [
+        Order::Pay(Payment {
+            price,
+            ..payment(100)
+        }),
+        Order::Overdraw {
+            recipient: key(9).address(),
+            price,
+        },
+    ] {
+        assert_eq!(
+            wallet.send(0, order, 1_000),
+            Err(OrderError::ArithmeticOverflow)
+        );
+    }
     assert!(wallet.is_idle(0), "nothing was recorded");
     wallet.observe(0, record(max_cost, 0), 1_000);
     assert!(wallet.send(0, payment(100), 1_000).is_ok());
@@ -1069,8 +1064,8 @@ fn test_a_cancel_is_a_change_that_changes_nothing_signed_by_the_owner_alone() {
     );
     // The guardian does not sign it, though it co-signs the account's transfers.
     assert_eq!(
-        (body.sender, body.nonce, body.price, body.priority),
-        (key(3).address(), Nonce(4), GasPrice(3), GasPrice(1))
+        (body.sender, body.nonce, body.price),
+        (key(3).address(), Nonce(4), GasPrice(3))
     );
     assert_roles(&tx, Some(3), None);
     // The cancel is included and waits for no release.
@@ -1361,10 +1356,7 @@ fn test_an_overdraft_promises_more_than_any_account_holds_and_budgets_its_fee_al
         }
     );
     assert_eq!(unsigned.amounts, OVERDRAFT_AMOUNT);
-    assert_eq!(
-        (unsigned.body.price, unsigned.body.priority),
-        (GasPrice(3), GasPrice(1))
-    );
+    assert_eq!(unsigned.body.price, GasPrice(3));
 
     // A block charges a delayed transfer only its fee: the least balance it is sent from is
     // its most fees, whatever the account promised before.
@@ -1450,11 +1442,8 @@ const RECOVERY_DELAY: u64 = Delay::TwoHours.seconds();
 /// The seed of the key a recovery of the tests installs.
 const RECOVERY_SEED: u8 = 7;
 
-/// A recovery at a price of 3 and a priority of 1.
-const RECOVER: Order = Order::Recover {
-    price: GasPrice(3),
-    priority: GasPrice(1),
-};
+/// A recovery at a price of 3.
+const RECOVER: Order = Order::Recover { price: GasPrice(3) };
 
 /// The policy of the account of key 3 whose transfers and owner's changes wait ten minutes
 /// and whose guardian, account 1, alone recovers it after [`RECOVERY_DELAY`].
@@ -1554,7 +1543,6 @@ fn test_a_recovery_is_signed_by_the_guardian_alone_and_paid_at_its_threshold_alo
             sender: key(3).address(),
             nonce: Nonce(4),
             price: GasPrice(3),
-            priority: GasPrice(1),
             action: Action::ChangePolicy {
                 triplet_index: TripletIndex::new(1).unwrap(),
                 proposed_policy: recovered_policy()
@@ -1709,14 +1697,8 @@ fn execution_params() -> ExecutionParams {
     ExecutionParams {
         network: NETWORK,
         signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-        delay_params: DelayParams::new(
-            TipCaps {
-                max_policy_change_tip: GasPrice(1000),
-                max_alert_tip: GasPrice(1000),
-            },
-            BLOCK_GAS_LIMIT,
-        )
-        .unwrap(),
+        fee_params: FeeParams::new(GasPrice(1), GasPrice(1_000)).unwrap(),
+        delay_params: DelayParams::new(BLOCK_GAS_LIMIT).unwrap(),
     }
 }
 
@@ -2021,31 +2003,27 @@ fn max_cost_of(wallet: &Wallet, account: usize, order: impl Into<Order>) -> u128
     action_max_cost(&unsigned.body, max_gas).unwrap().0
 }
 
-/// A cancel at a price of 3 and a priority of 1.
-const CANCEL: Order = Order::Cancel {
-    price: GasPrice(3),
-    priority: GasPrice(1),
-};
+/// A cancel at a price of 3.
+const CANCEL: Order = Order::Cancel { price: GasPrice(3) };
 
-/// An overdraft at a price of 3 and a priority of 1.
+/// An overdraft at a price of 3.
 const OVERDRAW: Order = Order::Overdraw {
     recipient: Address(Digest([9; 32])),
     price: GasPrice(3),
-    priority: GasPrice(1),
 };
 
 /// The most `body`, of `account`, which has no guardian, can cost in fees: its most gas at
 /// its price.
 fn most_fees(body: &TxBody) -> u128 {
     let max_gas = action_max_gas(body, signatures(false));
-    max_fee(max_gas, body.price).unwrap().0
+    max_gas.checked_mul(body.price).unwrap().0
 }
 
 fn chain_params() -> ChainParams {
     ChainParams {
         network: NetworkId(7),
         difficulty: 10,
-        min_price: NonZeroGasPrice::MIN,
+        fee_params: DEFAULT_FEE_PARAMS,
         schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         block_interval_secs: 10,
         difficulty_period_blocks: None,

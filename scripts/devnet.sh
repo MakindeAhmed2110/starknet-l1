@@ -13,7 +13,7 @@
 #
 # Environment: BLOCK_INTERVAL_SECS (the block interval the difficulty is adjusted to, default
 # 10), DIFFICULTY (expected hashes per block at the start, default 90000000 for one miner; the
-# adjustment corrects it for more), MIN_PRICE (base units per unit of gas, default 1),
+# adjustment corrects it for more), MIN_PRICE and MAX_PRICE (base units per gas),
 # MINERS (default N, one on each producer; 0 makes no blocks;
 # with fewer than N, the producers without a miner make none), MINER_THREADS (threads each miner
 # hashes on, default 1), BASE_PORT (default 9000), RUN_SECS (0 = until this script is interrupted, default 0), LATE_JOINER_AFTER_SECS
@@ -31,13 +31,18 @@
 set -euo pipefail
 
 count=${1:-3}
-difficulty=${DIFFICULTY:-90000000}
-min_price=${MIN_PRICE:-1}
+network_args=(--network 1 --difficulty "${DIFFICULTY:-90000000}"
+    --block-interval-secs "${BLOCK_INTERVAL_SECS:-10}")
+if [ -n "${MIN_PRICE:-}" ]; then
+    network_args+=(--min-price "$MIN_PRICE")
+fi
+if [ -n "${MAX_PRICE:-}" ]; then
+    network_args+=(--max-price "$MAX_PRICE")
+fi
 miner_count=${MINERS:-$count}
 base_port=${BASE_PORT:-9000}
 run_secs=${RUN_SECS:-0}
 late_joiner_after=${LATE_JOINER_AFTER_SECS:-60}
-block_interval_secs=${BLOCK_INTERVAL_SECS:-10}
 txs_per_block=${TXS_PER_BLOCK:-5}
 data_dir=${DATA_DIR:-}
 tx_simulator_peer_count=${TX_SIMULATOR_PEERS:-1}
@@ -55,7 +60,6 @@ if [ "$tx_simulator_peer_count" -lt 1 ] || [ "$tx_simulator_peer_count" -gt "$co
     echo "TX_SIMULATOR_PEERS must be between 1 and $count" >&2
     exit 1
 fi
-network=1
 
 cd "$(dirname "$0")/.."
 cargo build --release -p starknet-pq-devnet -p starknet-pq-tx-simulator
@@ -75,9 +79,8 @@ start_node() {
     # or 0> <extra args...>
     local index=$1 mined=$2
     shift 2
-    local args=(run --listen "127.0.0.1:$((base_port + index))" --network "$network" \
-        --difficulty "$difficulty" --min-price "$min_price" --block-interval-secs "$block_interval_secs" \
-        --run-secs "$run_secs")
+    local args=(run --listen "127.0.0.1:$((base_port + index))" \
+        "${network_args[@]}" --run-secs "$run_secs")
     if [ -n "$data_dir" ]; then
         args+=(--data-dir "$data_dir/producer-$index")
     fi
@@ -169,9 +172,8 @@ if [ "$txs_per_block" -gt 0 ]; then
         load="load from $SIMULATOR_SETTINGS"
         tx_simulator_args+=(--simulator-settings "$SIMULATOR_SETTINGS")
     fi
-    "$tx_simulator_bin" --listen "127.0.0.1:$((base_port + 99))" --network "$network" \
-        --difficulty "$difficulty" --min-price "$min_price" --block-interval-secs "$block_interval_secs" \
-        --run-secs "$run_secs" --txs-per-block "$txs_per_block" \
+    "$tx_simulator_bin" --listen "127.0.0.1:$((base_port + 99))" \
+        "${network_args[@]}" --run-secs "$run_secs" --txs-per-block "$txs_per_block" \
         "${tx_simulator_args[@]}" >devnet-logs/tx-simulator.log 2>&1 &
     pids+=($!)
     echo "tx-simulator: pid $! on 127.0.0.1:$((base_port + 99)), $load" \

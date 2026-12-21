@@ -3148,7 +3148,6 @@ name = "starknet-pq-p2p"
 version = "0.1.0"
 dependencies = [
  "hashlink",
- "ruint",
  "starknet-pq-authorization-proof",
  "starknet-pq-ledger-core",
  "starknet-pq-pow",

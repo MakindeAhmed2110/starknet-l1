@@ -115,17 +115,16 @@ export class SignerClient {
   }
 
   /**
-   * What `request` costs the account of `key`, holding `balance`, in a block at `basePrice`,
+   * What `request` costs the account of `key`, holding `balance`,
    * where the recipients in `newRecipients` have no account record yet.
    */
   previewTransfer(
     key: KeyRef,
     request: TransferRequest,
     newRecipients: string[],
-    basePrice: string,
     balance: string,
   ): Promise<TransferPreview> {
-    return this.previewAction(key, paymentAction(request), { newRecipients, basePrice, balance });
+    return this.previewAction(key, paymentAction(request), { newRecipients, balance });
   }
 
   decodeTransaction(raw: string, network: number): Promise<TransactionView> {

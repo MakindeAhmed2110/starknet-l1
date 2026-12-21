@@ -277,12 +277,16 @@ export function GuardianApproval({
               )}
               <dt>Guardian keys</dt>
               <dd>{review.numGuardianSignatures}</dd>
+              <dt>Price per gas</dt>
+              <dd>{formatAmount(tx.price)}</dd>
+              {tx.action === "transfer" && (
+                <>
+                  <dt>Estimated fee</dt>
+                  <dd>{formatAmount(review.estimatedFee)}</dd>
+                </>
+              )}
               <dt>Maximum fee</dt>
-              <dd>{formatAmount(review.fee)}</dd>
-              <dt>Price · Priority</dt>
-              <dd>
-                {formatAmount(tx.price)} · {formatAmount(tx.priority)}
-              </dd>
+              <dd>{formatAmount(review.maxFee)}</dd>
               <dt>Nonce</dt>
               <dd>{tx.nonce}</dd>
             </dl>

@@ -1,4 +1,4 @@
-use starknet_pq_ledger_core::{Delay, GasPrice};
+use starknet_pq_ledger_core::Delay;
 use starknet_pq_p2p::broken_invariant::BrokenInvariant;
 use starknet_pq_p2p::hash::{BlockHash, Digest, TxHash};
 use starknet_pq_p2p::units::Height;
@@ -69,16 +69,7 @@ fn test_rule_failures_report_the_matching_rpc_error() {
                 replacement_allowed_at: 600,
             },
         ),
-        (
-            TxFailure::PriorityFeeAboveCap {
-                priority: GasPrice(4),
-                cap: GasPrice(3),
-            },
-            ApiError::PriorityAboveCap {
-                priority: GasPrice(4),
-                cap: GasPrice(3),
-            },
-        ),
+        (TxFailure::PriceAboveMaximum, ApiError::PriceAboveMaximum),
         (
             TxFailure::Preparation(PreparationError::Signers(SignerError::WatcherDisabled)),
             ApiError::RoleDisabled {
@@ -102,10 +93,6 @@ fn test_rule_failures_report_the_matching_rpc_error() {
             ApiError::AlertLoweringTooEarly {
                 lowering_allowed_at: 8000,
             },
-        ),
-        (
-            TxFailure::Body(TxBodyError::PriorityAbovePrice),
-            ApiError::PriorityAbovePrice,
         ),
         (
             TxFailure::Body(TxBodyError::ZeroTransferAmount),

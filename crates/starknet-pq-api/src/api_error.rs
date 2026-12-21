@@ -4,7 +4,7 @@
 use jsonrpsee::types::ErrorObjectOwned;
 use jsonrpsee::types::error::{INTERNAL_ERROR_CODE, INTERNAL_ERROR_MSG};
 use serde_json::{Value, json};
-use starknet_pq_ledger_core::{GasPrice, Nonce};
+use starknet_pq_ledger_core::Nonce;
 use starknet_pq_net::service::{BlockReadError, ServiceStopped};
 use starknet_pq_p2p::hash::TxHash;
 use tracing::error;
@@ -55,8 +55,8 @@ pub enum ApiError {
     NonceTooHigh { expected_nonce: Nonce },
     /// The balance cannot cover the maximum fee and any principal due immediately.
     InsufficientFunds,
-    /// The priority fee per gas exceeds the limit for this action.
-    PriorityAboveCap { priority: GasPrice, cap: GasPrice },
+    /// The bid exceeds the maximum for transfers and policy changes.
+    PriceAboveMaximum,
     /// A transaction calculation exceeds its numeric range.
     ArithmeticOverflow,
     /// At least one recipient would receive zero.
@@ -77,7 +77,7 @@ pub enum ApiError {
     AlertLoweringTooEarly { lowering_allowed_at: u64 },
     /// The transaction cannot enter the pool under its capacity and admission limits.
     PoolFull,
-    /// The bid falls short of the fee increase required to replace a pooled transaction.
+    /// The bid falls short of the price increase required to replace a pooled transaction.
     ReplacementUnderpriced { pool_tx_hash: Option<TxHash> },
     /// The competing action or delay has precedence under the pool replacement rules.
     ReplacementNotAllowed { pool_tx_hash: Option<TxHash> },
@@ -89,8 +89,6 @@ pub enum ApiError {
     DuplicateRecipient,
     /// The recipient addresses decrease at some position.
     InvalidRecipientOrder,
-    /// The priority per unit of gas is above the price per unit of gas.
-    PriorityAbovePrice,
     /// No block on the network can include a transaction at this price.
     PriceBelowMinimum,
     /// The method is served on another path, `path` ([`crate::path_rules`]).
@@ -117,7 +115,7 @@ impl ApiError {
             Self::NonceTooLow { .. } => 10,
             Self::NonceTooHigh { .. } => 11,
             Self::InsufficientFunds => 12,
-            Self::PriorityAboveCap { .. } => 13,
+            Self::PriceAboveMaximum => 13,
             Self::ArithmeticOverflow => 14,
             Self::ZeroTransferAmount => 16,
             Self::TransferBlocked => 17,
@@ -134,7 +132,6 @@ impl ApiError {
             Self::SelfTransfer => 29,
             Self::DuplicateRecipient => 30,
             Self::InvalidRecipientOrder => 31,
-            Self::PriorityAbovePrice => 32,
             Self::PriceBelowMinimum => 33,
             Self::WrongPath { .. } => 34,
             Self::SubmissionBatch => 35,
@@ -156,7 +153,7 @@ impl ApiError {
             Self::NonceTooLow { .. } => "NONCE_TOO_LOW",
             Self::NonceTooHigh { .. } => "NONCE_TOO_HIGH",
             Self::InsufficientFunds => "INSUFFICIENT_FUNDS",
-            Self::PriorityAboveCap { .. } => "PRIORITY_ABOVE_CAP",
+            Self::PriceAboveMaximum => "PRICE_ABOVE_MAXIMUM",
             Self::ArithmeticOverflow => "ARITHMETIC_OVERFLOW",
             Self::ZeroTransferAmount => "ZERO_TRANSFER_AMOUNT",
             Self::TransferBlocked => "TRANSFER_BLOCKED",
@@ -173,7 +170,6 @@ impl ApiError {
             Self::SelfTransfer => "SELF_TRANSFER",
             Self::DuplicateRecipient => "DUPLICATE_RECIPIENT",
             Self::InvalidRecipientOrder => "INVALID_RECIPIENT_ORDER",
-            Self::PriorityAbovePrice => "PRIORITY_ABOVE_PRICE",
             Self::PriceBelowMinimum => "PRICE_BELOW_MINIMUM",
             Self::WrongPath { .. } => "WRONG_PATH",
             Self::SubmissionBatch => "SUBMISSION_BATCH",
@@ -212,9 +208,6 @@ impl ApiError {
             Self::NonceTooLow { expected_nonce } | Self::NonceTooHigh { expected_nonce } => {
                 Some(json!({"expected_nonce":expected_nonce}))
             }
-            Self::PriorityAboveCap { priority, cap } => {
-                Some(json!({"priority":priority,"cap":cap}))
-            }
             Self::ChangeReplacementTooEarly {
                 replacement_allowed_at,
             } => Some(json!({"replacement_allowed_at":DecimalU64(*replacement_allowed_at)})),
@@ -235,7 +228,7 @@ impl ApiError {
             | Self::SelfTransfer
             | Self::DuplicateRecipient
             | Self::InvalidRecipientOrder
-            | Self::PriorityAbovePrice
+            | Self::PriceAboveMaximum
             | Self::PriceBelowMinimum
             | Self::TransferBlocked
             | Self::InvalidAccountPolicy

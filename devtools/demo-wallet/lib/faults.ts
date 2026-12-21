@@ -20,7 +20,7 @@ export type FaultId =
   | "spentNonce"
   | "nonceAhead"
   | "priceBelowMinimum"
-  | "priorityAbovePrice"
+  | "priceAboveMaximum"
   | "replaceNotOutbid"
   | "withoutGuardian"
   | "badSignature"
@@ -33,8 +33,8 @@ export interface FaultContext {
   nonce: number;
   /** The sender's balance, a decimal string. */
   balance: string;
-  /** Devnet fixes the base price at the network minimum. */
-  nextBasePrice: string;
+  minPrice: string;
+  maxPrice: string;
   /** Whether this wallet has an outstanding submission at the same nonce. */
   hasPending: boolean;
   /** Whether the selected transfer rule requires a guardian signature. */
@@ -61,13 +61,13 @@ export const FAULTS: readonly Fault[] = [
   {
     id: "priceBelowMinimum",
     label: "Price below the network minimum",
-    detail: "One below the network minimum, with no tip.",
+    detail: "One below the network minimum.",
   },
-  { id: "priorityAbovePrice", label: "Priority above the price", detail: "A priority 1 above the price." },
+  { id: "priceAboveMaximum", label: "Price above maximum", detail: "One above the network maximum." },
   {
     id: "replaceNotOutbid",
     label: "Replace without outbidding",
-    detail: "The last submitted nonce at the next block's base price with no tip.",
+    detail: "The last submitted nonce at the minimum price.",
   },
   {
     id: "withoutGuardian",
@@ -85,6 +85,8 @@ export function faultUnavailable(id: FaultId, context: FaultContext): string | u
     return "Add a recipient to change the amount.";
   }
   switch (id) {
+    case "priceAboveMaximum":
+      return BigInt(context.maxPrice) === MAX_AMOUNT ? "No higher price can be encoded." : undefined;
     case "amountAboveBalance":
       return BigInt(context.balance) >= MAX_AMOUNT
         ? "The balance is the largest amount there is: no amount is above it."
@@ -117,11 +119,11 @@ export function applyFault(id: FaultId, request: TransferRequest, context: Fault
     case "nonceAhead":
       return { ...request, nonce: context.nonce + 1 };
     case "priceBelowMinimum":
-      return { ...request, price: (BigInt(context.nextBasePrice) - 1n).toString(), priority: "0" };
-    case "priorityAbovePrice":
-      return { ...request, priority: (BigInt(request.price) + 1n).toString() };
+      return { ...request, price: (BigInt(context.minPrice) - 1n).toString() };
+    case "priceAboveMaximum":
+      return { ...request, price: (BigInt(context.maxPrice) + 1n).toString() };
     case "replaceNotOutbid":
-      return { ...request, nonce: context.nonce, price: context.nextBasePrice, priority: "0" };
+      return { ...request, nonce: context.nonce, price: context.minPrice };
     default:
       return request;
   }
@@ -193,8 +195,8 @@ export function expectActionAnswer(checks: ActionChecks): Expectation {
   if (checks.hasPending) {
     return {
       accepts: true,
-      refusals: ["REPLACEMENT_UNDERPRICED"],
-      text: "The earlier submission may still be in the pool. Expect acceptance or REPLACEMENT_UNDERPRICED.",
+      refusals: ["REPLACEMENT_UNDERPRICED", "REPLACEMENT_NOT_ALLOWED"],
+      text: "The node may accept this transaction or refuse it as a replacement for an earlier submission.",
     };
   }
   return { accepts: true, refusals: [], text: "Accepted." };
@@ -210,15 +212,15 @@ export function expectAnswer(
   return expectActionAnswer({
     bytes: id === "truncated" || id === "trailingByte" ? "malformed" : id === "badSignature" ? "badSignature" : undefined,
     beforeNonce:
-      BigInt(request.priority) > BigInt(request.price)
-        ? refused("PRIORITY_ABOVE_PRICE", "Refused: the priority cannot be above the price.")
-        : request.transfers.some((transfer) => BigInt(transfer.amount) === 0n)
+      request.transfers.some((transfer) => BigInt(transfer.amount) === 0n)
           ? refused("ZERO_TRANSFER_AMOUNT", "Refused: no block can include a transfer of 0.")
           : request.allowSelfTransfer
             ? refused("SELF_TRANSFER", "Refused: a transfer cannot pay its sender.")
-            : BigInt(request.price) < BigInt(context.nextBasePrice)
+            : BigInt(request.price) < BigInt(context.minPrice)
               ? refused("PRICE_BELOW_MINIMUM", "The price is below the network minimum.")
-              : undefined,
+              : BigInt(request.price) > BigInt(context.maxPrice)
+                ? refused("PRICE_ABOVE_MAXIMUM", "The price is above the network maximum.")
+                : undefined,
     sentNonce: request.nonce,
     accountNonce: context.nonce,
     // The rules of execution come in their order, before the balance's.

@@ -22,7 +22,6 @@ proptest! {
         sender in any::<[u8; 32]>(),
         nonce in any::<u64>(),
         price in any::<u128>(),
-        priority in any::<u128>(),
         metadata in option::of(any::<[u8; 32]>()),
         kind in 0..3_u8,
         index in 0..6_u8,
@@ -46,7 +45,6 @@ proptest! {
             sender: sender.into(),
             nonce: Nonce(nonce),
             price: GasPrice(price),
-            priority: GasPrice(priority),
             action,
             metadata: metadata.map(Metadata),
         };
@@ -95,7 +93,6 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
     expected_bytes.extend([0x11; 32]);
     expected_bytes.extend(7_u64.to_le_bytes());
     expected_bytes.extend(5_u128.to_le_bytes());
-    expected_bytes.extend(3_u128.to_le_bytes());
     expected_bytes.extend([0, 2, 1]); // Transfer, third row, one recipient.
     expected_bytes.extend([0x33; 32]);
     expected_bytes.extend(1000_u128.to_le_bytes());
@@ -104,7 +101,7 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
     let id = payment.tx_hash(NetworkId(42));
     assert_eq!(
         id.0.to_string(),
-        "4f3034876fb7944f10bc2b08507fa1f58f015bcc3b0bb5c09037d9bcbf83b258"
+        "4e09eab63a16045698ba5c79a47d5a329ba0edcad17471e600bbbe2c441f0bbd"
     );
     let other_triplet = body(Action::Transfer {
         triplet_index: TripletIndex::new(1).unwrap(),
@@ -112,7 +109,7 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
     });
     assert_eq!(
         other_triplet.tx_hash(NetworkId(42)).0.to_string(),
-        "cca73e2c02eaa807f4f5cef093c9565f8694cb38a2e40b033fe27163762b3d07"
+        "66db1191f691368dab7a240abd534aa230321a9591d75bff0ea6a5ec3258a8cf"
     );
 
     let signature = SigningKey::slh_blake2s_128f(&[1; 48])
@@ -240,61 +237,6 @@ fn test_body_check_allows_empty_transfers_but_rejects_zero_amounts_and_non_alert
 }
 
 #[test]
-fn test_body_check_accepts_a_priority_up_to_the_price_for_every_action_and_checks_it_first() {
-    let enabled = SchemeSet::single(SignatureScheme::SlhBlake2s128s);
-    let index = TripletIndex::new(0).unwrap();
-    let payment = Action::Transfer {
-        triplet_index: index,
-        transfers: list(vec![Transfer {
-            recipient: [3; 32].into(),
-            amount: Amount(1),
-        }]),
-    };
-    let key = PublicKey::new(SignatureScheme::SlhBlake2s128s, &[4; 32]).unwrap();
-    let change = Action::ChangePolicy {
-        triplet_index: index,
-        proposed_policy: AccountPolicy::single_key(key),
-    };
-    let alert = Action::Alert {
-        level: Delay::TwoHours,
-    };
-    for action in [payment, change, alert] {
-        let priced = |price, priority| TxBody {
-            price: GasPrice(price),
-            priority: GasPrice(priority),
-            ..body(action.clone())
-        };
-        assert_eq!(priced(5, 5).check(enabled), Ok(()), "{action:?}");
-        assert_eq!(
-            priced(5, 6).check(enabled),
-            Err(TxBodyError::PriorityAbovePrice),
-            "{action:?}"
-        );
-        assert_eq!(priced(0, 0).check(enabled), Ok(()), "{action:?}");
-        assert_eq!(
-            priced(u128::MAX - 1, u128::MAX).check(enabled),
-            Err(TxBodyError::PriorityAbovePrice),
-            "{action:?}"
-        );
-    }
-    // The fee fields precede the action in the body, and their rule is checked first.
-    let zero_amount = TxBody {
-        priority: GasPrice(6),
-        ..body(Action::Transfer {
-            triplet_index: index,
-            transfers: list(vec![Transfer {
-                recipient: [3; 32].into(),
-                amount: Amount(0),
-            }]),
-        })
-    };
-    assert_eq!(
-        zero_amount.check(enabled),
-        Err(TxBodyError::PriorityAbovePrice)
-    );
-}
-
-#[test]
 fn test_recipient_rules_check_the_sender_then_the_first_unordered_pair() {
     let check = |addresses: &[u8]| {
         let entries = addresses
@@ -358,8 +300,8 @@ fn test_largest_policy_change_with_two_full_signature_lists() {
         Err(TxBodyError::InvalidPolicy(PolicyError::NoEnabledScheme))
     );
     let bytes = change.encode();
-    assert_eq!(bytes.len(), 1181);
-    assert_eq!(&bytes[73..75], &[1, 5]);
+    assert_eq!(bytes.len(), 1165);
+    assert_eq!(&bytes[57..59], &[1, 5]);
 
     // Fill both roles with maximum-width entries for a codec test, without signing.
     let signature = Signature::new(scheme, &vec![0; scheme.signature_bytes()]).unwrap();
@@ -930,7 +872,6 @@ fn body(action: Action) -> TxBody {
         sender: Address::from([0x11; 32]),
         nonce: Nonce(7),
         price: GasPrice(5),
-        priority: GasPrice(3),
         action,
         metadata: None,
     }
@@ -1127,7 +1068,6 @@ fn body_of_vector(body: &Value) -> TxBody {
         sender: address_of_hex(&body["sender"]),
         nonce: Nonce(integer(&body["nonce"])),
         price: GasPrice(integer(&body["price"])),
-        priority: GasPrice(integer(&body["priority"])),
         action: action_of_vector(&body["action"]),
         metadata: optional(&body["metadata"], |metadata| {
             Metadata(bytes_of_hex(metadata).try_into().expect("32 bytes"))
@@ -1265,7 +1205,7 @@ fn test_a_body_writes_the_name_of_its_action_beside_the_fields_of_the_action() {
     let hex = |byte: u8| to_prefixed_hex(&[byte; 32]);
     let with_action = |action: Value| {
         let mut fields = json!({
-            "version": 1, "sender": hex(0x11), "nonce": "7", "price": "5", "priority": "3",
+            "version": 1, "sender": hex(0x11), "nonce": "7", "price": "5",
             "metadata": null
         });
         fields

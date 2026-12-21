@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { MAX_AMOUNT } from "./amounts";
 import {
   CHANGE_FAULTS, type ChangeContext, type ChangeDraft, type ChangeFaultId,
   applyChangeFault, brokenChangeRule, changeFaultUnavailable, changeFrom, comparePolicies, delayText,
@@ -18,11 +19,11 @@ const policy: PolicyView = {
 };
 const context: ChangeContext = {
   address: address(4), nonce: 4, policy, now: 1299,
-  params: { maxAlertTip: "10", maxPolicyChangeTip: "10" },
+  params: { maxPrice: "10", minPrice: "1" },
   pending: { proposedPolicy: policy, tripletIndex: 0, requestedAt: 1000, ownDueAt: 1600, expectedActivationAt: 8200 },
 };
 const draft: ChangeDraft = {
-  proposedPolicy: policy, signingMode: "owner", tripletIndex: 0, nonce: 4, priority: "1",
+  proposedPolicy: policy, signingMode: "owner", tripletIndex: 0, nonce: 4, price: "1",
 };
 
 describe("complete policy changes", () => {
@@ -138,17 +139,18 @@ describe("replacing a pending proposal", () => {
       .toBe("INVALID_ACCOUNT_POLICY");
   });
 
-  it("checks the pending change before the priority cap", () => {
-    const aboveCap = { ...draft, priority: "11" };
-    expect(brokenChangeRule(aboveCap, context)?.refusal).toBe("CHANGE_REPLACEMENT_TOO_EARLY");
-    expect(brokenChangeRule({ ...aboveCap, tripletIndex: 1 }, context)?.refusal)
-      .toBe("CHANGE_DELAY_LONGER_THAN_PENDING");
+  it("checks self-guardianship before price and price before a pending change", () => {
+    const high = { ...draft, price: "11" };
+    expect(brokenChangeRule(high, context)?.refusal).toBe("PRICE_ABOVE_MAXIMUM");
+    const selfGuarded = { ...high, proposedPolicy: { ...policy, guardian: context.address } };
+    expect(expectChangeAnswer("priceAboveMaximum", selfGuarded, context, true, false).refusals)
+      .toEqual(["INVALID_ACCOUNT_POLICY"]);
   });
 
-  it("accepts the tip cap exactly", () => {
+  it("accepts the exact maximum price", () => {
     const noPending = { ...context, pending: undefined };
-    expect(brokenChangeRule({ ...draft, priority: "10" }, noPending)).toBeUndefined();
-    expect(brokenChangeRule({ ...draft, priority: "11" }, noPending)?.refusal).toBe("PRIORITY_ABOVE_CAP");
+    expect(brokenChangeRule({ ...draft, price: "10" }, noPending)).toBeUndefined();
+    expect(brokenChangeRule({ ...draft, price: "11" }, noPending)?.refusal).toBe("PRICE_ABOVE_MAXIMUM");
   });
 });
 
@@ -164,19 +166,22 @@ describe("policy faults", () => {
     }
   });
 
+  it("disables the above-maximum fault when no higher price fits", () => {
+    const params = { ...context.params, maxPrice: MAX_AMOUNT.toString() };
+    expect(changeFaultUnavailable("priceAboveMaximum", { ...context, params })).toBe("No higher price can be encoded.");
+  });
+
   it("predicts the refusal for each injected fault", () => {
     const expected: Record<Exclude<ChangeFaultId, "none">, string> = {
       longerDelay: "CHANGE_DELAY_LONGER_THAN_PENDING", insideSpacing: "CHANGE_REPLACEMENT_TOO_EARLY",
       spentNonce: "NONCE_TOO_LOW", nonceAhead: "NONCE_TOO_HIGH", namesItself: "INVALID_ACCOUNT_POLICY",
       unknownRule: "INVALID_TRIPLET_INDEX", withoutGuardian: "SIGNATURE_COUNT_MISMATCH",
-      truncated: "MALFORMED_TRANSACTION", badSignature: "INVALID_SIGNATURE", priorityAboveCap: "PRIORITY_ABOVE_CAP",
+      truncated: "MALFORMED_TRANSACTION", badSignature: "INVALID_SIGNATURE", priceAboveMaximum: "PRICE_ABOVE_MAXIMUM",
     };
     for (const { id } of CHANGE_FAULTS) {
       if (id === "none") continue;
-      // Isolate the cap fault from the earlier replacement check.
-      const scenario = id === "priorityAboveCap" ? { ...context, pending: undefined } : context;
-      const sent = applyChangeFault(id, draft, scenario);
-      expect(expectChangeAnswer(id, sent, scenario, true, false).refusals).toEqual([expected[id]]);
+      const sent = applyChangeFault(id, draft, context);
+      expect(expectChangeAnswer(id, sent, context, true, false).refusals).toEqual([expected[id]]);
     }
   });
 

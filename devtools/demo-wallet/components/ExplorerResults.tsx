@@ -74,8 +74,7 @@ export function Facts({ pairs }: { pairs: [string, ReactNode][] }) {
 export function transactionTerms(tx: BlockTx): [string, ReactNode][] {
   return [
     ["Nonce", tx.nonce],
-    ["Max price", formatAmount(tx.price)],
-    ["Priority", formatAmount(tx.priority)],
+    ["Price per gas", formatAmount(tx.price)],
   ];
 }
 

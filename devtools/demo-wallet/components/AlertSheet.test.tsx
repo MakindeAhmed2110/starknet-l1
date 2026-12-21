@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ActiveAccount } from "@/lib/accounts";
-import { type AccountState, type DelayParams, NodeApi, parseAccount } from "@/lib/nodeApi";
+import { type AccountState, type FeeParams, NodeApi, parseAccount } from "@/lib/nodeApi";
 import type { SentTransaction } from "@/lib/sentLog";
 import type { ActionPreview, SignedAction } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
@@ -23,9 +23,9 @@ const tower: ActiveAccount = {
   ownerKeys: [{ kind: "seed", scheme, seed: "0x" + "09".repeat(48) }],
 };
 
-const PARAMS: DelayParams = {
-  maxPolicyChangeTip: "10",
-  maxAlertTip: "10",
+const PARAMS: FeeParams = {
+  minPrice: "1",
+  maxPrice: "10",
 };
 
 /** The watchtower as the node writes it, at timestamp 1,050, with `alert` the one it raised last. */
@@ -57,9 +57,7 @@ const preview: ActionPreview = {
   maxGas: 40_000,
   totalAmount: "0",
   maxFee: "80000",
-  feeAtBasePrice: "80000",
-  burnedAtBasePrice: "40000",
-  tipAtBasePrice: "40000",
+  estimatedFee: "80000",
   balanceAfter: "999920000",
 };
 const signed: SignedAction = { hash: "0x" + "cd".repeat(32), raw: "0x0a0b0c", bodyBytes: 60, transactionBytes: 8_000, signingMs: 260 };
@@ -73,7 +71,7 @@ function node(account: unknown, error?: { code: number; message: string; data?: 
           ? { jsonrpc: "2.0", id: call.id, result: { hash: signed.hash, status: "pool" } }
           : { jsonrpc: "2.0", id: call.id, error }
         : call.method === "spq_getHead"
-          ? { jsonrpc: "2.0", id: call.id, result: { hash: "0x" + "22".repeat(32), height: "119", timestamp: "2000", next_base_price: "1" } }
+          ? { jsonrpc: "2.0", id: call.id, result: { hash: "0x" + "22".repeat(32), height: "119", timestamp: "2000" } }
           : { jsonrpc: "2.0", id: call.id, result: account },
     );
     return new Response(JSON.stringify(answers), { status: 200 });
@@ -91,11 +89,10 @@ function sheetProps(
     signer: signer as SignerClient,
     networkId: 1,
     scheme,
-    delayParams: PARAMS,
+    feeParams: PARAMS,
     timestamp: 2_000,
     me: tower,
     myAccount,
-    nextBasePrice: "1",
     checksOff: options.checksOff ?? false,
     onClose: () => {},
     onSent: vi.fn<(sent: SentTransaction) => void>(),
@@ -127,8 +124,7 @@ describe("AlertSheet", () => {
     expect(request).toEqual({
       network: 1,
       nonce: 4,
-      price: "2",
-      priority: "1",
+      price: "1",
       signingMode: "owner",
       action: { kind: "alert", level: 4 },
     });
@@ -139,18 +135,18 @@ describe("AlertSheet", () => {
     expect(onSent.mock.calls[0]?.[0]).toMatchObject({ kind: "alert", nonce: 4, alertLevel: 4, transfers: [], amount: "0" });
   });
 
-  it("signs the request it reviewed, at the price shown, when the base price moves before Confirm", async () => {
+  it("signs the request it reviewed, at the price shown, when the network props change before Confirm", async () => {
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
     const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
     const props = sheetProps({ previewAction, signAction }, accountJson());
     const { rerender } = render(<AlertSheet {...props} />);
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     await screen.findByText("Set alert to Level 3 · 2 h");
-    rerender(<AlertSheet {...props} nextBasePrice="5" />);
+    rerender(<AlertSheet {...props} feeParams={{ minPrice: "5", maxPrice: "10" }} />);
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
     expect(signAction.mock.calls[0]?.[1]).toBe(previewAction.mock.calls[0]?.[1]);
-    expect(signAction.mock.calls[0]?.[1]).toMatchObject({ price: "2" });
+    expect(signAction.mock.calls[0]?.[1]).toMatchObject({ price: "1" });
   });
 
   it("signs with the key the review was built for, though the account's key changes before Confirm", async () => {
@@ -209,7 +205,7 @@ describe("AlertSheet", () => {
     const signAction = vi.fn().mockResolvedValue(signed);
     const props = sheetProps({ previewAction, signAction }, accountJson({ level: "two_hours", level_set_at: "1000" }));
     const api = props.api;
-    vi.spyOn(api, "head").mockResolvedValue({ hash: TOWER, height: 50, timestamp: 8200, nextBasePrice: "1" });
+    vi.spyOn(api, "head").mockResolvedValue({ hash: TOWER, height: 50, timestamp: 8200 });
     render(<AlertSheet {...props} timestamp={8200} />);
     fireEvent.click(screen.getByLabelText("Clear alert"));
     fireEvent.click(screen.getByRole("button", { name: "Review" }));

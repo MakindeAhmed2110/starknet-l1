@@ -16,7 +16,7 @@ fn mined_heights() -> MutexGuard<'static, HashMap<BlockHash, Height>> {
         .expect("no test panics while it holds the heights")
 }
 
-/// A header on `parent_hash` with an empty transaction list, no release, base price 1 and
+/// A header on `parent_hash` with an empty transaction list, no release and
 /// the easiest target; `salt` tells siblings apart, through the reward address. Its height
 /// is one above the parent's when a test mined the parent, and 1 otherwise, as on a genesis
 /// block: a caller whose parent was never mined and is no genesis block sets the height.
@@ -33,7 +33,6 @@ pub(crate) fn header(parent_hash: BlockHash, salt: u64) -> BlockHeader {
         tx_list_commitment: tx_list_root(&[]),
         release_commitment: release_commitment(&[]),
         gas_used: GasAmount(0),
-        base_price: GasPrice(1),
         reward_address: Address::from(reward_address),
         timestamp: 1_700_000_000,
         difficulty_target: CompactTarget::EASIEST,

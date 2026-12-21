@@ -12,14 +12,14 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use starknet_pq_ledger_core::{
-    Amount, BLOCK_GAS_LIMIT, DelayParams, GasAmount, GasPrice, NonZeroGasPrice, TipCaps,
+    Amount, BLOCK_GAS_LIMIT, DelayParams, FeeParams, GasAmount, GasPrice,
 };
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
 use starknet_pq_net::transport::NoSessionAuth;
 use starknet_pq_p2p::config::{GenesisParams, NodeConfig};
 use starknet_pq_p2p::node::Node;
 use starknet_pq_p2p::pool::PoolLimits;
-use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
+use starknet_pq_p2p::rules::FixedTargetRules;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage, WriteOp};
 use starknet_pq_p2p::transaction::SignatureScheme;
@@ -35,14 +35,7 @@ const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const TICK_INTERVAL: Duration = Duration::from_millis(20);
 
 fn delay_params() -> DelayParams {
-    DelayParams::new(
-        TipCaps {
-            max_policy_change_tip: GasPrice(1_000),
-            max_alert_tip: GasPrice(1_000),
-        },
-        BLOCK_GAS_LIMIT,
-    )
-    .expect("a full block covers the heaviest delayed transfer")
+    DelayParams::new(BLOCK_GAS_LIMIT).expect("a full block covers the heaviest delayed transfer")
 }
 
 fn node_config() -> NodeConfig {
@@ -53,12 +46,12 @@ fn node_config() -> NodeConfig {
         max_version: ProtocolVersion::V1,
         genesis: GenesisParams {
             timestamp: 1_700_000_000,
-            base_price: GasPrice(1),
             difficulty_target: CompactTarget::EASIEST,
         },
         genesis_accounts: Vec::new(),
         signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         block_gas_limit: GasAmount(10_000_000),
+        fee_params: FeeParams::new(GasPrice(1), GasPrice(1_000)).unwrap(),
         delay_params: delay_params(),
         max_txs_per_block: 64,
         max_headers_per_reply: 100,
@@ -114,7 +107,6 @@ async fn start_listening_with_localhost_banned_at(
     let rules = FixedTargetRules {
         chain_id: ChainId(0x5350),
         target: CompactTarget::EASIEST,
-        base_price: BasePriceRule::constant(NonZeroGasPrice::MIN),
         reward: Amount(1),
     };
     let node = Node::new(node_config(), storage, rules, now_secs()).unwrap();

@@ -39,9 +39,10 @@ The images must have this chart's entrypoint, which reads `PRODUCER_NUMBER` and 
 image built before it dials names this chart does not make.
 
 **`network` and `ports` must be identical in the values of every cluster.** A node with
-a different network ID, scheme, block interval, difficulty, minimum price or genesis
+a different network ID, scheme, block interval, difficulty, price bounds or genesis
 allocation starts another chain and needs fresh volumes. Keep the proof format consistent.
-`network.minPrice` sets the fixed base price in base units per unit of gas and defaults to `"1"`.
+`network.minPrice` and `network.maxPrice` set the bid bounds in base units per gas.
+They default to `"10000000000"` and `"200000000000000"`. The maximum excludes alerts.
 
 **Simulators.** Give every cluster a distinct, stable `producer.number`. The
 simulator combines it with its StatefulSet ordinal to derive its own accounts.

@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ActiveAccount, KeyRef, ReplacementKey } from "@/lib/accounts";
-import { type DelayParams, NodeApi, parseAccount } from "@/lib/nodeApi";
+import { type FeeParams, NodeApi, parseAccount } from "@/lib/nodeApi";
 import type { SentTransaction } from "@/lib/sentLog";
 import type { ActionPreview, KeyInfo, SignedAction } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
@@ -31,7 +31,7 @@ const guarded: ActiveAccount = {
   guardian: { address: GUARDIAN, label: "Account 0", keys: [guardianKey] },
 };
 const OTHER_SCHEME = "SLH-BLAKE2s-128f";
-const PARAMS: DelayParams = { maxPolicyChangeTip: "10", maxAlertTip: "10" };
+const PARAMS: FeeParams = { minPrice: "1", maxPrice: "10" };
 const newKey: KeyInfo = {
   address: "0x" + "cc".repeat(32),
   publicKey: NEW_PUBLIC_KEY,
@@ -80,7 +80,7 @@ const keyOfSeed = async (ref: KeyRef): Promise<KeyInfo> => {
 
 const preview: ActionPreview = {
   waits: false, bodyBytes: 100, gas: 60_000, leastGas: 60_000, maxGas: 80_000, totalAmount: "0",
-  maxFee: "120000", feeAtBasePrice: "120000", burnedAtBasePrice: "60000", tipAtBasePrice: "60000",
+  maxFee: "120000", estimatedFee: "120000",
   balanceAfter: "999880000",
 };
 const signed: SignedAction = { hash: "0x" + "cd".repeat(32), raw: "0x0a0b0c", bodyBytes: 100, transactionBytes: 8_000, signingMs: 260 };
@@ -98,7 +98,7 @@ function node(account: unknown, error?: { code: number; message: string }, edgeR
     }
     const answers = calls.map((call) => {
       if (call.method === "spq_getHead") {
-        return { jsonrpc: "2.0", id: call.id, result: { hash: ME, height: "119", timestamp: "1050", next_base_price: "1" } };
+        return { jsonrpc: "2.0", id: call.id, result: { hash: ME, height: "119", timestamp: "1050" } };
       }
       if (call.method === "spq_submitTransaction") {
         keptAtSubmit = onKeep?.mock.calls.map((each) => each[0]);
@@ -154,7 +154,7 @@ function renderSheet(
         network: {
           apiVersion: "1", networkId: 1, genesisHash: ME, schemes: [scheme], txVersions: [1],
           blockIntervalSeconds: 2, maxFutureTimestampSeconds: 60, fundedAccounts: 512,
-          delayParams: PARAMS, nodeCommit: undefined,
+          feeParams: PARAMS, nodeCommit: undefined,
         },
         resolve: async () => ({ address: GUARDIAN, label: "External", keys: [], threshold: 1 }),
       } : undefined}
@@ -162,10 +162,9 @@ function renderSheet(
       networkId={1}
       scheme={scheme}
       schemes={options.schemes ?? [scheme, OTHER_SCHEME]}
-      delayParams={PARAMS}
+      feeParams={PARAMS}
       me={me}
       myAccount={parseAccount(ME, nodeAccount)}
-      nextBasePrice="1"
       checksOff={options.checksOff ?? false}
       onClose={() => {}}
       onSent={onSent}
@@ -200,8 +199,7 @@ describe("RecoverSheet", () => {
     expect(request).toEqual({
       network: 1,
       nonce: 4,
-      price: "2",
-      priority: "1",
+      price: "1",
       signingMode: "guardian",
       sender: ME,
       action: {

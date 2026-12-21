@@ -1,13 +1,12 @@
 use std::time::{Duration, Instant};
 
-use starknet_pq_ledger_core::NonZeroGasPrice;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
 use tokio::net::TcpStream;
 
 use super::*;
-use crate::chain_params::{BLOCK_REWARD, ChainParams, reward_address};
+use crate::chain_params::{BLOCK_REWARD, ChainParams, DEFAULT_FEE_PARAMS, reward_address};
 use crate::devnet_producer::{DevnetConfig, launch};
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -23,7 +22,7 @@ fn config(produce_blocks: bool) -> DevnetConfig {
             network: NetworkId(51),
             // A block in the miner's first batch of hashes, all but surely.
             difficulty: 16,
-            min_price: NonZeroGasPrice::MIN,
+            fee_params: DEFAULT_FEE_PARAMS,
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             block_interval_secs: 10,
             difficulty_period_blocks: None,

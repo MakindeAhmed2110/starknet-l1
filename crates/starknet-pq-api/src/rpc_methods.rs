@@ -29,7 +29,7 @@ use crate::network_info::NetworkInfo;
 
 /// The network's parameters and the build.
 pub(crate) const GET_NETWORK: &str = "spq_getNetwork";
-/// The head and the next block's base price.
+/// The canonical head.
 pub(crate) const GET_HEAD: &str = "spq_getHead";
 /// The current chain and competing blocks at one head.
 const GET_FORKS: &str = "spq_getForks";
@@ -286,16 +286,13 @@ fn signer_error(action: PolicyAction, error: SignerError) -> ApiError {
 fn rule_error(action: PolicyAction, failure: TxFailure) -> ApiError {
     match failure {
         TxFailure::PriceBelowMinimum => ApiError::PriceBelowMinimum,
-        TxFailure::Body(TxBodyError::PriorityAbovePrice) => ApiError::PriorityAbovePrice,
         TxFailure::Body(TxBodyError::ZeroTransferAmount) => ApiError::ZeroTransferAmount,
         TxFailure::Body(TxBodyError::SelfTransfer) => ApiError::SelfTransfer,
         TxFailure::Body(TxBodyError::DuplicateRecipient) => ApiError::DuplicateRecipient,
         TxFailure::Body(TxBodyError::InvalidRecipientOrder) => ApiError::InvalidRecipientOrder,
         TxFailure::Body(TxBodyError::InvalidAlertLevel) => ApiError::InvalidAlertLevel,
         TxFailure::Body(TxBodyError::InvalidPolicy(_)) => ApiError::InvalidAccountPolicy,
-        TxFailure::PriorityFeeAboveCap { priority, cap } => {
-            ApiError::PriorityAboveCap { priority, cap }
-        }
+        TxFailure::PriceAboveMaximum => ApiError::PriceAboveMaximum,
         TxFailure::Preparation(PreparationError::Signers(error)) => signer_error(action, error),
         TxFailure::Preparation(PreparationError::PendingChange) => ApiError::TransferBlocked,
         TxFailure::Preparation(PreparationError::ChangePolicy(
@@ -323,7 +320,6 @@ fn rule_error(action: PolicyAction, failure: TxFailure) -> ApiError {
         TxFailure::Preparation(_)
         | TxFailure::Nonce { .. }
         | TxFailure::TimestampPastBound { .. }
-        | TxFailure::PriceBelowBase
         | TxFailure::BrokenInvariant(_)
         | TxFailure::DisabledScheme => ApiError::Internal {
             reason: format!("unexpected submission error {failure:?}"),

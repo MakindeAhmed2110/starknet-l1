@@ -1541,7 +1541,7 @@ fn test_a_held_copy_signed_by_other_keys_than_its_record_names_gives_way_to_the_
 
 #[test]
 fn test_a_copy_held_for_a_pending_block_does_not_replace_the_body_an_interval_wrote() {
-    let account_body = |priority: u128| body(5, 0, priority, 2, 10);
+    let account_body = |price: u128| body(5, 0, price, 2, 10);
     let signed = |body: &TxBody, seed: u8| Transaction {
         body: body.clone(),
         authorization: RoleLists::from_single_signers(

@@ -151,7 +151,6 @@ fn tx_body(sender: Address, nonce: u64) -> TxBody {
         sender,
         nonce: Nonce(nonce),
         price: GasPrice(1),
-        priority: GasPrice(0),
         action: Action::Transfer {
             triplet_index: TripletIndex::new(0).unwrap(),
             transfers: Transfers::new(Vec::new()).expect("empty"),

@@ -41,7 +41,7 @@ use crate::node::fast_sync::{
     DerivedRange, ExtendProvenChainError, RangeBlock, RangesProof, chain_proof_at_end, count_of,
     listed_size, output_after,
 };
-use crate::node::{DisconnectReason, HeaderRefusal, Node, check_tx_rules, touched_address};
+use crate::node::{DisconnectReason, HeaderRefusal, Node, touched_address};
 use crate::peer::Peer;
 use crate::proof_check::ProofCheckId;
 use crate::proven_ranges_reply::{ListedRange, ProvenRangesReply};
@@ -1235,9 +1235,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             // A block that breaks a rule is not the peer's fault: the header chain holds
             // it. The sync by signatures marks it invalid.
             if header.gas_used > self.config.block_gas_limit
-                || tx_bodies.iter().any(|body| {
-                    !self.is_body_includable(body) || check_tx_rules(header, body).is_err()
-                })
+                || tx_bodies.iter().any(|body| !self.is_body_includable(body))
             {
                 return Err(IntervalEnd::NotTaken);
             }

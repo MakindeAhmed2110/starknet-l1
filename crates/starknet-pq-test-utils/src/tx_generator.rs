@@ -9,14 +9,10 @@ use starknet_pq_ledger_core::{
 use crate::fake_account::FakeAccount;
 use crate::rng::FakeRng;
 
-/// The lowest `price` per unit of gas [`FakeTxGenerator`] generates. A block whose base price
-/// is at most this can include every generated body.
+/// The lowest `price` per unit of gas [`FakeTxGenerator`] generates.
 pub const MIN_FAKE_PRICE: GasPrice = GasPrice(1);
 /// The highest `price` per unit of gas [`FakeTxGenerator`] generates.
 pub const MAX_FAKE_PRICE: GasPrice = GasPrice(10);
-/// The highest `priority` per unit of gas [`FakeTxGenerator`] generates; the lowest is zero.
-/// Each is below its body's `price`.
-pub const MAX_FAKE_PRIORITY: GasPrice = GasPrice(9);
 
 /// The network every generated action is for (ASCII "FAKE"). No devnet runs on it by default.
 pub const FAKE_NETWORK: NetworkId = NetworkId(0x4641_4B45);
@@ -114,14 +110,11 @@ impl FakeTxGenerator {
     /// Choose the nonce and action explicitly and draw prices from the usual ranges.
     pub fn tx_body_with(&mut self, account: &FakeAccount, nonce: Nonce, action: Action) -> TxBody {
         let price_above_min = self.rng.below(10);
-        // Below the price, which `TxBody::check` requires to be at least the priority.
-        let priority = self.rng.below(price_above_min + 1);
         TxBody {
             version: TransactionVersion::V1,
             sender: account.address(),
             nonce,
             price: GasPrice(MIN_FAKE_PRICE.0 + u128::from(price_above_min)),
-            priority: GasPrice(u128::from(priority)),
             action,
             metadata: None,
         }

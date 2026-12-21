@@ -288,9 +288,11 @@ impl Workload {
             )?,
         };
         load.workers.scheme_probabilities.validate(params.schemes)?;
-        let Some(payments) =
-            FakePayments::new(config.seed, params.min_price, load.workers.single_key)
-        else {
+        let Some(payments) = FakePayments::new(
+            config.seed,
+            params.fee_params.min_price(),
+            load.workers.single_key,
+        ) else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "the worker balance cannot cover the first simulator cycle at this minimum price",

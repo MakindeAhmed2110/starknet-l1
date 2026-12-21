@@ -142,7 +142,7 @@ The first stored policy replaces every field, including disabled roles.
 A `Transaction` encodes a `TxBody` followed by the two signature lists below.
 
 The body starts with version (one byte), sender (32 bytes), nonce (eight
-bytes), price and priority (16 bytes each). Integers are little-endian.
+bytes), and the signed price per gas (16 bytes). Integers are little-endian.
 The next byte selects the action.
 
 | Tag | Action |
@@ -156,8 +156,8 @@ refer to a missing row. The decoder accepts all known delay tags. Only
 0 and 3–9 are valid alert levels. The final body field is a metadata
 flag, 0 for absent or 1 followed by 32 bytes.
 
-Before signature and state checks, call `TxBody::check`. The priority must
-be at most the price: a larger one pays what the price does in every block. A transfer can name
+Validate the action and network price bounds before checking signatures or
+account state. A transfer can name
 zero to 16 recipients. Each amount must be positive. The sender cannot
 be a recipient. Addresses must be strictly increasing by their 32 bytes, so
 each recipient appears once. Wallets combine amounts and sort before signing.
@@ -169,10 +169,10 @@ followed by the encoded body under `SNPQ/TX/v0`. Both roles sign the
 same transaction hash. The block entry commits the ordered public keys for both roles.
 Neither signature list contributes to it. The network ID takes no space on the wire.
 
-A full policy change with metadata has a 1,181-byte body.
+A full policy change with metadata has a 1,165-byte body.
 The two signature lists carry up to 12 sender and 6 guardian entries.
 With a one-byte count per list and up to 17,121 bytes per authorization,
-the largest signed transaction is 309,361 bytes. Its hex encoding fits
+the largest signed transaction is 309,345 bytes. Its hex encoding fits
 the default 1 MiB HTTP request limit with the submission envelope.
 
 ### Signatures under an account policy
@@ -384,8 +384,8 @@ release (policy reads, credits) is in no number.
 ### 2.5 What bounds the queue
 
 - **Gas.** With one signature and no metadata, a delayed request costs
-  71,732 gas for zero recipients or 73,000 for one existing recipient.
-  A budget of 30,000,000 gas fits 418 of the former or 410 of the latter.
+  71,476 gas for zero recipients or 72,744 for one existing recipient.
+  A budget of 30,000,000 gas fits 419 of the former or 412 of the latter.
 - **Schedule.** The longest transfer row waits one week. A watcher can extend
   the deadline to at most two weeks after the original request, even across
   multiple increases. Rows that are already due can wait longer for the release
@@ -508,12 +508,12 @@ A triplet can require a guardian even when its delay is zero.
   to create, its weight is just the 20,000 gas for the row. Watcher extensions
   and cancellation apply as usual.
 - **The request pays it.** The gas of a transfer that waits is the base plus exactly this weight, at the
-  prices of the request's block. A release, a reschedule and a drop charge nothing.
+  sender's signed price. A release, a reschedule and a drop charge nothing.
 - **The limit is a budget of its own**, `block_release_gas_limit`, a consensus parameter equal to
   `block_gas_limit`: at 30,000,000, up to 1,500 releases per block with zero recipients. A network is
   refused unless the limit is at least the weight of the heaviest transfer.
 - **The header's `gas_used` and `block_gas_limit` keep their meaning**: the gas of the block's transactions.
-  Releases do not crowd transactions out of a block and do not move the base price.
+  Releases use a separate budget.
 - **The phase stops at the first row that does not fit.** It does not look past it for a lighter one.
 - **Every row examined counts its whole weight**, whether it is released, rescheduled or dropped.
 - **The budget bounds a block's work, not how late a transfer is.** A transfer is released by the block in
@@ -538,7 +538,7 @@ A triplet can require a guardian even when its delay is zero.
   reschedules has the empty-list root. Both drop reasons produce the same tag.
 - A node rejects a block whose commitment disagrees with the final outcomes it derives.
   The header cannot distinguish a difference confined to schedules or drop reasons.
-- The block hash covers the header, so it covers the field. `BlockHeader::ENCODED_BYTES` is 172.
+- The block hash covers the header, so it covers the field. `BlockHeader::ENCODED_BYTES` is 156.
 - A path proves that an outcome is in the list, and nothing about its position: the header does not carry
   the number of leaves.
 
@@ -611,7 +611,7 @@ and admission errors.
 Only bids at or above the network minimum can replace a pooled transaction.
 Compare two valid requests with the same sender and nonce. Recheck the pooled
 request at the same head and timestamp before comparing. A stale request
-does not compete. Check the incoming request's own priority cap at admission.
+does not compete. Apply the network bid bounds before comparing offers.
 
 `ReplacementBid` gives ChangePolicy precedence over Alert and Alert over
 Transfer. Between transfers or between policy changes a shorter
@@ -619,12 +619,11 @@ base delay wins regardless of fees. Watcher holds never affect this order.
 A lower-ranked action or longer delay loses. The 300-second spacing rule
 applies only to changes already included on chain.
 
-For equal delays or two alerts, require the full increase in both price
-and priority. For each field, the minimum is the old value plus the larger
-of one and the percentage increase rounded up. If either minimum exceeds
-the integer range or the required priority exceeds the cap, replacement
-is impossible. Equality at the cap is allowed. A bid below an attainable
-minimum misses the margin.
+For equal delays or two alerts, compare only the signed price per gas. The minimum
+replacement bid is the old price plus the larger of one and the percentage increase
+rounded up. If this exceeds the integer range or the applicable network maximum,
+replacement is impossible (27). A bid below a reachable minimum is underpriced (26).
+The total fee can fall when the replacement uses less gas.
 
 After a bid wins, count the new signed transaction against the pool's byte
 limit after deducting the sender's current entry. An exact fit is allowed.
@@ -666,8 +665,8 @@ The [wire format](#policy-transaction-encoding) has one transaction hash per
 body and network. Check byte lengths, triplet and scheme tags, malformed list
 counts, ordering, distinct keys and all signature bytes. Body size, signature
 count and execution effects determine gas. A one-recipient transfer with
-one signature and no metadata has a 125-byte body. For an existing recipient
-it costs 53,000 gas immediately or 73,000 when queued.
+one signature and no metadata has a 109-byte body. For an existing recipient
+it costs 52,744 gas immediately or 72,744 when queued.
 
 ### 5.2 Node and wallet
 
@@ -692,7 +691,7 @@ guardian's own policy can change which keys the guardian must supply.
 
 - Property: applying a block and undoing it leaves the state as it was, with a queue, reschedules and policy
   changes in the generated blocks, and with timestamps on both sides of a time a change is due.
-- Property: a block changes the total supply by the reward minus the burned fees; releases move amounts and
+- A block increases total supply by the subsidy alone. Releases move amounts and
   create or destroy none.
 - Property: the release phase of any state and timestamp never exceeds its budget and never releases a row
   whose time is above the timestamp or whose count is stale.
@@ -718,7 +717,7 @@ guardian's own policy can change which keys the guardian must supply.
 - Check alerts at request and release, including raises that extend an existing
   deadline. Check an unchanged level, an early decrease, a clear at the first
   eligible second and a disabled watcher. A reschedule preserves the request time.
-- A priority fee at the cap accepted, and one above it refused, for a policy change and for an alert.
+- Check both price boundaries, including alerts above the transfer and policy maximum.
 - Check exact roots for the empty list, one payment and an odd number of final outcomes.
   A reschedule alone gives the empty root. A proof fails for another hash, outcome or header.
 - The flow on a running devnet (`scripts/verify-devnet.sh`): a delayed transfer that is
@@ -726,7 +725,7 @@ guardian's own policy can change which keys the guardian must supply.
 
 ---
 
-## Part 6. Roles, fees and tips
+## Part 6. Roles and fees
 
 ### 6.1 Accounts with no guardian
 
@@ -747,14 +746,14 @@ Any account may follow it, including itself. Publishing an alert updates one
 watcher row, independent of the number of followers. The level persists
 until an authorized transaction changes it. See [persistent watcher alerts](#persistent-watcher-alerts)
 and [watcher history](#watcher-history).
-### 6.4 Fees and tips
+### 6.4 Fees
 
 - Every action pays its fee from the sender's balance, in the block that includes it. A transfer that waits
   pays everything then, the weight of its release included (4.2); only its amounts move at the release.
-- **`MAX_POLICY_CHANGE_TIP` and `MAX_ALERT_TIP` cap the priority fee per unit of gas.** A policy change or an
-  alert whose priority fee is above its cap is invalid. It is not lowered to the cap: what a transaction
-  signs is what it pays.
-- The tip goes to the producer, as any tip.
+- The fee is `gas × price`. The block's reward address receives it in full.
+- All actions must meet `min_price`. Transfers and policy changes may bid up to
+  `max_price` inclusive. Alerts have no upper price bound. The network enforces
+  both bounds in admission and block execution.
 
 ## Part 7. Remaining work
 

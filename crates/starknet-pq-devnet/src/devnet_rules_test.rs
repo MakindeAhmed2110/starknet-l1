@@ -1,4 +1,4 @@
-use starknet_pq_ledger_core::{GasAmount, GasPrice, NonZeroGasPrice};
+use starknet_pq_ledger_core::GasAmount;
 
 use starknet_pq_p2p::storage::BlockStatus;
 use starknet_pq_p2p::units::Height;
@@ -23,7 +23,6 @@ fn rules(difficulty_adjustment: Option<DifficultyAdjustment>) -> DevnetRules {
         chain_id: ChainId(0x5350),
         start_target: target(START_BITS),
         difficulty_adjustment,
-        base_price: BasePriceRule::constant(NonZeroGasPrice::new(GasPrice(3)).unwrap()),
         reward: Amount(1_000_000),
     }
 }
@@ -37,7 +36,6 @@ fn stored(height: u64, target: CompactTarget) -> StoredHeader {
             tx_list_commitment: starknet_pq_p2p::hash::Digest::default(),
             release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
             gas_used: GasAmount(0),
-            base_price: GasPrice(3),
             reward_address: starknet_pq_p2p::hash::Address::default(),
             timestamp: 1_000 + 60 * height,
             difficulty_target: target,
@@ -116,15 +114,13 @@ fn an_adjusted_difficulty_gives_every_block_the_target_of_the_adjustment() {
 }
 
 #[test]
-fn the_base_price_and_the_reward_are_constant() {
+fn the_reward_is_constant() {
     let rules = rules(None);
     let empty = stored(5, target(START_BITS)).header;
     let full = BlockHeader {
         gas_used: GasAmount(30_000_000),
         ..empty
     };
-    assert_eq!(rules.next_base_price(&empty), GasPrice(3));
-    assert_eq!(rules.next_base_price(&full), GasPrice(3));
     assert_eq!(rules.block_reward(&empty), Amount(1_000_000));
     assert_eq!(rules.block_reward(&full), Amount(1_000_000));
 }

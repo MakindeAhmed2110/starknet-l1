@@ -2,7 +2,7 @@
 //! while the process runs, which the process supplies when it starts the API.
 
 use serde::Serialize;
-use starknet_pq_ledger_core::{DelayParams, GasAmount, GasPrice, NetworkId, SignatureScheme};
+use starknet_pq_ledger_core::{DelayParams, FeeParams, NetworkId, SignatureScheme};
 
 use starknet_pq_p2p::hash::BlockHash;
 
@@ -37,31 +37,10 @@ pub struct NetworkInfo {
     pub funded_accounts: Option<DecimalU64>,
     /// The commit the node was built from; `None` (JSON `null`) when the build recorded none.
     pub node_commit: Option<&'static str>,
-    /// Fee and release limits for account actions.
-    pub delay_params: DelayParamsInfo,
-}
-
-/// The network's priority fee caps and per-block release gas budget.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct DelayParamsInfo {
-    /// Maximum priority fee per unit of gas for a policy change.
-    pub max_policy_change_tip: GasPrice,
-    /// Maximum priority fee per unit of gas for an alert.
-    pub max_alert_tip: GasPrice,
-    /// Gas budget for processing delayed transfers in one block.
-    pub block_release_gas_limit: GasAmount,
-}
-
-impl DelayParamsInfo {
-    /// `params` as `spq_getNetwork` gives them.
-    pub fn new(params: &DelayParams) -> Self {
-        let tip_caps = params.tip_caps();
-        Self {
-            max_policy_change_tip: tip_caps.max_policy_change_tip,
-            max_alert_tip: tip_caps.max_alert_tip,
-            block_release_gas_limit: params.block_release_gas_limit(),
-        }
-    }
+    /// Inclusive gas price bounds. Alerts have no upper bound.
+    pub fee_params: FeeParams,
+    /// Release budget per block.
+    pub delay_params: DelayParams,
 }
 
 #[cfg(test)]

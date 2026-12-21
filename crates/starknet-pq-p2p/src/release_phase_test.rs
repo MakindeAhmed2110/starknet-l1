@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use proptest::prelude::*;
 use starknet_pq_ledger_core::{
-    Delay, DelayedTransfer, DelayedTransferKey, Digest, GasAmount, GasPrice,
-    MAX_DELAYED_TRANSFER_WEIGHT, WatcherState, delayed_transfer_weight,
+    Delay, DelayedTransfer, DelayedTransferKey, Digest, GasAmount, MAX_DELAYED_TRANSFER_WEIGHT,
+    WatcherState, delayed_transfer_weight,
 };
 
 use crate::executor::StateFailure;
@@ -77,7 +77,7 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
     let rows_before = world.storage.state_rows();
     let supply_before = world.total_supply();
     let released = release(&tx, ReleaseEffect::Released);
-    let at_due_time = world.header_of(DUE_TIME, GasPrice(1), &[]);
+    let at_due_time = world.header_of(DUE_TIME, &[]);
     assert_eq!(at_due_time.releases, vec![released]);
     // A header that commits to no outcome is refused, and writes nothing.
     let mut no_outcome = at_due_time.header;
@@ -107,10 +107,7 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
     // amount only moved.
     assert_eq!(at_due_time.header.gas_used, GasAmount(0));
     assert_eq!(world.total_supply(), supply_before + REWARD);
-    assert_eq!(
-        world.balance(PRODUCER),
-        3 * REWARD + u128::from(requested.gas[0].0) * 3
-    );
+    assert_eq!(world.balance(PRODUCER), 3 * REWARD + fee(requested.gas[0]));
     // The reads that a producer makes of the phase agree with the block.
     world.revert(&at_due_time);
     assert_eq!(world.storage.state_rows(), rows_before);
@@ -127,7 +124,6 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
             &world.storage,
             &world.params,
             GasAmount(u64::MAX),
-            GasPrice(1),
             DUE_TIME,
             &[],
         )
@@ -404,9 +400,9 @@ fn test_a_second_changes_the_release_commitment_at_the_deadline() {
     world.apply(DUE_TIME, &[]).unwrap();
     let release_time = START + DAY;
     let in_block = [transfer(&guardian, 1, &[(fresh(0x52), 5)])];
-    let first = world.header_of(release_time, GasPrice(1), &in_block);
+    let first = world.header_of(release_time, &in_block);
     assert_eq!(first.releases, vec![release(&tx, ReleaseEffect::Released)]);
-    let early = world.header_of(release_time - 1, GasPrice(1), &in_block);
+    let early = world.header_of(release_time - 1, &in_block);
     assert!(early.releases.is_empty());
     assert_ne!(
         early.header.release_commitment,
@@ -566,7 +562,6 @@ fn test_a_queue_row_whose_sender_has_no_config_row_fails_the_block() {
             &world.storage,
             &world.params,
             GasAmount(u64::MAX),
-            GasPrice(1),
             START,
             &[]
         ),

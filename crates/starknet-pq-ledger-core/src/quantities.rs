@@ -1,11 +1,6 @@
-//! The protocol's quantities that are one number each, every one a type of its own so that
-//! none is taken for another: an amount of gas, a price per unit of gas and a price that is not
-//! zero. A price is not a
-//! balance or a fee, which are amounts of STRK ([`Amount`]); the fee of some gas at a price is
-//! [`GasAmount::checked_mul`].
+//! Gas and its price per unit. [`GasAmount::checked_mul`] gives the fee in STRK base units.
 
 use core::fmt;
-use core::num::NonZeroU128;
 
 use crate::decimal_string_json::decimal_string_json;
 use crate::encoding::{Decode, DecodeError, Encode, Reader};
@@ -71,24 +66,6 @@ pub const GAS_PRICE_BYTES: usize = 16;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct GasPrice(pub u128);
 
-impl GasPrice {
-    /// `self + other`, or `None` if the sum does not fit a `u128`.
-    pub const fn checked_add(self, other: Self) -> Option<Self> {
-        match self.0.checked_add(other.0) {
-            Some(sum) => Some(Self(sum)),
-            None => None,
-        }
-    }
-
-    /// `self - other`, or `None` if `other` is above `self`.
-    pub const fn checked_sub(self, other: Self) -> Option<Self> {
-        match self.0.checked_sub(other.0) {
-            Some(difference) => Some(Self(difference)),
-            None => None,
-        }
-    }
-}
-
 impl fmt::Display for GasPrice {
     /// The price in base units per unit of gas, as a plain integer.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -110,28 +87,6 @@ impl Decode for GasPrice {
 }
 
 decimal_string_json!(GasPrice);
-
-/// A [`GasPrice`] that is not zero, such as the least base price of a network.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct NonZeroGasPrice(NonZeroU128);
-
-impl NonZeroGasPrice {
-    /// One base unit per unit of gas, the least price there is.
-    pub const MIN: Self = Self(NonZeroU128::MIN);
-
-    /// `price`, or `None` if it is zero.
-    pub const fn new(price: GasPrice) -> Option<Self> {
-        match NonZeroU128::new(price.0) {
-            Some(price) => Some(Self(price)),
-            None => None,
-        }
-    }
-
-    /// The price.
-    pub const fn get(self) -> GasPrice {
-        GasPrice(self.0.get())
-    }
-}
 
 #[cfg(test)]
 #[path = "quantities_test.rs"]

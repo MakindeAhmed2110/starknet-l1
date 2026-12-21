@@ -59,12 +59,15 @@ sign here or in a second wallet.
 ## Accounts and Mint
 
 The wallet displays amounts in STRK. Enter STRK in Send, pasted lists and Mint, with up to
-18 decimal places. The signer and node still use integer base units (10¹⁸ per STRK).
+18 decimal places. The signer and node use integer base units (10¹⁸ per STRK).
+The wallet bids the network minimum per gas. Inclusion charges that rate times the gas
+used. Send shows both the estimated fee and the maximum if the transfer waits and all
+recipients need new records.
 
 - **Addresses.** An address is the hash of the original public key. Genesis funds only
   the faucet and the simulator source. Other accounts start empty with one key,
   no guardian and no delay. A single-signature payment to an existing
-  recipient costs 53,000 gas without metadata and 53,512 with it.
+  recipient costs 52,744 gas without metadata and 53,256 with it.
 - **Accounts made in the browser.** The wallet draws the seed with `crypto.getRandomValues`
   and stores it in this browser, with the address the seed gives. When the network accepts
   several signature schemes, pick one beside **Create an account** for the first account.
@@ -153,7 +156,7 @@ The wallet displays amounts in STRK. Enter STRK in Send, pasted lists and Mint, 
   increase applies immediately. A decrease or clear requires the current
   duration to have elapsed from the last change. Alerts persist until changed.
   Send includes the largest active watcher delay when previewing a payment.
-- **The faucet.** Account 0 pays for up to 1,000 STRK per mint and covers the fee.
+- **The faucet.** Account 0 pays the fee. Mint sends 10 STRK by default and up to 1,000 STRK.
   Only one mint can use the next nonce. A busy faucet retries in the next block, up to
   five attempts. The faucet and account 1 (the simulator source) each start with
   10 billion STRK at genesis.
@@ -174,10 +177,10 @@ refuses it when it is submitted, so the refusal is what there is to see.
   account itself, an explicit zero amount, or one using a nonce this wallet already submitted.
   You can open Send with an empty balance and Alert without the watcher role.
   A **Break it** list puts one fault in the transfer on purpose: an amount above the balance or of
-  0, a spent nonce or one ahead, a price below the network minimum, a replacement that does not
+  0, a spent nonce or one ahead, a price outside the network bounds, a replacement that does not
   outbid the pool transaction, a transfer of an account with a guardian signed by the owner
   alone, a broken signature or malformed bytes (`lib/faults.ts`).
-  Policy and Alert offer their own policy, level, nonce and fee faults.
+  In Policy you can test rejection of an excessive bid. The network maximum price does not apply to alerts.
 - **Testing policy limits.** In **Rules**, set the owner count independently of the guardian
   requirement, try a transfer delay over a week, repeat a rule or remove the last one. Zero
   owners and a required guardian means the guardian signs alone. Zero owners without a guardian
@@ -193,7 +196,8 @@ refuses it when it is submitted, so the refusal is what there is to see.
   The node checks the nonce, selected row, required roles, pending changes,
   balance and any competing submission. Account reads
   show chain state only. A locally pending transaction might have left the pool, so a retry can
-  succeed or return `REPLACEMENT_UNDERPRICED` with the competing hash. After sending, the sheet shows
+  succeed or return `REPLACEMENT_UNDERPRICED` or `REPLACEMENT_NOT_ALLOWED` with the competing hash.
+  After sending, the sheet shows
   the node's answer against the prediction, and Activity keeps the fault
   with the transaction. An answer the rules do not give is worth a look: the bug is in the node or
   in the wallet.

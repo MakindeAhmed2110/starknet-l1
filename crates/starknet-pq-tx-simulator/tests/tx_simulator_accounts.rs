@@ -4,10 +4,12 @@ use std::fs;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use starknet_pq_devnet::chain_params::{ChainParams, FUNDED_BALANCE, reward_address};
+use starknet_pq_devnet::chain_params::{
+    ChainParams, DEFAULT_FEE_PARAMS, FUNDED_BALANCE, reward_address,
+};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
-use starknet_pq_ledger_core::{GasPrice, NonZeroGasPrice};
+use starknet_pq_ledger_core::{FeeParams, GasPrice};
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::AccountRecord;
 use starknet_pq_p2p::transaction::{Nonce, SignatureScheme};
@@ -22,8 +24,8 @@ const PARAMS: ChainParams = ChainParams {
     network: NetworkId(46),
     // Tests run unoptimized but for the hash itself: a block every few hundred milliseconds.
     difficulty: 100_000,
+    fee_params: DEFAULT_FEE_PARAMS,
     // The scheme the devnet runs by default.
-    min_price: NonZeroGasPrice::MIN,
     schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
     block_interval_secs: 10,
     difficulty_period_blocks: None,
@@ -163,9 +165,10 @@ async fn test_two_simulators_fund_independent_accounts_and_reload_without_a_rese
 #[tokio::test]
 async fn the_simulator_refuses_a_price_its_funded_accounts_cannot_afford() {
     let mut simulator = tx_simulator_config(vec![], 0);
-    // The first cycle fits at 93,000 gas per order with just the owner. Counting
-    // the guardian too raises the budget to 143,000 gas per order and puts it over.
-    simulator.node.params.min_price = NonZeroGasPrice::new(GasPrice(1_200_000_000)).unwrap();
+    // At 0.002 STRK per gas, five owner-only orders fit the worker's 1,000 STRK balance.
+    // With the guardian, budgeting 142,744 gas per order takes 1,427.44 STRK in fees alone.
+    simulator.node.params.fee_params =
+        FeeParams::new(GasPrice(2_000_000_000_000_000), GasPrice(u128::MAX)).unwrap();
     let Err(error) = tx_simulator::launch(&simulator).await else {
         panic!("the simulator started without enough funds for its first cycle");
     };

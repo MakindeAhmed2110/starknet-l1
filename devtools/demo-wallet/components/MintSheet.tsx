@@ -5,9 +5,9 @@ import { errorText } from "@/lib/errorText";
 import { useEffect, useRef, useState } from "react";
 
 import { type ActiveAccount, fundedKeyRef } from "@/lib/accounts";
-import { describeAmountInputError, formatAmount, formatStrkValue, offeredPrice, parseAmountInput } from "@/lib/amounts";
+import { describeAmountInputError, formatAmount, formatStrkValue, parseAmountInput } from "@/lib/amounts";
 import { DEFAULT_MINT_AMOUNT, MAX_MINT_AMOUNT, MAX_MINT_ATTEMPTS, isFaucetBusy } from "@/lib/faucet";
-import type { AccountState, NodeApi } from "@/lib/nodeApi";
+import type { AccountState, FeeParams, NodeApi } from "@/lib/nodeApi";
 import { type SentTransaction, describeSent } from "@/lib/sentLog";
 import type { SignerClient } from "@/lib/signer/signerClient";
 import { waitForNewHead } from "@/lib/waitForHead";
@@ -16,12 +16,12 @@ interface MintSheetProps {
   api: NodeApi;
   signer: SignerClient;
   networkId: number;
+  feeParams: FeeParams;
   schemes: readonly string[];
   /** The funded index of the faucet that pays the mint. */
   faucetIndex: number;
   /** The network's block interval in seconds: how long to wait for a block. */
   blockIntervalSeconds: number;
-  /** The network's transfer delays, when the node reports them. */
   /** The account that receives the mint. */
   me: ActiveAccount;
   /** Whether that account has a record yet: a first mint creates it. */
@@ -105,15 +105,13 @@ export function MintSheet(props: MintSheetProps) {
         const request = {
           network: props.networkId,
           nonce: faucetState.nonce,
-          price: offeredPrice(head.nextBasePrice),
-          priority: "1",
+          price: props.feeParams.minPrice,
           transfers: [{ recipient: props.me.address, amount: parsed.amount }],
         };
         const preview = await props.signer.previewTransfer(
           faucetKey,
           request,
           props.meExists ? [] : [props.me.address],
-          head.nextBasePrice,
           faucetState.balance,
         );
         if (preview.balanceAfter === null) {

@@ -1,9 +1,6 @@
 use std::collections::{BTreeSet, HashSet};
 
-use crate::{
-    FAKE_NETWORK, FakeTxGenerator, MAX_FAKE_PRICE, MAX_FAKE_PRIORITY, MIN_FAKE_PRICE,
-    funded_action_record,
-};
+use crate::{FAKE_NETWORK, FakeTxGenerator, MAX_FAKE_PRICE, MIN_FAKE_PRICE, funded_action_record};
 use starknet_pq_ledger_core::{
     AccountPolicy, Action, Address, BoundedVec, Delay, GasPrice, Nonce, SchemeSet, SignatureScheme,
     TransactionVersion, Triplet, TripletIndex, action_max_cost, action_max_gas,
@@ -82,25 +79,17 @@ fn test_generated_bodies_cover_the_documented_ranges() {
     let mut nonces = BTreeSet::new();
     let mut transfer_counts = BTreeSet::new();
     let mut prices = BTreeSet::new();
-    let mut priorities = BTreeSet::new();
     let (mut num_changes, mut num_transfer_actions) = (0, 0);
     for _ in 0..200 {
         let body = generator.tx_body(&account);
         nonces.insert(*body.nonce);
         prices.insert(body.price.0);
-        priorities.insert(body.priority.0);
         assert_eq!(body.version, TransactionVersion::V1);
         assert_eq!(body.sender, account.address());
         assert_eq!(body.check(SchemeSet::single(generator.scheme())), Ok(()));
         assert!(
             (MIN_FAKE_PRICE..=MAX_FAKE_PRICE).contains(&body.price),
             "price {}",
-            body.price
-        );
-        assert!(
-            body.priority <= MAX_FAKE_PRIORITY && body.priority < body.price,
-            "priority {} at price {}",
-            body.priority,
             body.price
         );
         match &body.action {
@@ -124,7 +113,6 @@ fn test_generated_bodies_cover_the_documented_ranges() {
     assert_eq!(nonces, BTreeSet::from([0, 1, 2, 3]));
     assert_eq!(transfer_counts, BTreeSet::from([1, 2, 3]));
     assert_eq!(prices, (1..=10).collect());
-    assert_eq!(priorities, (0..=9).collect());
     assert!(num_changes > 0 && num_transfer_actions > num_changes);
 }
 
@@ -238,7 +226,6 @@ fn test_a_tx_body_with_a_chosen_action_keeps_it_and_draws_the_rest_in_range() {
         (&owner, change),
     ];
     let mut prices = BTreeSet::new();
-    let mut priorities = BTreeSet::new();
     for nonce in 0..100 {
         for (account, action) in &actions {
             let body = generator.tx_body_with(account, Nonce(nonce), action.clone());
@@ -248,11 +235,9 @@ fn test_a_tx_body_with_a_chosen_action_keeps_it_and_draws_the_rest_in_range() {
             assert_eq!(&body.action, action);
             assert_eq!(body.check(SchemeSet::single(generator.scheme())), Ok(()));
             prices.insert(body.price.0);
-            priorities.insert(body.priority.0);
         }
     }
     assert_eq!(prices, (1..=10).collect());
-    assert_eq!(priorities, (0..=9).collect());
     // Signed by its sender, the alert carries the signature of the watchtower's own key.
     let alert = generator.tx_body_with(
         &watchtower,

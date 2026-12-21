@@ -1,6 +1,6 @@
 use proptest::prelude::*;
 
-use crate::quantities::{GasAmount, GasPrice, NonZeroGasPrice};
+use crate::quantities::{GasAmount, GasPrice};
 use crate::transaction::Amount;
 use crate::{DecodeError, Encode, decode_exact};
 
@@ -111,38 +111,9 @@ fn test_rejects_a_gas_price_of_15_or_17_bytes() {
 }
 
 #[test]
-fn test_a_gas_price_checked_add_gives_the_sum_up_to_the_largest_u128_and_none_past_it() {
-    assert_eq!(
-        GasPrice(u128::MAX - 1).checked_add(GasPrice(1)),
-        Some(GasPrice(u128::MAX))
-    );
-    assert_eq!(GasPrice(u128::MAX).checked_add(GasPrice(1)), None);
-}
-
-#[test]
-fn test_a_gas_price_checked_sub_gives_the_difference_down_to_zero_and_none_below_it() {
-    assert_eq!(GasPrice(7).checked_sub(GasPrice(7)), Some(GasPrice(0)));
-    assert_eq!(GasPrice(7).checked_sub(GasPrice(8)), None);
-}
-
-#[test]
 fn test_a_gas_price_displays_as_its_number() {
     assert_eq!(GasPrice(u128::MAX).to_string(), u128::MAX.to_string());
     assert_eq!(GasPrice(0).to_string(), "0");
-}
-
-#[test]
-fn test_a_non_zero_gas_price_holds_every_price_but_zero() {
-    assert_eq!(NonZeroGasPrice::new(GasPrice(0)), None);
-    assert_eq!(
-        NonZeroGasPrice::new(GasPrice(1)).map(NonZeroGasPrice::get),
-        Some(GasPrice(1))
-    );
-    assert_eq!(
-        NonZeroGasPrice::new(GasPrice(u128::MAX)).map(NonZeroGasPrice::get),
-        Some(GasPrice(u128::MAX))
-    );
-    assert_eq!(NonZeroGasPrice::MIN.get(), GasPrice(1));
 }
 
 proptest! {

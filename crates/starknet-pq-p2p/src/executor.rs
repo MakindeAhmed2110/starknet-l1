@@ -17,11 +17,10 @@
 //! §4.1): a transfer to an address with no record creates the record and pays for it. A record
 //! exists exactly when it is not the empty one, since amounts and the reward are positive.
 //!
-//! What a transaction pays (design §4.2, §6.4): its gas at the block's base price, which is
-//! burned, and its gas at its priority fee, which goes to the block's producer.
+//! The reward address receives the subsidy and every transaction fee after execution.
 
 use hashlink::LruCache;
-use starknet_pq_ledger_core::{GasAmount, GasPrice};
+use starknet_pq_ledger_core::GasAmount;
 use std::hash::RandomState;
 
 use crate::block::BlockHeader;
@@ -34,8 +33,7 @@ use crate::storage::{AccountRecord, BlockUndo, StateRow, StateStorage, WriteOp};
 use crate::transaction::{Amount, TxBody};
 use crate::transfer_status::TransferStatusEntry;
 use crate::tx_execution::{
-    ExecutionParams, Pricing, ResolvedSigners, Signers, TxFailure, TxOutcome, execute_signed_tx,
-    execute_tx,
+    ExecutionParams, ResolvedSigners, Signers, TxFailure, TxOutcome, execute_signed_tx, execute_tx,
 };
 use crate::tx_list_entry::TxListEntry;
 
@@ -52,7 +50,7 @@ pub enum StateFailure {
     GasAboveLimit,
     /// The header's [`release_commitment`] differs from the digest of the final release outcomes.
     ReleaseCommitmentMismatch { expected: Digest },
-    /// A sum over the block's transactions, of their gas or of their priority fees, would
+    /// A sum over the block's transactions, of their gas or of their fees, would
     /// overflow at the transaction at `index`; or, with `index` the number of transactions, the
     /// producer's income or its balance once credited would.
     Overflow { index: usize },
@@ -74,13 +72,13 @@ pub struct BlockFields {
     /// release phase.
     pub release_commitment: Digest,
     /// What the transactions the block holds pay its reward address above the block reward
-    /// (design §6.4): the sum over them of gas times priority fee, at most `u128::MAX`.
-    pub priority_fees: Amount,
+    /// (design §6.4): the sum over them of gas times price, at most `u128::MAX`.
+    pub fees: Amount,
     /// The indices, ascending, of the transactions of the selection that the block leaves
     /// out. It holds the others, in the selection's order.
     pub left_out: Vec<usize>,
     /// The indices, ascending, of those of `left_out` that failed a rule of execution. The
-    /// others passed and did not fit: the gas limit, or the sum of the priority fees.
+    /// others passed and did not fit: the gas limit, or the sum of the fees.
     pub failed: Vec<usize>,
 }
 
@@ -150,9 +148,6 @@ impl Executor {
         header: &BlockHeader,
         transactions: &[SignedBody<'_>],
     ) -> Result<AppliedBlock, StateFailure> {
-        let pricing = Pricing::InBlock {
-            base_price: header.base_price,
-        };
         let mut state = BlockState::new(self, storage);
         let releases = run_release_phase(&mut state, params, header.timestamp)
             .map_err(|failure| StateFailure::Release { failure })?;
@@ -161,7 +156,7 @@ impl Executor {
             block_totals,
             signers,
             delayed_requests,
-        } = execute_transactions(&mut state, params, pricing, header.timestamp, transactions)?;
+        } = execute_transactions(&mut state, params, header.timestamp, transactions)?;
         close_block(&mut state, rules, block_gas_limit, header, block_totals)?;
         let (rows, rows_before) = state.into_rows();
         let block_hash = header.hash();
@@ -197,14 +192,11 @@ impl Executor {
         })
     }
 
-    /// The block a producer builds after the head from `selection`, stamped `now`, in seconds
-    /// since the Unix epoch, at `base_price`: which of the selection it holds, and what
-    /// [`Self::apply_kinds`] requires of its header. The release phase runs, then the
-    /// selection in order, once, each transaction against the state the phase and the ones
-    /// the block holds left. A transaction that fails there is left out, with nothing it
-    /// wrote kept, and so is one whose priority fee would overflow the sum of the block's.
-    /// The first transaction whose gas would take the block's above `block_gas_limit` is left
-    /// out with every one after it. Nothing is written.
+    /// Builds a candidate at `now` (Unix seconds) without committing state.
+    /// Runs releases first, then considers `selection` in order at
+    /// each transaction's signed price. Skips failed transactions and fees that would
+    /// overflow the block total. Stops at the first transaction that exceeds the
+    /// remaining gas budget.
     ///
     /// # Errors
     ///
@@ -215,23 +207,20 @@ impl Executor {
         storage: &impl StateStorage,
         params: &ExecutionParams,
         block_gas_limit: GasAmount,
-        base_price: GasPrice,
         now: u64,
         selection: &[SignedBody<'_>],
     ) -> Result<BlockFields, StateFailure> {
         let mut state = BlockState::new(self, storage);
         let releases = run_release_phase(&mut state, params, now)
             .map_err(|failure| StateFailure::Release { failure })?;
-        let pricing = Pricing::InBlock { base_price };
         let mut gas = GasAmount(0);
-        let mut priority_fees = Amount(0);
+        let mut fees = Amount(0);
         let mut left_out = Vec::new();
         let mut failed = Vec::new();
         for (index, transaction) in selection.iter().enumerate() {
             let Ok(outcome) = execute_tx(
                 &mut state,
                 params,
-                pricing,
                 now,
                 transaction.body,
                 transaction.signers,
@@ -244,8 +233,8 @@ impl Executor {
             let gas_with = gas
                 .checked_add(outcome.gas)
                 .filter(|gas_with| *gas_with <= block_gas_limit);
-            let priority_fees_with = priority_fees.checked_add(outcome.priority_fee);
-            let (Some(gas_with), Some(priority_fees_with)) = (gas_with, priority_fees_with) else {
+            let fees_with = fees.checked_add(outcome.fee);
+            let (Some(gas_with), Some(fees_with)) = (gas_with, fees_with) else {
                 // The transaction passed and is not held: its writes, the ones since the
                 // checkpoint its execution made, are taken back.
                 state.rollback();
@@ -256,12 +245,12 @@ impl Executor {
                 }
                 continue;
             };
-            (gas, priority_fees) = (gas_with, priority_fees_with);
+            (gas, fees) = (gas_with, fees_with);
         }
         Ok(BlockFields {
             gas_used: gas,
             release_commitment: release_commitment(&outcomes_of(&releases)),
-            priority_fees,
+            fees,
             left_out,
             failed,
         })
@@ -285,12 +274,9 @@ impl Executor {
             .map_err(|failure| StateFailure::Release { failure })
     }
 
-    /// Checks one transaction of the account design against the state at the head, as
-    /// admission does (design §4.4 step 4): every rule of [`crate::tx_execution`], with the
-    /// most the transaction can pay in place of its fee, in a block that would be stamped
-    /// `now`, in seconds since the Unix epoch. No release phase runs first: the check is
-    /// against the head's state as it is. Returns what it would take: its gas at the head's
-    /// state, and whether it would wait. Nothing is written.
+    /// Reports gas, fee and any release time for admission at the current head
+    /// (design §4.4 step 4). Uses `now` in Unix seconds without running releases or
+    /// applying the transaction.
     pub fn check_kind_at_head(
         &self,
         storage: &impl StateStorage,
@@ -313,7 +299,7 @@ impl Executor {
         signers: &Signers,
     ) -> Result<TxOutcome, TxFailure> {
         let mut state = BlockState::new(self, storage);
-        execute_tx(&mut state, params, Pricing::AtMost, now, body, signers)
+        execute_tx(&mut state, params, now, body, signers)
     }
 
     /// The state writes of a valid block followed by its undo record.
@@ -383,8 +369,8 @@ struct BlockTotals {
     num_txs: usize,
     /// The sum of their gas.
     gas_sum: GasAmount,
-    /// The sum of the producer's part of their fees.
-    priority_fees: Amount,
+    /// The sum of all transaction fees.
+    fees: Amount,
 }
 
 /// What the transactions of a block came to: their totals, the keys that signed each, and
@@ -395,34 +381,27 @@ struct ExecutedTransactions {
     delayed_requests: Vec<(TxHash, u64)>,
 }
 
-/// Executes `transactions` in order against `state`, in a block stamped `now` under `pricing`,
+/// Executes `transactions` in order against `state`, in a block stamped `now`,
 /// and returns what they came to, or the failure of the first that fails.
 fn execute_transactions(
     state: &mut BlockState<'_, impl StateStorage>,
     params: &ExecutionParams,
-    pricing: Pricing,
     now: u64,
     transactions: &[SignedBody<'_>],
 ) -> Result<ExecutedTransactions, StateFailure> {
     let mut gas_sum = GasAmount(0);
-    let mut priority_fees = Amount(0);
+    let mut fees = Amount(0);
     let mut signers = Vec::with_capacity(transactions.len());
     let mut delayed_requests = Vec::new();
     for (index, transaction) in transactions.iter().enumerate() {
-        let (outcome, tx_signers) = execute_signed_tx(
-            state,
-            params,
-            pricing,
-            now,
-            transaction.body,
-            transaction.signers,
-        )
-        .map_err(|failure| StateFailure::Tx { index, failure })?;
+        let (outcome, tx_signers) =
+            execute_signed_tx(state, params, now, transaction.body, transaction.signers)
+                .map_err(|failure| StateFailure::Tx { index, failure })?;
         gas_sum = gas_sum
             .checked_add(outcome.gas)
             .ok_or(StateFailure::Overflow { index })?;
-        priority_fees = priority_fees
-            .checked_add(outcome.priority_fee)
+        fees = fees
+            .checked_add(outcome.fee)
             .ok_or(StateFailure::Overflow { index })?;
         signers.push(tx_signers);
         if let Some(release_time) = outcome.release_time {
@@ -432,7 +411,7 @@ fn execute_transactions(
     let block_totals = BlockTotals {
         num_txs: transactions.len(),
         gas_sum,
-        priority_fees,
+        fees,
     };
     Ok(ExecutedTransactions {
         block_totals,
@@ -468,13 +447,13 @@ fn close_block(
     if header.gas_used > block_gas_limit {
         return Err(StateFailure::GasAboveLimit);
     }
-    // The reward and the priority fees are credited after the transactions: the producer
+    // The reward and the fees are credited after the transactions: the producer
     // cannot spend them in the same block.
     let overflow = StateFailure::Overflow {
         index: block_totals.num_txs,
     };
     let income = block_totals
-        .priority_fees
+        .fees
         .checked_add(rules.block_reward(header))
         .ok_or(overflow)?;
     let mut producer = state.account(header.reward_address);

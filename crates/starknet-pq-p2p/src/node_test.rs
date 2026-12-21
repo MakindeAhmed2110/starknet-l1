@@ -2,9 +2,9 @@
 
 use starknet_pq_ledger_core::{
     AccountPolicy, AccountPolicyState, BoundedVec, DELAYED_ROW_GAS, DecodeError, Delay,
-    Encode as _, GasAmount, GasPrice, LogicalKey, Metadata, NetworkId, NonZeroGasPrice,
-    PreparationError, RoleLists, SignaturePosition, SignatureScheme, SignerError, SigningKey,
-    Triplet, TripletIndex, TxBodyError, decode_exact,
+    Encode as _, FeeParams, GasAmount, GasPrice, LogicalKey, Metadata, NetworkId, PreparationError,
+    RoleLists, SignaturePosition, SignatureScheme, SignerError, SigningKey, Triplet, TripletIndex,
+    TxBodyError, decode_exact,
 };
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
 use std::collections::{HashSet, VecDeque};
@@ -29,15 +29,15 @@ use crate::proven_range::ProvenRange;
 use crate::release_outcome::{
     FinalRelease, ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment,
 };
+use crate::rules::FixedTargetRules;
 use crate::rules::test_support::{TEST_CHAIN_ID, rules};
-use crate::rules::{BasePriceRule, FixedTargetRules};
 use crate::scheme_set::SchemeSet;
 use crate::storage::{
     BlockUndo, DelayedTransfer, DelayedTransferKey, MemoryStorage, StateStorage, WatcherState,
 };
 use crate::transaction::size_bytes;
 use crate::transaction::test_support::{
-    MAX_BASE_PRICE, TEST_NETWORK, TEST_SCHEME, address, body, forged, gas_of, one_transfer_gas,
+    TEST_NETWORK, TEST_SCHEME, address, body, forged, gas_of, one_transfer_gas,
     one_transfer_gas_creating, signed_by, signing_key, transaction,
 };
 use crate::transaction::test_support::{configured, first_row, policy};
@@ -62,9 +62,6 @@ pub(super) const REWARD: u128 = 1_000_000;
 pub(super) const FUNDS: u128 = 10_000_000;
 
 /// The gas of a test transaction (one transfer) whose recipient has a record, as a `u128`.
-/// The test rules hold the base price at 1, so a transaction at priority `t` costs its sender
-/// `(1 + t) × gas()` on top of the amount it sends, of which `t × gas()` goes to the block's
-/// producer.
 pub(super) fn gas() -> u128 {
     u128::from(one_transfer_gas().0)
 }
@@ -291,25 +288,8 @@ pub(super) fn announce<S: Storage>(
     node.drain_actions()
 }
 
-fn node_above_minimum(mut config: NodeConfig) -> TestNode {
-    config.genesis.base_price = GasPrice(2);
-    node_with(config)
-}
-
-fn block_above_minimum(parent: BlockHash, txs: &[&Transaction], salt: u64) -> RelayedBlock {
-    let mut block = block_on(parent, txs, salt);
-    block.header.base_price = GasPrice(2);
-    mined_again(block)
-}
-
 fn bid(from: u8, to: u8, price: u128) -> Transaction {
-    signed_by(
-        from,
-        TxBody {
-            price: GasPrice(price),
-            ..body(from, 0, 0, to, 100)
-        },
-    )
+    transaction(from, 0, price, to, 100)
 }
 
 pub(super) fn balance(node: &TestNode, seed: u8) -> u128 {
@@ -980,22 +960,22 @@ fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
 }
 
 #[test]
-fn a_bid_below_the_minimum_cannot_compete_or_trigger_signature_verification() {
+fn an_out_of_bounds_bid_cannot_compete_or_trigger_signature_verification() {
     let mut config = funded(&[(1, FUNDS)]);
-    config.genesis.base_price = GasPrice(7);
-    let rules = FixedTargetRules {
-        base_price: BasePriceRule::constant(NonZeroGasPrice::new(GasPrice(7)).unwrap()),
-        ..rules()
-    };
-    let mut node = Node::new(config, MemoryStorage::new(), rules, NOW).unwrap();
+    config.fee_params = FeeParams::new(GasPrice(7), GasPrice(10)).unwrap();
+    let mut node = node_with(config);
     let incumbent = bid(1, 2, 7);
     let hash = incumbent.tx_hash(TEST_NETWORK);
     assert_eq!(node.submit_transaction(incumbent, NOW), SubmitOutcome::Pool);
-    let underpriced = bid(1, 2, 6);
-    assert_eq!(
-        node.submit_transaction(underpriced, NOW),
-        SubmitOutcome::NeverIncludable(TxFailure::PriceBelowMinimum)
-    );
+    for (price, reason) in [
+        (6, TxFailure::PriceBelowMinimum),
+        (11, TxFailure::PriceAboveMaximum),
+    ] {
+        assert_eq!(
+            node.submit_transaction(bid(1, 2, price), NOW),
+            SubmitOutcome::NeverIncludable(reason)
+        );
+    }
     assert_eq!(node.metrics().signatures_verified, 1);
     assert!(node.pool().get(hash).unwrap().checked_bid.is_none());
 }
@@ -1055,7 +1035,7 @@ fn a_network_of_two_schemes_admits_both_and_puts_them_in_one_block() {
         ));
     }
 
-    // Both pay the same priority; the template takes both, and the block mined on it joins
+    // Both pay the same price; the template takes both, and the block mined on it joins
     // the chain.
     let template = node.request_template(NOW + 1).unwrap().clone();
     let mut tx_hashes = listed_tx_hashes(&template.tx_list);
@@ -1153,7 +1133,7 @@ fn a_same_nonce_transaction_that_misses_the_margin_is_refused_before_its_authori
     let signatures_verified = node.metrics().signatures_verified;
     let txs_refused = node.metrics().txs_refused;
 
-    // The same price and priority to another recipient: it would not replace the pool's, so
+    // The same price to another recipient: it would not replace the pool's, so
     // it goes no further. Nothing of it is kept, nothing is verified and nobody is told.
     let rival = transaction(1, 0, 10, 3, 100);
     let actions = deliver(&mut node, peer, &rival);
@@ -1372,19 +1352,9 @@ fn a_sufficient_bid_replaces_and_discards_the_old_transaction() {
     deliver(&mut node, peer, &cheap);
     // Not enough of a bump (10% is required): refused, with nothing of it kept.
     let barely = transaction(1, 0, 10, 3, 100);
-    // A lower priority.
+    // A lower price.
     let lower = transaction(1, 0, 5, 2, 100);
-    // A priority up by the margin, 10 to 12, under the same price: both fields must rise by it.
-    let priority_only = signed_by(
-        1,
-        TxBody {
-            priority: GasPrice(12),
-            ..cheap.body.clone()
-        },
-    );
-    // A priority up by the margin under a price that is not: 13 to 14 is under 10%.
-    let price_short = transaction(1, 0, 11, 2, 100);
-    for refused in [&barely, &lower, &priority_only, &price_short] {
+    for refused in [&barely, &lower] {
         deliver(&mut node, peer, refused);
         assert_eq!(
             node.pool().of_sender(address(1)),
@@ -1392,9 +1362,8 @@ fn a_sufficient_bid_replaces_and_discards_the_old_transaction() {
         );
         assert!(!node.storage().has_tx(refused.tx_hash(TEST_NETWORK)));
     }
-    assert_eq!(node.metrics().txs_refused, 4);
-    // Both up by the margin (the price 13 to 15, the priority 10 to 12): it takes the pool
-    // slot and removes the old transaction.
+    assert_eq!(node.metrics().txs_refused, 2);
+    // The higher bid displaces the incumbent.
     let dear = transaction(1, 0, 12, 2, 100);
     let actions = deliver(&mut node, peer, &dear);
     assert_eq!(
@@ -1415,14 +1384,8 @@ fn a_transaction_held_only_for_a_pending_block_does_not_compete_on_head_change()
     let (peer, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let pooled = transaction(1, 0, 10, 2, 100);
     deliver(&mut node, peer, &pooled);
-    // The rival raises only priority. The pending block still needs the refused copy.
-    let rival = signed_by(
-        1,
-        TxBody {
-            priority: GasPrice(12),
-            ..pooled.body.clone()
-        },
-    );
+    // The pending block still needs the refused copy at the same price.
+    let rival = transaction(1, 0, 10, 2, 101);
     let never_arrives = transaction(3, 0, 2, 2, 1);
     let pending = block_on(node.head().hash, &[&rival, &never_arrives], 9);
     announce(&mut node, peer, &pending);
@@ -1483,7 +1446,7 @@ fn a_full_pool_admits_only_a_price_above_its_lowest() {
     assert!(node.pool().contains(high.tx_hash(TEST_NETWORK)));
     assert!(!node.pool().contains(low.tx_hash(TEST_NETWORK)));
     assert!(!node.storage().has_tx(low.tx_hash(TEST_NETWORK)));
-    // Below the last evicted priority fee: refused.
+    // The bid is below the last evicted price.
     let cheap = transaction(4, 0, 4, 9, 1);
     deliver(&mut node, peer, &cheap);
     assert!(!node.pool().contains(cheap.tx_hash(TEST_NETWORK)));
@@ -2130,9 +2093,7 @@ fn a_block_whose_transactions_are_held_is_forwarded_validated_and_applied() {
     assert_eq!(node.head().hash, block.hash());
     assert_eq!(node.head().height, Height(1));
 
-    // The state: the amount moved; the base fee (the gas at the base price of 1) burned; the
-    // priority fee (the gas at 2) and the reward credited to the producer.
-    assert_eq!(balance(&node, 1), FUNDS - 100 - 3 * gas());
+    assert_eq!(balance(&node, 1), FUNDS - 100 - 2 * gas());
     assert_eq!(nonce(&node, 1), 1);
     assert_eq!(balance(&node, 2), FUNDS + 100);
     assert_eq!(balance(&node, PRODUCER), REWARD + 2 * gas());
@@ -2821,12 +2782,10 @@ fn applying_a_block_reads_each_account_it_touches_once() {
         node.storage().num_account_reads.get(),
         num_account_reads + 4
     );
-    // The block did what it says: the payments, and the fee of the second at the base price
-    // of 1 and its priority of 2.
     assert_eq!(*node.account(address(7)).balance, 5);
     assert_eq!(
         *node.account(address(2)).balance,
-        FUNDS + 100 - 5 - 3 * gas_creating()
+        FUNDS + 100 - 5 - 2 * gas_creating()
     );
 }
 
@@ -4524,16 +4483,6 @@ fn header_violations_disconnect_the_relayer() {
         (
             mined_again(RelayedBlock {
                 header: BlockHeader {
-                    base_price: GasPrice(2),
-                    ..good.header
-                },
-                ..good.clone()
-            }),
-            DisconnectReason::WrongBasePrice,
-        ),
-        (
-            mined_again(RelayedBlock {
-                header: BlockHeader {
                     difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
                     ..good.header
                 },
@@ -4643,14 +4592,6 @@ fn a_header_that_fails_is_refused_before_the_hash_list_is_looked_at() {
             },
             DisconnectReason::WrongTarget,
         ),
-        (
-            rules(),
-            BlockHeader {
-                base_price: GasPrice(2),
-                ..block_on(BlockHash::default(), &[], 1).header
-            },
-            DisconnectReason::WrongBasePrice,
-        ),
     ];
     for (consensus_rules, header, reason) in cases {
         let mut node = Node::new(
@@ -4679,45 +4620,34 @@ fn a_header_that_fails_is_refused_before_the_hash_list_is_looked_at() {
 
 #[test]
 fn blocks_breaking_a_rule_on_their_transactions_are_invalid_without_penalty() {
-    let mut node = node_above_minimum(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]));
+    let mut node = node_with(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]));
     let peer = pool_peer(&mut node, 1);
     let first = transaction(1, 0, 2, 2, 100);
     deliver(&mut node, peer, &first);
 
     // The header's `gas_used` is above the block gas limit.
-    let mut over_limit = block_above_minimum(node.head().hash, &[&first], 1);
+    let mut over_limit = block_on(node.head().hash, &[&first], 1);
     over_limit.header.gas_used = GasAmount(node.config().block_gas_limit.0 + 1);
     let over_limit = mined_again(over_limit);
     assert!(announce(&mut node, peer, &over_limit).is_empty());
     assert_eq!(node.metrics().invalid_blocks, 1);
 
-    // A transaction whose price is below the block's base price.
-    let low_bid = bid(2, 3, 1);
-    deliver(&mut node, peer, &low_bid);
-    let block = block_above_minimum(node.head().hash, &[&low_bid], 3);
-    assert!(announce(&mut node, peer, &block).is_empty());
-    assert_eq!(node.metrics().invalid_blocks, 2);
-    assert_eq!(node.head().height, Height::GENESIS);
-
     // A child of a block that failed stateless validation is invalid too, without a header
     // request: the parent is not unknown, it is known to be invalid.
-    let child = block_above_minimum(block.hash(), &[], 9);
+    let child = block_on(over_limit.hash(), &[], 9);
     assert!(announce(&mut node, peer, &child).is_empty());
-    assert_eq!(node.metrics().invalid_blocks, 3);
+    assert_eq!(node.metrics().invalid_blocks, 2);
 
-    // A rule that fails only once the missing transaction arrives: its price is below the
-    // block's base price.
-    let late_low_bid = bid(3, 2, 1);
-    let late = block_above_minimum(node.head().hash, &[&late_low_bid], 4);
-    announce(&mut node, peer, &late);
-    assert!(node.pending().contains(late.hash()));
-    node.handle_message(peer, txs_reply(&[&late_low_bid]), NOW);
-    assert!(node.pending().is_empty());
-    assert_eq!(node.metrics().invalid_blocks, 4);
+    // Seed a stored body below the network minimum. Admission would refuse it.
+    let underpriced = transaction(2, 0, 0, 1, 100);
+    let block = block_on(node.head().hash, &[&underpriced], 2);
+    node.storage.write(vec![WriteOp::PutTx {
+        tx_hash: underpriced.tx_hash(TEST_NETWORK),
+        transaction: underpriced,
+    }]);
+    assert!(announce(&mut node, peer, &block).is_empty());
+    assert_eq!(node.metrics().invalid_blocks, 3);
     assert_eq!(node.num_peers(), 1);
-    assert_eq!(node.metrics().state_invalid_blocks, 0);
-    // The transaction itself is fine: it went to the pool.
-    assert!(node.pool().contains(late_low_bid.tx_hash(TEST_NETWORK)));
 }
 
 #[test]
@@ -5096,7 +5026,7 @@ fn a_competing_block_is_stored_unvalidated_and_adopted_when_its_branch_is_heavie
         ),
         (3, 2)
     );
-    assert_eq!(balance(&node, 1), FUNDS - 500 - 3 * gas());
+    assert_eq!(balance(&node, 1), FUNDS - 500 - 2 * gas());
     assert_eq!(balance(&node, 2), FUNDS, "the reverted payment is gone");
     assert_eq!(balance(&node, 3), FUNDS + 500);
     assert_eq!(balance(&node, PRODUCER), 2 * REWARD + 2 * gas());
@@ -5713,27 +5643,6 @@ fn synced_headers_are_checked_for_their_target_before_anything_is_fetched() {
 }
 
 #[test]
-fn synced_headers_are_checked_for_their_base_price_before_anything_is_fetched() {
-    let mut node = new_node();
-    // The peer claims exactly the work of the one block it then shows.
-    connect_with_work(&mut node, 1, true, Work::from(4));
-    let mut block = block_on(node.head().hash, &[], 1);
-    block.header.base_price.0 += 1;
-    node.handle_message(
-        PeerId(1),
-        Message::Headers(vec![with_aux_pow(block.header)]),
-        NOW,
-    );
-    let actions = node.drain_actions();
-    assert_eq!(
-        disconnects(&actions),
-        vec![(PeerId(1), DisconnectReason::WrongBasePrice)]
-    );
-    // The hash list of a block whose header fails is never asked for.
-    assert_eq!(messages_to(&actions, PeerId(1)), vec![]);
-}
-
-#[test]
 fn synced_headers_are_checked_for_a_timestamp_after_their_parents() {
     // One second after the parent passes; the parent's own second does not.
     for (salt, expected) in [
@@ -6045,16 +5954,13 @@ fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
     let found = mine_candidate(&mut node, address(PRODUCER), NOW + 3);
     assert_eq!(found.header, template.header(address(PRODUCER)));
     assert_eq!(balance(&node, 1), 400);
-    assert_eq!(
-        balance(&node, PRODUCER),
-        REWARD - 400 - 3 * gas_creating() + REWARD + 2 * gas_creating()
-    );
+    assert_eq!(balance(&node, PRODUCER), 2 * REWARD - 400);
     assert!(node.pool().is_empty());
 }
 
 #[test]
 fn a_template_takes_pool_transactions_by_price_and_an_own_block_goes_to_all_peers() {
-    let mut node = node_above_minimum(with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])));
+    let mut node = node_with(with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])));
     let (pool, observer) = (pool_peer(&mut node, 1), plain_peer(&mut node, 2));
     let (low, high, at_minimum, cheaper) = (
         transaction(1, 0, 2, 9, 1),
@@ -6066,16 +5972,18 @@ fn a_template_takes_pool_transactions_by_price_and_an_own_block_goes_to_all_peer
         node.submit_transaction((*tx).clone(), NOW);
     }
     let template = node.request_template(NOW + 1).unwrap().clone();
-    // Only the two bids that cover this block's base price compete, highest tip first.
+    // All three bids compete, including the minimum. The first creates account 9.
     assert_eq!(
         listed_tx_hashes(&template.tx_list),
-        vec![high.tx_hash(TEST_NETWORK), low.tx_hash(TEST_NETWORK)]
+        vec![
+            high.tx_hash(TEST_NETWORK),
+            low.tx_hash(TEST_NETWORK),
+            at_minimum.tx_hash(TEST_NETWORK)
+        ]
     );
-    // Both pay account 9, which has no record: the first one in the block creates it, the
-    // second one finds it. The header's `gas_used` is the selection executed in order.
     assert_eq!(
         template.header(address(PRODUCER)).gas_used,
-        GasAmount(one_transfer_gas_creating().0 + one_transfer_gas().0)
+        GasAmount(one_transfer_gas_creating().0 + 2 * one_transfer_gas().0)
     );
     assert_eq!(
         template.header(address(PRODUCER)).tx_list_commitment,
@@ -6092,16 +6000,12 @@ fn a_template_takes_pool_transactions_by_price_and_an_own_block_goes_to_all_peer
     assert!(messages_to(&actions, pool).contains(&announced));
     assert!(messages_to(&actions, observer).contains(&announced));
     assert_eq!(node.head().hash, block_hash);
-    assert_eq!(balance(&node, 9), 2);
+    assert_eq!(balance(&node, 9), 102);
     assert_eq!(
         balance(&node, PRODUCER),
-        REWARD + 5 * gas_creating() + 2 * gas()
+        REWARD + 5 * gas_creating() + 3 * gas()
     );
-    // The bid at the minimum stays in the pool while the base price remains higher.
-    let next_template = node.template().unwrap();
-    assert_eq!(next_template.parent_hash, block_hash);
-    assert!(next_template.tx_list.is_empty());
-    assert!(node.pool().contains(at_minimum.tx_hash(TEST_NETWORK)));
+    assert!(node.pool().is_empty());
 }
 
 #[test]
@@ -7134,10 +7038,6 @@ impl ConsensusRules for ReadsTheParentsParent {
             .then_some(CompactTarget::EASIEST)
     }
 
-    fn base_price_rule(&self) -> &BasePriceRule {
-        &self.0.base_price
-    }
-
     fn block_reward(&self, header: &BlockHeader) -> Amount {
         self.0.block_reward(header)
     }
@@ -7252,29 +7152,20 @@ fn a_page_whose_target_needs_a_forgotten_header_ends_the_sync_without_a_fault() 
 }
 
 /// A header whose target is unknown is still held to the checks that do not need the missing
-/// ancestor: the AuxPoW, against the target the header carries, and the base price. A peer does
+/// ancestor: the AuxPoW, against the target the header carries, alone. A peer does
 /// not get junk past them by sending it where the node cannot judge the target.
 #[test]
-fn a_header_whose_target_is_unknown_is_still_refused_for_its_aux_pow_or_base_price() {
+fn a_header_whose_target_is_unknown_is_still_refused_for_its_aux_pow() {
     let (_, _, blocks, page_len, _) = node_resuming_a_sync_past_forgotten_headers();
     let honest = blocks[page_len].header;
-    let cases = [
-        (
-            // The AuxPoW of another header.
-            HeaderWithAuxPow {
-                header: honest,
-                aux_pow: with_aux_pow(blocks[0].header).aux_pow,
-            },
-            DisconnectReason::InvalidProofOfWork,
-        ),
-        (
-            with_aux_pow(BlockHeader {
-                base_price: GasPrice(honest.base_price.0 + 1),
-                ..honest
-            }),
-            DisconnectReason::WrongBasePrice,
-        ),
-    ];
+    let cases = [(
+        // The AuxPoW of another header.
+        HeaderWithAuxPow {
+            header: honest,
+            aux_pow: with_aux_pow(blocks[0].header).aux_pow,
+        },
+        DisconnectReason::InvalidProofOfWork,
+    )];
     for (header_with_aux_pow, reason) in cases {
         let (mut node, peer, _, _, forgotten_at) = node_resuming_a_sync_past_forgotten_headers();
         node.handle_message(
@@ -7307,10 +7198,6 @@ impl ConsensusRules for KnowsNoTarget {
         None
     }
 
-    fn base_price_rule(&self) -> &BasePriceRule {
-        &self.0.base_price
-    }
-
     fn block_reward(&self, header: &BlockHeader) -> Amount {
         self.0.block_reward(header)
     }
@@ -7336,7 +7223,7 @@ fn a_producer_whose_rule_knows_no_target_offers_no_template() {
 
 #[test]
 fn only_canonical_inclusion_has_a_position() {
-    let mut node = node_above_minimum(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]));
+    let mut node = node_with(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]));
     let peer = pool_peer(&mut node, 1);
     let cheap = transaction(1, 0, 10, 2, 100);
     let dear = transaction(1, 0, 12, 2, 100);
@@ -7349,7 +7236,6 @@ fn only_canonical_inclusion_has_a_position() {
     // A dearer transaction of the same nonce takes the pool's place; the first is discarded.
     deliver(&mut node, peer, &dear);
     assert_eq!(node.tx_inclusion(cheap.tx_hash(TEST_NETWORK)), None);
-    // Even a pooled transaction below the base price has no inclusion.
     assert_eq!(
         node.submit_transaction(at_minimum.clone(), NOW),
         SubmitOutcome::Pool
@@ -7359,7 +7245,7 @@ fn only_canonical_inclusion_has_a_position() {
     assert_eq!(node.tx_inclusion(at_minimum.tx_hash(TEST_NETWORK)), None);
 
     deliver(&mut node, peer, &other);
-    let block = block_above_minimum(node.head().hash, &[&other, &dear], 1);
+    let block = block_on(node.head().hash, &[&other, &dear], 1);
     announce(&mut node, peer, &block);
     assert_eq!(node.head().hash, block.hash());
     assert_eq!(
@@ -7594,8 +7480,8 @@ fn two_addresses_get_two_candidates_of_one_template_that_differ_in_the_address_a
     // The candidate for the producer's address is the block of the template the node built.
     assert_eq!(for_the_producer.header, template.header(address(PRODUCER)));
 
-    // The credit is the reward and the priority fees: the transaction at priority 3 goes
-    // first and creates the record, the one at priority 2 finds it.
+    // The credit is the reward and the fees: the transaction at price 3 goes
+    // first and creates the record, the one at price 2 finds it.
     let credit = REWARD + 3 * gas_creating() + 2 * gas();
     assert_eq!(*first.credit, credit);
     assert_eq!(*for_the_producer.credit, credit);
@@ -7838,7 +7724,7 @@ fn a_candidate_whose_income_passes_the_largest_amount_is_refused() {
             .map(|candidate| candidate.credit),
         Ok(Amount(u128::MAX))
     );
-    // One transaction's priority fee more passes it. The address has no candidate of the
+    // One transaction's fee more passes it. The address has no candidate of the
     // template with the transaction yet, so it is another address that asks.
     let peer = pool_peer(&mut node, 1);
     deliver(&mut node, peer, &transaction(1, 0, 2, 2, 100));
@@ -8513,8 +8399,7 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
                 gas_used: GasAmount(gas),
                 tx_list_commitment: tx_list_root(&tx_list),
                 release_commitment: no_release,
-                // Each pays its priority of 2 per unit of gas: the price is far above the base.
-                priority_fees: Amount(2 * u128::from(gas)),
+                fees: Amount(2 * u128::from(gas)),
             },
             tx_list,
         }
@@ -8523,7 +8408,7 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
     // The failing transaction is left out and named, and the two others are the block.
     let kept = vec![first.tx_hash(TEST_NETWORK), third.tx_hash(TEST_NETWORK)];
     assert_eq!(
-        node.template_block(producer, selected.clone(), GasPrice(1), NOW + 1),
+        node.template_block(producer, selected.clone(), NOW + 1),
         Some((
             block_of(&kept, &kept, 2 * one_transfer_gas().0),
             vec![ahead.tx_hash(TEST_NETWORK)]
@@ -8539,7 +8424,7 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
         third.tx_hash(TEST_NETWORK),
     ];
     assert_eq!(
-        node.template_block(producer, with_failures, GasPrice(1), NOW + 1),
+        node.template_block(producer, with_failures, NOW + 1),
         Some((
             block_of(&kept, &kept, 2 * one_transfer_gas().0),
             vec![far_ahead.tx_hash(TEST_NETWORK), ahead.tx_hash(TEST_NETWORK)]
@@ -8550,7 +8435,6 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
         node.template_block(
             producer,
             vec![far_ahead.tx_hash(TEST_NETWORK), ahead.tx_hash(TEST_NETWORK)],
-            GasPrice(1),
             NOW + 1
         ),
         Some((
@@ -8565,7 +8449,7 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
     let producer_state = node.producer.take().expect("a producing node");
     node.config.block_gas_limit = GasAmount(2 * one_transfer_gas().0);
     assert_eq!(
-        node.template_block(&producer_state, selected.clone(), GasPrice(1), NOW + 1),
+        node.template_block(&producer_state, selected.clone(), NOW + 1),
         Some((
             block_of(&kept, &kept, 2 * one_transfer_gas().0),
             vec![ahead.tx_hash(TEST_NETWORK)]
@@ -8574,7 +8458,7 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
     node.config.block_gas_limit = GasAmount(2 * one_transfer_gas().0 - 1);
     let only_first = vec![first.tx_hash(TEST_NETWORK)];
     assert_eq!(
-        node.template_block(&producer_state, selected, GasPrice(1), NOW + 1),
+        node.template_block(&producer_state, selected, NOW + 1),
         Some((
             block_of(&kept, &only_first, one_transfer_gas().0),
             vec![ahead.tx_hash(TEST_NETWORK)]
@@ -8716,23 +8600,23 @@ fn announce_as_head(node: &mut TestNode, peer: PeerId, block: RelayedBlock) -> B
 const WAITING_TRANSFER_DELAY_SECS: u64 = Delay::TenMinutes.seconds();
 /// The amount of the transfer of [`node_with_a_waiting_transfer`].
 const WAITING_TRANSFER_AMOUNT: u128 = 6_000_000;
-/// The priority of the transfer of [`node_with_a_waiting_transfer`]. A next transfer of its
-/// account at this priority has a fee the account covers before the release and not after.
-const WAITING_TRANSFER_PRIORITY: u128 = 2;
+/// The price of the transfer of [`node_with_a_waiting_transfer`]. A next transfer of its
+/// account at this price has a fee the account covers before the release and not after.
+const WAITING_TRANSFER_PRICE: u128 = 2;
 
 /// The fee of a transfer of the account of [`node_with_a_waiting_transfer`], which waits, at
-/// `priority` in a block at the test rules' base price of 1. `transfer_gas` is the gas of a
+/// `price`. `transfer_gas` is the gas of a
 /// transfer that pays in its block: [`gas_creating`] before the release, which creates the
 /// recipient's record, and [`gas`] after it.
-fn waiting_transfer_fee(priority: u128, transfer_gas: u128) -> u128 {
-    (1 + priority) * (transfer_gas + u128::from(DELAYED_ROW_GAS.0))
+fn waiting_transfer_fee(price: u128, transfer_gas: u128) -> u128 {
+    price * (transfer_gas + u128::from(DELAYED_ROW_GAS.0))
 }
 
 /// What the release of the transfer of [`node_with_a_waiting_transfer`] leaves its account: a
-/// unit short of the fee of a transfer at [`WAITING_TRANSFER_PRIORITY`], which covers the fee
-/// of one at a lower priority.
+/// unit short of the fee of a transfer at [`WAITING_TRANSFER_PRICE`], which covers the fee
+/// of one at a lower price.
 fn balance_left_by_the_release() -> u128 {
-    waiting_transfer_fee(WAITING_TRANSFER_PRIORITY, gas()) - 1
+    waiting_transfer_fee(WAITING_TRANSFER_PRICE, gas()) - 1
 }
 
 /// A producer whose head holds the request of a transfer of [`WAITING_TRANSFER_AMOUNT`] from an
@@ -8750,7 +8634,7 @@ fn node_with_a_waiting_transfer_and_candidate_cap(
     let sender = address(1);
     let mut config = with_producer(funded(&[]));
     // The request takes its fee and the release its amount.
-    let funds = waiting_transfer_fee(WAITING_TRANSFER_PRIORITY, gas_creating())
+    let funds = waiting_transfer_fee(WAITING_TRANSFER_PRICE, gas_creating())
         + WAITING_TRANSFER_AMOUNT
         + balance_left_by_the_release();
     config.genesis_accounts = vec![(sender, Amount(funds))];
@@ -8765,7 +8649,7 @@ fn node_with_a_waiting_transfer_and_candidate_cap(
         1,
         TxBody {
             sender,
-            ..body(1, 0, WAITING_TRANSFER_PRIORITY, 9, WAITING_TRANSFER_AMOUNT)
+            ..body(1, 0, WAITING_TRANSFER_PRICE, 9, WAITING_TRANSFER_AMOUNT)
         },
     );
     deliver(&mut node, peer, &first);
@@ -8780,15 +8664,15 @@ fn node_with_a_waiting_transfer_and_candidate_cap(
     (node, peer, first, due_time)
 }
 
-/// The next transfer of the account of [`node_with_a_waiting_transfer`], with `priority` and
+/// The next transfer of the account of [`node_with_a_waiting_transfer`], with `price` and
 /// of [`WAITING_TRANSFER_AMOUNT`] again. It waits too, so it is valid where the balance covers
 /// its fee ([`waiting_transfer_fee`]), whatever its amount.
-fn next_transfer(first: &Transaction, priority: u128) -> Transaction {
+fn next_transfer(first: &Transaction, price: u128) -> Transaction {
     signed_by(
         1,
         TxBody {
             sender: first.body.sender,
-            ..body(1, 1, priority, 9, WAITING_TRANSFER_AMOUNT)
+            ..body(1, 1, price, 9, WAITING_TRANSFER_AMOUNT)
         },
     )
 }
@@ -8796,7 +8680,7 @@ fn next_transfer(first: &Transaction, priority: u128) -> Transaction {
 #[test]
 fn admission_keeps_the_transaction_until_the_producer_checks_releases() {
     let (mut node, _, first, due_time) = node_with_a_waiting_transfer();
-    let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
+    let second = next_transfer(&first, WAITING_TRANSFER_PRICE);
     let hash = second.tx_hash(TEST_NETWORK);
     // The pool keeps calling, so the node is still producing when the release is due.
     node.request_template(due_time - 1);
@@ -8825,7 +8709,7 @@ fn test_admission_reads_the_head_alone_and_a_transaction_that_fails_in_a_templat
     // The fee of the account's next transfer is covered on the head's state, where the first
     // has not been released: it is admitted, and a block stamped before the release holds it.
     // Its amount is covered nowhere, with the first one's promised, and is not looked at.
-    let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
+    let second = next_transfer(&first, WAITING_TRANSFER_PRICE);
     deliver(&mut node, peer, &second);
     assert!(node.pool().contains(second.tx_hash(TEST_NETWORK)));
     let before_release = node.request_template(due_time - 1).unwrap();
@@ -8879,7 +8763,7 @@ fn test_admission_reads_the_head_alone_and_a_transaction_that_fails_in_a_templat
 #[test]
 fn test_a_candidate_that_lists_a_transaction_a_later_template_dropped_is_still_mined() {
     let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
-    let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
+    let second = next_transfer(&first, WAITING_TRANSFER_PRICE);
     deliver(&mut node, peer, &second);
     let before_release = node.request_template(due_time - 1).unwrap();
     assert_eq!(
@@ -8927,7 +8811,7 @@ fn test_a_proof_for_a_candidate_many_templates_old_stores_its_block_with_a_dropp
     /// the candidate however many they are.
     const NUM_LATER_TEMPLATES: u64 = 17;
     let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
-    let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
+    let second = next_transfer(&first, WAITING_TRANSFER_PRICE);
     deliver(&mut node, peer, &second);
     let candidate = node.candidate_for(address(50), due_time - 1).unwrap();
     assert_eq!(
@@ -8986,7 +8870,7 @@ fn kept_candidate_txs(node: &TestNode) -> Vec<(TxHash, Transaction)> {
 fn test_a_dropped_transaction_is_kept_until_the_book_forgets_the_last_candidate_listing_it() {
     let (mut node, peer, first, due_time) =
         node_with_a_waiting_transfer_and_candidate_cap(CandidateCap::new(2).unwrap());
-    let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
+    let second = next_transfer(&first, WAITING_TRANSFER_PRICE);
     deliver(&mut node, peer, &second);
     // A full book: both candidates list the second transfer.
     let listing = [50, 51].map(|seed| node.candidate_for(address(seed), due_time - 1).unwrap());
@@ -9032,7 +8916,7 @@ fn test_a_dropped_transaction_is_kept_until_the_book_forgets_the_last_candidate_
 #[test]
 fn test_a_failed_switch_to_a_fork_keeps_the_candidates_of_the_head_and_their_transactions() {
     let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
-    let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
+    let second = next_transfer(&first, WAITING_TRANSFER_PRICE);
     deliver(&mut node, peer, &second);
     let candidate = node.candidate_for(address(50), due_time - 1).unwrap();
     node.request_template(due_time).unwrap();
@@ -9081,7 +8965,7 @@ fn test_a_failed_switch_to_a_fork_keeps_the_candidates_of_the_head_and_their_tra
 #[test]
 fn test_a_dropped_transaction_that_no_candidate_lists_is_not_kept() {
     let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
-    let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
+    let second = next_transfer(&first, WAITING_TRANSFER_PRICE);
     deliver(&mut node, peer, &second);
     // A template lists the second transfer, and no candidate is made of it.
     let before_release = node.request_template(due_time - 1).unwrap();
@@ -9109,7 +8993,7 @@ fn test_a_dropped_transaction_that_no_candidate_lists_is_not_kept() {
 #[test]
 fn test_a_head_change_forgets_every_transaction_kept_for_a_candidate() {
     let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
-    let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
+    let second = next_transfer(&first, WAITING_TRANSFER_PRICE);
     deliver(&mut node, peer, &second);
     let candidate = node.candidate_for(address(50), due_time - 1).unwrap();
     node.drain_actions();
@@ -9136,8 +9020,8 @@ fn test_a_head_change_forgets_every_transaction_kept_for_a_candidate() {
 fn a_displaced_payment_does_not_return_when_its_replacement_fails() {
     let (mut node, _, first, due_time) = node_with_a_waiting_transfer();
     // After the release the sender can afford only the original fee.
-    let covered = next_transfer(&first, WAITING_TRANSFER_PRIORITY - 1);
-    let uncovered = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
+    let covered = next_transfer(&first, WAITING_TRANSFER_PRICE - 1);
+    let uncovered = next_transfer(&first, WAITING_TRANSFER_PRICE);
     for transaction in [&covered, &uncovered] {
         assert_eq!(
             node.submit_transaction(transaction.clone(), due_time - 1),
@@ -9250,10 +9134,8 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
             owner_address,
             Some(configured(owner.policy().clone())),
         ))]);
-    // Priced for every base price of the test chain.
     let priced = |body: TxBody| TxBody {
-        price: GasPrice(MAX_BASE_PRICE),
-        priority: GasPrice(0),
+        price: GasPrice(1),
         ..body
     };
 

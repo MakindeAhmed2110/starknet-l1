@@ -2,7 +2,6 @@
 //! candidates it makes for the reward addresses miners name, and storing its own block once a
 //! proof of work comes for one.
 
-use starknet_pq_ledger_core::{GasPrice, priority_fee_per_gas};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, info};
@@ -243,13 +242,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// The block on the head stamped `timestamp` at `base_price` that is selected from
+    /// The block on the head stamped `timestamp` that is selected from
     /// `selected`, pool transactions in the order of selection: what it holds, its gas, its
-    /// `release_commitment` and its priority fees, found by running the release phase and then the transactions
+    /// `release_commitment` and its fees, found by running the release phase and then the transactions
     /// from the head's state, once ([`Executor::block_fields`], `ACCOUNT_TX_DESIGN.md`, 4.5).
     /// A transaction that fails there is left out and returned, for the pool to drop. So are
     /// the first whose gas would take the block's above the limit and every one after it, and
-    /// one whose priority fee would overflow the sum of the block's; they did not fail, and
+    /// one whose fee would overflow the sum of the block's; they did not fail, and
     /// stay in the pool. `None` where the release phase itself fails, which no block on this
     /// head at this time passes.
     ///
@@ -262,7 +261,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         &self,
         producer: &ProducerState,
         selected: Vec<TxHash>,
-        base_price: GasPrice,
         timestamp: u64,
     ) -> Option<(BuiltBlock, Vec<TxHash>)> {
         let head = self.chain.head();
@@ -298,7 +296,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 &self.storage,
                 &self.config.execution_params(),
                 self.config.block_gas_limit,
-                base_price,
                 timestamp,
                 &signed_bodies,
             )
@@ -328,7 +325,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             gas_used: fields.gas_used,
             tx_list_commitment: tx_list_root(&tx_list),
             release_commitment: fields.release_commitment,
-            priority_fees: fields.priority_fees,
+            fees: fields.fees,
         };
         let built = BuiltBlock {
             parent: head.hash,
@@ -380,7 +377,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let built = (self.is_synced() && stamped_in_bound)
             .then_some(())
             .and_then(|()| {
-                let base_price = self.rules.next_base_price(&head_header.header);
                 // Every ancestor of the head is in the chain, so only a rule that reads further
                 // than genesis gives no target here. There is then no block to build.
                 let target = self
@@ -391,18 +387,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     .pool
                     .iter()
                     .filter(|(_, entry)| entry.first_seen <= mature_before)
-                    .filter_map(|(tx_hash, entry)| {
-                        let priority_fee = priority_fee_per_gas(
-                            entry.transaction.body.price,
-                            entry.transaction.body.priority,
-                            base_price,
-                        )?;
-                        Some(TemplateCandidate {
-                            tx_hash: *tx_hash,
-                            gas: entry.gas,
-                            priority_fee,
-                            first_seen: entry.first_seen,
-                        })
+                    .map(|(tx_hash, entry)| TemplateCandidate {
+                        tx_hash: *tx_hash,
+                        gas: entry.gas,
+                        price: entry.transaction.body.price,
+                        first_seen: entry.first_seen,
                     })
                     .collect();
                 let (tx_hashes, _) = select_transactions(
@@ -410,11 +399,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     self.config.block_gas_limit,
                     self.config.max_txs_per_block,
                 );
-                let (built_block, failed) =
-                    self.template_block(producer, tx_hashes, base_price, timestamp)?;
+                let (built_block, failed) = self.template_block(producer, tx_hashes, timestamp)?;
                 let shared = Arc::new(SharedTemplate::new(
                     head,
-                    base_price,
                     target,
                     timestamp,
                     built_block.tx_list.clone(),

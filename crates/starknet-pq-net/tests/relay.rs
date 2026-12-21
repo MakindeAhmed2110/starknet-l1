@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
 use starknet_pq_ledger_core::{
-    BLOCK_GAS_LIMIT, DelayParams, GasAmount, GasEffect, GasPrice, NonZeroGasPrice, RoleLists,
-    SigningKey, TipCaps, TransactionVersion, TripletIndex, action_gas, num_required_signatures,
+    BLOCK_GAS_LIMIT, DelayParams, FeeParams, GasAmount, GasEffect, GasPrice, RoleLists, SigningKey,
+    TransactionVersion, TripletIndex, action_gas, num_required_signatures,
 };
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::{
@@ -38,7 +38,7 @@ use starknet_pq_p2p::node::{
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::proven_ranges_reply::{ListedRange, RangeListing};
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
-use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
+use starknet_pq_p2p::rules::FixedTargetRules;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{AccountRecord, MemoryStorage, Storage, WriteOp};
 use starknet_pq_p2p::transaction::{
@@ -70,20 +70,12 @@ fn genesis() -> BlockHeader {
 fn genesis_params() -> GenesisParams {
     GenesisParams {
         timestamp: 1_700_000_000,
-        base_price: GasPrice(1),
         difficulty_target: CompactTarget::EASIEST,
     }
 }
 
 fn delay_params() -> DelayParams {
-    DelayParams::new(
-        TipCaps {
-            max_policy_change_tip: GasPrice(1_000),
-            max_alert_tip: GasPrice(1_000),
-        },
-        BLOCK_GAS_LIMIT,
-    )
-    .expect("a full block covers the heaviest delayed transfer")
+    DelayParams::new(BLOCK_GAS_LIMIT).expect("a full block covers the heaviest delayed transfer")
 }
 
 fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
@@ -96,6 +88,7 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
         genesis_accounts: vec![(payer_address(), PAYER_FUNDS)],
         signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         block_gas_limit: GasAmount(10_000_000),
+        fee_params: FeeParams::new(GasPrice(1), GasPrice(1_000)).unwrap(),
         delay_params: delay_params(),
         max_txs_per_block: 64,
         max_headers_per_reply: 100,
@@ -134,7 +127,6 @@ fn rules() -> FixedTargetRules {
     FixedTargetRules {
         chain_id: ChainId(0x5350),
         target: CompactTarget::EASIEST,
-        base_price: BasePriceRule::constant(NonZeroGasPrice::MIN),
         reward: Amount(REWARD),
     }
 }
@@ -167,15 +159,12 @@ async fn serve(node: Node<MemoryStorage, FixedTargetRules>) -> NodeHandle {
     handle
 }
 
-/// A body of the funded account paying `amount` to `to` with a `priority` per unit of gas,
-/// under a price that leaves room for all of it at a base price up to 2.
-fn payment_body(nonce: u64, priority: u128, to: Address, amount: u128) -> TxBody {
+fn payment_body(nonce: u64, price: u128, to: Address, amount: u128) -> TxBody {
     TxBody {
         version: TransactionVersion::V1,
         sender: payer_address(),
         nonce: Nonce(nonce),
-        price: GasPrice(2 + priority),
-        priority: GasPrice(priority),
+        price: GasPrice(price),
         action: Action::Transfer {
             triplet_index: TripletIndex::new(0).unwrap(),
             transfers: Transfers::new(vec![Transfer {
@@ -211,7 +200,7 @@ fn gas_creating_a_record(transaction: &Transaction) -> GasAmount {
     )
 }
 
-/// The funded account pays `amount` to `to` at a priority of 2 per unit of gas.
+/// The funded account pays `amount` to `to` at a price of 2 per unit of gas.
 fn payment(nonce: u64, to: Address, amount: u128) -> Transaction {
     signed(payment_body(nonce, 2, to, amount))
 }
@@ -377,9 +366,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     for node in [&producer, &pool_node, &observer] {
         assert_eq!(*node.account(payee).await.unwrap().balance, 100);
         let payer = node.account(payer_address()).await.unwrap();
-        // The gas at the base price of 1 is burned; the gas at the priority of 2 goes to the
-        // producer, with the block reward.
-        assert_eq!(*payer.balance, *PAYER_FUNDS - 100 - 3 * gas);
+        assert_eq!(*payer.balance, *PAYER_FUNDS - 100 - 2 * gas);
         assert_eq!(*payer.nonce, 1);
         let producer_account = node.account(Address::from([1; 32])).await.unwrap();
         assert_eq!(*producer_account.balance, REWARD + 2 * gas);
@@ -613,7 +600,6 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
         Some(HeadWithHeader {
             head: genesis_head,
             header: genesis(),
-            next_base_price: GasPrice(1),
         })
     );
 

@@ -13,7 +13,7 @@ use starknet_pq_api::decimal_u64::DecimalU64;
 use starknet_pq_api::mining_counters::MiningCounters;
 use starknet_pq_api::mining_credential::MiningAuth;
 use starknet_pq_api::mining_server::{MiningLimits, MiningServer, serve_mining};
-use starknet_pq_api::network_info::{API_VERSION, DelayParamsInfo, NetworkInfo};
+use starknet_pq_api::network_info::{API_VERSION, NetworkInfo};
 use starknet_pq_api::node_build::NodeBuild;
 use starknet_pq_ledger_core::TransactionVersion;
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
@@ -278,7 +278,7 @@ pub fn devnet_build() -> NodeBuild {
 ///
 /// The directory or the file could not be created or opened, another process holds the file,
 /// or the file belongs to another chain. The genesis hash covers `--network`, the target
-/// from `--difficulty`, `--min-price`, `--scheme`, delay parameters
+/// from `--difficulty`, the price bounds, `--scheme`, delay parameters
 /// and block limits. Storage also records the difficulty adjustment (`--block-interval-secs`
 /// with an adjustment, `--fixed-difficulty` without).
 fn open_storage(
@@ -346,7 +346,8 @@ pub fn api_network_info(params: &ChainParams, accounts: &FundedAccounts) -> Netw
         )),
         // An empty value is a build that was given no commit.
         node_commit: NODE_COMMIT.filter(|commit| !commit.is_empty()),
-        delay_params: DelayParamsInfo::new(&params.delay_params()),
+        fee_params: params.fee_params,
+        delay_params: params.delay_params(),
     }
 }
 

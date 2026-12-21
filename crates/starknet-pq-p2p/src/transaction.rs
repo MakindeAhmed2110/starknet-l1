@@ -1,9 +1,7 @@
 //! The canonical transaction body and both ordered lists of authorizations.
 //! A block commits the signing keys separately from the network-bound transaction hash.
 
-pub use starknet_pq_ledger_core::transaction::{
-    MAX_TX_BODY_BYTES, Transaction, have_positive_amounts,
-};
+pub use starknet_pq_ledger_core::transaction::{MAX_TX_BODY_BYTES, Transaction};
 pub use starknet_pq_ledger_core::{
     Action, Amount, Nonce, SignatureScheme, Transfer, Transfers, TxBody, action_least_gas,
 };

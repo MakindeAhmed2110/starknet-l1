@@ -21,8 +21,9 @@ data:
   # one miner about 64, until the adjustment holds the interval. Changing it on a running
   # devnet makes another chain.
   DIFFICULTY: "36000000"
-  # Minimum base units per unit of gas.
-  MIN_PRICE: "1"
+  # Inclusive price bounds in STRK base units per gas. The maximum excludes alerts.
+  MIN_PRICE: "10000000000"
+  MAX_PRICE: "200000000000000"
   SCHEME: SLH-BLAKE2s-128s
   PRODUCERS: "3"
   PORT: "9000"

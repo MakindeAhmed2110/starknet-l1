@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use starknet_pq_ledger_core::{BLOCK_GAS_LIMIT, GasPrice, KIND_GAS_MAX, TipCaps};
+use starknet_pq_ledger_core::{BLOCK_GAS_LIMIT, GasPrice, KIND_GAS_MAX};
 
 use super::test_support::config;
 use super::*;
@@ -13,15 +13,9 @@ fn default_test_config_is_valid() {
 }
 
 #[test]
-fn the_execution_params_are_the_network_and_the_delay_parameters() {
-    let delay_params = DelayParams::new(
-        TipCaps {
-            max_policy_change_tip: GasPrice(3),
-            max_alert_tip: GasPrice(4),
-        },
-        BLOCK_GAS_LIMIT,
-    )
-    .expect("a full block covers the heaviest delayed transfer");
+fn the_execution_params_match_the_config() {
+    let delay_params = DelayParams::new(BLOCK_GAS_LIMIT)
+        .expect("a full block covers the heaviest delayed transfer");
     let mut config = config();
     config.network = NetworkId(7);
     config.delay_params = delay_params;
@@ -30,6 +24,7 @@ fn the_execution_params_are_the_network_and_the_delay_parameters() {
         ExecutionParams {
             network: NetworkId(7),
             signature_schemes: config.signature_schemes,
+            fee_params: config.fee_params,
             delay_params,
         }
     );
@@ -142,6 +137,8 @@ fn test_genesis_config_digest_hashes_the_documented_preimage() {
     // SLH-BLAKE2s-128f is 3.
     preimage.extend([2, 0, 0, 0, 1, 3]);
     preimage.extend((KIND_GAS_MAX.0 + 1).to_le_bytes());
+    preimage.extend(1_u128.to_le_bytes());
+    preimage.extend(1_000_u128.to_le_bytes());
     preimage.extend(config.delay_params.encode());
     preimage.extend([0x0b, 0x0a, 0, 0, 0, 0, 0, 0]);
     assert_eq!(
@@ -151,7 +148,7 @@ fn test_genesis_config_digest_hashes_the_documented_preimage() {
     assert_eq!(GENESIS_CONFIG_TAG.as_str(), "SNPQ/GENESIS-CONFIG/v0");
     assert_eq!(
         config.genesis_config_digest().to_string(),
-        "ea091fd0cc6f6a0fd17fd807aaaa88c1392f1b13c57963a77b58d4c928e4dded"
+        "5bce38c389be86be3183d19599479fb783272579127579999597ae73d3d1e9aa"
     );
 }
 
@@ -166,7 +163,6 @@ fn test_genesis_header_carries_the_config_digest_and_the_genesis_params() {
             tx_list_commitment: tx_list_root(&[]),
             release_commitment: release_commitment(&[]),
             gas_used: GasAmount(0),
-            base_price: GasPrice(1),
             reward_address: Address(config.genesis_config_digest()),
             timestamp: 1_600_000_000,
             difficulty_target: CompactTarget::EASIEST,
@@ -177,7 +173,7 @@ fn test_genesis_header_carries_the_config_digest_and_the_genesis_params() {
 #[test]
 fn test_genesis_hash_differs_for_every_change_to_state_or_rules() {
     let base = config_with_two_accounts_and_two_schemes();
-    let changes: [fn(&mut NodeConfig); 10] = [
+    let changes: [fn(&mut NodeConfig); 12] = [
         |_| {},
         |config| config.network = NetworkId(1),
         |config| config.genesis_accounts[0].1 = Amount(6),
@@ -188,16 +184,9 @@ fn test_genesis_hash_differs_for_every_change_to_state_or_rules() {
         },
         |config| config.signature_schemes = SchemeSet::single(SignatureScheme::SlhBlake2s128f),
         |config| config.block_gas_limit = GasAmount(KIND_GAS_MAX.0 + 2),
-        |config| {
-            config.delay_params = DelayParams::new(
-                TipCaps {
-                    max_policy_change_tip: GasPrice(1_001),
-                    max_alert_tip: GasPrice(1_000),
-                },
-                BLOCK_GAS_LIMIT,
-            )
-            .unwrap();
-        },
+        |config| config.fee_params = FeeParams::new(GasPrice(2), GasPrice(1_000)).unwrap(),
+        |config| config.fee_params = FeeParams::new(GasPrice(1), GasPrice(1_001)).unwrap(),
+        |config| config.delay_params = DelayParams::new(GasAmount(BLOCK_GAS_LIMIT.0 + 1)).unwrap(),
         |config| config.max_txs_per_block = 0x0a0c,
     ];
     let genesis_hashes: HashSet<BlockHash> = changes
