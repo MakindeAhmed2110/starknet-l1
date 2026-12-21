@@ -17,7 +17,7 @@ use std::process::Command as Process;
 use std::time::Duration;
 
 use starknet_pq_devnet::chain_params::reward_address;
-use starknet_pq_devnet::cli::{Command, parse_args};
+use starknet_pq_devnet::cli::{Command, parse_args, parse_tx_simulator_args};
 use starknet_pq_devnet::devnet_producer::DevnetConfig;
 use starknet_pq_devnet::rpc_miner_config::{
     RpcMinerCommand, RpcMinerConfig, RpcMinerCredential, parse_rpc_miner_args,
@@ -69,9 +69,18 @@ fn manifest(name: &str) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
+/// The configuration of the node the entrypoint starts for `env`, read by its program's own
+/// parser: `spq-devnet`'s, or `spq-tx-simulator`'s, which takes its flags alone.
 fn parsed(env: &[(&str, &str)]) -> DevnetConfig {
-    let words = entrypoint(env).unwrap();
-    match parse_args(words.iter().map(Into::into)) {
+    let words = command_line(env).unwrap();
+    let (program, args) = words.split_first().unwrap();
+    let args = args.iter().map(Into::into);
+    let parsed = match program.as_str() {
+        "spq-devnet" => parse_args(args),
+        "spq-tx-simulator" => parse_tx_simulator_args(args),
+        other => panic!("{other} is no node's program"),
+    };
+    match parsed {
         Ok(Command::Run(config)) => *config,
         other => panic!("{words:?} parsed as {other:?}"),
     }
@@ -104,6 +113,10 @@ fn a_producer_pod_mines_and_dials_the_producers_before_it() {
 
 #[test]
 fn the_tx_simulator_pod_dials_every_producer_and_splits_its_accounts() {
+    // Its own binary, which takes the node's flags with no command word before them.
+    let words = command_line(&[("ROLE", "tx-simulator")]).unwrap();
+    assert_eq!(words[0], "spq-tx-simulator");
+    assert!(words[1].starts_with("--"), "{words:?}");
     let tx_simulator = parsed(&[("ROLE", "tx-simulator"), ("TXS_PER_BLOCK", "2")]);
     assert_eq!(tx_simulator.producer_id, None);
     assert!(!tx_simulator.relay_txs && tx_simulator.split_accounts);

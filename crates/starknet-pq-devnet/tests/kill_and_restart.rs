@@ -49,33 +49,32 @@ struct Process {
 }
 
 impl Process {
-    /// Starts a node, `spq-devnet <command>` with the network's flags, `--data-dir <data_dir>`
-    /// and `flags`; its stderr goes to `<data_dir>.<run>.log`.
-    fn start(command: &str, data_dir: &Path, run: u32, flags: &[String]) -> Self {
-        let mut args: Vec<String> = [
-            command,
-            // Fast blocks at a low difficulty: the adjustment would slow them to seconds.
-            "--network",
-            "46",
-            "--difficulty",
-            DIFFICULTY,
-            "--fixed-difficulty",
-            // The scheme the devnet runs by default.
-            "--scheme",
-            "SLH-BLAKE2s-128s",
-            "--status-secs",
-            "1",
-            "--data-dir",
-        ]
-        .map(String::from)
-        .to_vec();
+    /// Starts a node, `program` with the network's flags, `--data-dir <data_dir>` and `flags`;
+    /// its stderr goes to `<data_dir>.<run>.log`. `program` is the binary and the words before
+    /// the flags: `spq-devnet run`, or `spq-tx-simulator` alone.
+    fn start(program: (PathBuf, &[&str]), data_dir: &Path, run: u32, flags: &[String]) -> Self {
+        let (binary, command) = program;
+        let mut args: Vec<String> = command.iter().map(|word| word.to_string()).collect();
+        args.extend(
+            [
+                // Fast blocks at a low difficulty: the adjustment would slow them to seconds.
+                "--network",
+                "46",
+                "--difficulty",
+                DIFFICULTY,
+                "--fixed-difficulty",
+                // The scheme the devnet runs by default.
+                "--scheme",
+                "SLH-BLAKE2s-128s",
+                "--status-secs",
+                "1",
+                "--data-dir",
+            ]
+            .map(String::from),
+        );
         args.push(data_dir.to_str().expect("a UTF-8 path").to_string());
         args.extend_from_slice(flags);
-        Self::spawn(
-            spq_devnet_binary(),
-            &args,
-            data_dir.with_extension(format!("{run}.log")),
-        )
+        Self::spawn(binary, &args, data_dir.with_extension(format!("{run}.log")))
     }
 
     /// Starts `binary` with `args`; its stderr goes to `stderr_path`.
@@ -176,6 +175,14 @@ fn spq_devnet_binary() -> PathBuf {
     )
 }
 
+/// The `spq-tx-simulator` binary, found as `spq-devnet` is.
+fn spq_tx_simulator_binary() -> PathBuf {
+    std::env::var_os("CARGO_BIN_EXE_spq-tx-simulator").map_or_else(
+        || PathBuf::from(env!("CARGO_BIN_EXE_spq-tx-simulator")),
+        PathBuf::from,
+    )
+}
+
 /// The `spq-miner` binary, found as `spq-devnet` is.
 fn spq_miner_binary() -> PathBuf {
     std::env::var_os("CARGO_BIN_EXE_spq-miner").map_or_else(
@@ -245,7 +252,7 @@ fn producer(
     for peer in peers {
         flags.extend(["--peer".to_string(), peer.to_string()]);
     }
-    Process::start("run", data_dir, run, &flags)
+    Process::start((spq_devnet_binary(), &["run"]), data_dir, run, &flags)
 }
 
 /// A miner on the mining calls at `mining`, the port of producer `id`, whose reward address
@@ -279,7 +286,7 @@ fn killed_producers_come_back_from_disk_and_the_network_converges() {
     let _second_miner = miner(dir("second-miner.log"), 2, second_mining);
     // The transaction simulator knows only the first producer.
     let tx_simulator = Process::start(
-        "tx-simulator",
+        (spq_tx_simulator_binary(), &[]),
         &dir("tx-simulator"),
         0,
         &[

@@ -35,9 +35,11 @@ cd "$(dirname "$0")/.."
 build_messages=$(cargo build --release -p starknet-pq-devnet --message-format=json-render-diagnostics)
 node_bin=$(sed -n 's/.*"executable":"\([^"]*spq-devnet\)".*/\1/p' <<<"$build_messages" | tail -n 1)
 miner_bin=$(sed -n 's/.*"executable":"\([^"]*spq-miner\)".*/\1/p' <<<"$build_messages" | tail -n 1)
-for binary in "$node_bin" "$miner_bin"; do
+tx_simulator_bin=$(sed -n 's/.*"executable":"\([^"]*spq-tx-simulator\)".*/\1/p' <<<"$build_messages" | tail -n 1)
+for binary in "$node_bin" "$miner_bin" "$tx_simulator_bin"; do
     if [ ! -x "$binary" ]; then
-        echo "FAIL  the build reported no spq-devnet or no spq-miner binary (got '$node_bin', '$miner_bin')"
+        echo "FAIL  the build reported no spq-devnet, spq-miner or spq-tx-simulator binary" \
+            "(got '$node_bin', '$miner_bin', '$tx_simulator_bin')"
         exit 1
     fi
 done
@@ -76,7 +78,7 @@ pids+=($!)
     --metrics-listen "127.0.0.1:${metrics_ports[1]}" "${common[@]}" \
     >"$log_dir/producer-1.log" 2>&1 &
 pids+=($!)
-"$node_bin" tx-simulator --listen "127.0.0.1:$((base_port + 99))" --peer "127.0.0.1:$base_port" \
+"$tx_simulator_bin" --listen "127.0.0.1:$((base_port + 99))" --peer "127.0.0.1:$base_port" \
     --tx-simulator-accounts 16 --txs-per-block 4 \
     --metrics-listen "127.0.0.1:${metrics_ports[2]}" "${common[@]}" \
     >"$log_dir/tx-simulator.log" 2>&1 &

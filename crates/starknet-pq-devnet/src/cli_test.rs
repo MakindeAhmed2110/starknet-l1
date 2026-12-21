@@ -3,8 +3,14 @@ use starknet_pq_api::aux_calls::TargetName;
 
 use crate::mining_rpc_config::MiningRpcConfig;
 
+/// Parses `args` as the command line of the process its first word names: `tx-simulator`
+/// stands for the `spq-tx-simulator` binary, whose flags follow it, and any other word is
+/// `spq-devnet`'s command.
 fn parse(args: &[&str]) -> Result<Command, CliError> {
-    parse_args(args.iter().map(OsString::from))
+    match args.split_first() {
+        Some((&"tx-simulator", flags)) => parse_tx_simulator_args(flags.iter().map(OsString::from)),
+        _ => parse_args(args.iter().map(OsString::from)),
+    }
 }
 
 fn addr(text: &str) -> SocketAddr {
@@ -378,20 +384,24 @@ fn errors_display_their_cause() {
 
 #[test]
 fn usage_names_the_default_difficulty() {
-    assert!(USAGE.contains(&format!("(default {DEFAULT_DIFFICULTY})")));
+    for usage in [USAGE, TX_SIMULATOR_USAGE] {
+        assert!(usage.contains(&format!("(default {DEFAULT_DIFFICULTY})")));
+        assert!(usage.contains(&format!("(default {DEFAULT_BLOCK_INTERVAL_SECS})")));
+        assert!(usage.contains(&format!("Every {DIFFICULTY_PERIOD_BLOCKS} blocks")));
+    }
     // The least time between two payments, as a rate.
     let max_txs_per_minute = 60_000 / MIN_PAYMENT_INTERVAL.as_millis();
     assert_eq!(max_txs_per_minute, 6_000);
-    assert!(USAGE.contains(&format!("at most {max_txs_per_minute} a minute")));
-    assert!(USAGE.contains(&format!("2 to {MAX_SIMULATOR_ACCOUNTS}")));
-    assert!(USAGE.contains(&format!("1 to {MAX_TXS_PER_INTERVAL} (default")));
-    assert!(USAGE.contains(&format!(
+    assert!(TX_SIMULATOR_USAGE.contains(&format!("at most {max_txs_per_minute} a minute")));
+    assert!(TX_SIMULATOR_USAGE.contains(&format!("2 to {MAX_SIMULATOR_ACCOUNTS}")));
+    assert!(TX_SIMULATOR_USAGE.contains(&format!("1 to {MAX_TXS_PER_INTERVAL} (default")));
+    assert!(TX_SIMULATOR_USAGE.contains(&format!(
         "(default {})",
         SimulatorConfig::default().num_accounts
     )));
-    assert!(USAGE.contains(&format!("(default {DEFAULT_BLOCK_INTERVAL_SECS})")));
-    assert!(USAGE.contains(&format!("Every {DIFFICULTY_PERIOD_BLOCKS} blocks")));
-    assert!(USAGE.contains(&format!("(default {DEFAULT_TX_SIMULATOR_TXS_PER_BLOCK})")));
+    assert!(
+        TX_SIMULATOR_USAGE.contains(&format!("(default {DEFAULT_TX_SIMULATOR_TXS_PER_BLOCK})"))
+    );
     // The name the mining port answers the full target under when it is told none.
     assert!(USAGE.contains(&format!(
         "answers the full target under: {}\n                        (default)",
@@ -451,11 +461,12 @@ fn the_scheme_flag_takes_several_schemes_separated_by_commas() {
         assert_eq!(parse(&["run", "--scheme", value]), Err(error), "{value:?}");
     }
 
-    // The usage names the flag's list form on both commands that take it (`run` and
-    // `tx-simulator`), and its example parses.
-    assert_eq!(USAGE.matches("[--scheme NAME[,NAME]]").count(), 2);
+    // Each usage names the flag's list form, and its example parses.
     let example = "SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s";
-    assert!(USAGE.contains(&format!("--scheme {example}")));
+    for usage in [USAGE, TX_SIMULATOR_USAGE] {
+        assert_eq!(usage.matches("[--scheme NAME[,NAME]]").count(), 1);
+        assert!(usage.contains(&format!("--scheme {example}")));
+    }
     let Ok(Command::Run(config)) = parse(&["run", "--scheme", example]) else {
         panic!("the usage's example parses");
     };
@@ -510,6 +521,44 @@ fn the_tx_simulator_is_a_node_without_a_pool_that_sends_payments() {
         parse(&["tx-simulator", "--txs-per-block", "0"]),
         Err(CliError::OutOfRange { .. })
     ));
+}
+
+/// The transaction simulator is another binary, `spq-tx-simulator`: `spq-devnet` does not know
+/// its command, and it takes its flags with no command before them.
+#[test]
+fn the_tx_simulator_is_its_own_binary() {
+    for args in [
+        &["tx-simulator"][..],
+        &["tx-simulator", "--txs-per-block", "20"],
+    ] {
+        assert_eq!(
+            parse_args(args.iter().map(OsString::from)),
+            Err(CliError::UnknownCommand("tx-simulator".to_string())),
+            "{args:?}"
+        );
+    }
+    let flags_alone = |args: &[&str]| parse_tx_simulator_args(args.iter().map(OsString::from));
+    let Ok(Command::Run(config)) = flags_alone(&["--txs-per-block", "20"]) else {
+        panic!("the simulator's flags parse alone");
+    };
+    assert_eq!(config.payment_interval, Some(Duration::from_millis(500)));
+    let Ok(Command::Run(config)) = flags_alone(&[]) else {
+        panic!("no flags is the default simulator");
+    };
+    assert!(!config.relay_txs && config.payment_interval.is_some());
+    assert_eq!(
+        flags_alone(&["run"]),
+        Err(CliError::UnknownFlag("run".to_string()))
+    );
+    for help in ["--help", "-h"] {
+        assert_eq!(flags_alone(&[help]), Ok(Command::Help));
+    }
+    // Each binary's usage names its own flags and not the other's.
+    assert!(USAGE.contains("spq-tx-simulator --help"));
+    assert!(!USAGE.contains("--txs-per-block") && !USAGE.contains("--seed"));
+    assert!(
+        !TX_SIMULATOR_USAGE.contains("--producer") && !TX_SIMULATOR_USAGE.contains("--mining-")
+    );
 }
 
 /// The miner is another binary, `spq-miner`: a node's parser does not know a `miner` command.

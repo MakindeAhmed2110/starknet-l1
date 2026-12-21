@@ -6,7 +6,7 @@ prover").
 
 | File | What |
 |---|---|
-| `../../Dockerfile` | The image: the `spq-devnet` and `spq-miner` binaries and `entrypoint.sh`. |
+| `../../Dockerfile` | The image: the `spq-devnet`, `spq-miner` and `spq-tx-simulator` binaries and `entrypoint.sh`. |
 | `entrypoint.sh` | Turns a pod's environment into its command line. |
 | `config.yaml` | The network's parameters, shared by every pod. |
 | `producers.yaml` | The producers: a StatefulSet (`producer-0`, `producer-1`, …) and its headless Service. |

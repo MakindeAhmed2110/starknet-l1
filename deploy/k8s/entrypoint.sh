@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Starts one process of a Starknet L1 devnet in a pod, by ROLE: a block producer, a miner on
-# a producer's mining calls, the transaction simulator, a node that serves the API or a node
-# that only syncs (`spq-devnet`, in the devnet image), or the prover or one of its proving
+# Starts one process of a Starknet L1 devnet in a pod, by ROLE: a block producer, a node that
+# serves the API or a node that only syncs (`spq-devnet`), a miner on a producer's mining calls
+# (`spq-miner`) or the transaction simulator (`spq-tx-simulator`), all in the devnet image, or
+# the prover or one of its proving
 # workers (`spq-prover`, in the prover image, prover/Dockerfile).
 #
 # Producers are the pods of one StatefulSet, so producer <i> is reachable by the others at
@@ -255,7 +256,9 @@ miner)
     fi
     ;;
 tx-simulator)
-    command=tx-simulator
+    # A node, with the node's flags, of its own binary, which takes no command word.
+    binary=spq-tx-simulator
+    command=
     proof_format
     replace_signatures
     if [ "${SPLIT_ACCOUNTS:-true}" = true ]; then
@@ -326,6 +329,7 @@ if [ "${SPQ_PRINT_COMMAND:-}" = 1 ]; then
     echo "$binary" ${command:+"$command"} "${args[@]}"
     exit 0
 fi
-# exec: the process must receive the pod's SIGTERM itself to stop cleanly. The miner has no
-# command word: `spq-miner` takes its flags alone.
+# exec: the process must receive the pod's SIGTERM itself to stop cleanly. The miner and the
+# transaction simulator have no command word: `spq-miner` and `spq-tx-simulator` take their
+# flags alone.
 exec "$binary" ${command:+"$command"} "${args[@]}"

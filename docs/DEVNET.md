@@ -11,7 +11,7 @@ RPC. Only miners do the proof of work. The producers adjust difficulty every
 60 blocks to target `BLOCK_INTERVAL_SECS`.
 
 Genesis funds a demo faucet and a simulator source. The transaction simulator
-(`spq-devnet tx-simulator`) funds its own workers from that source, signs their
+(`spq-tx-simulator`, its own binary) funds its own workers from that source, signs their
 payments and tracks their balances and nonces. It produces no blocks.
 
 The script also starts a late joiner and writes logs in `devnet-logs/`.

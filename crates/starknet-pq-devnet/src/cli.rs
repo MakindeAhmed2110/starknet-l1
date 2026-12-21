@@ -38,63 +38,22 @@ pub const MAX_STATUS_SECS: u64 = 3_600;
 const DEFAULT_TX_SIMULATOR_TXS_PER_BLOCK: u64 = 5;
 const MAX_TXS_PER_INTERVAL: u64 = 1024;
 
-/// The usage text.
-pub const USAGE: &str = "\
-usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-dir DIR]
-                      [--block-interval-secs N] [--difficulty N] [--fixed-difficulty] [--min-price N]
-                      [--scheme NAME[,NAME]] [--network N]
-                      [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
-                      [--mining-listen ADDR] [--mining-user USER --mining-password PW]
-                      [--mining-auth ENTRY]... [--mining-cookie-file PATH] [--mining-no-auth]
-                      [--mining-target-name NAME]
-                      [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
-                      [--replace-signatures]
-       spq-devnet tx-simulator [--listen ADDR] [--peer ADDR]... [--txs-per-block N]
-                      [--seed N] [--split-accounts] [--simulator-id N] [--simulator-settings FILE]
-                      [--tx-simulator-accounts N] [--data-dir DIR]
-                      [--block-interval-secs N] [--difficulty N] [--fixed-difficulty] [--min-price N]
-                      [--scheme NAME[,NAME]] [--network N]
-                      [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
-                      [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
-                      [--replace-signatures]
-
-`run` runs one block producer of a Starknet L1 development network: the real producer (relay,
-sync, templates, signature verification, execution) with the devnet's parameters. A producer
-does no proof of work: with --mining-listen it hands block candidates to the miners that call
-its mining RPC, and has a block once one of them hands in a proof of work for one. A network
-without a miner makes no blocks.
-
-The miner is its own binary, `spq-miner` (`spq-miner --help`).
-
-`tx-simulator` follows the chain and funds its own workers from a shared genesis source.
-Give each instance a stable, unique --simulator-id on the network.
-
-Every process of a network must be started with the same --network, --block-interval-secs,
---difficulty, --fixed-difficulty, --min-price and --scheme.
-Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
-
-  --listen ADDR         address to accept peers on (default 127.0.0.1:0, a port the OS picks)
+/// The flags every node takes first: where it listens and whom it dials.
+macro_rules! listen_and_peer_flags {
+    () => {
+        "  --listen ADDR         address to accept peers on (default 127.0.0.1:0, a port the OS picks)
   --peer ADDR           a peer to dial, as ip:port or as host:port (a name is resolved again
                         every few seconds, so a peer whose address changes is found again);
                         repeatable. A peer that is not up yet is dialed again until it is
-  --producer N          (run) produce blocks, with the reward address made from N (1 or more);
-                        without it the process only relays
-  --txs-per-block N     (tx-simulator) payments to send per block interval,
-                        1 to 1024 (default 5), spread evenly over it and
-                        at most 6000 a minute. Each worker can send one
-                        transaction per block
-  --split-accounts      (tx-simulator) announce each account's payments to one producer only,
-                        the accounts dealt out over the connected producers; the other
-                        producers learn them from that one. Without it, to all connected
-                        producers
-  --simulator-id N      (tx-simulator) unique stable instance number, 0 to 4294967295 (default 0)
-  --tx-simulator-accounts N
-                        (tx-simulator) active workers, 2 to 8192 (default 256)
-  --simulator-settings FILE
-                        (tx-simulator) reload active_accounts and target_tps from a JSON file.
-                        Overrides --tx-simulator-accounts and --txs-per-block. Zero pauses load
-  --seed N              (tx-simulator) seed of the fabricated payments (default 2026)
-  --data-dir DIR        keep the chain, the state and the pool in DIR and continue from them
+"
+    };
+}
+
+/// The flags of a node's chain, store and endpoints, which every process of a network but the
+/// miner takes.
+macro_rules! node_flags {
+    () => {
+        "  --data-dir DIR        keep the chain, the state and the pool in DIR and continue from them
                         on the next run; without it they are in memory and every run starts
                         from genesis. One directory per process
   --block-interval-secs N
@@ -121,48 +80,139 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
                         GET /health for a load balancer; without it there is no API. Not
                         authenticated, and any web page may call it: give it a public
                         address only behind a load balancer that ends TLS and limits clients
-  --mining-listen ADDR  (run) serve the mining calls for pool software on ADDR (ip:port):
+"
+    };
+}
+
+/// The flags of a node's run, logs and proofs.
+macro_rules! run_and_proof_flags {
+    () => {
+        "  --status-secs N       seconds between status lines, 1 to 3600 (default 5)
+  --run-secs N          stop after N seconds; 0 runs until Ctrl-C (default 0)
+  --verbose             log at debug level
+  --insecure-test-proofs
+                        take proofs of the insecure test format in place of the standard
+                        one: no security at all, for tests and local runs with a prover
+                        started the same way. Every node of a network must agree
+  --no-proofs           give the node no proof verifier: it accepts no proof and asks its
+                        peers for none. By default a node verifies proofs of the standard
+                        format and asks its peers for proven ranges (design section 8)
+  --replace-signatures  drop the signatures of the transactions a verified chain proof
+                        covers, about 7.9 KB each, and keep their records (design section
+                        8.7). The node then cannot serve them to a node that syncs by
+                        signatures. Not with --no-proofs"
+    };
+}
+
+/// What every process of a network must agree on, and where its output goes.
+macro_rules! network_rule {
+    () => {
+        "\
+Every process of a network must be started with the same --network, --block-interval-secs,
+--difficulty, --fixed-difficulty, --min-price and --scheme.
+Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
+"
+    };
+}
+
+/// The usage text of `spq-devnet`.
+pub const USAGE: &str = concat!(
+    "\
+usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-dir DIR]
+                      [--block-interval-secs N] [--difficulty N] [--fixed-difficulty] [--min-price N]
+                      [--scheme NAME[,NAME]] [--network N]
+                      [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
+                      [--mining-listen ADDR] [--mining-user USER --mining-password PW]
+                      [--mining-auth ENTRY]... [--mining-cookie-file PATH] [--mining-no-auth]
+                      [--mining-target-name NAME]
+                      [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
+                      [--replace-signatures]
+
+`run` runs one block producer of a Starknet L1 development network: the real producer (relay,
+sync, templates, signature verification, execution) with the devnet's parameters. A producer
+does no proof of work: with --mining-listen it hands block candidates to the miners that call
+its mining RPC, and has a block once one of them hands in a proof of work for one. A network
+without a miner makes no blocks.
+
+The miner is its own binary, `spq-miner` (`spq-miner --help`), and so is the transaction
+simulator, `spq-tx-simulator` (`spq-tx-simulator --help`).
+
+",
+    network_rule!(),
+    "\n",
+    listen_and_peer_flags!(),
+    "  --producer N          produce blocks, with the reward address made from N (1 or more);
+                        without it the process only relays
+",
+    node_flags!(),
+    "  --mining-listen ADDR  serve the mining calls for pool software on ADDR (ip:port):
                         POST /, behind HTTP basic authentication; without it there is no
                         such port. With none of the three credentials below, the cookie
                         file is written in the data directory
-  --mining-user USER    (run) with --mining-password, a user the mining calls accept. The
+  --mining-user USER    with --mining-password, a user the mining calls accept. The
   --mining-password PW  password is on the command line, where other users of the machine
                         can read it: prefer --mining-auth or the cookie file. PW is the
                         next argument and does not start with --
-  --mining-auth ENTRY   (run) a user with a salted hash of its password, user:salt$hash as
+  --mining-auth ENTRY   a user with a salted hash of its password, user:salt$hash as
                         Bitcoin Core's rpcauth and its rpcauth.py write it; may be repeated
   --mining-cookie-file PATH
-                        (run) write the cookie file at PATH: one line __cookie__:PASSWORD
+                        write the cookie file at PATH: one line __cookie__:PASSWORD
                         with a password new at every start, readable by its owner alone
                         and removed at exit (default: .cookie in the data directory, when
                         there is no other credential). The path is this process's own:
                         two processes on one path replace each other's cookie
   --mining-target-name NAME
-                        (run) the name createauxblock answers the full target under: target
+                        the name createauxblock answers the full target under: target
                         (default), or _target, the name Namecoin Core answers and some pool
                         software reads in its place
-  --mining-no-auth      (run) serve the mining calls to every caller, with no credential
-  --status-secs N       seconds between status lines, 1 to 3600 (default 5)
-  --run-secs N          stop after N seconds; 0 runs until Ctrl-C (default 0)
-  --verbose             log at debug level
-  --insecure-test-proofs
-                        (run, tx-simulator) take proofs of the insecure test format in place
-                        of the standard one: no security at all, for tests and local runs
-                        with a prover started the same way. Every node of a network must
-                        agree
-  --no-proofs           (run, tx-simulator) give the node no proof verifier: it accepts no
-                        proof and asks its peers for none. By default a node verifies proofs
-                        of the standard format and asks its peers for proven ranges (design
-                        section 8)
-  --replace-signatures  (run, tx-simulator) drop the signatures of the transactions a verified
-                        chain proof covers, about 7.9 KB each, and keep their records (design
-                        section 8.7). The node then cannot serve them to a node that syncs by
-                        signatures. Not with --no-proofs";
+  --mining-no-auth      serve the mining calls to every caller, with no credential
+",
+    run_and_proof_flags!(),
+);
+
+/// The usage text of `spq-tx-simulator`.
+pub const TX_SIMULATOR_USAGE: &str = concat!(
+    "\
+usage: spq-tx-simulator [--listen ADDR] [--peer ADDR]... [--txs-per-block N]
+                        [--seed N] [--split-accounts] [--simulator-id N]
+                        [--simulator-settings FILE] [--tx-simulator-accounts N]
+                        [--data-dir DIR] [--block-interval-secs N] [--difficulty N]
+                        [--fixed-difficulty] [--min-price N] [--scheme NAME[,NAME]]
+                        [--network N] [--metrics-listen ADDR] [--api-listen ADDR]
+                        [--status-secs N] [--run-secs N] [--verbose]
+                        [--insecure-test-proofs | --no-proofs] [--replace-signatures]
+
+`spq-tx-simulator` runs the transaction simulator of a Starknet L1 development network: a node
+that follows the chain, keeps no pool of other people's transactions, and sends fabricated
+payments signed with keys anyone can derive. It funds its own workers from a shared genesis
+source. Give each instance a stable, unique --simulator-id on the network.
+
+",
+    network_rule!(),
+    "\n",
+    listen_and_peer_flags!(),
+    "  --txs-per-block N     payments to send per block interval, 1 to 1024 (default 5), spread
+                        evenly over it and at most 6000 a minute. Each worker can send one
+                        transaction per block
+  --split-accounts      announce each account's payments to one producer only, the accounts
+                        dealt out over the connected producers; the other producers learn
+                        them from that one. Without it, to all connected producers
+  --simulator-id N      unique stable instance number, 0 to 4294967295 (default 0)
+  --tx-simulator-accounts N
+                        active workers, 2 to 8192 (default 256)
+  --simulator-settings FILE
+                        reload active_accounts and target_tps from a JSON file.
+                        Overrides --tx-simulator-accounts and --txs-per-block. Zero pauses load
+  --seed N              seed of the fabricated payments (default 2026)
+",
+    node_flags!(),
+    run_and_proof_flags!(),
+);
 
 /// A parsed command line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Run a block producer or the transaction simulator.
+    /// Run a node: `spq-devnet run`'s, or the transaction simulator's.
     Run(Box<DevnetConfig>),
     /// Print the usage text.
     Help,
@@ -173,7 +223,7 @@ pub enum Command {
 pub enum CliError {
     /// No command was given.
     MissingCommand,
-    /// The command is not one this binary has.
+    /// The command is not one `spq-devnet` has.
     UnknownCommand(String),
     /// The flag is not one the command takes.
     UnknownFlag(String),
@@ -300,34 +350,59 @@ pub fn default_config() -> DevnetConfig {
     }
 }
 
-/// Parses the arguments after the program name, as the operating system passed them. The miner
-/// is another binary, whose command line [`crate::rpc_miner_config::parse_rpc_miner_args`] reads.
+/// Parses the arguments of `spq-devnet` after the program name, as the operating system passed
+/// them. The miner and the transaction simulator are other binaries, whose command lines
+/// [`crate::rpc_miner_config::parse_rpc_miner_args`] and [`parse_tx_simulator_args`] read.
 ///
 /// # Errors
 ///
 /// The first argument that is not UTF-8, or the first that is missing, unknown, malformed or
 /// out of range.
 pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, CliError> {
+    let args = unicode_args(args)?;
+    let Some((command, flags)) = args.split_first() else {
+        return Err(CliError::MissingCommand);
+    };
+    match command.as_str() {
+        "run" => parse_flags(Process::Producer, flags),
+        "help" | "--help" | "-h" => Ok(Command::Help),
+        other => Err(CliError::UnknownCommand(other.to_string())),
+    }
+}
+
+/// Parses the arguments of `spq-tx-simulator` after the program name, as the operating system
+/// passed them: its flags, with no command before them.
+///
+/// # Errors
+///
+/// As [`parse_args`], for a flag.
+pub fn parse_tx_simulator_args(
+    args: impl IntoIterator<Item = OsString>,
+) -> Result<Command, CliError> {
+    parse_flags(Process::TxSimulator, &unicode_args(args)?)
+}
+
+/// `args` as strings, once no error can show a mining password.
+///
+/// # Errors
+///
+/// What [`check_mining_password_placement`] refuses, then [`CliError::NotUnicode`] for the
+/// first argument that is not UTF-8.
+fn unicode_args(args: impl IntoIterator<Item = OsString>) -> Result<Vec<String>, CliError> {
     let args: Vec<OsString> = args.into_iter().collect();
     // Before any other error, which may show an argument.
     check_mining_password_placement(&args)?;
-    let args: Vec<String> = args
-        .into_iter()
+    args.into_iter()
         .map(|arg| {
             arg.into_string().map_err(|arg| CliError::NotUnicode {
                 lossy: arg.to_string_lossy().into_owned(),
             })
         })
-        .collect::<Result<_, _>>()?;
-    let Some((command, flags)) = args.split_first() else {
-        return Err(CliError::MissingCommand);
-    };
-    let process = match command.as_str() {
-        "run" => Process::Producer,
-        "tx-simulator" => Process::TxSimulator,
-        "help" | "--help" | "-h" => return Ok(Command::Help),
-        other => return Err(CliError::UnknownCommand(other.to_string())),
-    };
+        .collect()
+}
+
+/// Parses the flags of `process`, the words after its command if it has one.
+fn parse_flags(process: Process, flags: &[String]) -> Result<Command, CliError> {
     let tx_simulator = process == Process::TxSimulator;
     let mut config = default_config();
     if tx_simulator {
@@ -495,7 +570,7 @@ pub fn payment_interval(txs_per_block: u64, block_interval_secs: u64) -> Duratio
         .max(MIN_PAYMENT_INTERVAL)
 }
 
-/// What a command runs.
+/// What a command line runs: `spq-devnet run` or `spq-tx-simulator`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Process {
     Producer,

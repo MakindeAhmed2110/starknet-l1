@@ -3,8 +3,8 @@
 # Values marked "required" fail the render when left empty.
 
 # The image of each role, {repository, tag}, all required. Today the producer, the miner, the
-# simulator and the API node run the devnet image (`spq-devnet` and `spq-miner`, the root
-# Dockerfile), and the prover and its workers the prover image (prover/Dockerfile).
+# simulator and the API node run the devnet image (`spq-devnet`, `spq-miner` and
+# `spq-tx-simulator`, the root Dockerfile), and the prover and its workers the prover image (prover/Dockerfile).
 images:
   producer: {repository: "", tag: ""}
   miner: {repository: "", tag: ""}

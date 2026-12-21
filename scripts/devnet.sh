@@ -60,6 +60,7 @@ cd "$(dirname "$0")/.."
 cargo build --release -p starknet-pq-devnet
 node_bin=target/release/spq-devnet
 miner_bin=target/release/spq-miner
+tx_simulator_bin=target/release/spq-tx-simulator
 mkdir -p devnet-logs
 
 pids=()
@@ -161,7 +162,7 @@ if [ "$txs_per_block" -gt 0 ]; then
         load="load from $SIMULATOR_SETTINGS"
         tx_simulator_args+=(--simulator-settings "$SIMULATOR_SETTINGS")
     fi
-    "$node_bin" tx-simulator --listen "127.0.0.1:$((base_port + 99))" --network "$network" \
+    "$tx_simulator_bin" --listen "127.0.0.1:$((base_port + 99))" --network "$network" \
         --difficulty "$difficulty" --min-price "$min_price" --block-interval-secs "$block_interval_secs" \
         --run-secs "$run_secs" --txs-per-block "$txs_per_block" \
         "${tx_simulator_args[@]}" >devnet-logs/tx-simulator.log 2>&1 &
