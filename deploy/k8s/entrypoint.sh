@@ -30,14 +30,11 @@
 #   PEERS             (every node) the peers to dial, space-separated host:port or IPv4:port, in
 #                     place of the producers' names. Set but empty: none. Unset: the names
 #   PRODUCERS         number of producers in the network
-#   NETWORK, SCHEME   the network's id and signature schemes (names separated by commas), the
-#                     same in every process
-#   BLOCK_INTERVAL_SECS  the block interval the network holds (default 20), the same in every
-#                     process: the difficulty is adjusted to it
-#   DIFFICULTY        expected hashes per block at the start (default: the binary's), the
-#                     same in every process; the adjustment corrects it
-#   MIN_PRICE         minimum bid in base units per gas (default: the binary's)
-#   MAX_PRICE         maximum transfer and policy bid (default: the binary's)
+#   NETWORK, SCHEME, BLOCK_INTERVAL_SECS, DIFFICULTY, MIN_PRICE, MAX_PRICE
+#                     (every node) the network's id, signature schemes (names separated by
+#                     commas), block interval, starting difficulty, and minimum bid and
+#                     maximum transfer and policy bid in base units per gas, the same in every
+#                     process. Unset: the node's defaults, which are the testnet's
 #   PRODUCER_PREFIX   the producers' StatefulSet name (default producer)
 #   PEER_DOMAIN       the producers' headless Service (default producers)
 #   PORT              the port every node listens on (default 9000)
@@ -82,25 +79,31 @@ set -euo pipefail
 
 role=${ROLE:?ROLE must be producer, miner, tx-simulator, sync, prover or prover-worker}
 producers=${PRODUCERS:?PRODUCERS must be the number of producers}
-network=${NETWORK:?NETWORK must be the network id}
-scheme=${SCHEME:?SCHEME must be the signature schemes}
 prefix=${PRODUCER_PREFIX:-producer}
 domain=${PEER_DOMAIN:-producers}
 port=${PORT:-9000}
 data_dir=${DATA_DIR:-/data}
 
-args=(--listen "0.0.0.0:$port" --network "$network" --scheme "$scheme"
-    --block-interval-secs "${BLOCK_INTERVAL_SECS:-20}"
-    --data-dir "$data_dir" --status-secs "${STATUS_SECS:-30}")
-if [ -n "${DIFFICULTY:-}" ]; then
-    args+=(--difficulty "$DIFFICULTY")
-fi
-if [ -n "${MIN_PRICE:-}" ]; then
-    args+=(--min-price "$MIN_PRICE")
-fi
-if [ -n "${MAX_PRICE:-}" ]; then
-    args+=(--max-price "$MAX_PRICE")
-fi
+# A flag from the variable named <variable>, when it is set and not empty: unset, the
+# binary's default holds.
+optional_flag() {
+    local flag=$1 variable=$2
+    if [ -n "${!variable:-}" ]; then
+        args+=("$flag" "${!variable}")
+    fi
+}
+
+# Every node's pod is dialed and probed on its port, and a binary given no --listen may keep to
+# localhost.
+args=(--data-dir "$data_dir" --status-secs "${STATUS_SECS:-30}" --listen "0.0.0.0:$port")
+# The node's defaults are the testnet's: a pod passes the network's settings only where a
+# devnet wants other values.
+optional_flag --network NETWORK
+optional_flag --scheme SCHEME
+optional_flag --block-interval-secs BLOCK_INTERVAL_SECS
+optional_flag --difficulty DIFFICULTY
+optional_flag --min-price MIN_PRICE
+optional_flag --max-price MAX_PRICE
 metrics_port=${METRICS_PORT:-9464}
 if [ "$metrics_port" != 0 ]; then
     args+=(--metrics-listen "0.0.0.0:$metrics_port")
@@ -198,13 +201,6 @@ replace_signatures() {
     fi
 }
 
-# A flag of `spq-prover prove` from the variable of that name, when it is set.
-prover_flag() {
-    if [ -n "${!2:-}" ]; then
-        args+=("$1" "${!2}")
-    fi
-}
-
 # The prover and its workers make proofs, so they need a format.
 needs_proofs() {
     if [ "$proofs" = none ]; then
@@ -288,11 +284,11 @@ prover)
     command=prove
     proof_format
     args+=(--workers-listen "0.0.0.0:${PROVER_WORKERS_PORT:-9100}")
-    prover_flag --range-signatures RANGE_SIGNATURES
-    prover_flag --range-blocks RANGE_BLOCKS
-    prover_flag --range-depth RANGE_DEPTH
-    prover_flag --ranges-in-flight RANGES_IN_FLIGHT
-    prover_flag --reorg-depth REORG_DEPTH
+    optional_flag --range-signatures RANGE_SIGNATURES
+    optional_flag --range-blocks RANGE_BLOCKS
+    optional_flag --range-depth RANGE_DEPTH
+    optional_flag --ranges-in-flight RANGES_IN_FLIGHT
+    optional_flag --reorg-depth REORG_DEPTH
     dial_peers 0 "$producers"
     ;;
 prover-worker)

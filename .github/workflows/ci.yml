@@ -307,3 +307,15 @@ jobs:
       - run: helm lint "$CHART" -f "$CHART/values.example.yaml"
       - run: helm template spq "$CHART" -f "$CHART/values.example.yaml" > "$RUNNER_TEMP/rendered.yaml"
       - run: kubeconform -strict -summary -skip BackendConfig,FrontendConfig,PodMonitoring "$RUNNER_TEMP/rendered.yaml"
+      # The example values leave the network to the node's defaults, so the ConfigMap names no
+      # NETWORK; one that is set is passed as it is, 0 included.
+      - name: Network settings reach the ConfigMap only when set
+        run: |
+          set -euo pipefail
+          if grep '^  NETWORK:' "$RUNNER_TEMP/rendered.yaml"; then
+            echo "the example values set no network, but the ConfigMap names one" >&2
+            exit 1
+          fi
+          helm template spq "$CHART" -f "$CHART/values.example.yaml" --set network.id=0 \
+            >"$RUNNER_TEMP/network-0.yaml"
+          grep -x '  NETWORK: "0"' "$RUNNER_TEMP/network-0.yaml"

@@ -16,31 +16,31 @@ images:
   pullPolicy: IfNotPresent
 
 # The network's parameters, in the ConfigMap every pod reads. They MUST be identical in the
-# values of every cluster of the network: a node with another one is on another chain. A change
-# to id, scheme, blockIntervalSecs, difficulty, minPrice or maxPrice makes another chain, which the
-# volumes of the old one refuse (deploy/k8s/README.md, "Start over").
+# values of every cluster of the network: a node with another one is on another chain.
 network:
-  id: "1"
-  scheme: SLH-BLAKE2s-128s
+  # The network itself is the node's defaults, the testnet's: these values. For a network of
+  # other values set any of them; a change makes another chain, which the volumes of the old
+  # one refuse (deploy/k8s/README.md, "Start over").
+  # id: "1"
+  # scheme: SLH-BLAKE2s-128s
+  # blockIntervalSecs: 20
+  # # Expected hashes per block at the start; the difficulty adjustment corrects it.
+  # difficulty: "36000000"
+  # # Bid bounds in base units per gas. Alerts have no maximum.
+  # minPrice: "10000000000"
+  # maxPrice: "200000000000000"
   # Number of producers in the whole network, one per cluster. Each cluster's producer.number
   # is one of 1 to producers.
   producers: 3
-  blockIntervalSecs: 20
-  # Expected hashes per block at the start; the difficulty adjustment corrects it.
-  difficulty: "36000000"
-  # Bid bounds in base units per gas. Alerts have no maximum.
-  minPrice: "10000000000"
-  maxPrice: "200000000000000"
   # standard, insecure-test or none. Every node and the prover must agree.
   proofs: standard
   # Nodes but producer 1 drop the signatures a verified proof covers.
   replaceSignatures: true
   statusSecs: 30
 
-# The ports every pod listens on. Identical in every cluster: the producers dial each other on
-# p2p.
+# The ports every pod listens on. Identical in every cluster. The nodes listen for peers, and
+# the producers dial each other, on port 9000.
 ports:
-  p2p: 9000
   metrics: 9464
   # The miner's metrics, in the producer's pod beside the producer's on `metrics`.
   minerMetrics: 9465

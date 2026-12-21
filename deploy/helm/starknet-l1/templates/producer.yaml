@@ -22,7 +22,7 @@ spec:
     {{- include "spq.selector" (dict "root" . "app" "spq-producer") | nindent 4 }}
   ports:
     - name: p2p
-      port: {{ .Values.ports.p2p }}
+      port: 9000
 ---
 # The P2P port for the producers of the other clusters, on a reserved regional address.
 apiVersion: v1
@@ -47,7 +47,7 @@ spec:
     {{- include "spq.selector" (dict "root" . "app" "spq-producer") | nindent 4 }}
   ports:
     - name: p2p
-      port: {{ .Values.ports.p2p }}
+      port: 9000
       targetPort: p2p
 ---
 # The producer's API inside the cluster, while it is ready: synced, with a peer to relay the
@@ -109,7 +109,7 @@ spec:
                 name: {{ $name }}-network
           ports:
             - name: p2p
-              containerPort: {{ .Values.ports.p2p }}
+              containerPort: 9000
             - name: api
               containerPort: {{ .Values.ports.api }}
             - name: metrics

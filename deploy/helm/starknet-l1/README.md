@@ -34,11 +34,11 @@ Usually set: `peers`, the `IPv4:port` P2P addresses of the other clusters' produ
 The images must have this chart's entrypoint, which reads `PRODUCER_NUMBER` and `PEERS`: an
 image built before it dials names this chart does not make.
 
-**`network` and `ports` must be identical in the values of every cluster.** A node with
-a different network ID, scheme, block interval, difficulty, price bounds or genesis
-allocation starts another chain and needs fresh volumes. Keep the proof format consistent.
-`network.minPrice` and `network.maxPrice` set the bid bounds in base units per gas.
-They default to `"10000000000"` and `"200000000000000"`. The maximum excludes alerts.
+**`network` and `ports` must be identical in the values of every cluster.** The network is
+the node's defaults, the testnet's, unless `network` sets `id`, `scheme`, `blockIntervalSecs`,
+`difficulty`, `minPrice` or `maxPrice` (`values.yaml` lists them). A node with a different
+network ID, scheme, block interval, difficulty, price bounds or genesis allocation starts
+another chain and needs fresh volumes. Keep the proof format consistent. The P2P port is 9000.
 
 **Simulators.** Give every cluster a distinct, stable `producer.number`. The
 simulator combines it with its StatefulSet ordinal to derive its own accounts.
@@ -87,3 +87,7 @@ A release installed before the miner ran in the producer's pod keeps its API nod
 claim and the mining Secret it was given: delete them by hand after the upgrade. Its
 `api.enabled` is gone: the producer always serves the API, and `api.ingress.enabled: false` is
 what keeps it from an address outside the cluster.
+
+`ports.p2p` is gone too: the P2P port is 9000, and a values file that still sets it changes
+nothing. The `network` values a release set before its settings were the node's defaults
+still apply, and keep it on its chain.

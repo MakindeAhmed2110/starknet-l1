@@ -20,7 +20,7 @@ spec:
     {{- include "spq.selector" (dict "root" . "app" "spq-simulator") | nindent 4 }}
   ports:
     - name: p2p
-      port: {{ .Values.ports.p2p }}
+      port: 9000
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -70,7 +70,7 @@ spec:
                 name: {{ $name }}-network
           ports:
             - name: p2p
-              containerPort: {{ .Values.ports.p2p }}
+              containerPort: 9000
             - name: metrics
               containerPort: {{ .Values.ports.metrics }}
           resources:

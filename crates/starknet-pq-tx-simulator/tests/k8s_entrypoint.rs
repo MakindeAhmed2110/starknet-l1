@@ -4,7 +4,8 @@
 //! worker dials the prover alone. A producer serves the mining calls on localhost alone, and the
 //! miner beside it in its pod is no node: it mines there with the producer's cookie and pays the
 //! producer. Over several clusters (deploy/helm/starknet-l1) a producer and its miner are given
-//! the producer's number and every node its peers.
+//! the producer's number and every node its peers. A pod takes the network's settings from the
+//! node's defaults, the testnet's, unless its environment names others.
 
 #![expect(
     clippy::unwrap_used,
@@ -17,7 +18,7 @@ use std::process::Command as Process;
 use std::time::Duration;
 
 use starknet_pq_devnet::chain_params::{DEFAULT_FEE_PARAMS, reward_address};
-use starknet_pq_devnet::cli::{Command, parse_args};
+use starknet_pq_devnet::cli::{Command, default_config, parse_args};
 use starknet_pq_devnet::devnet_producer::DevnetConfig;
 use starknet_pq_devnet::mining_rpc_config::DEFAULT_MINING_LISTEN;
 use starknet_pq_devnet::rpc_miner_config::{
@@ -31,7 +32,8 @@ use starknet_pq_tx_simulator::simulator::SimulatorConfig;
 use starknet_pq_tx_simulator::tx_simulator::TxSimulatorConfig;
 use starknet_pq_tx_simulator::tx_simulator_cli::parse_tx_simulator_args;
 
-/// Runs the entrypoint with `env` on top of a network of three producers, asking it to print
+/// Runs the entrypoint with `env` on top of a network of three producers, with the network's
+/// other settings the node's defaults, asking it to print
 /// its command line: the words after the program name, or the error it printed. The program
 /// must be `spq-devnet`.
 fn entrypoint(env: &[(&str, &str)]) -> Result<Vec<String>, String> {
@@ -48,13 +50,7 @@ fn command_line(env: &[(&str, &str)]) -> Result<Vec<String>, String> {
         .arg(script)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .envs([
-            ("NETWORK", "7"),
-            ("DIFFICULTY", "5000"),
-            ("SCHEME", "SLH-BLAKE2s-128s"),
-            ("PRODUCERS", "3"),
-            ("SPQ_PRINT_COMMAND", "1"),
-        ])
+        .envs([("PRODUCERS", "3"), ("SPQ_PRINT_COMMAND", "1")])
         .envs(env.iter().copied())
         .output()
         .unwrap();
@@ -122,8 +118,10 @@ fn a_producer_pod_mines_and_dials_the_producers_before_it() {
     assert!(first.peer_names.is_empty() && first.peers.is_empty());
     assert_eq!(first.listen, "0.0.0.0:9000".parse().unwrap());
     assert_eq!(first.data_dir, Some("/data".into()));
-    assert_eq!(first.params.network, NetworkId(7));
-    assert_eq!(first.params.difficulty, 5000);
+    // The node's defaults, the testnet's.
+    assert_eq!(first.params, default_config().params);
+    assert_eq!(first.params.network, NetworkId(1));
+    assert_eq!(first.params.difficulty, 36_000_000);
     assert_eq!(
         first.params.schemes,
         SchemeSet::single(SignatureScheme::SlhBlake2s128s)
@@ -131,6 +129,26 @@ fn a_producer_pod_mines_and_dials_the_producers_before_it() {
     assert!(first.relay_txs);
     assert_eq!(first.metrics_listen, Some("0.0.0.0:9464".parse().unwrap()));
     assert_eq!(first.api_listen, Some("0.0.0.0:9545".parse().unwrap()));
+
+    // None of the network's settings is on its command line.
+    assert_eq!(
+        entrypoint(&[("ROLE", "producer"), ("POD_NAME", "producer-1")]).unwrap(),
+        [
+            "run",
+            "--data-dir",
+            "/data",
+            "--status-secs",
+            "30",
+            "--listen",
+            "0.0.0.0:9000",
+            "--metrics-listen",
+            "0.0.0.0:9464",
+            "--api-listen",
+            "0.0.0.0:9545",
+            "--peer",
+            "producer-0.producers:9000",
+        ]
+    );
 
     let third = parsed(&[("ROLE", "producer"), ("POD_NAME", "producer-2")]);
     assert_eq!(
@@ -150,6 +168,8 @@ fn the_tx_simulator_pod_dials_every_producer_and_splits_its_accounts() {
     let (tx_simulator, simulator) = (parsed(&env), parsed_simulator(&env));
     assert!(!tx_simulator.produce_blocks);
     assert!(!tx_simulator.relay_txs && simulator.split_accounts);
+    // Its pod is dialed and probed on the port of a node.
+    assert_eq!(tx_simulator.listen, "0.0.0.0:9000".parse().unwrap());
     // Two payments per block of the default 20 seconds.
     assert_eq!(simulator.payment_interval, Duration::from_secs(10));
     assert_eq!(
@@ -391,9 +411,13 @@ fn every_kind_of_pod_is_deployed_and_scraped() {
 #[test]
 fn test_the_network_s_block_interval_and_start_difficulty_reach_every_pod() {
     let settings = [
+        ("NETWORK", "7"),
+        ("SCHEME", "SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s"),
         ("BLOCK_INTERVAL_SECS", "60"),
+        ("DIFFICULTY", "5000"),
         ("MIN_PRICE", "7"),
         ("MAX_PRICE", "99"),
+        ("PORT", "9100"),
         ("TXS_PER_BLOCK", "141"),
     ];
     let mut producer_env = vec![("ROLE", "producer"), ("POD_NAME", "producer-1")];
@@ -403,10 +427,20 @@ fn test_the_network_s_block_interval_and_start_difficulty_reach_every_pod() {
     let (producer, tx_simulator) = (parsed(&producer_env), parsed(&tx_simulator_env));
     // All are of the same network.
     assert_eq!(producer.params, tx_simulator.params);
+    assert_eq!(producer.params.network, NetworkId(7));
+    assert_eq!(
+        producer.params.schemes,
+        SchemeSet::new(&[
+            SignatureScheme::SlhDsaSha2_128s,
+            SignatureScheme::SlhBlake2s128s
+        ])
+        .unwrap()
+    );
     assert_eq!(producer.params.block_interval_secs, 60);
     assert_eq!(producer.params.fee_params.min_price().0, 7);
     assert_eq!(producer.params.fee_params.max_price().0, 99);
     assert_eq!(producer.params.difficulty, 5000);
+    assert_eq!(producer.listen, "0.0.0.0:9100".parse().unwrap());
     // A pod's difficulty is adjusted: the entrypoint has no way to fix it.
     assert_eq!(producer.params.difficulty_period_blocks, Some(60));
     // 141 payments per block of a minute.
@@ -448,14 +482,7 @@ fn test_the_network_configuration_sets_twenty_seconds_per_block_without_the_simu
     assert_eq!(
         names,
         [
-            "NETWORK",
-            "BLOCK_INTERVAL_SECS",
-            "DIFFICULTY",
-            "MIN_PRICE",
-            "MAX_PRICE",
-            "SCHEME",
             "PRODUCERS",
-            "PORT",
             "STATUS_SECS",
             "METRICS_PORT",
             "API_PORT",
@@ -679,6 +706,8 @@ fn the_prover_pod_proves_with_workers_and_dials_every_producer() {
         ]
     );
     assert_eq!(node.data_dir, Some("/data".into()));
+    // Its pod is dialed and probed on the port of a node.
+    assert_eq!(node.listen, "0.0.0.0:9000".parse().unwrap());
     let producer = parsed(&[("ROLE", "producer"), ("POD_NAME", "producer-0")]);
     assert_eq!(node.params, producer.params);
 

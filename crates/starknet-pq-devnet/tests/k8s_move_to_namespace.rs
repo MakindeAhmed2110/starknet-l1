@@ -52,6 +52,10 @@ case "$1 $2" in
         if [ "$namespace" = old ]; then printf 'registry.test/spq-devnet:v0'; else printf '%s' "${STUB_NEW_IMAGE:-}"; fi
         ;;
     "get configmap")
+        if [ "$namespace" = old ] && [ -n "${STUB_OLD_NO_CONFIGMAP:-}" ]; then
+            echo 'Error from server (NotFound): configmaps "spq-network" not found' >&2
+            exit 1
+        fi
         case "$namespace $jsonpath" in
             old\ *METRICS_PORT*) printf '%s' "${STUB_OLD_METRICS_PORT-9464}"; exit 0 ;;
             *METRICS_PORT*) printf '%s' "${STUB_NEW_METRICS_PORT-9464}"; exit 0 ;;
@@ -902,21 +906,37 @@ fn the_new_network_never_takes_the_old_networks_number() {
     assert_eq!(run.exit_code, 0, "{}", run.stderr);
     assert_eq!(run.kept("applied-networks"), "  NETWORK: \"42\"\n");
 
-    // An old namespace without a network number to differ from stops the run.
+    // An old network whose ConfigMap names no NETWORK is of the node's default, 1.
     let run = move_devnet(
-        &with_build_args(&["--yes-move-address", "--yes-delete-old"]),
+        &with_build_args(&["--yes-move-address", "--yes-delete-old", "--blocks", "0"]),
         Ingress::None,
         "",
         &[("STUB_OLD_NETWORK", "")],
     );
-    assert_eq!(run.exit_code, 1, "{}", run.stderr);
-    assert!(
-        run.stderr
-            .contains("has no devnet whose NETWORK this script reads"),
-        "{}",
-        run.stderr
-    );
-    assert_eq!(run.changes(), Vec::<&str>::new());
+    assert_eq!(run.exit_code, 0, "{}", run.stderr);
+    assert_eq!(run.kept("applied-networks"), "  NETWORK: \"2\"\n");
+
+    // One that names something else, or has no ConfigMap, stops the run.
+    for (env, reason) in [
+        (
+            ("STUB_OLD_NETWORK", "seven"),
+            "has no devnet whose NETWORK this script reads",
+        ),
+        (
+            ("STUB_OLD_NO_CONFIGMAP", "1"),
+            "not found\nFAIL  read the cluster\n",
+        ),
+    ] {
+        let run = move_devnet(
+            &with_build_args(&["--yes-move-address", "--yes-delete-old"]),
+            Ingress::None,
+            "",
+            &[env],
+        );
+        assert_eq!(run.exit_code, 1, "{env:?}: {}", run.stderr);
+        assert!(run.stderr.contains(reason), "{env:?}: {}", run.stderr);
+        assert_eq!(run.changes(), Vec::<&str>::new(), "{env:?}");
+    }
 }
 
 #[test]
@@ -960,9 +980,11 @@ fn without_an_ingress_file_the_address_is_left_and_the_old_namespace_still_needs
 
 #[test]
 fn a_resumed_run_stops_on_a_new_network_without_a_number_of_its_own() {
-    for (new_network, reason) in [
-        ("", "has no NETWORK this script reads"),
-        ("7", "has the old one's NETWORK, 7"),
+    // A ConfigMap that names no NETWORK is of the node's default, 1.
+    for (old_network, new_network, reason) in [
+        ("7", "seven", "has no NETWORK this script reads"),
+        ("7", "7", "has the old one's NETWORK, 7"),
+        ("1", "", "has the old one's NETWORK, 1"),
     ] {
         let run = move_devnet(
             &["--resume", "--yes-move-address", "--yes-delete-old"],
@@ -971,6 +993,7 @@ fn a_resumed_run_stops_on_a_new_network_without_a_number_of_its_own() {
             &[
                 ("STUB_NEW_NAMESPACE_EXISTS", "1"),
                 ("STUB_NEW_IMAGE", IMAGE),
+                ("STUB_OLD_NETWORK", old_network),
                 ("STUB_NEW_NETWORK", new_network),
             ],
         );

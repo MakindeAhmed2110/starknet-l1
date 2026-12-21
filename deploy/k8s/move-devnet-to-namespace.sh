@@ -56,6 +56,8 @@ unset CDPATH
 . "$(dirname "$0")/devnet-steps.sh"
 
 network_config=spq-network
+# The NETWORK of a node given none: the testnet's, the network of a ConfigMap that names none.
+node_default_network=1
 reserved_address_annotation=kubernetes.io/ingress.global-static-ip-name
 
 usage() {
@@ -177,8 +179,10 @@ kubectl config get-contexts "$context" -o name >/dev/null
 in_namespace "$old_namespace" get namespace "$old_namespace" -o name >/dev/null
 old_image=$(in_namespace "$old_namespace" get statefulset producer --ignore-not-found \
     -o jsonpath='{.spec.template.spec.containers[0].image}')
-old_network=$(in_namespace "$old_namespace" get configmap "$network_config" --ignore-not-found \
+# A namespace without the ConfigMap holds no devnet, and the read fails.
+old_network=$(in_namespace "$old_namespace" get configmap "$network_config" \
     -o jsonpath='{.data.NETWORK}')
+old_network=${old_network:-$node_default_network}
 if ! [[ "$old_network" =~ ^(0|[1-9][0-9]{0,17})$ ]]; then
     echo "the namespace $old_namespace has no devnet whose NETWORK this script reads: its ConfigMap $network_config gives '$old_network'" >&2
     exit 1
@@ -197,8 +201,9 @@ if "$resume"; then
         echo "--resume: the namespace $new_namespace holds no devnet to go on with; run without --resume to start one" >&2
         exit 1
     fi
-    new_network=$(in_namespace "$new_namespace" get configmap "$network_config" --ignore-not-found \
+    new_network=$(in_namespace "$new_namespace" get configmap "$network_config" \
         -o jsonpath='{.data.NETWORK}')
+    new_network=${new_network:-$node_default_network}
     if ! [[ "$new_network" =~ ^(0|[1-9][0-9]{0,17})$ ]]; then
         echo "--resume: the devnet of $new_namespace has no NETWORK this script reads: its ConfigMap $network_config gives '$new_network'" >&2
         exit 1
@@ -305,10 +310,12 @@ if ! "$resume"; then
     advice_on_failure="$old_namespace was not touched. To remove the namespace this run made: $remove_new_namespace"
 
     begin "give the new network the number $new_network"
-    sed "s/^\(  NETWORK: \)\"[0-9]*\"/\1\"$new_network\"/" "$devnet_dir/config.yaml" >"$devnet_dir/config.yaml.new"
+    # In place of the NETWORK config.yaml names, if it names one, right after `data:`.
+    awk -v entry="  NETWORK: \"$new_network\"" '/^  NETWORK: /{ next } { print } /^data:$/{ print entry }' \
+        "$devnet_dir/config.yaml" >"$devnet_dir/config.yaml.new"
     mv "$devnet_dir/config.yaml.new" "$devnet_dir/config.yaml"
     if [ "$(grep -c "^  NETWORK: \"$new_network\"\$" "$devnet_dir/config.yaml")" != 1 ]; then
-        echo "config.yaml has no line '  NETWORK: \"<number>\"' to set the new network's number on" >&2
+        echo "config.yaml has no line 'data:' to give the new network its number under" >&2
         exit 1
     fi
     apply_manifests "$new_namespace"

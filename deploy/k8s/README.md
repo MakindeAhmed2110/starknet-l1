@@ -22,7 +22,7 @@ miner beside it, one transaction simulator, and optionally a prover with its pro
 
 A rolling update to a new image restarts every pod on its volume, and all of them come back on
 the same chain and carry on. On GKE a miner does about 564,000 hashes a second on one core,
-which `DIFFICULTY` in `config.yaml` is set for.
+which the node's default starting difficulty, the testnet's, is set for.
 
 **An image that changes the chain or the storage format cannot be rolled out over a running
 devnet**: deploy it with "Start over" under Operate, which says why and what a pod logs.
@@ -142,21 +142,30 @@ kustomize edit set image spq-devnet=<registry>/spq-devnet:<tag> \
 kubectl apply -n <namespace> -k .
 ```
 
-Before the first deployment, set in `config.yaml` what follows. A devnet that already runs
+Before the first deployment, check `config.yaml`. A devnet that already runs
 the miners that were peers is moved first: "A devnet deployed before the miner was on the
 mining calls".
 
-- See "Tune" below for `BLOCK_INTERVAL_SECS` and the separate simulator load file.
+The network itself is the node's defaults, which are the testnet's: `config.yaml` names none
+of its settings, and a pod passes none of them. For a devnet of other values, add any of these
+to `config.yaml`; each must be the same on every node, and changing one starts a different
+chain:
+
+- `NETWORK`: any number; processes of different networks refuse each other. Default 1.
+- `SCHEME`: the signature schemes, names separated by commas. Default `SLH-BLAKE2s-128s`.
+- `BLOCK_INTERVAL_SECS`: see "Tune" below. Default 20.
 - `MIN_PRICE` and `MAX_PRICE` bound bids in base units per gas. Defaults are
   `10000000000` and `200000000000000`. The maximum excludes alerts.
-  Use the same values on every node. Changing either starts a different chain.
-- `DIFFICULTY`: where the difficulty starts, in expected hashes per block. The adjustment
+- `DIFFICULTY`: where the difficulty starts, in expected hashes per block (default
+  36,000,000, for three miners of one GKE core). The adjustment
   corrects it, so any value from 2 up works; one near `miners × hash rate of one miner ×
   BLOCK_INTERVAL_SECS` starts at the right pace. Too low costs little, a burst of fast blocks
   while it rises four times per period; too high costs time, since the first period's blocks
   are that much slower.
-- `PRODUCERS`, together with `replicas` in `producers.yaml`: the two must be equal.
-- `NETWORK`: any number; processes of different networks refuse each other.
+
+Always set `PRODUCERS`, together with `replicas` in `producers.yaml`: the two must be equal.
+The nodes listen on port 9000, which the Services and container ports name: `PORT` moves it
+only together with them.
 
 The cluster must provide: a storage class (the manifests use the default one, 20 GiB per
 pod), a node pool where a producer's pod gets two cores, one for its node and one for its
@@ -218,8 +227,8 @@ deploy/k8s/move-devnet-to-namespace.sh --context <context> --old-namespace <old>
 
 1. It builds and pushes the image, makes the new namespace (which must not exist yet) and
    applies the manifests there, with a `NETWORK` number other than the old network's (the old
-   one's plus one, or `--network`), so that the two refuse each other even if something
-   connects them.
+   one's plus one, or `--network`; a network whose `config.yaml` names none is network 1, the
+   node's default), so that the two refuse each other even if something connects them.
 2. It waits until the new network's pods are ready and its chain has grown by 3 blocks. If
    that never happens the run fails, the old namespace has not been touched, and the last
    lines say how to remove the new one.
@@ -282,7 +291,8 @@ of the old namespace goes with it at step 5.
 
 ## Tune
 
-The block interval is a network setting in `config.yaml`. Simulator load is local.
+The block interval is a network setting, the node's default of 20 seconds unless
+`config.yaml` sets `BLOCK_INTERVAL_SECS`. Simulator load is local.
 
 Edit `load.json` in the `spq-simulator-load` ConfigMap in `tx-simulator.yaml`.
 The default is `{"active_accounts":500,"target_tps":2}`. Apply the updated
@@ -640,7 +650,7 @@ until then a node at genesis takes the whole proven chain in one interval.
   kubectl apply -n <namespace> -k deploy/k8s/prover
   ```
 - **Check a configuration without a cluster**, from the repository root: `ROLE=prover
-  PRODUCERS=3 NETWORK=1 SCHEME=SLH-BLAKE2s-128s SPQ_PRINT_COMMAND=1 deploy/k8s/entrypoint.sh`,
+  PRODUCERS=3 SPQ_PRINT_COMMAND=1 deploy/k8s/entrypoint.sh`,
   and `ROLE=prover-worker` or `ROLE=sync` for the others.
 
 ## The miner
@@ -728,8 +738,8 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
   beside the producers, delete what it left too ("Deploy").
   With the prover, start it over too ("Operate the prover"; the script's `--with-prover`).
 - **Check a configuration without a cluster:**
-  `ROLE=producer POD_NAME=producer-2 PRODUCERS=3 NETWORK=1 BLOCK_INTERVAL_SECS=20
-  SCHEME=SLH-BLAKE2s-128s SPQ_PRINT_COMMAND=1 ./entrypoint.sh` prints the command line.
+  `ROLE=producer POD_NAME=producer-2 PRODUCERS=3 SPQ_PRINT_COMMAND=1 ./entrypoint.sh` prints
+  the command line; add the network's settings `config.yaml` sets, if any.
 
 ## Limits
 

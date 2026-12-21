@@ -35,7 +35,7 @@ app.kubernetes.io/instance: {{ .root.Release.Name }}
 
 {{/* This cluster's producer's P2P address by its pod's name, for the nodes of the cluster. */}}
 {{- define "spq.localProducer" -}}
-{{- printf "%s-producer-0.%s-producers:%d" (include "spq.name" .) (include "spq.name" .) (int .Values.ports.p2p) -}}
+{{- printf "%s-producer-0.%s-producers:9000" (include "spq.name" .) (include "spq.name" .) -}}
 {{- end -}}
 
 {{/* The peers of a node of this cluster that is not the producer: the producer here, then

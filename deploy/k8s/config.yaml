@@ -1,32 +1,23 @@
 # The network's parameters. Every process must run with the same values, so they live in one
 # place. PRODUCERS must equal the `replicas` of the producer StatefulSet (producers.yaml).
 #
-# Changes to the block interval, difficulty, minimum price, schemes or network ID require
-# fresh volumes. Simulator load settings are in tx-simulator.yaml.
+# The network itself is the node's defaults, which are the testnet's: network 1, scheme
+# SLH-BLAKE2s-128s, a block every 20 seconds, a starting difficulty of 36,000,000 expected
+# hashes per block, and bids from 10,000,000,000 to 200,000,000,000,000 base units per gas (no
+# maximum for alerts). The difficulty only decides the pace of the first period of 60 blocks,
+# which the adjustment corrects: on a GKE core a miner does about 564,000 hashes a second, so
+# with the three shipped the first blocks take about 21 seconds, and with one about 64. For a
+# devnet of other values set NETWORK, SCHEME, BLOCK_INTERVAL_SECS, DIFFICULTY, MIN_PRICE or
+# MAX_PRICE here (entrypoint.sh); any of them, changed on a running devnet, makes another chain
+# and needs fresh volumes. The nodes listen on port 9000, which the Services and container
+# ports name: PORT moves it only together with them. Simulator load settings are in
+# tx-simulator.yaml.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: spq-network
 data:
-  NETWORK: "1"
-  # The block interval. Every 60 blocks the difficulty is set again from the time they took,
-  # so as to hold it whatever the miners' hash rate; the pool's and the transaction
-  # simulator's timeouts are multiples of it.
-  BLOCK_INTERVAL_SECS: "20"
-  # Expected hashes per block at the start: about (hashes per second of all the miners
-  # together) × BLOCK_INTERVAL_SECS. It only decides the pace of the first period of 60 blocks: the
-  # adjustment corrects it, four times per period at most. Only the miners hash, one in each
-  # producer's pod (producers.yaml), one thread of SHA-256d each. On a GKE core expect about
-  # 564,000 hashes a second: with the three shipped the first blocks take about 21 seconds at
-  # this value, the interval, and with one miner about 64, until the adjustment holds the
-  # interval. Changing it on a running devnet makes another chain.
-  DIFFICULTY: "36000000"
-  # Inclusive price bounds in STRK base units per gas. The maximum excludes alerts.
-  MIN_PRICE: "10000000000"
-  MAX_PRICE: "200000000000000"
-  SCHEME: SLH-BLAKE2s-128s
   PRODUCERS: "3"
-  PORT: "9000"
   STATUS_SECS: "30"
   # Where each pod answers GET /metrics; keep equal to the `metrics` container port.
   METRICS_PORT: "9464"
