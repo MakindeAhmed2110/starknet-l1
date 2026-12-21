@@ -7,7 +7,6 @@ images:
   producer: {repository: REGISTRY/spq-devnet, tag: TAG}
   miner: {repository: REGISTRY/spq-devnet-tools, tag: TAG}
   simulator: {repository: REGISTRY/spq-devnet-tools, tag: TAG}
-  api: {repository: REGISTRY/spq-devnet, tag: TAG}
   prover: {repository: REGISTRY/spq-prover, tag: TAG}
 
 network:
@@ -32,9 +31,6 @@ producer:
   p2pIP: 203.0.113.11
   p2pSourceRanges:
     - 203.0.113.0/24
-
-mining:
-  existingSecret: spq-mining
 
 # The other clusters can use the same settings with a different producer.number.
 simulator:

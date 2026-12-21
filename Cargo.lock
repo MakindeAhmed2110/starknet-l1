@@ -3225,6 +3225,7 @@ dependencies = [
  "serde_json",
  "starknet-pq-ledger-core",
  "starknet-pq-pow",
+ "tempfile",
  "tokio",
  "tracing",
  "zeroize",

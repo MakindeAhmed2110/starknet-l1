@@ -83,7 +83,8 @@ pids+=($!)
     --metrics-listen "127.0.0.1:${metrics_ports[2]}" "${common[@]}" \
     >"$log_dir/tx-simulator.log" 2>&1 &
 pids+=($!)
-# The miner reads the cookie once, when it starts: wait for the producer to write it.
+# The miner reads the cookie before every call, so it may start first, but each of its calls
+# fails until the producer writes the cookie: start it once the file is there.
 cookie_deadline=$((SECONDS + step_timeout_secs))
 until [ -s "$cookie_file" ]; do
     if ! kill -0 "${pids[0]}" 2>/dev/null || [ "$SECONDS" -ge "$cookie_deadline" ]; then

@@ -1,4 +1,4 @@
-use std::io::Write as _;
+use std::path::Path;
 
 use super::*;
 use crate::mining_rpc_config::DEFAULT_MINING_LISTEN;
@@ -33,19 +33,6 @@ fn reward_address() -> Address {
 
 fn authorization(credentials: &AuxRpcCredentials) -> String {
     credentials.header_value().to_str().unwrap().to_owned()
-}
-
-fn cookie_file_with(contents: &[u8]) -> tempfile::NamedTempFile {
-    let mut cookie_file = tempfile::NamedTempFile::new().unwrap();
-    cookie_file.write_all(contents).unwrap();
-    cookie_file
-}
-
-fn credentials_in_file(contents: &[u8]) -> Result<String, CookieFileError> {
-    let cookie_file = cookie_file_with(contents);
-    RpcMinerCredential::CookieFile(cookie_file.path().to_owned())
-        .into_credentials()
-        .map(|credentials| authorization(&credentials.unwrap()))
 }
 
 /// A miner's command line as the miner that was a node took it is refused, and its
@@ -386,70 +373,12 @@ fn the_debug_form_of_a_config_shows_no_credential() {
 }
 
 #[test]
-fn a_credential_that_is_none_or_given_needs_no_file() {
-    assert!(matches!(
-        RpcMinerCredential::None.into_credentials(),
-        Ok(None)
-    ));
+fn a_user_and_a_password_are_the_credentials_sent() {
     let config = parse_with(&["--mining-user", "pool", "--mining-password", "s3cret"]).unwrap();
-    let credentials = config.credential.into_credentials().unwrap().unwrap();
+    let RpcMinerCredential::UserAndPassword(credentials) = config.credential else {
+        panic!("not a user and a password: {:?}", config.credential);
+    };
     assert_eq!(authorization(&credentials), POOL_AUTHORIZATION);
-}
-
-#[test]
-fn a_cookie_file_is_a_user_a_colon_and_a_password_on_one_line() {
-    for contents in [&b"pool:s3cret"[..], b"pool:s3cret\n", b"pool:s3cret\r\n"] {
-        assert_eq!(
-            credentials_in_file(contents).as_deref(),
-            Ok(POOL_AUTHORIZATION),
-            "{contents:?}"
-        );
-    }
-    // The password is what follows the first colon: `pool:s3:cret`.
-    assert_eq!(
-        credentials_in_file(b"pool:s3:cret").as_deref(),
-        Ok("Basic cG9vbDpzMzpjcmV0")
-    );
-    assert_eq!(credentials_in_file(b""), Err(CookieFileError::NoColon));
-    assert_eq!(credentials_in_file(b"pool"), Err(CookieFileError::NoColon));
-    assert_eq!(
-        credentials_in_file(b"pool:s3\xffcret"),
-        Err(CookieFileError::NotUnicode)
-    );
-    // Only the line end at the end is taken off: a second line is a control character.
-    assert_eq!(
-        credentials_in_file(b"pool:s3cret\n\n"),
-        Err(CookieFileError::Credentials(
-            CredentialsError::ControlCharacter
-        ))
-    );
-}
-
-#[test]
-fn a_cookie_file_is_read_up_to_its_bound_and_refused_past_it() {
-    let mut contents = b"pool:".to_vec();
-    contents.resize(MAX_COOKIE_FILE_BYTES, b'a');
-    let password = "a".repeat(MAX_COOKIE_FILE_BYTES - "pool:".len());
-    let whole_cookie = AuxRpcCredentials::from_user_and_password("pool", &password).unwrap();
-    assert_eq!(
-        credentials_in_file(&contents),
-        Ok(authorization(&whole_cookie))
-    );
-    contents.push(b'a');
-    assert_eq!(
-        credentials_in_file(&contents),
-        Err(CookieFileError::TooLong)
-    );
-}
-
-#[test]
-fn a_cookie_file_that_is_not_there_is_an_error_of_its_kind() {
-    let directory = tempfile::tempdir().unwrap();
-    let credential = RpcMinerCredential::CookieFile(directory.path().join("no-cookie"));
-    assert!(matches!(
-        credential.into_credentials(),
-        Err(CookieFileError::Io(io::ErrorKind::NotFound))
-    ));
 }
 
 #[test]
@@ -566,7 +495,9 @@ fn a_flag_in_the_place_of_the_password_is_a_missing_password() {
     }
     // One dash is a password like another.
     let config = parse_with(&["--mining-user", "pool", "--mining-password", "-s3cret"]).unwrap();
-    let credentials = config.credential.into_credentials().unwrap().unwrap();
+    let RpcMinerCredential::UserAndPassword(credentials) = config.credential else {
+        panic!("not a user and a password: {:?}", config.credential);
+    };
     assert_eq!(authorization(&credentials), "Basic cG9vbDotczNjcmV0");
 }
 

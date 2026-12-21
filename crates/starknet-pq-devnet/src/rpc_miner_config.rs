@@ -4,17 +4,17 @@
 //!
 //! The credential is named as on the port that serves the calls: `--mining-user` with
 //! `--mining-password`, or `--mining-cookie-file`, a file of one line, `user:password`, as
-//! Bitcoin Core's `.cookie`, which the server of the calls writes for software on its machine.
+//! Bitcoin Core's `.cookie`, which the server of the calls writes for software on its machine
+//! (`starknet-pq-miner`'s `aux_rpc_cookie_file`).
 
 use core::fmt;
 use core::num::NonZeroU16;
 use std::ffi::OsString;
-use std::fs::File;
-use std::io::{self, Read as _};
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
+use starknet_pq_miner::aux_rpc_client::AuxRpcClient;
 use starknet_pq_miner::aux_rpc_credentials::{AuxRpcCredentials, CredentialsError};
 use starknet_pq_miner::aux_rpc_endpoint::{AuxRpcEndpoint, EndpointError};
 use starknet_pq_p2p::hash::Address;
@@ -45,8 +45,9 @@ on a simulated Bitcoin block header, and hands in each proof it finds. Its block
   --mining-cookie-file FILE
                         authenticate with the user and password in FILE, one line of
                         user:password, such as the cookie file the server of a mining RPC
-                        writes. Read once, at the start: start the miner after that server.
-                        Not with --mining-user
+                        writes. Read again for every call: the miner may start before that
+                        server writes it, and takes up the new one the server writes when it
+                        restarts. Not with --mining-user
   --metrics-listen ADDR answer GET /metrics on ADDR (ip:port) with the miner's hashes, proofs
                         and failed polls in the Prometheus text format; without it there is
                         no metrics endpoint. Not authenticated: keep it inside the deployment
@@ -67,31 +68,23 @@ pub const MAX_RUN_SECS: u64 = 365 * 24 * 60 * 60;
 /// The flag of the password.
 const MINING_PASSWORD_FLAG: &str = "--mining-password";
 
-/// The most bytes of a cookie file that are read. A producer's is 76 bytes.
-pub const MAX_COOKIE_FILE_BYTES: usize = 1024;
-
 /// What the miner authenticates with.
 pub enum RpcMinerCredential {
     /// Nothing: the producer's authentication is turned off.
     None,
     /// The user and the password of the command line.
     UserAndPassword(AuxRpcCredentials),
-    /// The user and the password in this file, read when the miner starts.
+    /// The user and the password in this file, read again for every call.
     CookieFile(PathBuf),
 }
 
 impl RpcMinerCredential {
-    /// The credentials to send, read from the cookie file if that is what was named; `None`
-    /// to send none.
-    ///
-    /// # Errors
-    ///
-    /// See [`CookieFileError`].
-    pub fn into_credentials(self) -> Result<Option<AuxRpcCredentials>, CookieFileError> {
+    /// The client of the mining RPC at `endpoint` that authenticates with this credential.
+    pub fn client(self, endpoint: AuxRpcEndpoint) -> AuxRpcClient {
         match self {
-            Self::None => Ok(None),
-            Self::UserAndPassword(credentials) => Ok(Some(credentials)),
-            Self::CookieFile(path) => credentials_of_cookie_file(&path).map(Some),
+            Self::None => AuxRpcClient::new(endpoint, None),
+            Self::UserAndPassword(credentials) => AuxRpcClient::new(endpoint, Some(credentials)),
+            Self::CookieFile(path) => AuxRpcClient::with_cookie_file(endpoint, path),
         }
     }
 }
@@ -105,63 +98,6 @@ impl fmt::Debug for RpcMinerCredential {
             Self::CookieFile(path) => write!(formatter, "CookieFile({})", path.display()),
         }
     }
-}
-
-/// Why a cookie file gave no credentials. None shows any of the file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CookieFileError {
-    /// The file could not be read.
-    Io(io::ErrorKind),
-    /// The file is longer than [`MAX_COOKIE_FILE_BYTES`].
-    TooLong,
-    /// The file is not UTF-8.
-    NotUnicode,
-    /// The file has no colon between a user and a password.
-    NoColon,
-    Credentials(CredentialsError),
-}
-
-impl fmt::Display for CookieFileError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(kind) => write!(formatter, "the cookie file could not be read: {kind}"),
-            Self::TooLong => write!(
-                formatter,
-                "the cookie file is longer than {MAX_COOKIE_FILE_BYTES} bytes"
-            ),
-            Self::NotUnicode => write!(formatter, "the cookie file is not UTF-8"),
-            Self::NoColon => write!(formatter, "the cookie file is not `user:password`"),
-            Self::Credentials(error) => write!(formatter, "the cookie file's credentials: {error}"),
-        }
-    }
-}
-
-impl std::error::Error for CookieFileError {}
-
-/// The credentials in the cookie file at `path`: `user:password`, with or without a line end.
-fn credentials_of_cookie_file(path: &Path) -> Result<AuxRpcCredentials, CookieFileError> {
-    let io_error = |error: io::Error| CookieFileError::Io(error.kind());
-    let mut file = File::open(path).map_err(io_error)?;
-    // One byte more than the bound, to tell a file at the bound from a longer one. The
-    // buffer never moves, so the copy of the password is wiped with it.
-    let mut file_bytes = Zeroizing::new([0u8; MAX_COOKIE_FILE_BYTES + 1]);
-    let mut num_bytes = 0;
-    while num_bytes < file_bytes.len() {
-        match file.read(&mut file_bytes[num_bytes..]).map_err(io_error)? {
-            0 => break,
-            num_read => num_bytes += num_read,
-        }
-    }
-    if num_bytes > MAX_COOKIE_FILE_BYTES {
-        return Err(CookieFileError::TooLong);
-    }
-    let cookie =
-        core::str::from_utf8(&file_bytes[..num_bytes]).map_err(|_| CookieFileError::NotUnicode)?;
-    let cookie = cookie
-        .strip_suffix('\n')
-        .map_or(cookie, |line| line.strip_suffix('\r').unwrap_or(line));
-    let (user, password) = cookie.split_once(':').ok_or(CookieFileError::NoColon)?;
-    AuxRpcCredentials::from_user_and_password(user, password).map_err(CookieFileError::Credentials)
 }
 
 /// What the miner is started with.

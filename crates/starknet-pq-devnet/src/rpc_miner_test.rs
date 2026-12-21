@@ -205,22 +205,29 @@ async fn a_miner_without_a_credential_sends_none() {
     assert_eq!(first_call.authorization, None);
 }
 
+/// A miner may start before its producer writes the cookie: it fails its polls until the file
+/// is there, and then asks for work with it.
 #[tokio::test]
-async fn a_cookie_file_that_is_not_there_starts_no_miner() {
+async fn a_miner_started_before_its_cookie_file_asks_for_work_once_it_is_written() {
     let producer = StubProducer::start(CompactTarget::HARDEST).await;
     let directory = tempfile::tempdir().unwrap();
-    let credential = RpcMinerCredential::CookieFile(directory.path().join("no-cookie"));
-    let Err(error) = RpcMiner::launch(producer.config(credential)) else {
-        panic!("a miner started");
-    };
-    assert!(
-        matches!(
-            error,
-            RpcMinerError::CookieFile(CookieFileError::Io(io::ErrorKind::NotFound))
-        ),
-        "{error}"
-    );
+    let cookie_path = directory.path().join(".cookie");
+    let credential = RpcMinerCredential::CookieFile(cookie_path.clone());
+    let miner = RpcMiner::launch(producer.config(credential)).unwrap();
+
+    eventually("a failed poll", || {
+        (miner.status().polls_failed >= 1).then_some(())
+    })
+    .await;
     assert_eq!(producer.calls(), []);
+
+    std::fs::write(&cookie_path, "__cookie__:ab12").unwrap();
+    let first_call = eventually("a call for work", || producer.calls().first().cloned()).await;
+    assert_eq!(first_call.method, "createauxblock");
+    assert_eq!(
+        first_call.authorization.as_deref(),
+        Some(COOKIE_AUTHORIZATION)
+    );
 }
 
 #[tokio::test]
@@ -398,12 +405,7 @@ async fn a_run_with_a_metrics_address_answers_scrapes_with_its_figures() {
 async fn a_run_whose_metrics_address_is_taken_starts_nothing() {
     let producer = StubProducer::start(CompactTarget::HARDEST).await;
     let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    // A cookie file that is not there: a miner launched before the bind would fail on it
-    // first, so the error tells the order.
-    let directory = tempfile::tempdir().unwrap();
-    let mut config = producer.config(RpcMinerCredential::CookieFile(
-        directory.path().join("no-cookie"),
-    ));
+    let mut config = producer.config(RpcMinerCredential::None);
     config.metrics_listen = Some(taken.local_addr().unwrap());
     let mut out = Vec::new();
 
@@ -458,10 +460,6 @@ fn a_status_line_names_every_figure() {
 
 #[test]
 fn errors_display_their_cause() {
-    assert_eq!(
-        RpcMinerError::CookieFile(CookieFileError::NoColon).to_string(),
-        "the cookie file is not `user:password`"
-    );
     assert_eq!(
         RpcMinerError::FetcherStopped("task 7 panicked".to_owned()).to_string(),
         "the task that fetches work stopped: task 7 panicked"

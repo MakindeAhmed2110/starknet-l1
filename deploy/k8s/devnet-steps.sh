@@ -1,7 +1,6 @@
 # shellcheck shell=bash
 # The steps the scripts of this directory share: building and pushing the images, naming them in
-# a copy of this directory, making the mining Secret, applying, and waiting for the pods and the
-# chain. Sourced, not run.
+# a copy of this directory, applying, and waiting for the pods and the chain. Sourced, not run.
 #
 # The script that sources it parses its own command line into the variables below, sets
 # `usage_line`, and calls `check_shared_options`, `start_steps` and, to build, `name_the_images`:
@@ -31,20 +30,16 @@
 #   render_manifests       after name_the_images: makes `work_dir` with the copy of this
 #                          directory (`devnet_dir`, `prover_dir`) that names the images, and
 #                          sets `metrics_port`
-#   check_openssl          before build_and_push, where make_mining_secret will be called
-#   build_and_push, make_mining_secret, apply_manifests, wait_for_devnet
-#
-# make_mining_secret creates the Secret `mining_secret` and fails where the namespace has one:
-# the script looks first and calls it only where there is none.
+#   build_and_push, apply_manifests, wait_for_devnet
 
 # The variables above are the sourcing script's.
 # shellcheck disable=SC2154
 
-mining_secret=spq-mining
 # The devnet's StatefulSets, in the order their pods are waited for.
-devnet_workloads=(producer miner tx-simulator api)
-# The pod whose metrics say how high the chain is. It is ready only once it has synced.
-height_pod=api-0
+devnet_workloads=(producer tx-simulator)
+# The pod whose metrics say how high the chain is: the first producer. It is ready only once it
+# has synced.
+height_pod=producer-0
 height_metric=spq_chain_height
 seconds_between_height_reads=5
 
@@ -290,43 +285,6 @@ build_and_push() {
             -f "$repository_root/prover/Dockerfile" -t "$prover_image" "$repository_root"
         change docker push "$prover_image"
     fi
-}
-
-# Fails unless openssl, which makes the mining Secret's password, is installed. A script calls
-# it once it knows a Secret is to be made, before it builds anything.
-check_openssl() {
-    command -v openssl >/dev/null || {
-        echo "openssl is not installed, and the Secret's password is made with it" >&2
-        exit 1
-    }
-}
-
-# Makes the Secret of the mining calls in a namespace, with a password made here.
-make_mining_secret() {
-    local namespace=$1 password salt password_hash secret_dir
-    begin "make the Secret $mining_secret"
-    if "$dry_run"; then
-        echo "would run: kubectl --context $context --namespace $namespace create secret generic $mining_secret --from-file=<private directory>/cookie --from-file=<private directory>/auth"
-        return
-    fi
-    check_openssl
-    # The password is in shell variables and in files only their owner reads. It is on no
-    # command line, which other users of the machine see, and it is never printed.
-    password=$(openssl rand -hex 32)
-    salt=$(openssl rand -hex 16)
-    password_hash=$(printf '%s' "$password" | openssl dgst -sha256 -hmac "$salt" -r | cut -d' ' -f1)
-    [[ "$password" =~ ^[0-9a-f]{64}$ && "$salt" =~ ^[0-9a-f]{32}$ && "$password_hash" =~ ^[0-9a-f]{64}$ ]] || {
-        echo "openssl did not give a password, a salt and a hash of the expected lengths" >&2
-        exit 1
-    }
-    secret_dir="$work_dir/private"
-    (umask 077 && mkdir -p "$secret_dir")
-    (umask 077 && printf 'miner:%s' "$password" >"$secret_dir/cookie")
-    (umask 077 && printf 'miner:%s$%s' "$salt" "$password_hash" >"$secret_dir/auth")
-    unset password
-    in_namespace "$namespace" create secret generic "$mining_secret" \
-        --from-file="$secret_dir/cookie" --from-file="$secret_dir/auth"
-    rm "$secret_dir/cookie" "$secret_dir/auth"
 }
 
 apply_manifests() {

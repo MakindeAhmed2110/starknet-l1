@@ -3,9 +3,9 @@
 # first. Where start-devnet-over.sh deletes a network and then starts one, this starts the new
 # network beside the old, and the old is deleted last, once the new one is seen to work:
 #
-#   1. builds and pushes the node and devnet-tools images of the current commit, makes the new namespace and its
-#      Secret `spq-mining`, and applies the manifests there, with a NETWORK number other than
-#      the old network's, so the two can never be peers;
+#   1. builds and pushes the node and devnet-tools images of the current commit, makes the new
+#      namespace, and applies the manifests there, with a NETWORK number other than the old network's, so the two can
+#      never be peers;
 #   2. waits until the new network's pods are ready and its chain has grown by a few blocks;
 #   3. prints the two networks side by side: namespace, image, network number and height;
 #   4. when the new namespace's name is typed, moves the public address (--ingress-file): the
@@ -26,8 +26,10 @@
 #
 #   --network <n>          The new network's NETWORK number. Default: the old one's plus one.
 #                          The old network's number is refused.
-#   --ingress-file <file>  The manifests of the public address as they were applied to the old
-#                          namespace: api-ingress.yaml with its host and issuer set. Without
+#   --ingress-file <file>  The manifests of the public address: this checkout's
+#                          api-ingress.yaml with the host and issuer applied to the old
+#                          namespace. Its objects are deleted there by name and applied to the
+#                          new network as they are in the file. Without
 #                          it the address is not moved, and whatever serves it goes with the
 #                          old namespace. Where the Ingress names a reserved address
 #                          (`kubernetes.io/ingress.global-static-ip-name`) the address itself
@@ -44,8 +46,8 @@
 #   --dry-run              Read the cluster and print every command that would change
 #                          something. Nothing is built, applied, moved or deleted.
 #
-# Needs docker, kubectl and git, and openssl for the Secret. Prints one line per step; a
-# failure names the step that failed and shows what the failing command printed.
+# Needs docker, kubectl and git. Prints one line per step; a failure names the step that failed
+# and shows what the failing command printed.
 set -euo pipefail
 # With CDPATH set, `cd` to a relative path may go elsewhere and prints where it went.
 unset CDPATH
@@ -227,8 +229,6 @@ else
         echo "the new network would have the old one's NETWORK, $old_network: the two could be peers. Give another --network" >&2
         exit 1
     fi
-    # The new namespace's Secret is made with it: found missing now, before anything is built.
-    "$dry_run" || check_openssl
 fi
 
 tls_secret=
@@ -303,7 +303,6 @@ if ! "$resume"; then
     advice_on_failure="$old_namespace was not touched. To remove the namespace this run made, if it made it: $remove_new_namespace"
     change kubectl --context "$context" create namespace "$new_namespace"
     advice_on_failure="$old_namespace was not touched. To remove the namespace this run made: $remove_new_namespace"
-    make_mining_secret "$new_namespace"
 
     begin "give the new network the number $new_network"
     sed "s/^\(  NETWORK: \)\"[0-9]*\"/\1\"$new_network\"/" "$devnet_dir/config.yaml" >"$devnet_dir/config.yaml.new"

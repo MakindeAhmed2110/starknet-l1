@@ -20,5 +20,4 @@ data:
   PORT: {{ .Values.ports.p2p | quote }}
   METRICS_PORT: {{ .Values.ports.metrics | quote }}
   API_PORT: {{ .Values.ports.api | quote }}
-  MINING_PORT: {{ .Values.ports.mining | quote }}
   PROVER_WORKERS_PORT: {{ .Values.ports.proverWorkers | quote }}

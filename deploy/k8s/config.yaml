@@ -15,11 +15,11 @@ data:
   BLOCK_INTERVAL_SECS: "20"
   # Expected hashes per block at the start: about (hashes per second of all the miners
   # together) × BLOCK_INTERVAL_SECS. It only decides the pace of the first period of 60 blocks: the
-  # adjustment corrects it, four times per period at most. Only the miners hash (miner.yaml),
-  # one thread of SHA-256d each. On a GKE core expect about 564,000 hashes a second: with the
-  # three shipped the first blocks take about 21 seconds at this value, the interval, and with
-  # one miner about 64, until the adjustment holds the interval. Changing it on a running
-  # devnet makes another chain.
+  # adjustment corrects it, four times per period at most. Only the miners hash, one in each
+  # producer's pod (producers.yaml), one thread of SHA-256d each. On a GKE core expect about
+  # 564,000 hashes a second: with the three shipped the first blocks take about 21 seconds at
+  # this value, the interval, and with one miner about 64, until the adjustment holds the
+  # interval. Changing it on a running devnet makes another chain.
   DIFFICULTY: "36000000"
   # Inclusive price bounds in STRK base units per gas. The maximum excludes alerts.
   MIN_PRICE: "10000000000"
@@ -30,14 +30,9 @@ data:
   STATUS_SECS: "30"
   # Where each pod answers GET /metrics; keep equal to the `metrics` container port.
   METRICS_PORT: "9464"
-  # API node only (api.yaml): the port of the JSON-RPC API; keep equal to its `api`
-  # container port and to the Services' target port.
+  # Producers only: the port of the JSON-RPC API; keep equal to the `api` container port of
+  # producers.yaml and to the Services' target port.
   API_PORT: "9545"
-  # Producers and the miners (miner.yaml): the port a producer
-  # serves `createauxblock` and `submitauxblock` on to the cluster, once it is given the `auth`
-  # key of the `spq-mining` Secret (without it, on 127.0.0.1:9550 alone); keep equal to the
-  # `mining` ports of producers.yaml.
-  MINING_PORT: "9550"
   # Every node: the proof format, "standard", "insecure-test" or "none". A node
   # verifies the proofs of its format and asks its peers for proven ranges; with "none" it
   # verifies every signature. "insecure-test" has no security at all: it is for trying the
@@ -45,7 +40,7 @@ data:
   # and the prover must agree. A node's volume keeps the proofs it took, and a prover stops on
   # a volume whose chain proof is of another format, so change it with "Start over" (README).
   PROOFS: "standard"
-  # Producers but producer-0, the transaction simulator, the API node and the syncer: "true" drops
+  # Producers but producer-0, the transaction simulator and the syncer: "true" drops
   # the 7.9 KB signature of each transaction a verified proof covers and keeps its record
   # (docs/DEVNET.md). producer-0 keeps them for a node that syncs by signatures, and so does the
   # prover. A restart applies a change, also to the blocks proven before it. Ignored with PROOFS

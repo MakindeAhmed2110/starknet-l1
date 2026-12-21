@@ -2,16 +2,15 @@
 # the operator's values file (values.example.yaml shows one): nothing here names a real one.
 # Values marked "required" fail the render when left empty.
 
-# The image of each role, {repository, tag}, all required. The producer and the API node run the
-# node image (`spq-devnet`, the root Dockerfile's target `node`), the miner and the simulator the
-# devnet tools image (`spq-miner` and `spq-tx-simulator`, its target `devnet-tools`), and the
-# prover and its workers the prover image (prover/Dockerfile).
+# The image of each role, {repository, tag}, all required. The producer, which serves the API
+# too, runs the node image (`spq-devnet`, the root Dockerfile's target `node`), the miner and the
+# simulator the devnet tools image (`spq-miner` and `spq-tx-simulator`, its target
+# `devnet-tools`), and the prover and its workers the prover image (prover/Dockerfile).
 images:
+  # Also the image of the syncer (prover.syncer), a node like the producer.
   producer: {repository: "", tag: ""}
   miner: {repository: "", tag: ""}
   simulator: {repository: "", tag: ""}
-  # Also the image of the syncer (prover.syncer), a node like the API node.
-  api: {repository: "", tag: ""}
   # Required only with prover.enabled.
   prover: {repository: "", tag: ""}
   pullPolicy: IfNotPresent
@@ -43,8 +42,9 @@ network:
 ports:
   p2p: 9000
   metrics: 9464
+  # The miner's metrics, in the producer's pod beside the producer's on `metrics`.
+  minerMetrics: 9465
   api: 9545
-  mining: 9550
   proverWorkers: 9100
 
 # The P2P addresses of the producers in the other clusters, IPv4:port each, such as the
@@ -70,17 +70,11 @@ producer:
     requests: {cpu: "1", memory: 512Mi}
     limits: {memory: 2Gi}
 
-# The mining calls of the producer: a Secret the operator creates beforehand, never values.
-# Its `auth` key is `user:salt$hash` (the producer's --mining-auth), its `cookie` key
-# `user:password` (the miner's credential); deploy/k8s/README.md, "The mining credential".
-mining:
-  # Required.
-  existingSecret: ""
-
+# The miner, a container in the producer's pod that mines on it with the cookie the producer
+# writes; no credential to give.
 miner:
   enabled: true
-  replicas: 1
-  # Hashing threads of each miner; the CPU request should be a core for each.
+  # Hashing threads; the CPU request should be a core for each. More hash rate is more threads.
   threads: 1
   # The address its blocks pay, 64 hex digits. Empty: the reward address of this cluster's
   # producer, its number in 64 hex digits, which the producer counts as its own blocks.
@@ -104,16 +98,8 @@ simulator:
     requests: {cpu: "1", memory: 512Mi}
     limits: {memory: 2Gi}
 
-# A node that serves the JSON-RPC API, behind a GKE Ingress.
+# The producer's JSON-RPC API outside the cluster, behind a GKE Ingress.
 api:
-  enabled: true
-  replicas: 1
-  storage:
-    size: 20Gi
-    className: ""
-  resources:
-    requests: {cpu: "1", memory: 512Mi}
-    limits: {memory: 2Gi}
   ingress:
     enabled: true
   # The name of a reserved GLOBAL static IP address of the project, which the Ingress's load

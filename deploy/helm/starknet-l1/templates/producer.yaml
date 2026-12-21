@@ -1,11 +1,13 @@
 {{- $name := include "spq.name" . -}}
 {{- $number := include "spq.producerNumber" . -}}
 # This cluster's block producer (deploy/k8s/producers.yaml), one pod whose number is
-# producer.number, not its ordinal. Its P2P port is open to the other clusters on a reserved
-# address; its mining port only inside the cluster.
+# producer.number, not its ordinal. It serves the JSON-RPC API too, and its pod has a second
+# container, the miner that mines on it (miner.enabled). Its P2P port is open to the other
+# clusters on a reserved address; its API inside the cluster, and outside through the Ingress
+# (api-ingress.yaml). The mining calls are served on 127.0.0.1 alone, to the miner of the pod.
 #
 # The headless Service the StatefulSet needs, by which the pods of this cluster reach the
-# producer's P2P and mining ports.
+# producer's P2P port.
 apiVersion: v1
 kind: Service
 metadata:
@@ -21,11 +23,8 @@ spec:
   ports:
     - name: p2p
       port: {{ .Values.ports.p2p }}
-    - name: mining
-      port: {{ .Values.ports.mining }}
 ---
-# The P2P port for the producers of the other clusters, on a reserved regional address. The
-# mining port is not on it.
+# The P2P port for the producers of the other clusters, on a reserved regional address.
 apiVersion: v1
 kind: Service
 metadata:
@@ -51,6 +50,22 @@ spec:
       port: {{ .Values.ports.p2p }}
       targetPort: p2p
 ---
+# The producer's API inside the cluster, while it is ready: synced, with a peer to relay the
+# transactions it is sent to. The API is not authenticated.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-api
+  labels:
+    {{- include "spq.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "spq.selector" (dict "root" . "app" "spq-producer") | nindent 4 }}
+  ports:
+    - name: api
+      port: {{ .Values.ports.api }}
+      targetPort: api
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -68,6 +83,7 @@ spec:
     metadata:
       labels:
         {{- include "spq.selector" (dict "root" . "app" "spq-producer") | nindent 8 }}
+      # They name the node's port alone: the miner's is scraped by the PodMonitoring.
       annotations:
         {{- include "spq.scrapeAnnotations" . | nindent 8 }}
         checksum/network: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
@@ -88,27 +104,68 @@ spec:
             # producer dials no name of a StatefulSet of producers that this cluster lacks.
             - name: PEERS
               value: {{ join " " (.Values.peers | default list) | quote }}
-            # Who may call the mining port: `user:salt$hash`. Without the Secret the pod does
-            # not start: a producer nobody can mine on makes no blocks.
-            - name: MINING_AUTH
-              valueFrom:
-                secretKeyRef:
-                  name: {{ required "mining.existingSecret is required: a Secret with the keys auth and cookie" .Values.mining.existingSecret }}
-                  key: auth
           envFrom:
             - configMapRef:
                 name: {{ $name }}-network
           ports:
             - name: p2p
               containerPort: {{ .Values.ports.p2p }}
+            - name: api
+              containerPort: {{ .Values.ports.api }}
             - name: metrics
               containerPort: {{ .Values.ports.metrics }}
-            - name: mining
-              containerPort: {{ .Values.ports.mining }}
           resources:
             {{- toYaml .Values.producer.resources | nindent 12 }}
           {{- include "spq.nodeProbes" . | nindent 10 }}
+          # Ready, and so sent API requests, once synced at its best stored head with a peer to
+          # relay transactions to. The P2P Services publish it before that, so its peers in
+          # the other clusters still dial it.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: api
+            periodSeconds: 10
+            failureThreshold: 3
           volumeMounts:
             - name: data
               mountPath: /data
+        {{- if .Values.miner.enabled }}
+        # The miner (deploy/k8s/producers.yaml): no node, it calls the producer's mining calls
+        # on 127.0.0.1 with the cookie the producer writes to the data volume, which it mounts
+        # read-only and reads before every call. Its blocks pay the producer unless
+        # miner.rewardAddress says otherwise.
+        - name: miner
+          image: {{ include "spq.image" (dict "image" .Values.images.miner "name" "miner") | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          env:
+            - name: ROLE
+              value: miner
+            # The producer it mines on, which its blocks pay by default.
+            - name: PRODUCER_NUMBER
+              value: {{ $number | quote }}
+            # The pod's network is the producer's too, which answers on ports.metrics.
+            - name: METRICS_PORT
+              value: {{ .Values.ports.minerMetrics | quote }}
+            {{- with .Values.miner.rewardAddress }}
+            {{- if not (regexMatch "^[0-9a-fA-F]{64}$" .) }}
+            {{- fail (printf "miner.rewardAddress must be 64 hex digits, got %s" .) }}
+            {{- end }}
+            - name: REWARD_ADDRESS
+              value: {{ . | quote }}
+            {{- end }}
+            - name: MINER_THREADS
+              value: {{ .Values.miner.threads | quote }}
+          envFrom:
+            - configMapRef:
+                name: {{ $name }}-network
+          ports:
+            - name: miner-metrics
+              containerPort: {{ .Values.ports.minerMetrics }}
+          resources:
+            {{- toYaml .Values.miner.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+              readOnly: true
+        {{- end }}
   {{- include "spq.dataVolumeClaim" (dict "storage" .Values.producer.storage) | nindent 2 }}

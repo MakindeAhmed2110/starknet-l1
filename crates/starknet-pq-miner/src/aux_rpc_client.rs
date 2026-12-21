@@ -3,14 +3,16 @@
 //!
 //! Every call opens a connection of its own, sends one request and reads one answer of at most
 //! [`MAX_RESPONSE_BYTES`]. No call has a deadline of its own: the caller bounds the time it
-//! waits, and dropping a call abandons it.
+//! waits, and dropping a call abandons it. A client given a cookie file reads it before every
+//! call (`aux_rpc_cookie_file`).
 
 use core::fmt;
 use std::io;
+use std::path::PathBuf;
 
 use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
 use hyper::body::Bytes;
-use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST};
+use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST, HeaderValue};
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
@@ -21,6 +23,7 @@ use starknet_pq_pow::mining_error_codes::{
 use tokio::net::TcpStream;
 
 use crate::aux_block::{AuxBlock, AuxBlockError, block_hash_to_get_hex};
+use crate::aux_rpc_cookie_file::{CookieFileError, read_cookie_file};
 use crate::aux_rpc_credentials::AuxRpcCredentials;
 use crate::aux_rpc_endpoint::AuxRpcEndpoint;
 
@@ -62,6 +65,8 @@ pub enum MalformedAnswer {
 /// Why a call has no result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuxRpcError {
+    /// The client's cookie file gave no credentials, so no request was sent.
+    CookieFile(CookieFileError),
     /// No answer was read.
     Transport(TransportFailure),
     /// The producer answered with this HTTP status and no JSON-RPC error; 401 when it refuses
@@ -90,20 +95,41 @@ impl fmt::Display for AuxRpcError {
 
 impl std::error::Error for AuxRpcError {}
 
+/// What a client authenticates with.
+enum Authentication {
+    /// Nothing: the producer's authentication is turned off.
+    None,
+    Credentials(AuxRpcCredentials),
+    /// The credentials in this cookie file, read before every call.
+    CookieFile(PathBuf),
+}
+
 /// The client of one producer's mining RPC (see the module documentation).
 pub struct AuxRpcClient {
     endpoint: AuxRpcEndpoint,
-    /// `None` for a producer whose authentication is turned off.
-    credentials: Option<AuxRpcCredentials>,
+    authentication: Authentication,
 }
 
 impl AuxRpcClient {
     /// A client of the producer at `endpoint`, which authenticates with `credentials`; `None`
     /// sends no `Authorization` header.
-    pub const fn new(endpoint: AuxRpcEndpoint, credentials: Option<AuxRpcCredentials>) -> Self {
+    pub fn new(endpoint: AuxRpcEndpoint, credentials: Option<AuxRpcCredentials>) -> Self {
         Self {
             endpoint,
-            credentials,
+            authentication: match credentials {
+                Some(credentials) => Authentication::Credentials(credentials),
+                None => Authentication::None,
+            },
+        }
+    }
+
+    /// A client of the producer at `endpoint`, which authenticates with the credentials in
+    /// `cookie_file`, read again before every call: the file need not exist yet, and a new
+    /// cookie the producer writes when it restarts is taken up at the next call.
+    pub const fn with_cookie_file(endpoint: AuxRpcEndpoint, cookie_file: PathBuf) -> Self {
+        Self {
+            endpoint,
+            authentication: Authentication::CookieFile(cookie_file),
         }
     }
 
@@ -147,10 +173,11 @@ impl AuxRpcClient {
 
     /// Calls `method` with `params` and returns the result of the answer.
     async fn call(&self, method: &str, params: Value) -> Result<Value, AuxRpcError> {
+        let authorization = self.authorization().map_err(AuxRpcError::CookieFile)?;
         let request_body =
             json!({"jsonrpc": "2.0", "id": REQUEST_ID, "method": method, "params": params});
         let (status, body) = self
-            .exchange(request_body.to_string())
+            .exchange(request_body.to_string(), authorization)
             .await
             .map_err(AuxRpcError::Transport)?;
         // A JSON-RPC error counts whatever the HTTP status: servers in Bitcoin's tradition
@@ -164,11 +191,24 @@ impl AuxRpcClient {
         }
     }
 
-    /// Sends `request_body` and reads the answer: its status and its body, or `None` for a
-    /// body longer than [`MAX_RESPONSE_BYTES`], which is not read to its end.
+    /// The `Authorization` header of the next request; `None` to send none. A cookie file is
+    /// read here, in the task: a read of at most a kilobyte of a local file is shorter than
+    /// the connection the call opens next.
+    fn authorization(&self) -> Result<Option<HeaderValue>, CookieFileError> {
+        Ok(match &self.authentication {
+            Authentication::None => None,
+            Authentication::Credentials(credentials) => Some(credentials.header_value()),
+            Authentication::CookieFile(path) => Some(read_cookie_file(path)?.header_value()),
+        })
+    }
+
+    /// Sends `request_body` with `authorization`, if any, and reads the answer: its status and
+    /// its body, or `None` for a body longer than [`MAX_RESPONSE_BYTES`], which is not read to
+    /// its end.
     async fn exchange(
         &self,
         request_body: String,
+        authorization: Option<HeaderValue>,
     ) -> Result<(StatusCode, Option<Bytes>), TransportFailure> {
         let exchange_failure = |error: hyper::Error| TransportFailure::Exchange(error.to_string());
         let stream = TcpStream::connect(self.endpoint.host_and_port())
@@ -190,8 +230,8 @@ impl AuxRpcClient {
             .uri(self.endpoint.path())
             .header(HOST, self.endpoint.host_and_port())
             .header(CONTENT_TYPE, "application/json");
-        if let Some(credentials) = &self.credentials {
-            request = request.header(AUTHORIZATION, credentials.header_value());
+        if let Some(authorization) = authorization {
+            request = request.header(AUTHORIZATION, authorization);
         }
         let request = request
             .body(Full::new(Bytes::from(request_body)))

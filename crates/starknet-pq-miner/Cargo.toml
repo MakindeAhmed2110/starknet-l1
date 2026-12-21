@@ -31,4 +31,6 @@ tracing = { version = "0.1.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 proptest.workspace = true
+# Cookie files for the tests of reading them.
+tempfile = "3.27.0"
 tokio = { version = "1.52.3", default-features = false, features = ["io-util", "time"] }

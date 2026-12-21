@@ -1,6 +1,6 @@
-{{- if and .Values.api.enabled .Values.api.ingress.enabled }}
+{{- if .Values.api.ingress.enabled }}
 {{- $name := include "spq.name" . -}}
-# The API outside the cluster (deploy/k8s/api-ingress.yaml): a GKE Ingress, an external
+# The producer's API outside the cluster (deploy/k8s/api-ingress.yaml): a GKE Ingress, an external
 # Application Load Balancer on a reserved global address. Plain HTTP unless api.tls is on; then
 # HTTP only redirects to HTTPS.
 apiVersion: cloud.google.com/v1
@@ -50,7 +50,7 @@ metadata:
     cloud.google.com/backend-config: {{ printf "{\"default\": \"%s-api\"}" $name | squote }}
 spec:
   selector:
-    {{- include "spq.selector" (dict "root" . "app" "spq-api") | nindent 4 }}
+    {{- include "spq.selector" (dict "root" . "app" "spq-producer") | nindent 4 }}
   ports:
     - name: api
       port: {{ .Values.ports.api }}

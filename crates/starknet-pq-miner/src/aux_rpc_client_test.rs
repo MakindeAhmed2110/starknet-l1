@@ -38,53 +38,57 @@ impl ReceivedRequest {
 async fn stub_server(response: Vec<u8>) -> (String, JoinHandle<ReceivedRequest>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let host_and_port = listener.local_addr().unwrap().to_string();
-    let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let mut received_bytes = Vec::new();
-        let (head, body) = loop {
-            let mut chunk = [0u8; 4096];
-            let num_bytes = stream.read(&mut chunk).await.unwrap();
-            assert!(
-                num_bytes > 0,
-                "the client closed before its request was whole"
-            );
-            received_bytes.extend_from_slice(&chunk[..num_bytes]);
-            let received_text = String::from_utf8(received_bytes.clone()).unwrap();
-            let Some((head, body)) = received_text.split_once("\r\n\r\n") else {
-                continue;
-            };
-            let content_length: usize = head
-                .lines()
-                .find_map(|line| {
-                    line.to_lowercase()
-                        .strip_prefix("content-length: ")?
-                        .parse()
-                        .ok()
-                })
-                .unwrap();
-            if body.len() >= content_length {
-                break (head.to_owned(), body.to_owned());
-            }
-        };
-        // A client that stops reading an answer it refuses may close first.
-        let _ = stream.write_all(&response).await;
-        let _ = stream.shutdown().await;
-
-        let mut lines = head.lines();
-        let request_line = lines.next().unwrap().to_owned();
-        let headers = lines
-            .map(|line| {
-                let (name, value) = line.split_once(": ").unwrap();
-                (name.to_lowercase(), value.to_owned())
-            })
-            .collect();
-        ReceivedRequest {
-            request_line,
-            headers,
-            body: serde_json::from_str(&body).unwrap(),
-        }
-    });
+    let server = tokio::spawn(async move { answer_one_request(&listener, &response).await });
     (host_and_port, server)
+}
+
+/// Accepts one connection on `listener`, reads one request, writes `response` as it is and
+/// closes. Returns the request it read.
+async fn answer_one_request(listener: &TcpListener, response: &[u8]) -> ReceivedRequest {
+    let (mut stream, _) = listener.accept().await.unwrap();
+    let mut received_bytes = Vec::new();
+    let (head, body) = loop {
+        let mut chunk = [0u8; 4096];
+        let num_bytes = stream.read(&mut chunk).await.unwrap();
+        assert!(
+            num_bytes > 0,
+            "the client closed before its request was whole"
+        );
+        received_bytes.extend_from_slice(&chunk[..num_bytes]);
+        let received_text = String::from_utf8(received_bytes.clone()).unwrap();
+        let Some((head, body)) = received_text.split_once("\r\n\r\n") else {
+            continue;
+        };
+        let content_length: usize = head
+            .lines()
+            .find_map(|line| {
+                line.to_lowercase()
+                    .strip_prefix("content-length: ")?
+                    .parse()
+                    .ok()
+            })
+            .unwrap();
+        if body.len() >= content_length {
+            break (head.to_owned(), body.to_owned());
+        }
+    };
+    // A client that stops reading an answer it refuses may close first.
+    let _ = stream.write_all(response).await;
+    let _ = stream.shutdown().await;
+
+    let mut lines = head.lines();
+    let request_line = lines.next().unwrap().to_owned();
+    let headers = lines
+        .map(|line| {
+            let (name, value) = line.split_once(": ").unwrap();
+            (name.to_lowercase(), value.to_owned())
+        })
+        .collect();
+    ReceivedRequest {
+        request_line,
+        headers,
+        body: serde_json::from_str(&body).unwrap(),
+    }
 }
 
 /// An HTTP response with `status_line` (`200 OK`) and `body`.
@@ -267,6 +271,54 @@ async fn a_client_without_credentials_sends_no_authorization_and_the_urls_path_i
     assert_eq!(request.request_line, "POST /mining?x=1 HTTP/1.1");
     assert_eq!(request.header("authorization"), None);
     assert_eq!(request.body["params"], json!([HASH_HEX, ""]));
+}
+
+/// A client given a cookie file sends nothing while the file is not there, and reads it again
+/// for every call, as a producer writes a new cookie at every start.
+#[tokio::test]
+async fn a_client_reads_its_cookie_file_before_every_call() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint =
+        AuxRpcEndpoint::from_url(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let cookie_path = directory.path().join(".cookie");
+    let client = AuxRpcClient::with_cookie_file(endpoint, cookie_path.clone());
+    let block_hash = block_hash();
+    // The stub answers two requests, one after the other: a request of the first call would
+    // be the first it reads.
+    let server = tokio::spawn(async move {
+        let answer = result_response(&json!(true));
+        let first = answer_one_request(&listener, &answer).await;
+        let second = answer_one_request(&listener, &answer).await;
+        [first, second]
+    });
+
+    let no_cookie = within_socket_timeout("the call", client.submit_aux_block(&block_hash, &[]));
+    assert_eq!(
+        no_cookie.await,
+        Err(AuxRpcError::CookieFile(CookieFileError::Io(
+            io::ErrorKind::NotFound
+        )))
+    );
+    for password in ["one", "two"] {
+        std::fs::write(&cookie_path, format!("__cookie__:{password}")).unwrap();
+        let accepted =
+            within_socket_timeout("the call", client.submit_aux_block(&block_hash, &[])).await;
+        assert_eq!(accepted, Ok(true), "{password}");
+    }
+
+    let [first, second] = within_socket_timeout("the stub server", server)
+        .await
+        .unwrap();
+    // `__cookie__:one` and `__cookie__:two` in base64.
+    assert_eq!(
+        first.header("authorization"),
+        Some("Basic X19jb29raWVfXzpvbmU=")
+    );
+    assert_eq!(
+        second.header("authorization"),
+        Some("Basic X19jb29raWVfXzp0d28=")
+    );
 }
 
 #[tokio::test]

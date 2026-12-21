@@ -118,7 +118,8 @@ for ((i = 0; i < count; i++)); do
 done
 
 # wait_for_cookie <producer index>: until the producer wrote its cookie file, which a miner
-# reads once when it starts. Fails if the producer exits or the wait passes cookie_wait_secs.
+# reads before every call, so that the miner's first calls do not fail. Fails if the producer
+# exits or the wait passes cookie_wait_secs.
 wait_for_cookie() {
     local index=$1 deadline=$((SECONDS + cookie_wait_secs))
     until [ -s "devnet-logs/producer-$index.cookie" ]; do

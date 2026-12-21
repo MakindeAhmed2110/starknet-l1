@@ -89,7 +89,6 @@ case "$1 $2" in
         if [ "$namespace" = old ]; then height=500; else height=$reads; fi
         echo "spq_chain_height $height"
         ;;
-    "create secret") ;;
     "apply -k")
         # The network number the applied manifests carry.
         grep 'NETWORK:' "$3/config.yaml" >>"$STUB_DIR/applied-networks" || true
@@ -354,12 +353,8 @@ fn named_word(word: &str, tmp_dir: &Path, ingress_file: &Path) -> String {
     if Path::new(word) == ingress_file {
         return INGRESS.to_string();
     }
-    let (option, path) = match word.strip_prefix("--from-file=") {
-        Some(path) => ("--from-file=", path),
-        None => ("", word),
-    };
     // The script's directory is one random name under `tmp_dir`.
-    let Some(in_work_dir) = path
+    let Some(in_work_dir) = word
         .strip_prefix(tmp_dir.to_str().unwrap())
         .and_then(|rest| rest.strip_prefix('/'))
         .and_then(|rest| rest.split_once('/'))
@@ -368,9 +363,9 @@ fn named_word(word: &str, tmp_dir: &Path, ingress_file: &Path) -> String {
         return word.to_string();
     };
     if let Some(file) = in_work_dir.strip_prefix("private/") {
-        format!("{option}<private directory>/{file}")
+        format!("<private directory>/{file}")
     } else if let Some(rest) = in_work_dir.strip_prefix("k8s") {
-        format!("{option}{COPY}{rest}")
+        format!("{COPY}{rest}")
     } else {
         word.to_string()
     }
@@ -398,9 +393,6 @@ fn changes_that_start_the_new_network() -> Vec<String> {
         ),
         format!("docker push {TOOLS_IMAGE}"),
         "kubectl --context test-context create namespace new".to_string(),
-        format!(
-            "{NEW} create secret generic spq-mining --from-file=<private directory>/cookie --from-file=<private directory>/auth"
-        ),
         format!("{NEW} apply -k {COPY}"),
     ]
 }
@@ -456,19 +448,16 @@ fn a_dry_run_prints_every_change_and_makes_none() {
         ),
         format!("would run: docker push {TOOLS_IMAGE}"),
         "would run: kubectl --context test-context create namespace new".to_string(),
-        format!(
-            "would run: {NEW} create secret generic spq-mining --from-file=<private directory>/cookie --from-file=<private directory>/auth"
-        ),
         format!("would run: {NEW} apply -k {COPY}"),
     ];
-    for workload in ["producer", "miner", "tx-simulator", "api"] {
+    for workload in ["producer", "tx-simulator"] {
         expected.push(format!(
             "would run: {NEW} rollout status statefulset/{workload} --timeout=1200s"
         ));
     }
     expected.extend([
         format!(
-            "would read: {NEW} get --raw /api/v1/namespaces/new/pods/api-0:9464/proxy/metrics, every 5 seconds, until spq_chain_height has grown by 3"
+            "would read: {NEW} get --raw /api/v1/namespaces/new/pods/producer-0:9464/proxy/metrics, every 5 seconds, until spq_chain_height has grown by 3"
         ),
         "would copy: the issuer letsencrypt from old to new, through a file only its owner reads"
             .to_string(),
@@ -819,7 +808,7 @@ fn a_resumed_run_builds_and_applies_nothing_and_goes_on_from_the_wait() {
     // The new network's pods and chain are looked at again before the questions.
     assert!(
         run.calls.contains(&format!(
-            "{NEW} rollout status statefulset/api --timeout=<left>"
+            "{NEW} rollout status statefulset/tx-simulator --timeout=<left>"
         )),
         "{:?}",
         run.calls
@@ -1128,7 +1117,7 @@ fn a_resumed_run_reads_the_chain_on_the_port_the_new_network_serves() {
     );
     assert_eq!(run.exit_code, 0, "{}", run.stderr);
     assert!(
-        run.stdout.contains("pods/api-0:9999/proxy/metrics"),
+        run.stdout.contains("pods/producer-0:9999/proxy/metrics"),
         "{}",
         run.stdout
     );
@@ -1158,14 +1147,17 @@ fn each_network_s_height_is_read_on_its_own_port() {
     assert_eq!(run.exit_code, 0, "{}", run.stderr);
     let calls = run.calls.join("\n");
     assert!(
-        calls.contains("/api/v1/namespaces/old/pods/api-0:9001/proxy/metrics"),
+        calls.contains("/api/v1/namespaces/old/pods/producer-0:9001/proxy/metrics"),
         "{calls}"
     );
     assert!(
-        calls.contains("/api/v1/namespaces/new/pods/api-0:9464/proxy/metrics"),
+        calls.contains("/api/v1/namespaces/new/pods/producer-0:9464/proxy/metrics"),
         "{calls}"
     );
-    assert!(!calls.contains("namespaces/new/pods/api-0:9001"), "{calls}");
+    assert!(
+        !calls.contains("namespaces/new/pods/producer-0:9001"),
+        "{calls}"
+    );
 }
 
 #[test]

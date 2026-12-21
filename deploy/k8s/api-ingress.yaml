@@ -1,5 +1,5 @@
-# Gives the API (api.yaml) an HTTPS address outside the cluster, on GKE: an Ingress of the
-# `gce` class, which makes an external Application Load Balancer. Not part of the
+# Gives the producers' API (producers.yaml) an HTTPS address outside the cluster, on GKE: an
+# Ingress of the `gce` class, which makes an external Application Load Balancer. Not part of the
 # kustomization, because it is GKE's and because it needs a host name of yours:
 #
 #   kubectl apply -n <namespace> -f api-ingress.yaml
@@ -44,7 +44,8 @@ spec:
     enabled: true
     responseCodeName: PERMANENT_REDIRECT
 ---
-# A Service of its own for the load balancer, so that api.yaml stays free of GKE's annotations.
+# A Service of its own for the load balancer, so that producers.yaml stays free of GKE's
+# annotations. The load balancer sends each request to a producer that passes the check above.
 apiVersion: v1
 kind: Service
 metadata:
@@ -55,7 +56,7 @@ metadata:
     cloud.google.com/backend-config: '{"default": "api"}'
 spec:
   selector:
-    app: spq-api
+    app: spq-producer
   ports:
     - name: api
       port: 9545

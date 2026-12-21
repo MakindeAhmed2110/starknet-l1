@@ -5,9 +5,9 @@ installed once in each, with a values file per cluster. In one cluster it deploy
 
 | What | How |
 |---|---|
-| The block producer `producer.number` | A StatefulSet of one pod with its volume. Its P2P port is exposed to the other clusters by a Service of type LoadBalancer on `producer.p2pIP`, a reserved regional address. Its mining port is open only inside the cluster. |
-| A miner on that producer | A Deployment (`spq-miner`, no node), calling the producer's mining port in the cluster with the `cookie` key of the mining Secret. Its blocks pay the producer's reward address unless `miner.rewardAddress` is set. |
-| The API node | A StatefulSet serving the JSON-RPC API, behind a GKE Ingress on the reserved global address `api.globalStaticIPName`, over plain HTTP unless `api.tls` is on. Its BackendConfig checks `GET /health` and attaches the Cloud Armor policy `api.cloudArmorPolicy` when set. |
+| The block producer `producer.number` | A StatefulSet of one pod with its volume. Its P2P port is exposed to the other clusters by a Service of type LoadBalancer on `producer.p2pIP`, a reserved regional address. It serves the mining calls on `127.0.0.1` alone, to its pod. |
+| A miner on that producer (`miner.enabled`) | A second container in the producer's pod (`spq-miner`, no node), calling the producer's mining calls on `127.0.0.1` with the cookie the producer writes to its volume. Its blocks pay the producer's reward address unless `miner.rewardAddress` is set. |
+| The API | Served by the producer, behind a GKE Ingress (`api.ingress.enabled`) on the reserved global address `api.globalStaticIPName`, over plain HTTP unless `api.tls` is on. Its BackendConfig checks `GET /health` and attaches the Cloud Armor policy `api.cloudArmorPolicy` when set. |
 | The transaction simulator (`simulator.enabled`) | A StatefulSet that funds and signs payments between its own workers. |
 | The prover, its workers and a syncer (`prover.enabled`, off by default) | As `deploy/k8s/prover`; `prover.workers.spot` puts the workers on spot machines. |
 | A PodMonitoring (`metrics.podMonitoring`) | Google Managed Prometheus scrapes every pod that serves metrics. |
@@ -16,20 +16,16 @@ installed once in each, with a values file per cluster. In one cluster it deploy
 The pods start from the same entrypoint as `deploy/k8s` (`deploy/k8s/entrypoint.sh`). The chart
 gives the producer its number in `PRODUCER_NUMBER` and its peers in `PEERS`: the producers of
 the other clusters, `peers`. The other nodes get this cluster's producer and those same
-`peers`. The miner gets its producer in `MINING_RPC_URL`.
+`peers`. The miner mines on the producer of its pod, at the default address of the mining calls.
 
 ## Values
 
 Required, with no default. The render fails without them:
 
 - `images.<role>.repository` and `images.<role>.tag` for `producer`, and for `miner`,
-  `simulator`, `api` and `prover` when each is enabled. The syncer runs the `api` image, so
-  `prover.enabled` needs the `api` image too.
+  `simulator` and `prover` when each is enabled. The syncer runs the `producer` image.
 - `producer.number`: 1 to `network.producers`, a different one in every cluster.
 - `producer.p2pIP`: the reserved regional address of this cluster's producer.
-- `mining.existingSecret`: a Secret the operator creates beforehand, with the keys `auth`
-  (`user:salt$hash`) and `cookie` (`user:password`), as in `deploy/k8s/README.md`, "The mining
-  credential". Credentials never go in values.
 - `api.globalStaticIPName`, while `api.ingress.enabled` is on, and `api.tls.secretName` with
   `api.tls.enabled`.
 
@@ -78,8 +74,6 @@ Once per cluster, with that cluster's values file:
 
 ```
 kubectl create namespace <namespace>
-kubectl create secret generic spq-mining -n <namespace> \
-    --from-file=auth=<auth file> --from-file=cookie=<cookie file>
 helm install <release> deploy/helm/starknet-l1 -n <namespace> -f <cluster values file>
 ```
 
@@ -88,3 +82,8 @@ Kubernetes does not change a StatefulSet's volume claims, so that takes a new re
 StatefulSet deleted with `--cascade=orphan` and the claims resized by hand. A change to the network ConfigMap
 restarts every pod. The resources are named after the release, so install one release per
 namespace.
+
+A release installed before the miner ran in the producer's pod keeps its API node's volume
+claim and the mining Secret it was given: delete them by hand after the upgrade. Its
+`api.enabled` is gone: the producer always serves the API, and `api.ingress.enabled: false` is
+what keeps it from an address outside the cluster.

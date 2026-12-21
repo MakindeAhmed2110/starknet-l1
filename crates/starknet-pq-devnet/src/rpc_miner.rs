@@ -13,7 +13,6 @@ use std::sync::atomic::Ordering;
 use std::thread::available_parallelism;
 use std::time::{Duration, Instant};
 
-use starknet_pq_miner::aux_rpc_client::AuxRpcClient;
 use starknet_pq_miner::aux_work_fetcher::{self, FetcherConfig, FetcherConfigError, FetcherStats};
 use starknet_pq_miner::hashing_pool::{HashingPool, HashingPoolConfig, HashingStats};
 use starknet_pq_net::unix_clock::now_secs;
@@ -26,7 +25,7 @@ use tracing::{info, warn};
 use crate::metrics_endpoint::{
     ACCEPT_RETRY_DELAY, MAX_CONCURRENT_SCRAPES, MinerInfo, answer_scrape, next_scrape, render_miner,
 };
-use crate::rpc_miner_config::{CookieFileError, MAX_RUN_SECS, RpcMinerConfig};
+use crate::rpc_miner_config::{MAX_RUN_SECS, RpcMinerConfig};
 
 /// Header nonces a thread hashes before it looks for other work: a few milliseconds of one
 /// thread, so new work is taken up well within the second between two polls.
@@ -35,8 +34,6 @@ const HASHES_PER_BATCH: NonZeroU32 = NonZeroU32::new(1 << 16).expect("65,536 is 
 /// Why a miner did not start, or stopped.
 #[derive(Debug)]
 pub enum RpcMinerError {
-    /// The cookie file gave no credentials.
-    CookieFile(CookieFileError),
     /// `--threads` was not given and the operating system did not say how many cores the
     /// process has.
     NumCores(io::Error),
@@ -59,7 +56,6 @@ pub enum RpcMinerError {
 impl fmt::Display for RpcMinerError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::CookieFile(error) => write!(formatter, "{error}"),
             Self::NumCores(error) => write!(
                 formatter,
                 "the number of cores is not known, give `--threads`: {error}"
@@ -124,15 +120,12 @@ pub struct RpcMiner {
 impl RpcMiner {
     /// Starts the miner of `config`: its threads, idle until the producer answers work, and
     /// the task that asks for it. Must be called on a tokio runtime, which the task runs on.
+    /// A cookie file is not read here but before every call, so it need not exist yet.
     ///
     /// # Errors
     ///
     /// See [`RpcMinerError`]. Nothing is left running.
     pub fn launch(config: RpcMinerConfig) -> Result<Self, RpcMinerError> {
-        let credentials = config
-            .credential
-            .into_credentials()
-            .map_err(RpcMinerError::CookieFile)?;
         let num_threads = match config.num_threads {
             Some(num_threads) => num_threads,
             None => one_thread_per_core()?,
@@ -149,7 +142,7 @@ impl RpcMiner {
         )
         .map_err(RpcMinerError::HashingThread)?;
         let fetcher = aux_work_fetcher::spawn(
-            AuxRpcClient::new(config.endpoint, credentials),
+            config.credential.client(config.endpoint),
             FetcherConfig::new(config.reward_address),
             hashing_pool,
             found_proofs,

@@ -44,7 +44,7 @@ workers able to send.
 This check applies only to the simulator. Set `TXS_PER_BLOCK=0` in
 `scripts/devnet.sh` to start only the nodes and miners.
 
-To run a network on Kubernetes, one producer, miner or transaction simulator per pod, see
+To run a network on Kubernetes, one producer with its miner, or the transaction simulator, per pod, see
 [`deploy/k8s`](../deploy/k8s/README.md).
 
 ## A miner on a producer's mining RPC
@@ -56,9 +56,11 @@ mining RPC of one node every second, hashes the work it is answered on `--thread
 section 6.8). Its blocks pay `--reward-address`. The mining RPC is `--mining-rpc URL`, by default
 `http://127.0.0.1:9550/`, where a node with a data directory serves it. The miner authenticates
 with `--mining-user` and `--mining-password`, or with a cookie file, one line of `user:password`
-(`--mining-cookie-file`, read once when the miner starts), or not at all on a node started with
+(`--mining-cookie-file`, read again for every call), or not at all on a node started with
 `--mining-no-auth`. A call that fails
-is logged and the next one is made a second later; no proof is handed in twice.
+is logged and the next one is made a second later; no proof is handed in twice. So a miner on a
+cookie may start before its node has written the file, and takes up the new cookie the node
+writes when it restarts; until then its calls fail.
 
 It prints what it mines on, then a status line every `--status-secs`:
 `miner: hashes … | proofs accepted … refused … failed … | polls failed …`. With
@@ -74,8 +76,9 @@ a miner hands its proofs in to counts the blocks it stores from them as its own,
 line and metrics. A producer nobody
 mines on makes no block of its own and follows the others. A proof for a block another miner's
 block came before is counted under `failed`. `scripts/verify-devnet.sh` is the
-smoke test on the same setup, with one such miner on the first producer. On Kubernetes the
-miners are `deploy/k8s/miner.yaml` ([`deploy/k8s`](../deploy/k8s/README.md), "The miner").
+smoke test on the same setup, with one such miner on the first producer. On Kubernetes each
+producer's pod runs a miner beside it, on its cookie ([`deploy/k8s`](../deploy/k8s/README.md),
+"The miner").
 
 ## Replacing signatures with proofs
 

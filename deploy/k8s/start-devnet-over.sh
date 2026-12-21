@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 # Starts a Kubernetes devnet over on the current commit: a new image, a new chain. It does the
-# hand steps of README.md ("Deploy", "The mining credential", "Start over") in one run:
+# hand steps of README.md ("Deploy", "Start over") in one run:
 #
 #   1. builds the devnet's two images from the working tree, with the commit as SPQ_NODE_COMMIT,
 #      and pushes them to <registry>/spq-devnet:<tag> (the node) and
 #      <registry>/spq-devnet-tools:<tag> (the miner and the transaction simulator);
-#   2. makes the Secret `spq-mining` if the namespace has none (an existing one is kept);
-#   3. deletes the devnet's workloads and the volumes of the producers, the transaction
-#      simulator and the API node, so the chain and every account's history are gone, and the
-#      transaction simulator of a devnet applied before it was renamed from `wallet`;
-#   4. applies the manifests with the new images;
-#   5. waits until every pod is ready and the chain has grown by a few blocks.
+#   2. deletes the devnet's workloads and the volumes of the producers and the transaction
+#      simulator, so the chain and every account's history are gone, and what a devnet applied
+#      before this directory dropped it still has (`dropped_objects` below);
+#   3. applies the manifests with the new images;
+#   4. waits until every pod is ready and the chain has grown by a few blocks.
 #
 # It acts only on the context and the namespace named on its command line, never on what
 # kubectl points at. Before it changes anything it prints the context, the namespace, the image
@@ -37,10 +36,10 @@
 #   --yes                 Do not ask for the namespace's name.
 #   --dry-run             Read the cluster, print what would be deleted and every command that
 #                         would change something, and change nothing: no build, no push, no
-#                         Secret, no deletion, no apply.
+#                         deletion, no apply.
 #
-# Needs docker, kubectl and git, and openssl where the Secret is to be made. Prints one line
-# per step; a failure names the step that failed and shows what the failing command printed.
+# Needs docker, kubectl and git. Prints one line per step; a failure names the step that failed
+# and shows what the failing command printed.
 set -euo pipefail
 # With CDPATH set, `cd` to a relative path may go elsewhere and prints where it went.
 unset CDPATH
@@ -49,12 +48,16 @@ unset CDPATH
 . "$(dirname "$0")/devnet-steps.sh"
 
 # The volumes that hold a chain: the labels of the pods whose claims are deleted. `spq-wallet`
-# is the transaction simulator's label from before it was renamed.
+# is the transaction simulator's label from before it was renamed, and `spq-api` the API node's
+# from before the producers served the API.
 devnet_volume_selector='app in (spq-producer,spq-tx-simulator,spq-wallet,spq-api)'
-# The transaction simulator of a devnet applied before it was renamed from `wallet`. This
-# directory no longer holds it, so `delete -k` leaves it, and it would go on signing for the
-# funded accounts beside the new one.
-renamed_objects=(statefulset/wallet service/wallet)
+# What a devnet applied before this directory dropped it still has, which `delete -k` leaves:
+# the transaction simulator from before it was renamed from `wallet`, which would go on signing
+# for the funded accounts beside the new one; and the API node, the miners and their Secret
+# from before the producers served the API and the miners ran in their pods. The old API node
+# would hand its chain to the new producers.
+dropped_objects=(statefulset/wallet service/wallet statefulset/api service/api-nodes
+    statefulset/miner secret/spq-mining)
 prover_volume_selector='app=spq-prover'
 
 usage() {
@@ -125,9 +128,8 @@ kubectl config get-contexts "$context" -o name >/dev/null
 in_namespace "$namespace" get namespace "$namespace" -o name >/dev/null
 image_now=$(in_namespace "$namespace" get statefulset producer --ignore-not-found \
     -o jsonpath='{.spec.template.spec.containers[0].image}')
-secret_now=$(in_namespace "$namespace" get secret "$mining_secret" --ignore-not-found -o name)
 objects_to_delete=$(in_namespace "$namespace" get -k "$devnet_dir" --ignore-not-found -o name)
-renamed_objects_to_delete=$(in_namespace "$namespace" get "${renamed_objects[@]}" --ignore-not-found -o name)
+dropped_objects_to_delete=$(in_namespace "$namespace" get "${dropped_objects[@]}" --ignore-not-found -o name)
 volumes_to_delete=$(in_namespace "$namespace" get persistentvolumeclaim -l "$devnet_volume_selector" -o name)
 if "$with_prover"; then
     prover_objects_to_delete=$(in_namespace "$namespace" get -k "$prover_dir" --ignore-not-found -o name)
@@ -140,17 +142,9 @@ echo "namespace:  $namespace"
 echo "image now:  ${image_now:-none (no producer StatefulSet)}"
 echo "image new:  $devnet_image (commit $commit)"
 echo "tools:      $tools_image"
-if [ -n "$secret_now" ]; then
-    echo "Secret:     $mining_secret exists and is kept"
-else
-    echo "Secret:     $mining_secret is missing and will be made"
-    # Found now, before anything is built or pushed. A dry run makes no Secret and goes on to
-    # print the whole plan.
-    "$dry_run" || check_openssl
-fi
 echo "Deleted, with the chain and every account's history on it:"
 list "$objects_to_delete"
-[ -z "$renamed_objects_to_delete" ] || list "$renamed_objects_to_delete"
+[ -z "$dropped_objects_to_delete" ] || list "$dropped_objects_to_delete"
 list "$volumes_to_delete"
 if "$with_prover"; then
     echo "prover:     $prover_image"
@@ -169,8 +163,6 @@ elif ! "$confirmed"; then
 fi
 
 build_and_push
-
-[ -n "$secret_now" ] || make_mining_secret "$namespace"
 
 # Deletes the objects named, one per line: the ones that were shown and confirmed. A claim
 # made after the check below is not deleted; a pod that starts on one refuses the new chain,
@@ -205,11 +197,11 @@ check_volumes_unchanged "$devnet_volume_selector" "$volumes_to_delete"
 if "$with_prover"; then
     check_volumes_unchanged "$prover_volume_selector" "$prover_volumes_to_delete"
 fi
-begin "check that the transaction simulator's objects from before its rename are the ones shown"
-renamed_objects_now=$(in_namespace "$namespace" get "${renamed_objects[@]}" --ignore-not-found -o name)
-if [ "$renamed_objects_now" != "$renamed_objects_to_delete" ]; then
-    echo "the objects of the transaction simulator from before its rename changed since they were shown; nothing was deleted. Now:" >&2
-    list "$renamed_objects_now" >&2
+begin "check that the objects this directory dropped are the ones shown"
+dropped_objects_now=$(in_namespace "$namespace" get "${dropped_objects[@]}" --ignore-not-found -o name)
+if [ "$dropped_objects_now" != "$dropped_objects_to_delete" ]; then
+    echo "the objects this directory dropped changed since they were shown; nothing was deleted. Now:" >&2
+    list "$dropped_objects_now" >&2
     echo "run again to see and confirm them" >&2
     exit 1
 fi
@@ -222,7 +214,7 @@ if "$with_prover"; then
 fi
 begin "delete the devnet's workloads and volumes"
 change_in_namespace "$namespace" delete -k "$devnet_dir" --ignore-not-found --timeout="$(seconds_left "$deadline")s"
-delete_named "$renamed_objects_to_delete"
+delete_named "$dropped_objects_to_delete"
 delete_named "$volumes_to_delete"
 
 apply_manifests "$namespace"

@@ -154,7 +154,7 @@ spec:
       {{- include "spq.podSecurityContext" . | nindent 6 }}
       containers:
         - name: syncer
-          image: {{ include "spq.image" (dict "image" .Values.images.api "name" "api") | quote }}
+          image: {{ include "spq.image" (dict "image" .Values.images.producer "name" "producer") | quote }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
           env:
             - name: ROLE
