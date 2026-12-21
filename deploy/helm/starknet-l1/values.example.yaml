@@ -5,8 +5,8 @@
 # which one enables the prover. network and ports must be the same in all of them.
 images:
   producer: {repository: REGISTRY/spq-devnet, tag: TAG}
-  miner: {repository: REGISTRY/spq-devnet, tag: TAG}
-  simulator: {repository: REGISTRY/spq-devnet, tag: TAG}
+  miner: {repository: REGISTRY/spq-devnet-tools, tag: TAG}
+  simulator: {repository: REGISTRY/spq-devnet-tools, tag: TAG}
   api: {repository: REGISTRY/spq-devnet, tag: TAG}
   prover: {repository: REGISTRY/spq-prover, tag: TAG}
 

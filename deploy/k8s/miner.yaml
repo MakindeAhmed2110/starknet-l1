@@ -46,7 +46,7 @@ spec:
         fsGroup: 10001
       containers:
         - name: miner
-          image: spq-devnet
+          image: spq-devnet-tools
           env:
             - name: ROLE
               value: miner

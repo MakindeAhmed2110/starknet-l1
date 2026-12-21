@@ -3,7 +3,7 @@
 # first. Where start-devnet-over.sh deletes a network and then starts one, this starts the new
 # network beside the old, and the old is deleted last, once the new one is seen to work:
 #
-#   1. builds and pushes the image of the current commit, makes the new namespace and its
+#   1. builds and pushes the node and devnet-tools images of the current commit, makes the new namespace and its
 #      Secret `spq-mining`, and applies the manifests there, with a NETWORK number other than
 #      the old network's, so the two can never be peers;
 #   2. waits until the new network's pods are ready and its chain has grown by a few blocks;
@@ -272,7 +272,7 @@ if "$resume"; then
     echo "new namespace:  $new_namespace, network $new_network, $devnet_image (already there: --resume)"
 else
     echo "new namespace:  $new_namespace, which will be made"
-    echo "new network:    $new_network, $devnet_image (commit $commit)"
+    echo "new network:    $new_network, $devnet_image and $tools_image (commit $commit)"
     if "$with_prover"; then
         echo "new prover:     $prover_image"
     fi
@@ -437,5 +437,6 @@ step=
 if "$dry_run"; then
     echo "--dry-run: nothing was changed."
 else
-    echo "done: $new_namespace runs $devnet_image as network $new_network, and $old_namespace is gone."
+    # A run that goes on with --resume built no image and names only the producers'.
+    echo "done: $new_namespace runs $devnet_image${tools_image:+ and $tools_image} as network $new_network, and $old_namespace is gone."
 fi

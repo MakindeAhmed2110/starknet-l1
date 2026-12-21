@@ -6,7 +6,7 @@ prover").
 
 | File | What |
 |---|---|
-| `../../Dockerfile` | The image: the `spq-devnet`, `spq-miner` and `spq-tx-simulator` binaries and `entrypoint.sh`. |
+| `../../Dockerfile` | The two images, each with `entrypoint.sh`: the node's (`spq-devnet`), which the producers and the API node run, and the devnet tools' (`spq-miner`, `spq-tx-simulator`, target `devnet-tools`), which the miners and the simulator run. |
 | `entrypoint.sh` | Turns a pod's environment into its command line. |
 | `config.yaml` | The network's parameters, shared by every pod. |
 | `producers.yaml` | The producers: a StatefulSet (`producer-0`, `producer-1`, …) and its headless Service. |
@@ -95,7 +95,8 @@ that has a devnet and on one that has none:
 deploy/k8s/start-devnet-over.sh --context <context> --namespace <namespace> --registry <registry>
 ```
 
-It builds the image from the working tree and pushes it as `<registry>/spq-devnet:<commit>`, makes
+It builds the two images from the working tree and pushes them as `<registry>/spq-devnet:<commit>`
+and `<registry>/spq-devnet-tools:<commit>`, makes
 the Secret `spq-mining` where the namespace has none, deletes the devnet's workloads and the volumes
 of the producers, the transaction simulator and the API node, applies the manifests with the new
 image, and waits until every pod is ready and the chain has grown by 3 blocks. A step that fails is
@@ -129,10 +130,14 @@ the steps are:
 # From the repository root. The build argument is the commit the API's spq_getNetwork reports.
 docker build --build-arg SPQ_NODE_COMMIT=$(git rev-parse --short HEAD) \
     -t <registry>/spq-devnet:<tag> .
+docker build --build-arg SPQ_NODE_COMMIT=$(git rev-parse --short HEAD) \
+    --target devnet-tools -t <registry>/spq-devnet-tools:<tag> .
 docker push <registry>/spq-devnet:<tag>
+docker push <registry>/spq-devnet-tools:<tag>
 
 cd deploy/k8s
-kustomize edit set image spq-devnet=<registry>/spq-devnet:<tag>
+kustomize edit set image spq-devnet=<registry>/spq-devnet:<tag> \
+    spq-devnet-tools=<registry>/spq-devnet-tools:<tag>
 # Once per namespace, before the first apply: "The mining credential" below.
 kubectl apply -n <namespace> -k .
 ```

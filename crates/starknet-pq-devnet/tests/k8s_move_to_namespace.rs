@@ -143,6 +143,8 @@ const SLEEP_STUB: &str = "#!/usr/bin/env bash\n";
 
 const REGISTRY: &str = "registry.test:5000/team";
 const IMAGE: &str = "registry.test:5000/team/spq-devnet:v1";
+/// The devnet tools image the run builds beside the node's, for the miner and the simulator.
+const TOOLS_IMAGE: &str = "registry.test:5000/team/spq-devnet-tools:v1";
 /// What a call on a namespace starts with.
 const OLD: &str = "kubectl --context test-context --namespace old";
 const NEW: &str = "kubectl --context test-context --namespace new";
@@ -387,8 +389,14 @@ fn changes_that_start_the_new_network() -> Vec<String> {
     let root = repository_root();
     let root = root.display();
     vec![
-        format!("docker build --build-arg SPQ_NODE_COMMIT={COMMIT} -t {IMAGE} {root}"),
+        format!(
+            "docker build --build-arg SPQ_NODE_COMMIT={COMMIT} --target node -t {IMAGE} {root}"
+        ),
         format!("docker push {IMAGE}"),
+        format!(
+            "docker build --build-arg SPQ_NODE_COMMIT={COMMIT} --target devnet-tools -t {TOOLS_IMAGE} {root}"
+        ),
+        format!("docker push {TOOLS_IMAGE}"),
         "kubectl --context test-context create namespace new".to_string(),
         format!(
             "{NEW} create secret generic spq-mining --from-file=<private directory>/cookie --from-file=<private directory>/auth"
@@ -439,8 +447,14 @@ fn a_dry_run_prints_every_change_and_makes_none() {
     let root = repository_root();
     let root = root.display();
     let mut expected = vec![
-        format!("would run: docker build --build-arg SPQ_NODE_COMMIT={COMMIT} -t {IMAGE} {root}"),
+        format!(
+            "would run: docker build --build-arg SPQ_NODE_COMMIT={COMMIT} --target node -t {IMAGE} {root}"
+        ),
         format!("would run: docker push {IMAGE}"),
+        format!(
+            "would run: docker build --build-arg SPQ_NODE_COMMIT={COMMIT} --target devnet-tools -t {TOOLS_IMAGE} {root}"
+        ),
+        format!("would run: docker push {TOOLS_IMAGE}"),
         "would run: kubectl --context test-context create namespace new".to_string(),
         format!(
             "would run: {NEW} create secret generic spq-mining --from-file=<private directory>/cookie --from-file=<private directory>/auth"
@@ -473,7 +487,7 @@ fn a_dry_run_prints_every_change_and_makes_none() {
         "context:        test-context",
         "old namespace:  old, network 7, registry.test/spq-devnet:v0",
         "new namespace:  new, which will be made",
-        "new network:    8, registry.test:5000/team/spq-devnet:v1 (commit abc1234)",
+        "new network:    8, registry.test:5000/team/spq-devnet:v1 and registry.test:5000/team/spq-devnet-tools:v1 (commit abc1234)",
         "address:        the reserved address 'spq-api-address' moves with the Ingress",
         "    ingress.networking.k8s.io/api",
         "--dry-run: nothing was changed.",
@@ -680,7 +694,7 @@ fn both_confirmations_start_the_new_network_move_the_address_and_delete_the_old_
     );
     assert!(
         run.stdout.ends_with(&format!(
-            "done: new runs {IMAGE} as network 8, and old is gone.\n"
+            "done: new runs {IMAGE} and {TOOLS_IMAGE} as network 8, and old is gone.\n"
         )),
         "{}",
         run.stdout

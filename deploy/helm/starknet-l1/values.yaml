@@ -2,9 +2,10 @@
 # the operator's values file (values.example.yaml shows one): nothing here names a real one.
 # Values marked "required" fail the render when left empty.
 
-# The image of each role, {repository, tag}, all required. Today the producer, the miner, the
-# simulator and the API node run the devnet image (`spq-devnet`, `spq-miner` and
-# `spq-tx-simulator`, the root Dockerfile), and the prover and its workers the prover image (prover/Dockerfile).
+# The image of each role, {repository, tag}, all required. The producer and the API node run the
+# node image (`spq-devnet`, the root Dockerfile's target `node`), the miner and the simulator the
+# devnet tools image (`spq-miner` and `spq-tx-simulator`, its target `devnet-tools`), and the
+# prover and its workers the prover image (prover/Dockerfile).
 images:
   producer: {repository: "", tag: ""}
   miner: {repository: "", tag: ""}

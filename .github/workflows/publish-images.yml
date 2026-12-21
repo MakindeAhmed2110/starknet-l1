@@ -1,6 +1,7 @@
 name: Publish images
 
-# Builds the devnet image (Dockerfile) and the prover image (prover/Dockerfile) and pushes them
+# Builds the node image and the devnet tools image (Dockerfile's targets `node` and
+# `devnet-tools`) and the prover image (prover/Dockerfile), and pushes them
 # to the project's Artifact Registry repository, on a version tag (v0.1.0, v0.2.0-rc.1) or by
 # hand from the Actions tab.
 #
@@ -50,9 +51,15 @@ jobs:
           # Only the devnet's Dockerfile takes the commit it reports (`spq_getNetwork`).
           - image: spq-devnet
             dockerfile: Dockerfile
+            target: node
+            commit_build_arg: true
+          - image: spq-devnet-tools
+            dockerfile: Dockerfile
+            target: devnet-tools
             commit_build_arg: true
           - image: spq-prover
             dockerfile: prover/Dockerfile
+            target: ""
             commit_build_arg: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -95,6 +102,7 @@ jobs:
       - name: Build ${{ matrix.image }}
         env:
           DOCKERFILE: ${{ matrix.dockerfile }}
+          TARGET: ${{ matrix.target }}
           TAGS: ${{ steps.tags.outputs.tags }}
           SHORT_COMMIT: ${{ steps.tags.outputs.short_commit }}
           COMMIT_BUILD_ARG: ${{ matrix.commit_build_arg }}
@@ -104,6 +112,9 @@ jobs:
           for tag in $TAGS; do build_args+=(-t "$tag"); done
           if [[ "$COMMIT_BUILD_ARG" == true ]]; then
             build_args+=(--build-arg "SPQ_NODE_COMMIT=$SHORT_COMMIT")
+          fi
+          if [[ -n "$TARGET" ]]; then
+            build_args+=(--target "$TARGET")
           fi
           docker build -f "$DOCKERFILE" "${build_args[@]}" .
 

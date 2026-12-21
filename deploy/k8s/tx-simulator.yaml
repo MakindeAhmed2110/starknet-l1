@@ -56,7 +56,7 @@ spec:
                     values: [n4]
       containers:
         - name: tx-simulator
-          image: spq-devnet
+          image: spq-devnet-tools
           env:
             - name: ROLE
               value: tx-simulator

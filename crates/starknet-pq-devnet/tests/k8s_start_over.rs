@@ -303,14 +303,25 @@ fn named(extra: &[&'static str]) -> Vec<&'static str> {
     args
 }
 
+/// The calls that build and push the two images, the node's and the devnet tools', which
+/// start [`changes_of_a_whole_run`].
+const NUM_BUILD_CHANGES: usize = 4;
+
 /// The changing calls of a whole run on a namespace without the Secret, in order.
 fn changes_of_a_whole_run(tag: &str) -> Vec<String> {
     let root = repository_root();
     let root = root.display();
     let image = format!("{REGISTRY}/spq-devnet:{tag}");
+    let tools_image = format!("{REGISTRY}/spq-devnet-tools:{tag}");
     let mut changes = vec![
-        format!("docker build --build-arg SPQ_NODE_COMMIT={COMMIT} -t {image} {root}"),
+        format!(
+            "docker build --build-arg SPQ_NODE_COMMIT={COMMIT} --target node -t {image} {root}"
+        ),
         format!("docker push {image}"),
+        format!(
+            "docker build --build-arg SPQ_NODE_COMMIT={COMMIT} --target devnet-tools -t {tools_image} {root}"
+        ),
+        format!("docker push {tools_image}"),
     ];
     changes.push(format!(
         "{HERE} create secret generic spq-mining --from-file=<private directory>/cookie --from-file=<private directory>/auth"
@@ -336,9 +347,16 @@ fn a_dry_run_prints_every_change_and_makes_none() {
 
     let root = shown(repository_root().display().to_string());
     let image = format!("{REGISTRY}/spq-devnet:v1");
+    let tools_image = format!("{REGISTRY}/spq-devnet-tools:v1");
     let mut expected = vec![
-        format!("would run: docker build --build-arg SPQ_NODE_COMMIT={COMMIT} -t {image} {root}"),
+        format!(
+            "would run: docker build --build-arg SPQ_NODE_COMMIT={COMMIT} --target node -t {image} {root}"
+        ),
         format!("would run: docker push {image}"),
+        format!(
+            "would run: docker build --build-arg SPQ_NODE_COMMIT={COMMIT} --target devnet-tools -t {tools_image} {root}"
+        ),
+        format!("would run: docker push {tools_image}"),
         format!(
             "would run: {HERE} create secret generic spq-mining --from-file=<private directory>/cookie --from-file=<private directory>/auth"
         ),
@@ -402,12 +420,17 @@ fn a_dry_run_with_the_prover_and_a_platform_prints_their_changes_too() {
     let root = shown(repository_root().display().to_string());
     let dockerfile = shown(format!("{}/prover/Dockerfile", repository_root().display()));
     let image = format!("{REGISTRY}/spq-devnet:v1");
+    let tools_image = format!("{REGISTRY}/spq-devnet-tools:v1");
     let prover_image = format!("{REGISTRY}/spq-prover:v1");
     let mut expected = vec![
         format!(
-            "would run: docker build --platform linux/amd64 --build-arg SPQ_NODE_COMMIT={COMMIT} -t {image} {root}"
+            "would run: docker build --platform linux/amd64 --build-arg SPQ_NODE_COMMIT={COMMIT} --target node -t {image} {root}"
         ),
         format!("would run: docker push {image}"),
+        format!(
+            "would run: docker build --platform linux/amd64 --build-arg SPQ_NODE_COMMIT={COMMIT} --target devnet-tools -t {tools_image} {root}"
+        ),
+        format!("would run: docker push {tools_image}"),
         format!(
             "would run: docker build --platform linux/amd64 -f {dockerfile} -t {prover_image} {root}"
         ),
@@ -665,7 +688,7 @@ fn typing_the_namespace_starts_over_in_order_and_waits_for_the_chain() {
     );
     assert!(
         run.stdout.ends_with(&format!(
-            "done: {NAMESPACE} runs {REGISTRY}/spq-devnet:v1 on a new chain.\n"
+            "done: {NAMESPACE} runs {REGISTRY}/spq-devnet:v1 and {REGISTRY}/spq-devnet-tools:v1 on a new chain.\n"
         )),
         "{}",
         run.stdout
@@ -836,7 +859,8 @@ fn manifests_that_render_with_another_image_stop_the_run_before_the_cluster_is_r
         run.stderr,
         format!(
             "the manifests of deploy/k8s render with the images:\nspq-devnet:latest\nexpected:\n\
-             {REGISTRY}/spq-devnet:v1\nFAIL  render the manifests with the new image\n"
+             {REGISTRY}/spq-devnet-tools:v1\n{REGISTRY}/spq-devnet:v1\n\
+             FAIL  render the manifests with the new image\n"
         )
     );
     assert_eq!(run.calls.len(), 1, "{:?}", run.calls);
@@ -901,7 +925,7 @@ fn the_transaction_simulator_from_before_its_rename_is_shown_and_deleted() {
     // After the devnet's workloads and before its volumes, which include the old one's.
     let mut expected = changes_of_a_whole_run("v1");
     expected.insert(
-        4,
+        NUM_BUILD_CHANGES + 2,
         format!(
             "{HERE} delete service/wallet statefulset.apps/wallet --ignore-not-found --timeout=<left>"
         ),
@@ -927,8 +951,11 @@ fn a_volume_that_appears_after_the_confirmation_stops_the_run_before_any_deletio
          run again to see and confirm them\n\
          FAIL  check that the volumes are the ones that were shown\n"
     );
-    // Only the image was built and pushed.
-    assert_eq!(run.changes(), changes_of_a_whole_run("v1")[..2].to_vec());
+    // Only the two images were built and pushed.
+    assert_eq!(
+        run.changes(),
+        changes_of_a_whole_run("v1")[..NUM_BUILD_CHANGES].to_vec()
+    );
 }
 
 #[test]
@@ -955,7 +982,10 @@ fn an_old_simulator_object_that_appears_after_the_confirmation_stops_the_run_bef
          FAIL  check that the transaction simulator's objects from before its rename are the \
          ones shown\n"
     );
-    assert_eq!(run.changes(), changes_of_a_whole_run("v1")[..2].to_vec());
+    assert_eq!(
+        run.changes(),
+        changes_of_a_whole_run("v1")[..NUM_BUILD_CHANGES].to_vec()
+    );
 }
 
 #[test]

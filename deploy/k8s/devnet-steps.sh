@@ -25,7 +25,8 @@
 #   check_build_options    where it builds: refuses a missing or malformed registry
 #   start_steps            the EXIT trap, which removes `work_dir` and names the step that
 #                          failed with `advice_on_failure`, a line the script sets as it goes
-#   name_the_images        sets `commit` and `devnet_image` (and the prover's); refuses a tree
+#   name_the_images        sets `commit`, `devnet_image` and `tools_image` (and the prover's);
+#                          refuses a tree
 #                          with changes unless a tag was given
 #   render_manifests       after name_the_images: makes `work_dir` with the copy of this
 #                          directory (`devnet_dir`, `prover_dir`) that names the images, and
@@ -118,6 +119,7 @@ name_the_images() {
     fi
     [[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || refuse "'$tag' is not an image tag"
     devnet_image="$registry/spq-devnet:$tag"
+    tools_image="$registry/spq-devnet-tools:$tag"
     prover_image="$registry/spq-prover:$tag"
 }
 
@@ -247,8 +249,10 @@ render_manifests() {
     cp -R "$repository_root/deploy/k8s" "$work_dir/k8s"
     devnet_dir="$work_dir/k8s"
     prover_dir="$work_dir/k8s/prover"
-    name_images "$devnet_dir/kustomization.yaml" "spq-devnet=$registry/spq-devnet"
-    check_rendered_images "$devnet_dir" "$devnet_image"
+    name_images "$devnet_dir/kustomization.yaml" "spq-devnet=$registry/spq-devnet" \
+        "spq-devnet-tools=$registry/spq-devnet-tools"
+    # Sorted as the rendered images are, whatever order that is.
+    check_rendered_images "$devnet_dir" "$(printf '%s\n%s\n' "$devnet_image" "$tools_image" | sort -u)"
     if "$with_prover"; then
         name_images "$prover_dir/kustomization.yaml" \
             "spq-prover=$registry/spq-prover" "spq-devnet=$registry/spq-devnet"
@@ -272,8 +276,14 @@ build_and_push() {
     [ -z "$platform" ] || platform_args=(--platform "$platform")
     begin "build and push $devnet_image"
     change docker build ${platform_args[@]+"${platform_args[@]}"} \
-        --build-arg "SPQ_NODE_COMMIT=$commit" -t "$devnet_image" "$repository_root"
+        --build-arg "SPQ_NODE_COMMIT=$commit" --target node -t "$devnet_image" "$repository_root"
     change docker push "$devnet_image"
+    # The same build stage as the node's, so the same build argument: it is built once.
+    begin "build and push $tools_image"
+    change docker build ${platform_args[@]+"${platform_args[@]}"} \
+        --build-arg "SPQ_NODE_COMMIT=$commit" --target devnet-tools -t "$tools_image" \
+        "$repository_root"
+    change docker push "$tools_image"
     if "$with_prover"; then
         begin "build and push $prover_image"
         change docker build ${platform_args[@]+"${platform_args[@]}"} \

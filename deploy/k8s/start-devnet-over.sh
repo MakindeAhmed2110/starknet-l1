@@ -2,13 +2,14 @@
 # Starts a Kubernetes devnet over on the current commit: a new image, a new chain. It does the
 # hand steps of README.md ("Deploy", "The mining credential", "Start over") in one run:
 #
-#   1. builds the devnet image from the working tree, with the commit as SPQ_NODE_COMMIT, and
-#      pushes it to <registry>/spq-devnet:<tag>;
+#   1. builds the devnet's two images from the working tree, with the commit as SPQ_NODE_COMMIT,
+#      and pushes them to <registry>/spq-devnet:<tag> (the node) and
+#      <registry>/spq-devnet-tools:<tag> (the miner and the transaction simulator);
 #   2. makes the Secret `spq-mining` if the namespace has none (an existing one is kept);
 #   3. deletes the devnet's workloads and the volumes of the producers, the transaction
 #      simulator and the API node, so the chain and every account's history are gone, and the
 #      transaction simulator of a devnet applied before it was renamed from `wallet`;
-#   4. applies the manifests with the new image;
+#   4. applies the manifests with the new images;
 #   5. waits until every pod is ready and the chain has grown by a few blocks.
 #
 # It acts only on the context and the namespace named on its command line, never on what
@@ -138,6 +139,7 @@ echo "context:    $context"
 echo "namespace:  $namespace"
 echo "image now:  ${image_now:-none (no producer StatefulSet)}"
 echo "image new:  $devnet_image (commit $commit)"
+echo "tools:      $tools_image"
 if [ -n "$secret_now" ]; then
     echo "Secret:     $mining_secret exists and is kept"
 else
@@ -230,5 +232,5 @@ step=
 if "$dry_run"; then
     echo "--dry-run: nothing was changed."
 else
-    echo "done: $namespace runs $devnet_image on a new chain."
+    echo "done: $namespace runs $devnet_image and $tools_image on a new chain."
 fi
