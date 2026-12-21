@@ -401,6 +401,7 @@ async fn test_a_dial_that_gets_no_answer_is_given_up_after_the_timeout() {
     // The kernel also gives up with `TimedOut`, but only after its retries, a minute or more:
     // a dial that ignored its timeout would take that long.
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert_eq!(error.to_string(), "no answer within 300ms");
     assert!(
         elapsed >= timeout && elapsed < Duration::from_secs(5),
         "gave up after {elapsed:?}"

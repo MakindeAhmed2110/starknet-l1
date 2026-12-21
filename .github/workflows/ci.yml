@@ -63,6 +63,10 @@ jobs:
           cache-on-failure: true
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Check production Rust for floating-point arithmetic
+        run: |
+          python3 -m unittest discover -s .github/scripts -p 'production_clippy_test.py'
+          python3 .github/scripts/production_clippy.py
       # The prover and the demo wallet's signer are workspaces of their own, each with a copy of
       # these lints: Cargo shares no lint table between workspaces.
       - name: Every workspace has the same lints and settings
@@ -217,6 +221,9 @@ jobs:
         if: ${{ needs.changes.outputs.prover == 'true' }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
         if: ${{ needs.changes.outputs.prover == 'true' }}
+      - name: Check production Rust for floating-point arithmetic
+        if: ${{ needs.changes.outputs.prover == 'true' }}
+        run: python3 ../.github/scripts/production_clippy.py
       # TEMP: the tests that prove are #[ignore]d and skipped until a larger runner is ready.
       - name: cargo nextest run (the tests that prove are skipped)
         if: ${{ needs.changes.outputs.prover == 'true' }}

@@ -15,6 +15,17 @@ fn test_live_load_is_bounded_and_pauses_at_zero() {
             interval: MIN_PAYMENT_INTERVAL
         }
     );
+    for (rate, nanos) in [(1, 1_000_000_000), (6, 166_666_666)] {
+        fs::write(
+            &path,
+            format!(r#"{{"active_accounts":2,"target_tps":{rate}}}"#),
+        )
+        .unwrap();
+        assert_eq!(
+            Load::read(&path).unwrap().interval,
+            Duration::from_nanos(nanos)
+        );
+    }
     for value in [
         r#"{"active_accounts":0,"target_tps":1}"#,
         r#"{"active_accounts":2,"target_tps":0}"#,
@@ -31,6 +42,14 @@ fn test_live_load_is_bounded_and_pauses_at_zero() {
         (
             r#"{"active_accounts":8193,"target_tps":2}"#,
             io::ErrorKind::InvalidInput,
+        ),
+        (
+            r#"{"active_accounts":2,"target_tps":2.35}"#,
+            io::ErrorKind::InvalidData,
+        ),
+        (
+            r#"{"active_accounts":2,"target_tps":-1}"#,
+            io::ErrorKind::InvalidData,
         ),
         (
             r#"{"active_accounts":2,"target_tps":101}"#,

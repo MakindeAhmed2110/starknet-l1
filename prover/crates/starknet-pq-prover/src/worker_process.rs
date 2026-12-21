@@ -163,7 +163,7 @@ async fn dial(prover: &str, timeout: Duration) -> std::io::Result<TcpStream> {
         .unwrap_or_else(|_elapsed| {
             Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
-                format!("no answer within {} seconds", timeout.as_secs_f64()),
+                format!("no answer within {timeout:?}"),
             ))
         })
 }

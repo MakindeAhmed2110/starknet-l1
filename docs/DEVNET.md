@@ -487,7 +487,7 @@ The default is 256 workers. Set `--tx-simulator-accounts` or `TX_SIMULATOR_ACCOU
 for a fixed count. For live control pass `--simulator-settings FILE` or set
 `SIMULATOR_SETTINGS` when running `scripts/devnet.sh`. Replace the file with a
 complete JSON object such as
-`{"active_accounts":500,"target_tps":2.35,"signing_workers":4}`.
+`{"active_accounts":500,"target_tps":2,"signing_workers":4}`.
 
 The optional `signing_workers` setting limits concurrent workload signatures
 to 1 through 64 orders (default 1). The target is shared across all signers.
@@ -497,8 +497,10 @@ Reducing the limit lets existing jobs finish before filling free slots.
 A paused simulator discards results it collects while paused. Funding and
 worker key generation are separate from this limit.
 
-The file overrides both startup settings. Use 2 to 8,192 accounts and 0.001 to
-100 transactions per second. Set either value to zero to pause new orders.
+The file overrides both startup settings. Use 2 to 8,192 accounts and set
+`target_tps` to an integer from 1 to 100 transactions per second. Set either
+value to zero to pause new orders. Replace fractional rates before upgrading.
+The simulator divides one second by the rate, rounding down to whole nanoseconds.
 An invalid initial file stops startup. After startup the simulator checks for
 changes once a second and keeps the last valid settings on read or parse errors.
 

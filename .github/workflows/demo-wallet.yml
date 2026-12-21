@@ -6,9 +6,9 @@ name: Demo wallet
 on:
   push:
     branches: [main]
-    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/starknet-pq-ledger-core/**", "crates/starknet-pq-devnet-accounts/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml"]
+    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/starknet-pq-ledger-core/**", "crates/starknet-pq-devnet-accounts/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml", ".github/scripts/production_clippy.py"]
   pull_request:
-    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/starknet-pq-ledger-core/**", "crates/starknet-pq-devnet-accounts/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml"]
+    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/starknet-pq-ledger-core/**", "crates/starknet-pq-devnet-accounts/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml", ".github/scripts/production_clippy.py"]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'PR' || github.sha }}
@@ -45,6 +45,7 @@ jobs:
         run: |
           cargo fmt --check
           cargo clippy --all-targets --locked -- -D warnings
+          python3 ../../../.github/scripts/production_clippy.py
           cargo test --locked
           cargo deny --config ../../../deny.toml --locked check
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1

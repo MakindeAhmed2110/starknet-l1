@@ -39,7 +39,7 @@ mining:
 simulator:
   enabled: true
   accounts: 166
-  targetTps: 2.35
+  targetTps: 2
 
 api:
   globalStaticIPName: example-api-address
@@ -49,5 +49,5 @@ prover:
   enabled: true
   workers:
     spot: true
-    # Three simulators at 141 payments a minute each (values.yaml).
+    # Three simulators at 120 payments a minute each (values.yaml).
     replicas: 10

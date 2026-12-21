@@ -26,6 +26,7 @@ use crate::wallet_loop::{self, Routing, SharedWallet, WalletLoop};
 /// A per-process bound on retained keys and wallet state.
 pub const MAX_SIMULATOR_ACCOUNTS: u64 = 8_192;
 const RELOAD_INTERVAL: Duration = Duration::from_secs(1);
+const MAX_TARGET_TPS: u32 = 100;
 const MAX_SIGNING_WORKERS: usize = 64;
 const MAX_SETTINGS_BYTES: u64 = 1_024;
 const REBROADCAST_AFTER_INTERVALS: u64 = 6;
@@ -86,7 +87,7 @@ pub fn payment_interval(txs_per_block: u64, block_interval_secs: u64) -> Duratio
 struct Settings {
     #[serde(rename = "active_accounts")]
     num_active_accounts: usize,
-    target_tps: f64,
+    target_tps: u32,
     #[serde(default = "default_signing_workers")]
     signing_workers: usize,
 }
@@ -157,16 +158,15 @@ impl Load {
             target_tps,
             signing_workers,
         } = serde_json::from_slice(&bytes)?;
-        // Only the local pacing timer uses fractional seconds.
-        let interval = if target_tps == 0.0 {
-            Duration::ZERO
-        } else if (0.001..=100.0).contains(&target_tps) {
-            Duration::from_secs_f64(target_tps.recip())
-        } else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "target_tps must be 0 or 0.001 to 100",
-            ));
+        let interval = match target_tps {
+            0 => Duration::ZERO,
+            1..=MAX_TARGET_TPS => Duration::from_secs(1) / target_tps,
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("target_tps must be 0 to {MAX_TARGET_TPS}"),
+                ));
+            }
         };
         Self::new(num_active_accounts, interval, signing_workers)
     }

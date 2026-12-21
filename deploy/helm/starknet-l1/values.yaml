@@ -93,7 +93,7 @@ simulator:
   enabled: true
   # Changes to accounts, targetTps or signingWorkers reach the running simulator through its mounted file.
   accounts: 500
-  targetTps: 2.35
+  targetTps: 2
   signingWorkers: 1
   splitAccounts: true
   storage:
@@ -145,9 +145,9 @@ prover:
   rangesInFlight: ""
   reorgDepth: ""
   workers:
-    # As deploy/k8s/prover: 141 payments a minute over the whole network keep about 3.3
-    # workers busy, and the fourth catches up after a slow stretch. Scale with the network's
-    # total: three simulators at the default 141 each send 423 a minute, about 10 workers.
+    # At the default 120 payments a minute, about 2.9 workers are busy and the fourth
+    # catches up after a slow stretch. Three simulators target 360 payments a minute
+    # together, keeping about 9 workers busy.
     replicas: 4
     # Run the workers on spot machines. A worker taken back costs only the range it was
     # proving, which the prover gives to another; no block waits for a proof.
