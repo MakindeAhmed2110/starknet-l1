@@ -78,6 +78,9 @@ spec:
       containers:
         - name: producer
           image: spq-devnet
+          # The image alone runs the bare node (Dockerfile): the pod runs the entrypoint,
+          # which reads its environment.
+          command: ["/usr/local/bin/spq-entrypoint"]
           env:
             - name: ROLE
               value: producer

@@ -47,6 +47,24 @@ This check applies only to the simulator. Set `TXS_PER_BLOCK=0` in
 To run a network on Kubernetes, one producer with its miner, or the transaction simulator, per pod, see
 [`deploy/k8s`](../deploy/k8s/README.md).
 
+## A node in Docker
+
+The node image (the root `Dockerfile`, built with no `--target`) runs
+`spq-devnet run --data-dir /data` and adds the arguments after the image's name as further
+flags. A node that keeps its chain on the named volume `snl1` and dials one peer:
+
+```bash
+docker run -d -v snl1:/data -p 9000:9000 <registry>/spq-devnet:<tag> --peer <host>:9000
+```
+
+Any flag of `spq-devnet run` goes after the image's name the same way; a `--data-dir` there
+replaces `/data`. The network's flags (`--network`, `--scheme`, `--difficulty`, ...) must
+match its peers'. `-p 9000:9000` reaches the node, which listens on `0.0.0.0:9000` unless
+`--listen` says otherwise. The image runs as user
+10001, which owns `/data`: a new named volume takes that owner, and a host directory mounted
+there must be writable by it. The Kubernetes pods run the same image with
+`deploy/k8s/entrypoint.sh` as their command.
+
 ## A miner on a producer's mining RPC
 
 `spq-miner --reward-address HEX --mining-cookie-file DIR/.cookie` runs a miner that is no node,

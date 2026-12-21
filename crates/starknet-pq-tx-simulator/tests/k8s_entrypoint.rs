@@ -5,7 +5,9 @@
 //! miner beside it in its pod is no node: it mines there with the producer's cookie and pays the
 //! producer. Over several clusters (deploy/helm/starknet-l1) a producer and its miner are given
 //! the producer's number and every node its peers. A pod takes the network's settings from the
-//! node's defaults, the testnet's, unless its environment names others.
+//! node's defaults, the testnet's, unless its environment names others. The node image alone
+//! runs the node with the flags after its name, so every pod of that image starts the
+//! entrypoint.
 
 #![expect(
     clippy::unwrap_used,
@@ -59,6 +61,14 @@ fn command_line(env: &[(&str, &str)]) -> Result<Vec<String>, String> {
     }
     let line = String::from_utf8(output.stdout).unwrap();
     Ok(line.split_whitespace().map(str::to_string).collect())
+}
+
+/// The text of `name` under the repository's root.
+fn repository_file(name: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(name);
+    std::fs::read_to_string(path).unwrap()
 }
 
 /// The text of `name` under `deploy/k8s`.
@@ -1122,4 +1132,81 @@ fn a_miner_given_its_producer_s_number_pays_that_producer() {
         ("REWARD_ADDRESS", OTHER_REWARD_ADDRESS),
     ]);
     assert_eq!(paid.reward_address, reward_address(1000));
+}
+
+/// The node image's command line: the root Dockerfile's last `ENTRYPOINT`, that of the
+/// `node` stage, which a build that names no target makes.
+fn node_image_entrypoint() -> Vec<String> {
+    let dockerfile = repository_file("Dockerfile");
+    let (_, node_stage) = dockerfile.rsplit_once("\nFROM ").unwrap();
+    assert!(node_stage.starts_with("runtime AS node\n"), "{node_stage}");
+    let line = node_stage
+        .lines()
+        .find_map(|line| line.strip_prefix("ENTRYPOINT "))
+        .unwrap();
+    serde_json::from_str(line).unwrap()
+}
+
+/// `docker run <image> --peer <host>:9000` runs the node on the image's volume with the
+/// flags after the image's name added, and a later `--data-dir` moves the chain.
+#[test]
+fn the_node_image_runs_the_node_with_the_flags_after_its_name() {
+    let entrypoint = node_image_entrypoint();
+    let (program, defaults) = entrypoint.split_first().unwrap();
+    assert_eq!(program, "/usr/local/bin/spq-devnet");
+    let run = |extra: &[&str]| {
+        let args = defaults
+            .iter()
+            .map(String::as_str)
+            .chain(extra.iter().copied());
+        match parse_args(args.map(Into::into)) {
+            Ok(Command::Run(config)) => *config,
+            other => panic!("{entrypoint:?} {extra:?} parsed as {other:?}"),
+        }
+    };
+    let bare = run(&[]);
+    assert_eq!(bare.data_dir, Some(PathBuf::from("/data")));
+    assert_eq!(bare.peer_names, Vec::<String>::new());
+    let peered = run(&["--peer", "node.example:9000"]);
+    assert_eq!(peered.data_dir, Some(PathBuf::from("/data")));
+    assert_eq!(peered.peer_names, ["node.example:9000"]);
+    let moved = run(&["--data-dir", "/elsewhere"]);
+    assert_eq!(moved.data_dir, Some(PathBuf::from("/elsewhere")));
+}
+
+/// Every container of the node image, in `deploy/k8s` and in the Helm chart, starts the
+/// entrypoint, which reads the pod's environment: the image alone would start a bare node
+/// with no peers. The containers of the devnet tools' and the prover's images, the miner
+/// beside a producer among them, keep the entrypoint their image has.
+#[test]
+fn every_pod_of_the_node_image_starts_the_entrypoint() {
+    let command = "command: [\"/usr/local/bin/spq-entrypoint\"]";
+    let chart = "deploy/helm/starknet-l1/templates/";
+    let node_images = [
+        ("deploy/k8s/producers.yaml", "image: spq-devnet\n"),
+        ("deploy/k8s/prover/syncer.yaml", "image: spq-devnet\n"),
+        (&format!("{chart}producer.yaml"), ".Values.images.producer "),
+        (&format!("{chart}prover.yaml"), ".Values.images.producer "),
+    ];
+    for (file, image) in node_images {
+        let text = repository_file(file);
+        let containers: Vec<&str> = text.split("\n        - name: ").skip(1).collect();
+        let (of_the_image, of_other_images): (Vec<&str>, Vec<&str>) = containers
+            .iter()
+            .partition(|container| container.contains(image));
+        assert_eq!(of_the_image.len(), 1, "{file}: containers of {image:?}");
+        for container in of_the_image {
+            assert!(container.contains(command), "{file}: {container}");
+        }
+        for container in of_other_images {
+            assert!(!container.contains("command:"), "{file}: {container}");
+        }
+    }
+    for file in [
+        "deploy/k8s/tx-simulator.yaml",
+        "deploy/k8s/prover/prover.yaml",
+        "deploy/helm/starknet-l1/templates/simulator.yaml",
+    ] {
+        assert!(!repository_file(file).contains("command:"), "{file}");
+    }
 }

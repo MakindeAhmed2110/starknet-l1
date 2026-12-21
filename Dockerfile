@@ -1,8 +1,11 @@
 # The two images of a Starknet L1 devnet, each with the entrypoint that turns a pod's
 # environment into its command line (deploy/k8s/entrypoint.sh):
-#   node          (the default) the node, `spq-devnet`: the one an outside operator runs
+#   node          (the default) the node, `spq-devnet`: the one an outside operator runs. It
+#                 starts `spq-devnet run --data-dir /data` and adds the arguments after the
+#                 image's name (docs/DEVNET.md, "A node in Docker"); pods start the entrypoint
+#                 by their `command`
 #   devnet-tools  the miner, `spq-miner`, and the transaction simulator, `spq-tx-simulator`,
-#                 which only the team's devnets run
+#                 which only the team's devnets run, from the entrypoint
 #
 #   docker build --build-arg SPQ_NODE_COMMIT=$(git rev-parse --short HEAD) \
 #       -t <registry>/spq-devnet:<tag> .
@@ -36,3 +39,9 @@ COPY --from=build /src/target/release/spq-tx-simulator /usr/local/bin/spq-tx-sim
 # Last, so that a build that names no target makes the node's image.
 FROM runtime AS node
 COPY --from=build /src/target/release/spq-devnet /usr/local/bin/spq-devnet
+# The node with its chain on the volume; the arguments after the image's name are its further
+# flags, so they are not a CMD, which they would replace. A fresh named volume takes /data's
+# owner, the image's user.
+VOLUME /data
+EXPOSE 9000
+ENTRYPOINT ["/usr/local/bin/spq-devnet", "run", "--data-dir", "/data"]

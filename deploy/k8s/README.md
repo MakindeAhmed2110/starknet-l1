@@ -6,7 +6,7 @@ miner beside it, one transaction simulator, and optionally a prover with its pro
 
 | File | What |
 |---|---|
-| `../../Dockerfile` | The two images, each with `entrypoint.sh`: the node's (`spq-devnet`), which the producers run, and the devnet tools' (`spq-miner`, `spq-tx-simulator`, target `devnet-tools`), which the miners and the simulator run. |
+| `../../Dockerfile` | The two images: the node's (`spq-devnet`), which alone runs the node (`docs/DEVNET.md`, "A node in Docker") and which the producers and the syncer run with `entrypoint.sh` as their `command`, and the devnet tools' (`spq-miner`, `spq-tx-simulator`, target `devnet-tools`), whose entrypoint is `entrypoint.sh`, which the miners and the simulator run. |
 | `entrypoint.sh` | Turns a pod's environment into its command line. |
 | `config.yaml` | The network's parameters, shared by every pod. |
 | `producers.yaml` | The producers: a StatefulSet (`producer-0`, `producer-1`, …) whose pods each hold a node and its miner ("The miner"), its headless Service, and the Service `api` over the producers that are ready ("The API"). |

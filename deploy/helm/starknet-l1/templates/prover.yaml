@@ -155,6 +155,9 @@ spec:
       containers:
         - name: syncer
           image: {{ include "spq.image" (dict "image" .Values.images.producer "name" "producer") | quote }}
+          # The image alone runs the bare node (Dockerfile): the pod runs the entrypoint,
+          # which reads its environment.
+          command: ["/usr/local/bin/spq-entrypoint"]
           imagePullPolicy: {{ .Values.images.pullPolicy }}
           env:
             - name: ROLE
