@@ -41,6 +41,7 @@ fn config(producer_id: Option<u64>, peer_names: Vec<String>) -> DevnetConfig {
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
+        checkpoint_cap: None,
     }
 }
 

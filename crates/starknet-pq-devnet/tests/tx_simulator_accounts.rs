@@ -53,6 +53,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>, id: u32) -> DevnetCo
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
+        checkpoint_cap: None,
     }
 }
 

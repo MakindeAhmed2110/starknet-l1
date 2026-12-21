@@ -616,7 +616,7 @@ fn the_proven_chain_is_kept_by_range_start_block_and_checkpoint_height() {
         last: first_hash,
         last_height: Height(5),
         num_entries: 2,
-        digest: Some(ProofOutput([3; 32])),
+        digest: ProofOutput([3; 32]),
     };
     let proof_at = |last_height: u64, byte: u8| ChainProof {
         format: 0,

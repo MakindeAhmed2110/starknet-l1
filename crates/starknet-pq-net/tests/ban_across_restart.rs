@@ -84,6 +84,7 @@ fn node_config() -> NodeConfig {
         known_inventory_size: 256,
         producer: None,
         replace_proven_signatures: false,
+        checkpoint_cap: None,
     }
 }
 

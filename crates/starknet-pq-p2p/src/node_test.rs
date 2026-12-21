@@ -7,7 +7,7 @@ use starknet_pq_ledger_core::{
     Triplet, TripletIndex, TxBodyError, decode_exact,
 };
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr};
 
 use super::*;

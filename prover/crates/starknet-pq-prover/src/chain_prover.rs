@@ -16,7 +16,7 @@ use starknet_pq_circuit_proofs::TxSignature;
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_p2p::authorization_record::AuthorizationRecord;
 use starknet_pq_p2p::hash::BlockHash;
-use starknet_pq_p2p::node::ExtendProvenChainError;
+use starknet_pq_p2p::node::{ExtendProvenChainError, ProvenEndProof};
 use starknet_pq_p2p::proven_ranges_reply::{ListedRange, RangeListing};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
@@ -316,8 +316,11 @@ impl ChainProver {
     /// Whether the prover holds the chain proof that ends at `end`, the end of the node's
     /// proven chain, as the latest of its window (design §8.6). It does at genesis, where
     /// there is none to hold. Where its window has none it reads the node's, which replaces
-    /// the window. Where the node has none either, the prover has it take the proven chain
-    /// back to its last checkpoint and returns `false`: the next step goes on from there.
+    /// the window. Where the node has none either it returns `false`. A node that takes its
+    /// peers' ranges under a proof it verified, which ends past them (design §8.5), holds
+    /// that proof once its proven chain reaches the proof's end: the prover waits for it.
+    /// With no such proof to wait for, the prover has the node take the proven chain back to
+    /// its last checkpoint, and the next step goes on from there.
     async fn holds_chain_proof_at(
         &self,
         work: &mut Work,
@@ -329,32 +332,66 @@ impl ChainProver {
         if end.1 == Height::GENESIS {
             return Ok(true);
         }
-        if let Some(chain_proof) = self.handle.proven_end_proof().await? {
-            if chain_proof.format != self.format.tag() {
-                return Err(ProverStopped::OtherFormat {
-                    found: chain_proof.format,
-                });
-            }
-            // What the window holds below is of a chain the prover did not follow to here.
-            work.chain_proofs = ChainProofWindow::default();
-            work.chain_proofs.push(HeldChainProof {
-                last: chain_proof.last,
-                last_height: chain_proof.last_height,
-                proof_bytes: chain_proof.proof.as_slice().to_vec(),
-                output: chain_proof.output.0,
-            });
-            return Ok(chain_proof.last == end.0);
-        }
-        self.abandon(work);
-        let rewound = self.handle.rewind_proven_chain_to_last_checkpoint().await?;
-        info!(
-            target: "prover",
-            from_height = end.1.0,
-            to_height = rewound.end_height.0,
-            "no chain proof is held where the node's proven chain ended; the prover goes back \
-             to the node's last checkpoint and proves the ranges after it again"
+        let end_proof = self.handle.proven_end_proof().await?;
+        self.resume_from_end_proof(work, end, end_proof).await
+    }
+
+    /// What [`Self::holds_chain_proof_at`] does with `end_proof`, the node's answer about the
+    /// chain proof at `end`, once the prover's window has none there.
+    async fn resume_from_end_proof(
+        &self,
+        work: &mut Work,
+        end: (BlockHash, Height),
+        end_proof: ProvenEndProof,
+    ) -> Result<bool, ProverStopped> {
+        let waited_for_proof_ahead = std::mem::replace(
+            &mut work.waits_for_proof_ahead,
+            end_proof == ProvenEndProof::Ahead,
         );
-        Ok(false)
+        match end_proof {
+            ProvenEndProof::Held(chain_proof) => {
+                if chain_proof.format != self.format.tag() {
+                    return Err(ProverStopped::OtherFormat {
+                        found: chain_proof.format,
+                    });
+                }
+                // What the window holds below is of a chain the prover did not follow to here.
+                work.chain_proofs = ChainProofWindow::default();
+                work.chain_proofs.push(HeldChainProof {
+                    last: chain_proof.last,
+                    last_height: chain_proof.last_height,
+                    proof_bytes: chain_proof.proof.as_slice().to_vec(),
+                    output: chain_proof.output.0,
+                });
+                Ok(chain_proof.last == end.0)
+            }
+            ProvenEndProof::Ahead => {
+                self.abandon(work);
+                if !waited_for_proof_ahead {
+                    info!(
+                        target: "prover",
+                        end_height = end.1.0,
+                        "the node extends its proven chain by its peers' ranges under a proof \
+                         that ends past them; the prover waits until the proven chain ends at \
+                         that proof"
+                    );
+                }
+                Ok(false)
+            }
+            ProvenEndProof::NotHeld => {
+                self.abandon(work);
+                let rewound = self.handle.rewind_proven_chain_to_last_checkpoint().await?;
+                info!(
+                    target: "prover",
+                    from_height = end.1.0,
+                    to_height = rewound.end_height.0,
+                    "no chain proof is held where the node's proven chain ended; the prover \
+                     goes back to the node's last checkpoint and proves the ranges after it \
+                     again"
+                );
+                Ok(false)
+            }
+        }
     }
 
     /// Whether the last block of the ranges is still on the current chain, and with it the
@@ -751,6 +788,10 @@ struct Work {
     /// signatures, or the end of the node's proven chain, where that is off the current
     /// chain.
     reported_stuck_at: Option<BlockHash>,
+    /// Whether the prover found, the last time it read what the node holds at its proven
+    /// chain's end, that the node waits there for a proof that ends past it: so that it says
+    /// so once, and not at each look.
+    waits_for_proof_ahead: bool,
 }
 
 impl Work {

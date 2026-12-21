@@ -39,7 +39,7 @@ use starknet_pq_ledger_core::NonZeroGasPrice;
 use starknet_pq_net::service::{BlockParts, BlockSelector, NodeHandle};
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::interval_size::IntervalSize;
-use starknet_pq_p2p::node::ProvenHead;
+use starknet_pq_p2p::node::{ProvenEndProof, ProvenHead};
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::{SignatureScheme, Transaction};
 use starknet_pq_p2p::units::{Height, NetworkId};
@@ -109,6 +109,7 @@ fn config(
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
+        checkpoint_cap: None,
     }
 }
 
@@ -237,6 +238,7 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     let node_addr = handle.local_addr().unwrap();
     let asking_node = launch(&DevnetConfig {
         replace_proven_signatures: true,
+        checkpoint_cap: None,
         ..with_verifier(vec![producer_addr, node_addr])
     })
     .await
@@ -535,11 +537,9 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
         handle.proven_head().await.unwrap().end == last_proven
     })
     .await;
-    let again = handle
-        .proven_end_proof()
-        .await
-        .unwrap()
-        .expect("a chain proof at the proven chain's end");
+    let ProvenEndProof::Held(again) = handle.proven_end_proof().await.unwrap() else {
+        panic!("a chain proof at the proven chain's end");
+    };
     assert_eq!(again.output, chain_proof.output);
     assert_eq!(
         verifier.verify_output(again.proof.as_slice(), &output),

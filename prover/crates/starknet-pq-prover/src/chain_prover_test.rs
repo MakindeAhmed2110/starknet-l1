@@ -14,7 +14,7 @@ use starknet_pq_net::transport::NoSessionAuth;
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::interval_size::IntervalSize;
-use starknet_pq_p2p::node::{Node, ProvenHead};
+use starknet_pq_p2p::node::{Node, ProvenEndProof, ProvenHead};
 use starknet_pq_p2p::proven_range::ProvenRange;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage, WriteOp};
@@ -22,7 +22,7 @@ use starknet_pq_p2p::units::{Height, NetworkId};
 use starknet_pq_proof_verifier::ProofFormat;
 
 use crate::chain_proof_window::HeldChainProof;
-use crate::chain_prover::{ChainProver, PROVEN_SCHEME, ProverStopped, Work};
+use crate::chain_prover::{ChainProver, OpenRange, PROVEN_SCHEME, ProverStopped, Work};
 use crate::range_policy::RangePolicy;
 use crate::worker_pool::WorkerPool;
 
@@ -61,7 +61,7 @@ fn range(after: BlockHash, byte: u8, height: u64) -> WriteOp {
             last: block(byte),
             last_height: Height(height),
             num_entries: 1,
-            digest: Some(ProofOutput([byte; 32])),
+            digest: ProofOutput([byte; 32]),
         },
     }
 }
@@ -259,6 +259,61 @@ async fn test_with_no_proof_at_the_proven_end_the_node_goes_back_to_its_last_che
     );
     assert_eq!(work.chain_proofs.heights().count(), 1);
     assert_eq!(work.chain_proofs.latest(), Some(&held(&checkpoint)));
+}
+
+#[tokio::test]
+async fn test_under_a_proof_ahead_the_prover_gives_up_its_ranges_and_waits_without_going_back() {
+    // The rows of the test above, which a node that took the range to height 5 under a proof
+    // that ends past it holds as well: no chain proof at the end of its proven chain.
+    let prover = prover_on(|genesis| {
+        vec![
+            range(genesis, 3, 3),
+            WriteOp::PutCheckpoint {
+                chain_proof: chain_proof(FORMAT.tag(), 3, 3),
+            },
+            range(block(3), 5, 5),
+        ]
+    })
+    .await;
+    let end = (block(5), Height(5));
+    let mut work = Work {
+        open: Some(OpenRange::starting_after(end)),
+        ..Work::default()
+    };
+
+    assert_eq!(
+        prover
+            .resume_from_end_proof(&mut work, end, ProvenEndProof::Ahead)
+            .await,
+        Ok(false)
+    );
+    assert!(work.open.is_none());
+    assert!(work.waits_for_proof_ahead);
+    assert_eq!(work.chain_proofs.latest(), None);
+    // The range past the checkpoint stays: the node's peers prove it, not this prover.
+    assert_eq!(
+        proven_head(&prover.handle).await,
+        ProvenHead {
+            end: block(5),
+            end_height: Height(5),
+            since_checkpoint: IntervalSize {
+                num_ranges: 1,
+                num_records: 0,
+                num_entries: 1,
+            },
+        }
+    );
+
+    // Once the node's proven chain ends at that proof the prover folds on from it.
+    let proof_at_end = chain_proof(FORMAT.tag(), 5, 5);
+    assert_eq!(
+        prover
+            .resume_from_end_proof(&mut work, end, ProvenEndProof::Held(proof_at_end.clone()))
+            .await,
+        Ok(true)
+    );
+    assert!(!work.waits_for_proof_ahead);
+    assert_eq!(work.chain_proofs.latest(), Some(&held(&proof_at_end)));
 }
 
 #[tokio::test]

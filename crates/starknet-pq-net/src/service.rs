@@ -21,8 +21,8 @@ use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::message::{Channel, Message};
 use starknet_pq_p2p::node::{
     Action, AddressCandidate, AdmissionRules, AuxProofRefusal, CandidateRefusal,
-    ExtendProvenChainError, Node, NodeMetrics, PolicyStateAtHead, ProvenHead, SubmitOutcome,
-    TxInclusion,
+    ExtendProvenChainError, Node, NodeMetrics, PolicyStateAtHead, ProvenEndProof, ProvenHead,
+    SubmitOutcome, TxInclusion,
 };
 use starknet_pq_p2p::peer::{Direction, PeerCounts};
 use starknet_pq_p2p::producer::Template;
@@ -343,7 +343,7 @@ enum Command {
     SetProofVerifier(Box<dyn ProofVerifier + Send + Sync>),
     ProvenHead(oneshot::Sender<ProvenHead>),
     ChainProof(oneshot::Sender<Option<ChainProof>>),
-    ProvenEndProof(oneshot::Sender<Option<ChainProof>>),
+    ProvenEndProof(oneshot::Sender<ProvenEndProof>),
     RewindProvenChain(oneshot::Sender<ProvenHead>),
     ExtendProvenChain(
         BlockHash,
@@ -658,9 +658,9 @@ impl NodeHandle {
         self.ask(Command::ChainProof).await
     }
 
-    /// The chain proof that ends where the node's proven chain does, if it holds one
-    /// ([`Node::proven_end_proof`]): what a prover folds its next range onto.
-    pub async fn proven_end_proof(&self) -> Result<Option<ChainProof>, ServiceStopped> {
+    /// What the node holds where its proven chain ends ([`Node::proven_end_proof`]): the
+    /// chain proof a prover folds its next range onto, or why there is none.
+    pub async fn proven_end_proof(&self) -> Result<ProvenEndProof, ServiceStopped> {
         self.ask(Command::ProvenEndProof).await
     }
 

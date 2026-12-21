@@ -63,7 +63,9 @@ The connection is not authenticated or encrypted; the prover's node verifies eve
 
 The other flags of `prove` are those of `spq-devnet run`, but `--no-proofs`, since a prover's
 node verifies what its prover gives it, and `--replace-signatures`, since it keeps every
-signature its prover proves from. See `spq-devnet --help`.";
+signature its prover proves from. Its node keeps the proofs of its last 5 checkpoints, or as
+many as `--keep-checkpoints` says: the prover goes on from the last one, and after a reorg
+below all it keeps it proves the chain again from genesis. See `spq-devnet --help`.";
 
 /// A parsed command line.
 #[derive(Clone, Debug, PartialEq, Eq)]

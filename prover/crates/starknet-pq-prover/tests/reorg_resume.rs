@@ -33,6 +33,7 @@ use starknet_pq_ledger_core::Digest;
 use starknet_pq_ledger_core::NonZeroGasPrice;
 use starknet_pq_net::service::NodeHandle;
 use starknet_pq_p2p::hash::BlockHash;
+use starknet_pq_p2p::node::ProvenEndProof;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::units::{Height, NetworkId};
 use starknet_pq_proof_verifier::{AuthorizationVerifier, ProofFormat};
@@ -89,6 +90,7 @@ fn config(
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
+        checkpoint_cap: None,
     }
 }
 
@@ -306,7 +308,10 @@ async fn a_prover_resumes_from_the_chain_proof_it_kept_at_the_range_end_before_a
         || proven_to(fork_end),
     )
     .await;
-    assert_eq!(handle.proven_end_proof().await.unwrap(), None);
+    assert_eq!(
+        handle.proven_end_proof().await.unwrap(),
+        ProvenEndProof::NotHeld
+    );
 
     // A payment on B, which the prover proves onto the chain proof it kept.
     let b_tx_simulator = tx_simulator_of(b_addr).await;
@@ -338,11 +343,9 @@ async fn a_prover_resumes_from_the_chain_proof_it_kept_at_the_range_end_before_a
         .map(|(_, _, entries)| verifier.list_output(entries).expect("entries"))
         .collect();
     let output = verifier.chain_output(&digests).expect("ranges");
-    let chain_proof = handle
-        .proven_end_proof()
-        .await
-        .unwrap()
-        .expect("a chain proof at the proven chain's end");
+    let ProvenEndProof::Held(chain_proof) = handle.proven_end_proof().await.unwrap() else {
+        panic!("a chain proof at the proven chain's end");
+    };
     assert_eq!(chain_proof.last, b_end);
     assert_eq!(chain_proof.output.0, output.0);
     assert_eq!(

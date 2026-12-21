@@ -702,7 +702,8 @@ validation, execution) is section 4.
 | `GetTxs(List[tx_hash])` | `Txs(List[tx])` + `NotFound(List[tx_hash])` for the ones not held | fetching announced transactions, any copy of each |
 | `GetListedTxs(List[tx_entry])` | `Txs(List[tx])` + `NotFound(List[tx_hash])` for the entries whose copy is not held | fetching the transactions of a block: each entry names the copy the block lists, signed by its keys (item 35) |
 | `GetBodies(List[tx_hash])` | `Bodies(List[body])` + `NotFound(List[tx_hash])` for the ones not held | the bodies of transactions, without their authorizations: any node serves them, and a node asks for them when it syncs an interval from proofs (8.5, 8.7) |
-| `GetProvenRanges(after)` | `ProvenRanges`: the ranges of the replier's proven chain that start after `after`, up to its next checkpoint or its latest chain proof, each with its last block and its records, and that proof; or nothing | fast sync (8.5): every node serves it; a node with a verifier sends it once it is synced, and one that is behind, with its proven chain ending at its head, sends it when a peer's handshake claims more work |
+| `GetProvenRanges(after)` | `ProvenRanges`: the ranges of the replier's proven chain that start after `after`, up to its next checkpoint or its latest chain proof, each with its last block and its records, and that proof; the first of those ranges without the proof, where one reply does not hold them all; or nothing | fast sync (8.5): every node serves it; a node with a verifier sends it once it is synced, and one that is behind, with its proven chain ending at its head, sends it when a peer's handshake claims more work |
+| `GetRangeDigests(after)` | `RangeDigests`: the 32-byte digest of each of those ranges, and that proof; or nothing | fast sync (8.5): every node serves it; a node sends it to a peer whose ranges came without a proof, when it holds no verified proof of that peer's that covers them |
 | `BlockAnnounce(header, aux_pow, List[tx_entry])` | (none) | a block is relayed as its header, its AuxPoW (6.1) and its transaction list, not the full block |
 | `GetHeaders(locator, stop_hash?)` | `Headers(List[(header, aux_pow)])` | unknown parent, sync (section 3) |
 | `GetBlockTxHashes(List[block_hash])` | `BlockTxHashes(List[(block_hash, List[tx_entry])])` + `NotFound(List[block_hash])` | the transaction list of a block known only by its header (section 3) |
@@ -1745,7 +1746,7 @@ The actions:
 | Block with an unknown parent | Ignore, and `GetHeaders` | section 3 |
 | Timestamp more than `F` ahead of the local clock | Ignore, never penalize | 6.3 |
 | A body in `Bodies` not asked for | Ignore | 8.7 |
-| `ProvenRanges` not asked for | Ignore | 8.5 |
+| `ProvenRanges` or `RangeDigests` not asked for | Ignore | 8.5 |
 
 ### 4.9 Open questions from this section
 
@@ -1842,7 +1843,7 @@ one stored block in `tx_blocks`, even after a crash.
 | `block_releases` | `block_hash` → `List[(tx_hash, effect, release time if rescheduled)]` | Each row examined in order, including reschedules. The local row holds a `u32` count, then each 32-byte hash and its effect (0 released, 1 rescheduled, 2 dropped as canceled, 3 dropped for insufficient funds). A reschedule adds its new `u64` deadline. The queue holds the sender only while the transfer waits. Write on connect and delete on disconnect with the undo record for each canonical block above genesis. | E4, E5 |
 | `transfer_status` | `(tx_hash, block_hash)` → `requested(release time)` or `examined(effect, release time if rescheduled)` | The status index (`ACCOUNT_TX_DESIGN.md`, 4.4): what each block of the current chain did with the delayed transfer `tx_hash` requested. The request entry holds only the initial release time. Each examination records its effect. Reading entries by canonical height gives the latest schedule and any final outcome. A cancellation appears here only when the release phase drops the transfer. A local table, not state. On disk the key is the transaction's hash then the block's hash, so that one transfer's entries are one range. Written when the block is connected, deleted when it is disconnected, with the undo record: the revert deletes the entry of each of the block's transactions and of each transfer its `block_releases` row names, and a hash the block has none for deletes nothing. Every block of the current chain above genesis has its entries. | E4, E5 |
 | `bans` | IP → `banned_at` | Bans for invalid signatures. The ban ends at `banned_at + ban_duration`, with `ban_duration` from the config, so a change to the configuration applies to existing bans too. A row is deleted once its ban ended. | E2 (added); the clock tick and E9 (deleted) |
-| `proven_ranges` | `after` (block hash) → `(last, last_height, num_entries, digest or none)` | Fast sync (8.4): each range of the proven chain, keyed by the block before it. Ranges chain from genesis. | when the proven chain changes (8.4 to 8.6) |
+| `proven_ranges` | `after` (block hash) → `(last, last_height, num_entries, digest)` | Fast sync (8.4): each range of the proven chain, keyed by the block before it. Ranges chain from genesis. | when the proven chain changes (8.4 to 8.6) |
 | `block_records` | `block_hash` → `List[record]`, in block order | Fast sync (8.2): which keys signed each transaction of a block of a proven range. | when the proven chain changes (8.4 to 8.6) |
 | `checkpoints` | `last_height` → `(format, last, output, proof bytes)` | Fast sync (8.4): every chain proof that is kept, by the height it ends at. They end on the current chain, so a height names one. | when the proven chain changes (8.4 to 8.6) |
 
@@ -2779,8 +2780,9 @@ For each covered transaction, as it executes under the keys its block's transact
   onto it as soon as the range is proven. A range's own proof is never sent to a node or stored by one.
 - **A checkpoint** is a chain proof that is kept: the last range end that keeps the interval since the
   checkpoint before it within `CHECKPOINT_ENTRIES`. So an interval holds no more
-  entries than that, and a node refuses a reply with more (8.5); the one exception is a node that a reorg
-  left with no chain proof to keep at an interval's end (8.11). The chain proof at a range end becomes a
+  entries than that, and a node refuses a reply with more (8.5); the exceptions are a node that a reorg
+  left with no chain proof to keep at an interval's end, and one that took ranges under a proof that ends
+  past them, which holds no proof between where it started and that proof's end (8.5, 8.11). The chain proof at a range end becomes a
   checkpoint when the next range is proven and would not fit the interval; until then it is the latest chain
   proof. The caps on the ranges and the records of one reply (8.5) end an interval the same way. A node
   applies the rule each time its proven chain is extended, to the chain proof it then replaces: it holds a
@@ -2790,23 +2792,30 @@ For each covered transaction, as it executes under the keys its block's transact
   listing of several ranges keeps the proof it held before the listing if the listing does not fit that
   interval, and no proof inside the listing, where it has none; a listing is at most one interval, so the
   interval it then starts fits a reply too. Every node
-  keeps all the checkpoints, the latest chain proof, and a 32-byte digest of each range since the checkpoint
-  before the last (one checkpoint further than the ranges since the last, for 8.6).
+  keeps all the checkpoints, or its last ones if it is set to drop the rest (8.7), the latest chain proof, and
+  the 32-byte digest of every range of its proven chain.
 
 ```
 output(chain proof at range n) = fold(output(chain proof at range n-1), digest(range n))
 ```
 
-A node that verified one checkpoint keeps its 32-byte output, and checks the next from that and the entries in
-between. It never goes back to genesis.
+A node that verified one chain proof keeps its 32-byte output, and checks the next from that and the digests
+of the ranges in between. It derives those digests from the ranges' entries; for a proof that ends more than
+a reply ahead it is given them first, and checks each range against its digest as it takes it (8.5). It never
+verifies the entries from genesis again.
 
-**Stored** (5.1). A range is `proven_ranges[after] = (last, last_height, num_entries, digest or none)`. A chain proof
+**Stored** (5.1). A range is `proven_ranges[after] = (last, last_height, num_entries, digest)`, 112 bytes. A chain proof
 is `(format, last, last_height, output, proof bytes)`: each checkpoint in `checkpoints[last_height]`, and the
 latest one in a row of its own, replaced as the chain proof advances. The records of a block's transactions
 (8.2) are `block_records[block_hash]`, in block order. On disk every write of these is synced: they are
 written with the state they authorize (8.5 step 6) and dropped with the blocks they cover (8.6). A range's
-row holds its digest or none: when a chain proof becomes a checkpoint, the ranges up to the checkpoint that
-was last until then lose theirs, in the same write.
+row holds its digest for as long as the range.
+
+(A departure. The implementation design has a node keep the digests of the ranges since the checkpoint before
+its last, and no older one. The code keeps every range's. The digests tie a node's ranges to the next proof it
+holds, however far ahead that proof ends: with them a node that dropped the checkpoints between (8.7), or
+never held any there, still serves a sync from any range end (8.5), and after any reorg the ranges below the
+fork stay (8.6). The cost is 32 bytes a range.)
 
 **Extending the proven chain** (`Node::extend_proven_chain`). A node extends its proven chain by a
 listing (8.5) whose first range starts where that chain ends, over blocks of its current chain that it
@@ -2824,7 +2833,8 @@ already holds: what a prover gives its own node, range by range (8.9). It takes 
   must be covered.
 - A range with no entry, and a listing of more than `CHECKPOINT_ENTRIES` entries, are refused.
 - It folds each range's digest onto the output its proven chain ends with: that of its latest chain proof,
-  or, when that proof does not end there (8.6), its last checkpoint's with the digests of the ranges after it.
+  or, when that proof does not end there (8.5, 8.6), its last checkpoint's with the digests of the ranges
+  after it, or those of every range from genesis if it holds no checkpoint.
 - The proof must verify for the result, under the node's verifier (8.8) and in its format. Then one write
   holds the ranges with their digests, the records, the new chain proof, and the checkpoint if the replaced
   chain proof becomes one. A refused listing writes nothing.
@@ -2843,11 +2853,14 @@ it writes, if its chain is still the one the listing was derived on:
   no cost to whoever sent the listing: its proof verified.
 - A proof that does not verify disconnects the peer that sent it, if it is still connected. A peer that left
   meanwhile changes nothing else: a listing whose proof verifies is written whoever sent it.
-- While a listing waits for its verdict the node asks nobody for proven ranges, so at most one listing of a
-  peer over blocks the node holds is being verified at a time. The sync of an interval (8.5) is not held back
-  by it and has a proof of its own, one at a time, so at most two peers' proofs are being verified at once. If
-  one is written first, the other is not: the proven chain changed under it. A prover's own node may be given
-  a listing before the last one's verdict.
+- While a listing, or the proof a peer sent with its digests (8.5), waits for its verdict the node asks nobody
+  for proven ranges, so at most one proof of a peer over blocks the node holds is being verified at a time.
+  The sync of an interval (8.5) is not held back by it and has a proof of its own, one at a time, so two
+  peers' proofs are being verified at once, and more only where the peer of an interval left while the
+  proof it sent with its digests was verified: the sync ends, the next may start, and the verdict of the
+  first is still to come. A head has at most `MAX_INTERVAL_SYNCS_PER_HEAD` such syncs, each holding its
+  digests until its verdict. If one proof's ranges are written first, the others' are not: the proven chain
+  changed under them. A prover's own node may be given a listing before the last one's verdict.
 - The wait has no deadline: no peer owes anything. A node that stops before the verdict wrote nothing, and
   asks again when it starts.
 
@@ -2868,16 +2881,19 @@ Records are one to five bytes, so the data in an interval is not what limits it.
 16,384 the checkpoint proofs are most of what a node keeps. A large one costs memory and work: a node
 executes the whole interval and holds it, with the state it reaches, in memory until its proof verifies, and
 loses it to a bad reply or a crash. The design takes 262,144, to
-be tuned once execution speed is measured. An interval is one reply, so no listing spans replies.
+be tuned once execution speed is measured. An interval is one reply, so no listing spans replies. Ranges
+that reach further than one reply before the next proof a peer holds come without that proof, and are taken
+under it once it is verified (8.5, "A proof ahead").
 
 ### 8.5 Sync
 
 | Request | Reply |
 |---|---|
-| `GetProvenRanges(after)` | The range ends and records from `after` to the replier's next checkpoint, or to its latest chain proof if none lies ahead; and that proof |
+| `GetProvenRanges(after)` | The range ends and records from `after` to the replier's next checkpoint, or to its latest chain proof if none lies ahead; and that proof. Where one reply does not hold those ranges: the first of them, without the proof |
+| `GetRangeDigests(after)` | The digest of each range from `after` to that same proof; and the proof |
 | `GetBodies(tx hashes)` | Covered transactions, without signatures (8.7) |
 
-**The reply** is nothing, or a listing:
+**The reply to `GetProvenRanges`** is nothing, a listing, or ranges without a proof. A listing is:
 
 - each range, in chain order, as its last block's hash and the records of the transactions of its blocks, in
   chain order and block order. A range starts after the one listed before it, the first after `after`. The asker
@@ -2889,17 +2905,72 @@ ranges and `MAX_RECORDS_PER_REPLY` = 524,288 records over all of them, twice `CH
 *provisional*, 8.11): a transaction may add no entry, so the entries do not bound the records, and the cap on
 ranges is far under the one range per entry that the entries allow. At its largest a reply is about 5.0 MB. It is a bulk message.
 
+**Ranges without a proof** are ranges as a listing has them, under the same caps: the proof that covers them
+ends past the last of them. A one-byte mark after the ranges says whether a proof follows.
+
+**The reply to `GetRangeDigests`** is nothing, or the digests (8.4) of the ranges from `after` to the proof,
+in chain order, with the proof's format tag and its bytes: at least one digest and at most
+`MAX_RANGE_DIGESTS_PER_REPLY` = 1,048,576 (*provisional*, 8.11), about 34 MB at its largest. It is a bulk
+message.
+
 **Serving.** A node answers from its storage (5.1):
 
-- `after` must be a block of its current chain. The listing ends at the first checkpoint past `after`, or at
-  its latest chain proof if no checkpoint lies ahead and that proof ends past `after`.
+- `after` must be a block of its current chain. The listing ends at the first checkpoint the node holds past
+  `after`, or at its latest chain proof if no checkpoint lies ahead and that proof ends past `after`.
 - It follows the ranges from the one keyed by `after` until one ends where that proof ends. Each must go
   forward on the current chain and none may pass the proof's end; every block on the way must have its
   records.
-- If any of that fails, or the listing would pass a cap, it answers nothing: a partial listing would carry a
-  proof that does not end where the ranges do. No penalty either way.
-- A request costs the replier at most the reads of one reply. Requests are not limited per peer yet.
-- A `ProvenRanges` reply nobody asked for is ignored.
+- If any of that fails it answers nothing.
+- If the ranges up to the proof would pass a cap of a reply (its ranges, its records, or `CHECKPOINT_ENTRIES`
+  entries), it sends those that fit, from the first, without the proof: a listing must end where its proof
+  does, and the asker refuses one of more entries as its sender's fault. So answers a node that dropped the
+  checkpoint an interval ended at (8.7), or never held one there ("A proof ahead"), asked from a block
+  before it. A first range that passes a cap alone is answered with nothing.
+- `GetRangeDigests(after)` is answered from the same rows: the digest of each of those ranges, up to the same
+  proof, two reads a range (its row, and the current chain's block at its end). With a range missing on the way, or more than `MAX_RANGE_DIGESTS_PER_REPLY`
+  ranges before the proof, it answers nothing.
+- None of these answers carries a penalty. A request costs the replier at most the reads of one reply, and of
+  the range that would pass it. Requests are not limited per peer yet.
+- A `ProvenRanges` or `RangeDigests` reply nobody asked for is ignored.
+
+**A proof ahead** (`ProofAhead`). A node sent ranges without a proof takes none of them yet. It asks the same
+peer `GetRangeDigests(after)`, with `after` the end of its proven chain:
+
+- It folds the digests onto the output its proven chain ends with (8.4) and has the proof verified with the
+  result, off the event loop like any proof (8.4). Until the verdict it fetches, executes and writes nothing.
+- A proof that verifies fixes every range up to its end, since its output commits to each digest in turn. The
+  node keeps the proof and the digests in memory, as its **proof ahead**, for that peer's ranges.
+- From then on it takes that peer's ranges a reply at a time, whether a reply carries a proof or not. It
+  derives each range from its own blocks as for a listing (8.4), and the digest it derives must be the one
+  the peer gave for that place. Ranges that match are written at once, and no proof is verified for them. One
+  that does not match is the peer's fault (`NotTheDigestSent`): it gave both the digests and the ranges. A
+  reply that lists past the proof's end, as that of a peer that dropped that checkpoint meanwhile, is taken
+  up to that end.
+- Until the proven chain reaches the proof's end it ends at a range with no chain proof. There the proof
+  becomes the node's latest chain proof. The chain proof the node held where it started stays, as a
+  checkpoint, whatever its interval holds: it is the last proof the node holds until then. Between the two
+  the node keeps no checkpoint, having been given no proof there, and serves those ranges as it was served
+  them.
+- The proof ahead goes when its peer leaves, when the proven chain changes otherwise (a listing extends
+  it, a reorg cuts it, a prover takes it back), when a range of its peer is not its digest's, and when
+  another peer's proof ahead, once verified, replaces it. It is not kept across a restart. The node then
+  asks again from where its proven chain ends, and the next digests fold onto the output there, which it
+  computes from its last checkpoint and the digests of the ranges since (8.4).
+- Nothing else its peer does makes the node verify that proof a second time. When the peer, asked for
+  ranges, gives none the node takes under the proof, the proof stays, **stalled**: the peer lists nothing,
+  as after a reorg of its own that took the proof; it does not answer in time, after which it is not asked
+  again until it does; it lists ranges the node does not take, as those of another fork; or the interval it
+  lists is not committed. The ranges the peer gives later are taken under the proof as before, and the
+  stall ends with the first of them. A stall changes only what a prover is told (8.6). A request the peer
+  left unanswered earlier does not stall the proof while the node syncs an interval from it: that sync asks
+  by its own requests.
+- A peer with no digests to give answers nothing, at no cost, and another peer is asked.
+
+(A departure. In the implementation design a reply is one interval with the proof that ends it, so a node
+syncs from genesis only through peers that hold the checkpoint each interval ends at, and a network where
+nodes drop checkpoints (8.7) may have none. Here the proof is verified first, with the digests, and the
+ranges follow under it a reply at a time. Nothing unverified is written, and what a node holds in memory
+before it is checked is still one reply.)
 
 **Asking, for blocks the node holds.** A node with a verifier (8.8) keeps its proven chain up with
 what its peers list, over blocks it already holds and verified by their signatures:
@@ -2915,15 +2986,17 @@ what its peers list, over blocks it already holds and verified by their signatur
   to it could be answered by the first one's listing.
 - **The reply.** The listing extends the proven chain if it holds (8.4): the node derives the entries from its
   own blocks, and takes nothing on trust. Its proof is verified off the event loop, and the listing is written
-  with the verdict (8.4, "The verdict comes later"). A listing that is wrong whoever reads it disconnects its sender: a
+  with the verdict (8.4, "The verdict comes later"). Ranges without a proof wait for the peer's digests, and
+  are written under the proof those verify ("A proof ahead"); that peer is asked again at once after each
+  reply it extends the proven chain by. A reply that is wrong whoever reads it disconnects its sender: a
   proof of another format, a wrong number of records, a range with no entry,
   more than `CHECKPOINT_ENTRIES` entries, a record that names other keys than the block's list names for its
-  transaction (8.4), or a proof that does not verify. One the node cannot take for a reason of its own costs
+  transaction (8.4), a proof that does not verify, or a range that is not the one its digest names. One the node cannot take for a reason of its own costs
   nothing: the listed blocks are not on its chain (the peer may be ahead, or on another branch), its proven
-  chain moved since it asked, or it lacks a signature or a digest. A reply that lists nothing costs nothing
+  chain moved since it asked, or it lacks a signature. A reply that lists nothing costs nothing
   either.
 - **No answer.** After `PROOF_REQUEST_TIMEOUT` the node gives the request up, with no penalty, and asks
-  another peer. The reply that comes later is ignored, whatever it lists, and the peer can then be asked
+  another peer. The digests have `INTERVAL_REPLY_TIMEOUT` to come: theirs can be a bulk reply. The reply that comes later is ignored, whatever it lists, and the peer can then be asked
   again. A request to a peer that left is forgotten with it.
 - The node keeps the signatures of these blocks, which it verified itself, unless it is set to replace
   them (8.7).
@@ -2954,6 +3027,9 @@ the state they reach is kept in memory until the verdict. The rules a block must
 (4.1) are checked as each block is executed: an interval with a block that breaks one is not taken, and no
 proof is verified for it.)
 
+(Under a proof ahead, above, the proof was verified before step 1: step 5 compares each range's digest with
+the one the peer gave, and step 6 follows at once.)
+
 - A peer cannot invent transactions: the blocks are on the validated header chain and the bodies hash to the
   hashes the headers commit to. For one interval, in memory, the node takes only the signatures on trust.
 - The peer that sent the records sent the proof, so a failure is that peer's.
@@ -2978,6 +3054,10 @@ In the code:
   more hashes are held. All of it comes from the peer that
   sent the listing, and is held in memory. A reply that brings nothing the node waits for does not move the
   deadline of what it does wait for.
+- **Ranges without a proof.** If the listing comes without a proof and the node holds no proof ahead of that
+  peer, it asks for the digests before the headers and waits for the verdict of their proof, with no
+  deadline ("A proof ahead"). It then fetches the ranges it was listed, and the intervals after them under the
+  same proof: each is committed as soon as its blocks are executed and its ranges are those of their digests.
 - **Executing, verifying and committing.** With every transaction held, the node applies the blocks in order
   to a copy of its state that lives in memory, each block reading the rows the ones before it wrote. Each
   transaction executes under the keys its block's list names, which the header commits to, a covered body
@@ -3021,10 +3101,10 @@ In the code:
 
   | What happens | The node |
   |---|---|
-  | The peer lists nothing, or not within `INTERVAL_REPLY_TIMEOUT` | Asks the next peer, by signatures once every peer declined ("Another peer before signatures"). No penalty |
-  | A proof of another format; a wrong number of records; a record the account cannot have; a range with no entry; more than `CHECKPOINT_ENTRIES` entries; a proof that does not verify | Discards the interval and disconnects the peer |
+  | The peer lists nothing, or not within `INTERVAL_REPLY_TIMEOUT`; it sent ranges without a proof and has no digests to give | Asks the next peer, by signatures once every peer declined ("Another peer before signatures"). No penalty |
+  | A proof of another format; a wrong number of records; a record the account cannot have; a range with no entry; more than `CHECKPOINT_ENTRIES` entries; a proof that does not verify, with a listing or with digests; a range that is not the one its digest names | Discards the interval and disconnects the peer |
   | A header, a transaction list or a transaction that breaks the rule a synced one is held to | The penalty of that rule (4.8): disconnects, or bans for an invalid signature |
-  | The peer stops answering after its listing (`INTERVAL_REPLY_TIMEOUT` for each reply) | Disconnects it, as a peer that owes a sync reply (3.7), and asks the next peer |
+  | The peer stops answering after its listing (`INTERVAL_REPLY_TIMEOUT` for each reply, the digests included) | Disconnects it, as a peer that owes a sync reply (3.7), and asks the next peer |
   | The peer's headers stop short of the listing's end; it no longer holds a listed block or transaction; the interval has more than `MAX_INTERVAL_BLOCKS` blocks; a block of it breaks a rule of validity; the node's head moved meanwhile | Discards the interval: the peer declines it, and the sync by signatures, once no peer gives an interval, judges the block. No penalty |
 
   In every case nothing of the interval was written.
@@ -3036,9 +3116,8 @@ In the code:
   executes the new blocks to derive their entries, and verifies the new chain proof from the last checkpoint's
   output, the kept digests and the new ones. So a reorg costs the reverted ranges, whatever the checkpoint
   interval.
-- A reorg below the last checkpoint falls back to the checkpoint before it: a node keeps the digests of the
-  ranges since that one from when the last checkpoint is made (8.4), so it verifies the new chain proof from
-  there. A reorg below that checkpoint too falls back to signatures for the reverted blocks.
+- A reorg below the last checkpoint drops it. The node verifies the new chain proof from the last checkpoint
+  left below the fork, or from genesis without one: it keeps the digest of every range (8.4).
 - The prover keeps every signature, and the chain proof at every range end of the last `PROVER_REORG_DEPTH`
   blocks, and at the last range end at or before them: a range can be longer than that
   depth, and this way a fork within it always has a range end to resume from. It resumes from the range end
@@ -3052,16 +3131,14 @@ proven chain, so the rows never name a reverted block:
 - Otherwise the range that holds the block goes, with every range after it and the records of their blocks;
   so do the latest chain proof and every checkpoint that ends at or above the block. The records of a dropped
   range's blocks below the fork go with it: the next listing over them writes them again.
-- The ranges below stay while the node can still compute the output at their end: each must have its digest.
-  A range loses its digest when the second checkpoint after it is made (8.4), and a reorg that drops that
-  checkpoint does not give the digest back. So the proven chain goes back to the last checkpoint left, or to
-  genesis, whenever a range between that checkpoint and the fork has no digest: when one reorg drops the last
-  two checkpoints, and also when a second reorg, before a new checkpoint is made, forks below the checkpoint
-  the first one left last. The node keeps its blocks and their state, which it verified, and only lists less
-  until a listing extends its proven chain again.
-- After the drop the proven chain may end at a range with no chain proof at its end. The next listing folds
-  onto the last checkpoint's output and the digests kept since (8.4); until then the node lists its proven
-  chain up to that checkpoint only.
+- The ranges below the fork stay, each with its digest, however many checkpoints the reorg drops. (The
+  implementation design has them stay only while their digests are kept, which it has a node drop two
+  checkpoints back; the code keeps every digest, 8.4.)
+- After the drop the proven chain may end at a range with no chain proof at its end. The next listing, or the
+  next digests a peer gives (8.5), folds onto the output there: the last checkpoint's with the digests of the
+  ranges since (8.4), one read a range. A node with no checkpoint left below the fork, as one set to keep
+  its last ones only may be (8.7), folds from genesis. Until then the node lists its proven chain up to that
+  checkpoint only.
 
 **In the prover** (built: `chain_proof_window`). It holds the chain proofs in memory, and forgets those below
 the window each time its node keeps a range's listing, by the head as it is then. When its node's proven chain goes back, it drops its ranges and the proofs above
@@ -3071,12 +3148,18 @@ the new end:
 - Otherwise it reads the proof from its node, if the node holds one there: its latest chain proof, which is
   the case after a start, or its last checkpoint, when a reorg took the proven chain back to it. The window
   then holds that proof alone.
+- If the node holds none there because it takes a peer's ranges under a proof ahead (8.5), the prover drops
+  its ranges and waits (`ProvenEndProof::Ahead`): the node holds that proof once its proven chain reaches the
+  proof's end, and the prover goes on from there. It does not wait for a stalled proof ahead, whose peer
+  gave no range when last asked.
 - Otherwise neither holds one: the proven chain ends at a range end past the node's last checkpoint whose
-  proof the prover does not hold: after a fork below everything in its window, a reorg soon after a start, or
-  a start after such a reorg.
+  proof the prover does not hold: after a fork below everything in its window, a reorg soon after a start, a
+  start after such a reorg, or a proof ahead that went or stalled before the proven chain reached its end
+  (8.5).
   The prover has its node take the proven chain back to its last checkpoint, or to genesis without one
   (`rewind_proven_chain_to_last_checkpoint`), reads that checkpoint's proof as above, and proves the ranges
-  after it again: an interval at most, unless an earlier reorg left that interval longer (8.11).
+  after it again: an interval at most, unless an earlier reorg, a proof ahead or dropped checkpoints left
+  that stretch longer (8.11).
 
 The window is not kept across a restart (8.11), and a proof read from the node replaces what it held: it
 holds the proof the prover last read from its node, and those it made since.
@@ -3085,7 +3168,9 @@ holds the proof the prover last read from its node, and those it made since.
 
 - Per covered transaction, a record of three or five bytes. Per signature, under a byte of checkpoint proof. That is
   in place of about 7.9 KB of signature: a transfer to one recipient without metadata has a 125-byte body.
-- It serves bodies, records and checkpoints, so every node can serve a full sync of the proven chain.
+- It serves bodies, records, range digests and the chain proofs it holds, so every node can serve a full
+  sync of the proven chain: one that kept all its checkpoints an interval a reply, and any other under the
+  next proof it holds (8.5, "A proof ahead").
 - It cannot serve signatures it never held or has replaced. Uncovered transactions and the newest blocks need a
   peer that kept them.
 
@@ -3116,6 +3201,40 @@ proofs.
   kept the signatures (8.11).
 - On disk the signatures' pages are reused by the rows written after them; the database file does not
   shrink.
+
+**Dropping old checkpoints** (`NodeConfig::checkpoint_cap`, `spq-devnet --keep-checkpoints N|all`). A node
+may keep the proofs of its last N checkpoints only, N at least 2, and a devnet node keeps its last 5 unless
+told otherwise. The design has every node keep them all, so that every node serves a full sync an interval
+a reply (8.4). This departs from it, to bound what a node's checkpoints take: about 1.2 MB each (8.1), one
+per interval, without end.
+
+- In the write that makes a checkpoint (8.4) the node drops its oldest, so that it holds N at most. Only the
+  checkpoints' rows go: the ranges, the records of their blocks, the blocks and the state stay. A node set to
+  it at a later start, or to a smaller N, holds what it held until it makes its next checkpoint, and drops
+  the rest then.
+- **What still works.** The node extends its proven chain, replaces signatures and takes reorgs as before:
+  those read its last checkpoint and the digests of the ranges since (8.4, 8.6). N of at least 2 leaves the
+  checkpoint before the newest, so a reorg that reverts the newest leaves the node a proof to list its
+  ranges under.
+- **What it lists.** It holds no proof that ends at a checkpoint it dropped. Asked from the end of the last
+  one it dropped, or from any range end after, it answers as a node that dropped none. Asked from further
+  back, the next proof it holds is its oldest checkpoint, more than one interval ahead: it sends the ranges
+  that fit a reply without a proof, and, asked for them, the digests of every range up to that checkpoint
+  with its proof. The asker verifies that proof first and takes the ranges under it (8.5, "A proof ahead").
+- **What a network then needs.** Nothing more for a sync from proofs: a new node syncs from genesis through
+  such a node alone, while no more than `MAX_RANGE_DIGESTS_PER_REPLY` ranges lie before that node's oldest
+  checkpoint (8.11). It ends with one proof for that whole stretch, where a node that synced an interval a
+  reply holds a checkpoint per interval.
+- **Reorgs.** A reorg below every checkpoint the node kept leaves the ranges below the fork with no proof
+  under them, and the node folds their digests from genesis (8.6). A node that holds N checkpoints loses them
+  all only to a reorg that reverts the N - 1 intervals between them. On a prover's node the prover then has
+  no proof to fold onto: it takes the proven chain back to genesis and proves the chain again, from the
+  signatures its node keeps (8.6).
+- It is each node's choice. The library keeps every checkpoint unless its caller sets a cap
+  (`NodeConfig::checkpoint_cap`); `spq-devnet` sets 5 on a node with a verifier, and `--keep-checkpoints`
+  takes another number, or `all` for no cap. `spq-prover prove` takes the flag for its node, with the same
+  default: a prover resumes from its node's last checkpoint (8.6), which a cap never takes.
+- On disk the proofs' pages are reused by the rows written after them; the database file does not shrink.
 
 **Bodies.**
 
@@ -3288,6 +3407,9 @@ PROVEN_RANGES_ASK_INTERVAL
                         address, for proven ranges again, after a reply that did not
                         extend its proven chain or none; after one that did, it asks
                         that peer again at once
+MAX_RANGE_DIGESTS_PER_REPLY
+                        most digests of one reply: the ranges a node can be given    1,048,576
+                        between the end of its proven chain and a peer's next proof
 MAX_INTERVAL_BLOCKS     most blocks of an interval a node syncs from proofs          16,384
 MAX_INTERVAL_SYNCS_PER_HEAD
                         most syncs of an interval a node starts at one head, before   8
@@ -3319,15 +3441,35 @@ The range and prover values are the prover's own and do not affect validity.
 - **Wire caps on proof messages.** A reply holds at most `CHECKPOINT_ENTRIES` entries and one proof of at most
   `MAX_AUTHORIZATION_PROOF_BYTES` (2 MiB). The caps on its ranges and records (8.5) are provisional, and
   they bind the prover: an interval is one reply, so a prover must take a checkpoint before its ranges or its
-  transactions pass them, whatever the entries count. A replier whose interval does not fit lists nothing.
-- **Requests for ranges are not limited per peer.** Each costs the replier the reads of one reply.
-- **What a range's row holds.** A stored range is 81 bytes without its digest, about 0.17 bytes per signature
-  at 480 signatures a range, against the few bytes per signature the design aims at: the height and the number
-  of entries can be derived, and a node that serves needs the range ends alone.
-- **An interval a node cannot serve.** A node makes a checkpoint of the chain proof it replaces. After a reorg
-  it may hold ranges past its last checkpoint with no chain proof at their end (8.6); if the ranges that follow
-  do not fit that interval, the node has no proof to keep there, and the interval it ends up with is longer
-  than one reply: it lists nothing from that checkpoint, and a node that asks it syncs from it by signatures (8.5).
+  transactions pass them, whatever the entries count. A replier whose interval does not fit sends its first
+  ranges without the proof (8.5). The cap on the digests of a reply is provisional too: a node whose proven
+  chain ends more than `MAX_RANGE_DIGESTS_PER_REPLY` ranges before the next proof a peer holds gets nothing
+  from that peer. That is about 500 million signatures of full ranges, and 34 MB in one message; digests in
+  pages would lift it, at 32 bytes of the asker's memory a range.
+- **Requests for ranges and digests are not limited per peer.** Each costs the replier the reads of one
+  reply: for digests, up to `MAX_RANGE_DIGESTS_PER_REPLY` range rows.
+- **What a range's row holds.** A stored range is 112 bytes, about 0.23 bytes per signature at 480
+  signatures a range, against the few bytes per signature the design aims at: the height and the number of
+  entries can be derived, and a node that serves needs the range ends and the digests alone.
+- **A stretch of ranges with no proof inside it.** A node makes a checkpoint of the chain proof it replaces,
+  so it holds none where it was given none: between the two ends of a proof ahead (8.5), past its last
+  checkpoint after a reorg that took the chain proof (8.6), and where it dropped checkpoints (8.7). Such a
+  stretch can be longer than one reply. The node serves it without a proof, under the next one it holds, and
+  a node that syncs it ends with the same stretch. Inside it the output at a range end is folded from the
+  last checkpoint before it, one read a range: at a start, after a reorg, and for each listing or digests
+  taken there. A prover that must go back goes back to that checkpoint (8.6).
+- **The proof ahead is kept in memory, for one peer's ranges.** A node that restarts, or whose peer
+  leaves, while it takes ranges under a proof ahead asks for the digests again, from where its proven
+  chain then ends. Keeping the proof ahead on disk, or taking the ranges under it from any peer, would avoid
+  that. A range of that peer that is not its digest's is held to be its fault; a peer whose own proven chain
+  was cut back and proven again in other ranges, between two replies or while its proof ahead was stalled,
+  sends such a range honestly. On a prover's node, a proof ahead that goes or stalls before the proven
+  chain reaches its end has the prover take the proven chain back to the checkpoint it started from (8.6),
+  which ends that proof ahead, and the ranges taken under one have it drop those it was proving: a peer
+  that gives digests whose proof verifies, then some of the ranges and no more, again and again, holds that
+  prover back for as long as it stays connected.
+- **Digests on the event loop.** Folding a reply of digests is one hash a digest, up to about a million, and
+  a node holds them in memory, 32 bytes each, until it has taken their ranges.
 - **The prover's chain proofs across a restart.** The prover keeps its window of chain proofs (8.6) in
   memory. A reorg below the proven chain's end soon after a restart, or a restart soon after such a reorg,
   therefore costs the ranges since the last checkpoint, not the reverted ones alone, unless the proven chain
@@ -3359,6 +3501,12 @@ The range and prover values are the prover's own and do not affect validity.
   node that syncs by signatures, as a node with no verifier must, learns it from `NotFound` and can sync the
   proven blocks only from a peer that kept them. A network where nodes replace them needs nodes that keep
   them, as the prover's does, and a way to find those.
+- **Peers that dropped checkpoints.** A node whose proven chain ends more than
+  `MAX_RANGE_DIGESTS_PER_REPLY` ranges before the oldest proof a peer holds past it gets nothing from that
+  peer (8.7), and nothing tells it which peers hold older ones: it learns it from a reply of nothing. A node
+  at genesis asks each peer in turn before it syncs by signatures. A synced node asks each of them again
+  every `PROVEN_RANGES_ASK_INTERVAL`, without end, and each request costs the peer the reads of up to that
+  many ranges before it answers nothing.
 - **One peer for a whole interval.** The listing, headers, transaction lists and transactions all come from
   the peer that sent the listing. Fetching the bodies from several peers would be faster and would need the
   failure to stay attributable to the peer that sent the records and the proof.

@@ -32,8 +32,8 @@ use starknet_pq_p2p::hash::{Address, BlockHash, Digest};
 use starknet_pq_p2p::interval_size::IntervalSize;
 use starknet_pq_p2p::message::{Channel, Handshake, MAX_TX_HASHES_PER_REQUEST, Message, TxsReply};
 use starknet_pq_p2p::node::{
-    AuxProofRefusal, CandidateRefusal, ExtendProvenChainError, Node, PolicyStateAtHead, ProvenHead,
-    Refusal, SubmitOutcome,
+    AuxProofRefusal, CandidateRefusal, ExtendProvenChainError, Node, PolicyStateAtHead,
+    ProvenEndProof, ProvenHead, Refusal, SubmitOutcome,
 };
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::proven_ranges_reply::{ListedRange, RangeListing};
@@ -127,6 +127,7 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
             candidate_cap: CandidateCap::DEFAULT,
         }),
         replace_proven_signatures: false,
+        checkpoint_cap: None,
     }
 }
 
@@ -823,7 +824,10 @@ async fn a_listing_given_to_the_handle_is_the_node_s_to_check_once_it_has_a_veri
     assert_eq!(node.proven_head().await.unwrap(), at_genesis);
     assert_eq!(node.chain_proof().await.unwrap(), None);
     // At genesis there is no chain proof to fold onto, and nothing to go back from.
-    assert_eq!(node.proven_end_proof().await.unwrap(), None);
+    assert_eq!(
+        node.proven_end_proof().await.unwrap(),
+        ProvenEndProof::NotHeld
+    );
     assert_eq!(
         node.rewind_proven_chain_to_last_checkpoint().await.unwrap(),
         at_genesis

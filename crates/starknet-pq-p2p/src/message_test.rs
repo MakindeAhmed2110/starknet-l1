@@ -1,10 +1,11 @@
 use super::*;
 use crate::authorization_record::{AuthorizationRecord, KeyBits};
 use crate::block::test_support::{header, relayed, with_aux_pow};
-use crate::proven_ranges_reply::{ListedRange, RangeListing};
+use crate::proven_ranges_reply::{ListedRange, ListedRanges, RangeListing};
+use crate::range_digests_reply::DigestListing;
 use crate::transaction::test_support::transaction;
 use crate::tx_list_entry::test_support::keys;
-use starknet_pq_authorization_proof::ProofBytes;
+use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_ledger_core::{MAX_LOGICAL_KEYS, decode_exact};
 
 fn sample_handshake() -> Handshake {
@@ -110,8 +111,25 @@ fn every_message_round_trips() {
             )
             .expect("a listing"),
         )),
+        Message::ProvenRanges(ProvenRangesReply::WithoutProof(
+            ListedRanges::new(vec![ListedRange {
+                last: BlockHash::from([21; 32]),
+                records: vec![AuthorizationRecord::NotCovered],
+            }])
+            .expect("the ranges of a reply"),
+        )),
+        Message::GetRangeDigests(BlockHash::from([22; 32])),
+        Message::RangeDigests(RangeDigestsReply::Nothing),
+        Message::RangeDigests(RangeDigestsReply::Digests(
+            DigestListing::new(
+                vec![ProofOutput([23; 32]), ProofOutput([24; 32])],
+                255,
+                ProofBytes::new(vec![4, 5]).expect("under the cap"),
+            )
+            .expect("a listing"),
+        )),
     ];
-    let mut kinds_seen = [false; 14];
+    let mut kinds_seen = [false; 16];
     for message in messages {
         let encoded = message.encode();
         assert_eq!(
@@ -125,7 +143,7 @@ fn every_message_round_trips() {
         assert_eq!(message.name(), Message::KIND_NAMES[message.kind()]);
         kinds_seen[message.kind()] = true;
     }
-    assert_eq!(kinds_seen, [true; 14]);
+    assert_eq!(kinds_seen, [true; 16]);
 }
 
 #[test]
@@ -147,6 +165,8 @@ fn kinds_are_named_in_tag_order() {
             "GetProvenRanges",
             "ProvenRanges",
             "GetListedTxs",
+            "GetRangeDigests",
+            "RangeDigests",
         ]
     );
     assert_eq!(Message::GetBlockTxHashes(vec![]).kind(), 7);
@@ -158,14 +178,19 @@ fn kinds_are_named_in_tag_order() {
     );
     assert_eq!(Message::ProvenRanges(ProvenRangesReply::Nothing).kind(), 12);
     assert_eq!(Message::GetListedTxs(vec![]).kind(), 13);
+    assert_eq!(
+        Message::GetRangeDigests(BlockHash::from([1; 32])).kind(),
+        14
+    );
+    assert_eq!(Message::RangeDigests(RangeDigestsReply::Nothing).kind(), 15);
     assert_eq!(Message::Txs(TxsReply::default()).name(), "Txs");
     assert_eq!(Message::Txs(TxsReply::default()).kind(), 3);
 }
 
 #[test]
 fn unknown_tags_are_rejected() {
-    // 14 is the first tag with no message.
-    for tag in 14..=19 {
+    // 16 is the first tag with no message.
+    for tag in 16..=21 {
         assert_eq!(
             decode_exact::<Message>(&[tag]),
             Err(DecodeError::UnknownTag {
@@ -314,6 +339,10 @@ fn only_payloads_use_the_bulk_channel() {
         Message::ProvenRanges(ProvenRangesReply::Nothing).channel(),
         Channel::Bulk
     );
+    assert_eq!(
+        Message::RangeDigests(RangeDigestsReply::Nothing).channel(),
+        Channel::Bulk
+    );
     for message in [
         Message::Handshake(sample_handshake()),
         Message::TxAnnounce(vec![]),
@@ -323,6 +352,7 @@ fn only_payloads_use_the_bulk_channel() {
         Message::GetBodies(vec![]),
         Message::GetProvenRanges(BlockHash::from([1; 32])),
         Message::GetListedTxs(vec![]),
+        Message::GetRangeDigests(BlockHash::from([1; 32])),
     ] {
         assert_eq!(message.channel(), Channel::Control, "{}", message.name());
     }
@@ -475,6 +505,25 @@ fn a_proven_ranges_request_is_its_tag_and_a_block_hash_and_the_reply_fits_a_fram
     );
     assert_eq!(
         MAX_PROVEN_RANGES_REPLY_BYTES,
-        1 + 4 + 8_192 * 36 + 524_288 * 5 + 1 + 4 + 2_097_152
+        1 + 4 + 8_192 * 36 + 524_288 * 5 + 1 + 1 + 4 + 2_097_152
+    );
+}
+
+#[test]
+fn a_range_digests_request_is_its_tag_and_a_block_hash_and_the_reply_fits_a_frame() {
+    let request = Message::GetRangeDigests(BlockHash::from([7; 32])).encode();
+    assert_eq!(request.len(), 33);
+    assert_eq!(request[0], 14);
+    assert!(matches!(
+        decode_exact::<Message>(&request[..32]),
+        Err(DecodeError::UnexpectedEnd { .. })
+    ));
+    assert_eq!(
+        Message::RangeDigests(RangeDigestsReply::Nothing).encode(),
+        vec![15, 0, 0, 0, 0]
+    );
+    assert_eq!(
+        MAX_RANGE_DIGESTS_REPLY_BYTES,
+        1 + 4 + 1_048_576 * 32 + 1 + 4 + 2_097_152
     );
 }

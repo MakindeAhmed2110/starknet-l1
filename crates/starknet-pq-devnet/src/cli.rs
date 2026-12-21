@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use starknet_pq_ledger_core::{GasPrice, NonZeroGasPrice};
+use starknet_pq_p2p::checkpoint_cap::{CheckpointCap, MAX_CHECKPOINT_CAP, MIN_CHECKPOINT_CAP};
 use starknet_pq_p2p::scheme_set::{SchemeSet, SchemeSetError};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
@@ -36,6 +37,14 @@ pub const MAX_STATUS_SECS: u64 = 3_600;
 /// Payments the transaction simulator sends per block interval when `--txs-per-block` is not
 /// given.
 const DEFAULT_TX_SIMULATOR_TXS_PER_BLOCK: u64 = 5;
+/// The most checkpoints a node with a proof verifier keeps unless `--keep-checkpoints` says
+/// otherwise (design §8.7).
+const DEFAULT_CHECKPOINT_CAP: CheckpointCap = match CheckpointCap::new(5) {
+    Ok(cap) => cap,
+    Err(_) => panic!("five checkpoints are within the bounds of a cap"),
+};
+/// The value of `--keep-checkpoints` for a node that keeps every checkpoint.
+const KEEP_ALL_CHECKPOINTS: &str = "all";
 const MAX_TXS_PER_INTERVAL: u64 = 1024;
 
 /// The flags every node takes first: where it listens and whom it dials.
@@ -100,7 +109,13 @@ macro_rules! run_and_proof_flags {
   --replace-signatures  drop the signatures of the transactions a verified chain proof
                         covers, about 7.9 KB each, and keep their records (design section
                         8.7). The node then cannot serve them to a node that syncs by
-                        signatures. Not with --no-proofs"
+                        signatures. Not with --no-proofs
+  --keep-checkpoints N|all
+                        keep the proofs of the last N checkpoints only, 2 to 1000000, about
+                        1.2 MB each: each time the node makes one more, its oldest go (design
+                        section 8.7). A new node still syncs its whole chain from proofs
+                        through it (design section 8.5). With `all` the node keeps every
+                        checkpoint. By default it keeps the last 5. Not with --no-proofs"
     };
 }
 
@@ -126,7 +141,7 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-di
                       [--mining-auth ENTRY]... [--mining-cookie-file PATH] [--mining-no-auth]
                       [--mining-target-name NAME]
                       [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
-                      [--replace-signatures]
+                      [--replace-signatures] [--keep-checkpoints N|all]
 
 `run` runs one block producer of a Starknet L1 development network: the real producer (relay,
 sync, templates, signature verification, execution) with the devnet's parameters. A producer
@@ -181,6 +196,7 @@ usage: spq-tx-simulator [--listen ADDR] [--peer ADDR]... [--txs-per-block N]
                         [--network N] [--metrics-listen ADDR] [--api-listen ADDR]
                         [--status-secs N] [--run-secs N] [--verbose]
                         [--insecure-test-proofs | --no-proofs] [--replace-signatures]
+                        [--keep-checkpoints N|all]
 
 `spq-tx-simulator` runs the transaction simulator of a Starknet L1 development network: a node
 that follows the chain, keeps no pool of other people's transactions, and sends fabricated
@@ -249,6 +265,9 @@ pub enum CliError {
     /// `--replace-signatures` with `--no-proofs`: the node would verify no proof to replace a
     /// signature by.
     ReplaceSignaturesWithoutProofs,
+    /// `--keep-checkpoints` with `--no-proofs`: the node would verify no proof, and so keep
+    /// no checkpoint.
+    KeepCheckpointsWithoutProofs,
     /// An argument is not valid UTF-8; `lossy` shows it with replacement characters.
     NotUnicode { lossy: String },
     /// The value of `--mining-password` is not valid UTF-8. It is not shown.
@@ -303,6 +322,10 @@ impl fmt::Display for CliError {
                 formatter,
                 "`--replace-signatures` needs a proof verifier, and `--no-proofs` gives none"
             ),
+            Self::KeepCheckpointsWithoutProofs => write!(
+                formatter,
+                "`--keep-checkpoints` needs a proof verifier, and `--no-proofs` gives none"
+            ),
             Self::NotUnicode { lossy } => write!(formatter, "argument `{lossy}` is not UTF-8"),
             Self::MiningPasswordNotUnicode => {
                 write!(formatter, "the value of `--mining-password` is not UTF-8")
@@ -347,6 +370,7 @@ pub fn default_config() -> DevnetConfig {
         verbose: false,
         proof_format: Some(ProofFormat::Standard),
         replace_proven_signatures: false,
+        checkpoint_cap: Some(DEFAULT_CHECKPOINT_CAP),
     }
 }
 
@@ -411,6 +435,7 @@ fn parse_flags(process: Process, flags: &[String]) -> Result<Command, CliError> 
     }
     let mut txs_per_block = DEFAULT_TX_SIMULATOR_TXS_PER_BLOCK;
     let mut mining_flags = MiningFlags::default();
+    let mut is_checkpoint_cap_given = false;
     let producer = process == Process::Producer;
     let mut flags = flags.iter();
     while let Some(flag) = flags.next() {
@@ -470,6 +495,7 @@ fn parse_flags(process: Process, flags: &[String]) -> Result<Command, CliError> 
             "--mining-auth" if producer => RunFlag::MiningAuth,
             "--mining-cookie-file" if producer => RunFlag::MiningCookieFile,
             "--mining-target-name" if producer => RunFlag::MiningTargetName,
+            "--keep-checkpoints" => RunFlag::KeepCheckpoints,
             "--status-secs" => RunFlag::StatusSecs,
             "--run-secs" => RunFlag::RunSecs,
             other => return Err(CliError::UnknownFlag(other.to_string())),
@@ -530,6 +556,10 @@ fn parse_flags(process: Process, flags: &[String]) -> Result<Command, CliError> 
             RunFlag::MiningAuth => mining_flags.salted_hashes.push(value.clone()),
             RunFlag::MiningCookieFile => mining_flags.cookie_file = Some(PathBuf::from(value)),
             RunFlag::MiningTargetName => mining_flags.target_name = Some(value.clone()),
+            RunFlag::KeepCheckpoints => {
+                config.checkpoint_cap = parse_checkpoint_cap(flag, value)?;
+                is_checkpoint_cap_given = true;
+            }
             RunFlag::StatusSecs => {
                 config.status_interval =
                     Duration::from_secs(parse_in_range(flag, value, 1, MAX_STATUS_SECS)?);
@@ -547,6 +577,13 @@ fn parse_flags(process: Process, flags: &[String]) -> Result<Command, CliError> 
     // After every flag: `--no-proofs` may follow on the command line.
     if config.replace_proven_signatures && config.proof_format.is_none() {
         return Err(CliError::ReplaceSignaturesWithoutProofs);
+    }
+    if config.proof_format.is_none() {
+        if is_checkpoint_cap_given {
+            return Err(CliError::KeepCheckpointsWithoutProofs);
+        }
+        // A node with no verifier makes no checkpoint to keep or drop.
+        config.checkpoint_cap = None;
     }
     if tx_simulator {
         // After every flag: the block interval may follow the payments on the command line.
@@ -641,6 +678,7 @@ enum RunFlag {
     MiningAuth,
     MiningCookieFile,
     MiningTargetName,
+    KeepCheckpoints,
     StatusSecs,
     RunSecs,
 }
@@ -660,6 +698,21 @@ fn parse_schemes(value: &str) -> Result<SchemeSet, CliError> {
         SchemeSetError::Repeated(scheme) => CliError::RepeatedScheme(scheme),
         SchemeSetError::Empty => unreachable!("splitting a string gives at least one name"),
     })
+}
+
+/// The most checkpoints a node keeps that `value` of `flag` gives: a whole number within the
+/// bounds of a cap, or `None` for [`KEEP_ALL_CHECKPOINTS`], a node that keeps them all.
+fn parse_checkpoint_cap(flag: &str, value: &str) -> Result<Option<CheckpointCap>, CliError> {
+    if value == KEEP_ALL_CHECKPOINTS {
+        return Ok(None);
+    }
+    let [min, max] = [MIN_CHECKPOINT_CAP, MAX_CHECKPOINT_CAP]
+        .map(|bound| u64::try_from(bound).expect("a bound on a count of checkpoints fits a u64"));
+    let max_checkpoints = usize::try_from(parse_in_range(flag, value, min, max)?)
+        .expect("at most the largest cap, which is a usize");
+    Ok(Some(
+        CheckpointCap::new(max_checkpoints).expect("within the bounds of a cap, checked above"),
+    ))
 }
 
 /// The `ip:port` socket address `value` of `flag`.

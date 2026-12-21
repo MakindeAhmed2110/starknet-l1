@@ -13,12 +13,13 @@ use crate::block::{BlockHeader, RelayedBlock};
 use crate::chain_proof::ChainProof;
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::message::{BodiesReply, Message, TxsReply};
+use crate::node::fast_sync::ProvenChainPart;
 use crate::node::fast_sync::fast_sync_test::{
-    CO_SIGNED, FIRST_KEY_SIGNED, FUNDED_ACCOUNTS, HashingVerifier, SIGNED,
+    CO_SIGNED, FIRST_KEY_SIGNED, FORMAT, FUNDED_ACCOUNTS, HashingVerifier, SIGNED,
     actions_with_proofs_checked, config_with_a_guarded_account, config_with_a_two_key_account,
     digest, extend_by_one_range, fold, four_digests, full, guarded_account_digests, guarded_node,
-    listing, node_on_blocks_with_a_guarded_account, node_on_blocks_with_transactions, stored_range,
-    two_key_node,
+    listed_ranges, listing, node_on_blocks_with_a_guarded_account,
+    node_on_blocks_with_transactions, stored_range, two_key_node,
 };
 use crate::node::interval_sync::{
     INTERVAL_REPLY_TIMEOUT_SECS, IntervalState, MAX_INTERVAL_SYNCS_PER_HEAD,
@@ -27,9 +28,11 @@ use crate::node::node_test::{
     FUNDS, NOW, TestNode, announce, balance, block_on, connect_with_work, deliver, deliver_listed,
     disconnects, funded, messages_to, node_with, pool_peer, with_producer,
 };
-use crate::node::{Action, DisconnectReason, ExtendProvenChainError};
+use crate::node::{Action, DisconnectReason, ExtendProvenChainError, ProvenEndProof};
 use crate::proof_check::ProofCheckId;
-use crate::proven_ranges_reply::ProvenRangesReply;
+use crate::proven_range::ProvenRange;
+use crate::proven_ranges_reply::{ListedRanges, ProvenRangesReply};
+use crate::range_digests_reply::{DigestListing, RangeDigestsReply};
 use crate::release_outcome::{
     FinalRelease, ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment,
 };
@@ -43,7 +46,9 @@ use crate::transaction::{Transaction, TxBody};
 use crate::transfer_status::{DelayedState, DelayedStatus, TransferStatusEntry};
 use crate::units::{Height, NetworkId, PeerId};
 use starknet_pq_authorization_proof::ProofVerifier;
-use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
+use starknet_pq_authorization_proof::{
+    AuthorizationEntry, CHECKPOINT_ENTRIES, ProofBytes, ProofOutput,
+};
 
 /// The lister as the syncing node numbers it, and the syncing node as the lister does.
 const LISTER: PeerId = PeerId(1);
@@ -1343,9 +1348,10 @@ fn a_complete_interval_waits_for_the_verdict_with_no_deadline_and_is_executed_an
     // deadline passes. The bodies are held once, in what was derived of the interval.
     let sync = syncer.interval_sync.as_ref().expect("the sync waits");
     assert_eq!(sync.bodies.len(), 0);
-    let derived = sync.check.as_ref().expect("the interval was derived");
+    let interval_check = sync.check.as_ref().expect("the interval was derived");
     assert_eq!(
-        derived
+        interval_check
+            .derived
             .block_bodies
             .iter()
             .map(Vec::len)
@@ -1620,4 +1626,408 @@ fn test_a_copy_held_for_a_pending_block_does_not_replace_the_body_an_interval_wr
     );
     assert_eq!(syncer.storage.proven_signers(tx_hash), Some(record_keys));
     assert_eq!(syncer.head(), lister.head());
+}
+
+// Ranges that pass one reply before the lister's next proof.
+
+/// The lister with its four ranges under one chain proof, at its head, as a node that dropped
+/// the checkpoints between them. Each of the first three counts the entries of a whole reply:
+/// no two of them fit one, so the lister sends each without the proof.
+fn lister_whose_ranges_pass_one_reply() -> (TestNode, Vec<BlockHash>, Vec<Transaction>) {
+    let (mut lister, hashes, txs) = lister();
+    let digests = four_digests(&txs);
+    let at_6 = digests[1..]
+        .iter()
+        .fold(digests[0], |output, digest| fold(output, *digest));
+    let ranges: [(u64, &[AuthorizationRecord]); 4] = [
+        (1, &[SIGNED]),
+        (3, &[SIGNED; 2]),
+        (4, &[SIGNED]),
+        (6, &[SIGNED]),
+    ];
+    let whole = listing(&hashes, &ranges, at_6);
+    assert_eq!(lister.extend_proven_chain(hashes[0], &whole), Ok(()));
+    for after_height in [0, 1, 3] {
+        let range = stored_range(&lister, &hashes, after_height).unwrap();
+        lister.storage.write(vec![WriteOp::PutProvenRange {
+            range: ProvenRange {
+                num_entries: CHECKPOINT_ENTRIES,
+                ..range
+            },
+        }]);
+    }
+    (lister, hashes, txs)
+}
+
+/// A new node that asked `lister` for its ranges, was sent the first without a proof and
+/// asks for the digests: with that request, not yet delivered.
+fn syncer_asking_for_digests(lister: &mut TestNode) -> (TestNode, Vec<Action>) {
+    let (mut syncer, first) = syncer_meeting(lister);
+    for message in sent_to_lister(&first) {
+        lister.handle_message(SYNCER, message, NOW);
+    }
+    for reply in messages_to(&lister.drain_actions(), SYNCER) {
+        syncer.handle_message(LISTER, reply, NOW);
+    }
+    let actions = syncer.drain_actions();
+    assert_eq!(kinds_sent_to_lister(&actions), vec!["GetRangeDigests"]);
+    (syncer, actions)
+}
+
+/// Asserts that the syncing node wrote nothing of an interval and syncs none.
+fn assert_nothing_written(syncer: &TestNode) {
+    assert_eq!(syncer.head().height, Height(0));
+    assert_eq!(syncer.storage.num_txs(), 0);
+    assert_eq!(syncer.storage.num_block_undos(), 0);
+    assert_eq!(balance(syncer, 1), FUNDS);
+    assert_eq!(syncer.storage.chain_proof(), None);
+    assert_eq!(syncer.proven_head().end_height, Height(0));
+}
+
+#[test]
+fn a_new_node_syncs_ranges_that_pass_one_reply_under_one_proof_it_verifies_first() {
+    let (mut lister, hashes, txs) = lister_whose_ranges_pass_one_reply();
+    let (mut syncer, first) = syncer_meeting(&lister);
+    let exchange = exchange(&mut syncer, &mut lister, first);
+    assert_eq!(exchange.disconnected, vec![]);
+
+    // The first range comes without a proof, so the node asks for the digests of the ranges
+    // up to the lister's proof, once, and verifies the proof before it fetches a block.
+    assert_eq!(
+        &exchange.asked[..3],
+        ["GetProvenRanges", "GetRangeDigests", "GetHeaders"]
+    );
+    assert_eq!(count(&exchange.asked, "GetRangeDigests"), 1);
+    // Then an interval per reply of the lister's, four in all, each written as it completes.
+    assert_eq!(count(&exchange.asked, "GetProvenRanges"), 4);
+    assert_eq!(count(&exchange.asked, "GetBodies"), 4);
+    assert_eq!(count(&exchange.asked, "GetTxs"), 0);
+    assert_eq!(syncer.metrics().intervals_committed, 4);
+    assert_eq!(syncer.metrics().signatures_verified, 0);
+    assert_eq!(syncer.head(), lister.head());
+    assert!(syncer.is_synced());
+    assert_held_as_body(&syncer, &txs[0], hashes[0]);
+    assert_held_as_body(&syncer, &txs[2], hashes[1]);
+    assert_held_as_body(&syncer, &txs[3], hashes[3]);
+    assert_held_as_body(&syncer, &txs[4], hashes[4]);
+    for seed in [1, 2, 3] {
+        assert_eq!(
+            balance(&syncer, seed),
+            balance(&lister, seed),
+            "account {seed}"
+        );
+    }
+
+    // Its proven chain ends at the lister's proof, which it holds, over the same ranges.
+    let chain_proof = lister.storage.chain_proof().unwrap();
+    assert_eq!(syncer.storage.chain_proof(), Some(chain_proof.clone()));
+    assert_eq!(syncer.proven_end_proof(), ProvenEndProof::Held(chain_proof));
+    assert_eq!(syncer.proven_head().end, hashes[6]);
+    assert_eq!(syncer.storage.checkpoint_heights(), vec![]);
+    for after_height in [0, 1, 3, 4] {
+        assert_eq!(
+            stored_range(&syncer, &hashes, after_height).map(|range| (
+                range.last,
+                range.last_height,
+                range.digest
+            )),
+            stored_range(&lister, &hashes, after_height).map(|range| (
+                range.last,
+                range.last_height,
+                range.digest
+            )),
+            "the range after height {after_height}"
+        );
+    }
+    for block_hash in &hashes[1..] {
+        assert_eq!(
+            syncer.storage.block_records(*block_hash),
+            lister.storage.block_records(*block_hash)
+        );
+    }
+}
+
+#[test]
+fn the_proof_of_an_interval_s_digests_is_awaited_with_no_deadline_and_no_block_is_asked_for_before()
+{
+    let (mut lister, hashes, _) = lister_whose_ranges_pass_one_reply();
+    let (mut syncer, first) = syncer_meeting(&lister);
+    let before_the_verdict =
+        exchange_draining(&mut syncer, &mut lister, first, TestNode::drain_actions);
+    assert_eq!(before_the_verdict.disconnected, vec![]);
+    assert_eq!(
+        before_the_verdict.asked,
+        vec!["GetProvenRanges", "GetRangeDigests"]
+    );
+    let [check] = before_the_verdict.unchecked_proofs[..] else {
+        panic!(
+            "one proof to verify, got {:?}",
+            before_the_verdict.unchecked_proofs
+        );
+    };
+    // The peer owes nothing while the proof is verified: no deadline passes.
+    syncer.tick(NOW + 1_000);
+    assert_eq!(syncer.drain_actions(), vec![]);
+    assert!(!syncer.is_synced());
+    assert_nothing_written(&syncer);
+
+    // With the proof verified the node fetches the first interval, and the rest after it.
+    assert_eq!(syncer.proof_verified(check, true, NOW + 1_000), None);
+    let actions = syncer.drain_actions();
+    assert_eq!(kinds_sent_to_lister(&actions), vec!["GetHeaders"]);
+    let exchange = exchange(&mut syncer, &mut lister, actions);
+    assert_eq!(exchange.disconnected, vec![]);
+    assert_eq!(syncer.head().hash, hashes[6]);
+    assert_eq!(syncer.proven_head().end, hashes[6]);
+}
+
+#[test]
+fn the_verdict_of_an_interval_s_digests_whose_peer_left_keeps_no_proof_and_fetches_nothing() {
+    for verifies in [true, false] {
+        let (mut lister, _, _) = lister_whose_ranges_pass_one_reply();
+        let (mut syncer, first) = syncer_meeting(&lister);
+        let exchange = exchange_draining(&mut syncer, &mut lister, first, TestNode::drain_actions);
+        let [check] = exchange.unchecked_proofs[..] else {
+            panic!("one proof to verify, got {:?}", exchange.unchecked_proofs);
+        };
+        // The ranges under the proof were that peer's to give.
+        syncer.peer_disconnected(LISTER, NOW);
+        syncer.drain_actions();
+        assert_eq!(syncer.metrics().intervals_abandoned, 1);
+        assert_eq!(syncer.proof_verified(check, verifies, NOW), None);
+        assert_eq!(syncer.drain_actions(), vec![], "verifies: {verifies}");
+        assert_eq!(
+            syncer.proven_end_proof(),
+            ProvenEndProof::NotHeld,
+            "verifies: {verifies}"
+        );
+        assert_nothing_written(&syncer);
+    }
+}
+
+#[test]
+fn an_interval_listed_past_the_end_of_its_proof_ahead_is_synced_up_to_that_end() {
+    let (mut lister, hashes, txs) = lister_whose_ranges_pass_one_reply();
+    let digests = four_digests(&txs);
+    let (mut syncer, _) = syncer_meeting(&lister);
+    // The peer lists two ranges without a proof, and its next proof ends at the first of
+    // them: it dropped that checkpoint between the two replies.
+    let two_ranges = listed_ranges(&hashes, &[(1, &[SIGNED]), (3, &[SIGNED; 2])]);
+    syncer.handle_message(
+        LISTER,
+        Message::ProvenRanges(ProvenRangesReply::WithoutProof(
+            ListedRanges::new(two_ranges).unwrap(),
+        )),
+        NOW,
+    );
+    assert_eq!(
+        kinds_sent_to_lister(&syncer.drain_actions()),
+        vec!["GetRangeDigests"]
+    );
+    let to_height_1 = DigestListing::new(
+        vec![digests[0]],
+        FORMAT,
+        ProofBytes::new(digests[0].0.to_vec()).unwrap(),
+    )
+    .unwrap();
+    syncer.handle_message(
+        LISTER,
+        Message::RangeDigests(RangeDigestsReply::Digests(to_height_1)),
+        NOW,
+    );
+    let actions = actions_with_proofs_checked(&mut syncer);
+    assert_eq!(kinds_sent_to_lister(&actions), vec!["GetHeaders"]);
+
+    // The first interval is the one range the proof covers, written with that proof at its
+    // end. The ranges after it come under the lister's own next proof, whose digests the node
+    // asks for once, and the proof at height 1 stays as the checkpoint they start from.
+    let exchange = exchange(&mut syncer, &mut lister, actions);
+    assert_eq!(exchange.disconnected, vec![]);
+    assert_eq!(count(&exchange.asked, "GetRangeDigests"), 1);
+    assert_eq!(syncer.metrics().intervals_committed, 4);
+    assert_eq!(syncer.storage.checkpoint_heights(), vec![Height(1)]);
+    assert_eq!(
+        syncer
+            .storage
+            .checkpoint(Height(1))
+            .map(|checkpoint| (checkpoint.last, checkpoint.output)),
+        Some((hashes[1], digests[0]))
+    );
+    assert_eq!(syncer.head(), lister.head());
+    assert_eq!(syncer.storage.chain_proof(), lister.storage.chain_proof());
+}
+
+/// Has the two nodes exchange messages until the syncer commits its first interval. After
+/// each reply the syncer handled, `after_reply` has it do more and returns the actions of
+/// that. Returns the syncer's actions on the last replies.
+fn exchange_until_an_interval_is_committed(
+    syncer: &mut TestNode,
+    lister: &mut TestNode,
+    mut actions: Vec<Action>,
+    mut after_reply: impl FnMut(&mut TestNode) -> Vec<Action>,
+) -> Vec<Action> {
+    while syncer.metrics().intervals_committed == 0 {
+        let to_lister = sent_to_lister(&actions);
+        assert!(
+            !to_lister.is_empty(),
+            "the sync stopped before an interval was committed"
+        );
+        actions = Vec::new();
+        for message in to_lister {
+            lister.handle_message(SYNCER, message, NOW);
+            for reply in messages_to(&lister.drain_actions(), SYNCER) {
+                syncer.handle_message(LISTER, reply, NOW);
+                actions.extend(actions_with_proofs_checked(syncer));
+                actions.extend(after_reply(syncer));
+            }
+        }
+    }
+    actions
+}
+
+#[test]
+fn a_peer_that_lists_no_next_interval_under_its_proof_ahead_stalls_that_proof() {
+    let (mut lister, hashes, _) = lister_whose_ranges_pass_one_reply();
+    let (mut syncer, actions) = syncer_asking_for_digests(&mut lister);
+    let actions =
+        exchange_until_an_interval_is_committed(&mut syncer, &mut lister, actions, |_| Vec::new());
+    assert_eq!(syncer.proven_head().end, hashes[1]);
+    assert_eq!(syncer.proven_end_proof(), ProvenEndProof::Ahead);
+    assert_eq!(kinds_sent_to_lister(&actions), vec!["GetProvenRanges"]);
+
+    // Asked for the next interval, the peer lists nothing: it gives no range under the proof,
+    // and a prover waits for that proof no longer.
+    syncer.handle_message(
+        LISTER,
+        Message::ProvenRanges(ProvenRangesReply::Nothing),
+        NOW,
+    );
+    assert_eq!(disconnects(&syncer.drain_actions()), vec![]);
+    assert_eq!(syncer.metrics().intervals_declined, 1);
+    assert_eq!(syncer.proven_end_proof(), ProvenEndProof::NotHeld);
+    assert_eq!(syncer.proven_head().end, hashes[1]);
+}
+
+#[test]
+fn an_answer_a_peer_owes_from_before_does_not_stall_the_proof_ahead_of_its_interval() {
+    let (mut lister, hashes, _) = lister_whose_ranges_pass_one_reply();
+    let (mut syncer, actions) = syncer_asking_for_digests(&mut lister);
+    // The peer let an earlier request for ranges pass its deadline and has not answered it.
+    syncer
+        .proven_ranges_unanswered
+        .insert(LISTER, ProvenChainPart::Ranges);
+    // The sync asks the peer by its own requests, so on each tick the proof ahead stays one
+    // the node waits for, and the interval is committed under it.
+    let mut num_ticks = 0;
+    exchange_until_an_interval_is_committed(&mut syncer, &mut lister, actions, |syncer| {
+        syncer.tick(NOW);
+        num_ticks += 1;
+        assert_eq!(syncer.proven_end_proof(), ProvenEndProof::Ahead);
+        syncer.drain_actions()
+    });
+    // A tick after each reply of the peer: its digests, whose proof verifies, then the
+    // headers and the transaction hashes of the interval, and its transactions, which commit
+    // it.
+    assert_eq!(num_ticks, 4);
+    assert_eq!(syncer.metrics().intervals_declined, 0);
+    assert_eq!(syncer.proven_head().end, hashes[1]);
+}
+
+#[test]
+fn digests_whose_proof_does_not_verify_disconnect_the_interval_s_peer_and_nothing_is_written() {
+    let (mut lister, _, _) = lister_whose_ranges_pass_one_reply();
+    let (mut syncer, first) = syncer_meeting(&lister);
+    let exchange = exchange_draining(&mut syncer, &mut lister, first, TestNode::drain_actions);
+    let [check] = exchange.unchecked_proofs[..] else {
+        panic!("one proof to verify, got {:?}", exchange.unchecked_proofs);
+    };
+    assert_eq!(syncer.proof_verified(check, false, NOW), None);
+    assert_eq!(
+        disconnects(&syncer.drain_actions()),
+        vec![(
+            LISTER,
+            DisconnectReason::InvalidProvenRanges(ExtendProvenChainError::ProofRejected)
+        )]
+    );
+    assert_eq!(syncer.metrics().intervals_faulted, 1);
+    assert_nothing_written(&syncer);
+    assert!(syncer.is_synced());
+}
+
+#[test]
+fn an_interval_that_is_not_the_range_of_its_digest_is_discarded_and_its_peer_disconnected() {
+    let (mut lister, _, _) = lister_whose_ranges_pass_one_reply();
+    let (mut syncer, _) = syncer_asking_for_digests(&mut lister);
+    // Digests of other ranges than the lister then serves, under a proof that verifies with
+    // them: the node goes on to fetch the first range.
+    let other_digests = [ProofOutput([7; 32]), ProofOutput([8; 32])];
+    let output = fold(other_digests[0], other_digests[1]);
+    let digest_listing = DigestListing::new(
+        other_digests.to_vec(),
+        FORMAT,
+        ProofBytes::new(output.0.to_vec()).unwrap(),
+    )
+    .unwrap();
+    syncer.handle_message(
+        LISTER,
+        Message::RangeDigests(RangeDigestsReply::Digests(digest_listing)),
+        NOW,
+    );
+    let actions = actions_with_proofs_checked(&mut syncer);
+    assert_eq!(kinds_sent_to_lister(&actions), vec!["GetHeaders"]);
+    let exchange = exchange(&mut syncer, &mut lister, actions);
+    // The range the blocks make is not the one the first digest names: the peer's fault,
+    // found before anything is written.
+    assert_eq!(
+        exchange.disconnected,
+        vec![(
+            LISTER,
+            DisconnectReason::InvalidProvenRanges(ExtendProvenChainError::NotTheDigestSent {
+                index: 0
+            })
+        )]
+    );
+    assert_eq!(count(&exchange.asked, "GetBodies"), 1);
+    assert_eq!(syncer.metrics().intervals_faulted, 1);
+    assert_nothing_written(&syncer);
+    assert!(syncer.is_synced());
+}
+
+#[test]
+fn a_peer_that_sends_ranges_without_a_proof_and_then_no_digests_in_time_is_disconnected() {
+    let (mut lister, _, _) = lister_whose_ranges_pass_one_reply();
+    let (mut syncer, _) = syncer_asking_for_digests(&mut lister);
+    // The digests are a bulk reply: just before its deadline the node still waits.
+    syncer.tick(NOW + INTERVAL_REPLY_TIMEOUT_SECS - 1);
+    assert_eq!(syncer.drain_actions(), vec![]);
+    syncer.tick(NOW + INTERVAL_REPLY_TIMEOUT_SECS);
+    assert_eq!(
+        disconnects(&syncer.drain_actions()),
+        vec![(LISTER, DisconnectReason::SyncRequestTimedOut)]
+    );
+    assert_eq!(syncer.metrics().intervals_faulted, 1);
+    assert_nothing_written(&syncer);
+    assert!(syncer.is_synced());
+}
+
+#[test]
+fn a_peer_with_no_digests_to_give_declines_the_interval_and_is_synced_from_by_signatures() {
+    let (mut lister, _, _) = lister_whose_ranges_pass_one_reply();
+    let (mut syncer, _) = syncer_asking_for_digests(&mut lister);
+    // More ranges lie before its next proof than a reply has digests: no fault of its own.
+    syncer.handle_message(
+        LISTER,
+        Message::RangeDigests(RangeDigestsReply::Nothing),
+        NOW,
+    );
+    let actions = syncer.drain_actions();
+    assert_eq!(disconnects(&actions), vec![]);
+    assert_eq!(kinds_sent_to_lister(&actions), vec!["GetHeaders"]);
+    assert_eq!(syncer.metrics().intervals_declined, 1);
+    let exchange = exchange(&mut syncer, &mut lister, actions);
+    assert_eq!(exchange.disconnected, vec![]);
+    assert_eq!(count(&exchange.asked, "GetRangeDigests"), 0);
+    assert_eq!(syncer.head(), lister.head());
+    assert_eq!(syncer.metrics().signatures_verified, 5);
+    assert_eq!(syncer.proven_head().end_height, Height(0));
 }

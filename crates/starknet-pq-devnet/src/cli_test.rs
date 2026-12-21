@@ -41,9 +41,10 @@ fn run_without_flags_is_the_default_relay_node() {
     assert_eq!(config.metrics_listen, None);
     assert!(!config.verbose);
     // A node verifies proofs of the standard format unless told otherwise, and keeps the
-    // signatures they cover.
+    // signatures they cover and its last five checkpoints.
     assert_eq!(config.proof_format, Some(ProofFormat::Standard));
     assert!(!config.replace_proven_signatures);
+    assert_eq!(config.checkpoint_cap.map(CheckpointCap::get), Some(5));
 }
 
 #[test]
@@ -87,6 +88,56 @@ fn a_node_with_a_verifier_may_replace_the_signatures_its_proofs_cover() {
 }
 
 #[test]
+fn a_node_with_a_verifier_keeps_its_last_five_checkpoints_or_as_many_as_it_is_told() {
+    let cap = |args: &[&str]| match parse(args) {
+        Ok(Command::Run(config)) => config.checkpoint_cap.map(CheckpointCap::get),
+        other => panic!("a config, got {other:?}"),
+    };
+    for process in ["run", "tx-simulator"] {
+        assert_eq!(cap(&[process]), Some(5));
+        assert_eq!(cap(&[process, "--keep-checkpoints", "7"]), Some(7));
+        assert_eq!(cap(&[process, "--keep-checkpoints", "all"]), None);
+        // The smallest and the largest cap are taken, and the first number past each is not.
+        assert_eq!(cap(&[process, "--keep-checkpoints", "2"]), Some(2));
+        assert_eq!(
+            cap(&[process, "--keep-checkpoints", "1000000"]),
+            Some(1_000_000)
+        );
+        for outside in ["1", "1000001"] {
+            assert_eq!(
+                parse(&[process, "--keep-checkpoints", outside]),
+                Err(CliError::OutOfRange {
+                    flag: "--keep-checkpoints".to_string(),
+                    min: 2,
+                    max: 1_000_000,
+                    value: outside.to_string(),
+                })
+            );
+        }
+        assert_eq!(
+            parse(&[process, "--keep-checkpoints"]),
+            Err(CliError::MissingValue {
+                flag: "--keep-checkpoints".to_string(),
+            })
+        );
+        // With no verifier the node makes no checkpoint to keep or drop: it has no cap, and
+        // is told of none, in either order.
+        assert_eq!(cap(&[process, "--no-proofs"]), None);
+        for args in [
+            [process, "--keep-checkpoints", "7", "--no-proofs"],
+            [process, "--no-proofs", "--keep-checkpoints", "7"],
+            [process, "--no-proofs", "--keep-checkpoints", "all"],
+        ] {
+            assert_eq!(parse(&args), Err(CliError::KeepCheckpointsWithoutProofs));
+        }
+    }
+    assert_eq!(
+        CliError::KeepCheckpointsWithoutProofs.to_string(),
+        "`--keep-checkpoints` needs a proof verifier, and `--no-proofs` gives none"
+    );
+}
+
+#[test]
 fn every_flag_applies() {
     let parsed = parse(&[
         "run",
@@ -122,6 +173,8 @@ fn every_flag_applies() {
         "--verbose",
         "--insecure-test-proofs",
         "--replace-signatures",
+        "--keep-checkpoints",
+        "7",
     ]);
     assert_eq!(
         parsed,
@@ -152,6 +205,7 @@ fn every_flag_applies() {
             verbose: true,
             proof_format: Some(ProofFormat::InsecureTest),
             replace_proven_signatures: true,
+            checkpoint_cap: Some(CheckpointCap::new(7).unwrap()),
         })))
     );
 }

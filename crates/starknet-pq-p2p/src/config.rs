@@ -12,6 +12,7 @@ use starknet_pq_pow::compact_target::CompactTarget;
 
 use crate::block::{BlockHeader, MAX_TXS_PER_BLOCK_WIRE};
 use crate::candidate_book::{CandidateCap, CandidateRefreshSecs};
+use crate::checkpoint_cap::CheckpointCap;
 use crate::hash::{Address, BlockHash, Digest};
 use crate::merkle::tx_list_root;
 use crate::message::MAX_HEADERS_PER_MESSAGE;
@@ -136,6 +137,11 @@ pub struct NodeConfig {
     /// with their records (design §8.7), after which it cannot serve them. Off on a prover's
     /// node, which proves from them.
     pub replace_proven_signatures: bool,
+    /// The most checkpoints the node keeps (design §8.7): each time it makes one past this
+    /// many, its oldest go. It then serves the ranges before the oldest it kept under that
+    /// one's proof, with their digests (design §8.5). `None` for a node that keeps every
+    /// checkpoint.
+    pub checkpoint_cap: Option<CheckpointCap>,
 }
 
 impl NodeConfig {

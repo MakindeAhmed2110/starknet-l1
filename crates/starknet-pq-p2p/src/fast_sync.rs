@@ -2,8 +2,15 @@
 //! blocks the node already holds on its current chain, from a prover's listings or from those
 //! it asks its peers for. Part of [`Node`]. Syncing an interval of blocks the node does not
 //! hold yet is the `interval_sync` module.
+//!
+//! A peer's ranges come with the chain proof that ends at the last of them, or, where the
+//! peer's next proof ends further than one reply of ranges reaches, without it. The node then
+//! asks the peer for the digests of the ranges up to that proof, has the proof verified with
+//! them ([`ProofAhead`]), and takes the ranges a reply at a time, each checked against its
+//! digest and written as it comes.
 
 use core::fmt;
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::authorization_record::{
@@ -14,13 +21,12 @@ use crate::chain_proof::ChainProof;
 use crate::hash::{BlockHash, TxHash};
 use crate::interval_size::IntervalSize;
 use crate::message::Message;
+use crate::node::interval_sync::INTERVAL_REPLY_TIMEOUT_SECS;
 use crate::node::{Action, DisconnectReason, Node};
 use crate::proof_check::ProofCheckId;
 use crate::proven_range::ProvenRange;
-use crate::proven_ranges_reply::{
-    ListedRange, MAX_PROVEN_RANGES_PER_REPLY, MAX_RECORDS_PER_REPLY, ProvenRangesReply,
-    RangeListing,
-};
+use crate::proven_ranges_reply::{ListedRange, ListedRanges, ProvenRangesReply, RangeListing};
+use crate::range_digests_reply::{DigestListing, MAX_RANGE_DIGESTS_PER_REPLY, RangeDigestsReply};
 use crate::rules::ConsensusRules;
 use crate::storage::{Storage, WriteOp};
 use crate::tx_list_entry::{TxListEntry, listed_tx_hashes};
@@ -43,10 +49,21 @@ pub const PROVEN_RANGES_ASK_INTERVAL_SECS: u64 = 10;
 /// set to replace them over a long proven chain goes through it a few ticks at a time.
 pub(crate) const REPLACE_SIGNATURES_TXS_PER_TICK: usize = 8_192;
 
-/// A request for proven ranges that waits for its reply.
+/// What a request asks a peer for of its proven chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProvenChainPart {
+    /// Its ranges with their records: `GetProvenRanges`, answered by `ProvenRanges`.
+    Ranges,
+    /// The digests of its ranges up to its next proof: `GetRangeDigests`, answered by
+    /// `RangeDigests`.
+    Digests,
+}
+
+/// A request for proven ranges, or for their digests, that waits for its reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProvenRangesRequest {
     peer: PeerId,
+    asked_for: ProvenChainPart,
     /// The block the request named: where the node's proven chain ended then.
     after: BlockHash,
     /// When the node stops waiting, in seconds since the Unix epoch.
@@ -141,9 +158,9 @@ pub enum ExtendProvenChainError {
     EmptyRange { index: usize },
     /// The listing has more entries than [`CHECKPOINT_ENTRIES`]: `num_entries` of them.
     TooManyEntries { num_entries: u64 },
-    /// The node no longer holds what the output of its proven chain is computed from: a
-    /// range past its last checkpoint has lost its digest.
-    NoOutputToFoldOnto,
+    /// The range at `index`, listed without a proof, does not have the digest its sender gave
+    /// for it with the proof that ends past it (design §8.5).
+    NotTheDigestSent { index: usize },
     /// The proof is not a proof of the entries the listing gives.
     ProofRejected,
 }
@@ -193,9 +210,9 @@ impl fmt::Display for ExtendProvenChainError {
                 formatter,
                 "{num_entries} entries, over the {CHECKPOINT_ENTRIES} of an interval"
             ),
-            Self::NoOutputToFoldOnto => write!(
+            Self::NotTheDigestSent { index } => write!(
                 formatter,
-                "a range past the last checkpoint has no digest to compute the output from"
+                "range {index} does not have the digest its sender gave for it"
             ),
             Self::ProofRejected => write!(formatter, "the proof does not prove the listing"),
         }
@@ -214,13 +231,13 @@ impl ExtendProvenChainError {
             | Self::NotTheListedKeys { .. }
             | Self::EmptyRange { .. }
             | Self::TooManyEntries { .. }
+            | Self::NotTheDigestSent { .. }
             | Self::ProofRejected => true,
             Self::NoVerifier
             | Self::NotAtProvenEnd { .. }
             | Self::ProvenEndNotOnChain { .. }
             | Self::RangeNotOnChain { .. }
-            | Self::NotCoveredWithoutSignature { .. }
-            | Self::NoOutputToFoldOnto => false,
+            | Self::NotCoveredWithoutSignature { .. } => false,
         }
     }
 }
@@ -296,47 +313,69 @@ impl DerivedRange {
                 last,
                 last_height,
                 num_entries: count_of(entries.len()),
-                digest: Some(digest),
+                digest,
             },
             block_records,
         })
     }
 }
 
-/// The size of `derived_ranges`, every range of `listing` as the node derived it, and the
-/// output the listing's proof must have: the ranges' digests folded onto `output`, the output
-/// of the proven chain the listing extends (`None` for one with no range). The proof is not
-/// looked at.
+/// The size of `listed_ranges`, the ranges of one reply, each of which the node derived as
+/// the one of `derived_ranges` at its place.
 ///
 /// # Errors
 ///
 /// [`ExtendProvenChainError::TooManyEntries`] for more entries than [`CHECKPOINT_ENTRIES`].
-pub(crate) fn listed_size_and_output(
-    verifier: &dyn ProofVerifier,
-    listing: &RangeListing,
-    mut output: Option<ProofOutput>,
+pub(crate) fn listed_size(
+    listed_ranges: &[ListedRange],
     derived_ranges: &[DerivedRange],
-) -> Result<(IntervalSize, ProofOutput), ExtendProvenChainError> {
+) -> Result<IntervalSize, ExtendProvenChainError> {
     let mut listed = IntervalSize::EMPTY;
-    for (listed_range, DerivedRange { range, .. }) in listing.ranges().iter().zip(derived_ranges) {
+    for (listed_range, DerivedRange { range, .. }) in listed_ranges.iter().zip(derived_ranges) {
         listed = listed
             .checked_plus(IntervalSize {
                 num_ranges: 1,
                 num_records: count_of(listed_range.records.len()),
                 num_entries: range.num_entries,
             })
-            .expect("a listing is within the caps of a reply, far under u64::MAX");
-        let digest = range.digest.expect("a derived range has its digest");
-        output = Some(output.map_or(digest, |chain_output| {
-            verifier.fold_output(&chain_output, &digest)
-        }));
+            .expect("the ranges of a reply are within its caps, far under u64::MAX");
     }
     if listed.num_entries > CHECKPOINT_ENTRIES {
         return Err(ExtendProvenChainError::TooManyEntries {
             num_entries: listed.num_entries,
         });
     }
-    Ok((listed, output.expect("a listing holds at least one range")))
+    Ok(listed)
+}
+
+/// The output of the chain proof that ends at the last of `digests`, the digests of
+/// consecutive ranges of which there is at least one: each folded in turn onto `output`, the
+/// output of the proven chain the first of those ranges extends (`None` for one with no
+/// range).
+pub(crate) fn output_after(
+    verifier: &dyn ProofVerifier,
+    output: Option<ProofOutput>,
+    digests: impl IntoIterator<Item = ProofOutput>,
+) -> ProofOutput {
+    digests
+        .into_iter()
+        .fold(output, |output, digest| {
+            Some(folded(verifier, output, digest))
+        })
+        .expect("a proof covers at least one range")
+}
+
+/// `output`, the output of a chain proof, with `digest`, the digest of the range after it,
+/// folded on: the output of the chain proof that ends at that range (design §8.4). The first
+/// range's digest is the output itself.
+fn folded(
+    verifier: &dyn ProofVerifier,
+    output: Option<ProofOutput>,
+    digest: ProofOutput,
+) -> ProofOutput {
+    output.map_or(digest, |chain_output| {
+        verifier.fold_output(&chain_output, &digest)
+    })
 }
 
 /// The chain proof that ends at the last of `derived_ranges`: `proof`, of format `format`,
@@ -375,6 +414,117 @@ pub(crate) struct Extension {
     num_proven_head_changes: u64,
 }
 
+/// A chain proof of a peer that ends past the node's proven chain, verified with the digests
+/// the peer gave of the ranges from that chain's end to the proof's (design §8.5). The digests
+/// then say what each of those ranges is, so the node takes them from the peer a reply at a
+/// time, checks each range against its digest and writes it, with no proof at its end until
+/// the last. Kept in memory while the peer is connected and the proven chain changes in no
+/// other way: a node that restarts, or whose peer leaves, asks for the digests again, from
+/// where its proven chain then ends. Nothing the peer does short of that makes the node verify
+/// its proof a second time.
+pub(crate) struct ProofAhead {
+    /// The peer that sent the digests and the proof. The node takes the ranges under them from
+    /// it alone, so a range that is not its digest's is that peer's doing.
+    pub(crate) peer: PeerId,
+    format: u8,
+    proof: ProofBytes,
+    /// The output the proof verified with: the digests folded onto the output the proven
+    /// chain ended with.
+    output: ProofOutput,
+    /// The digests of the ranges not taken yet, in chain order, the first that of the range
+    /// after the proven chain's end; never empty.
+    digests: VecDeque<ProofOutput>,
+    /// Whether the peer, when last asked for ranges under the proof, gave none the node took.
+    /// The proof stays for the ranges the peer gives later, but a prover does not wait for
+    /// the proven chain to reach its end ([`ProvenEndProof::NotHeld`]).
+    is_stalled: bool,
+}
+
+impl ProofAhead {
+    /// How many ranges the proof covers past the proven chain's end: at least one.
+    pub(crate) fn num_ranges_left(&self) -> usize {
+        self.digests.len()
+    }
+
+    /// Takes `derived_ranges`, the next ranges after the proven chain's end as the node
+    /// derived them, of which there is at least one, as the ranges the proof covers there: the
+    /// proof they are written under.
+    ///
+    /// # Errors
+    ///
+    /// [`ExtendProvenChainError::NotTheDigestSent`] for the first range whose digest is not
+    /// the one the peer gave for its place, or that lies past the proof's end. The proof ahead
+    /// is then gone: its peer's ranges are not the ones it gave the digests of.
+    ///
+    /// A proof ahead that covers more ranges is no longer stalled: its peer gave these.
+    pub(crate) fn matched(
+        mut self,
+        derived_ranges: &[DerivedRange],
+    ) -> Result<RangesProof, ExtendProvenChainError> {
+        for (index, derived) in derived_ranges.iter().enumerate() {
+            if self.digests.pop_front() != Some(derived.range.digest) {
+                return Err(ExtendProvenChainError::NotTheDigestSent { index });
+            }
+        }
+        Ok(if self.digests.is_empty() {
+            RangesProof::AtEnd(chain_proof_at_end(
+                self.format,
+                self.proof,
+                self.output,
+                derived_ranges,
+            ))
+        } else {
+            RangesProof::Ahead(Self {
+                is_stalled: false,
+                ..self
+            })
+        })
+    }
+}
+
+/// The verified proof that covers ranges the node writes.
+pub(crate) enum RangesProof {
+    /// The chain proof that ends at the last of them.
+    AtEnd(ChainProof),
+    /// A proof that ends past them, with the digests of the ranges between.
+    Ahead(ProofAhead),
+}
+
+impl RangesProof {
+    /// The chain proof to write at the last of the ranges, and the proof ahead to keep: one
+    /// of the two.
+    pub(crate) fn into_parts(self) -> (Option<ChainProof>, Option<ProofAhead>) {
+        match self {
+            Self::AtEnd(chain_proof) => (Some(chain_proof), None),
+            Self::Ahead(proof_ahead) => (None, Some(proof_ahead)),
+        }
+    }
+}
+
+/// A proof ahead whose proof is being verified.
+pub(crate) struct ProofAheadCheck {
+    proof_ahead: ProofAhead,
+    /// `Node::num_proven_head_changes` when the digests were folded onto the proven chain's
+    /// output.
+    num_proven_head_changes: u64,
+}
+
+/// What a node holds where its proven chain ends, for a prover, which folds its next range
+/// onto the chain proof that ends there (design §8.6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProvenEndProof {
+    /// The chain proof that ends there: the node's latest, or its last checkpoint when a
+    /// reorg left the proven chain ending there.
+    Held(ChainProof),
+    /// No chain proof yet. The node extends its proven chain under a verified proof that
+    /// ends past it (design §8.5), and holds that one once the proven chain reaches its end.
+    Ahead,
+    /// None, and none to wait for: at genesis, and where the proven chain ends at a range
+    /// whose chain proof the node does not hold. That includes a node whose proof ahead is
+    /// of a peer that gave no range under it when last asked.
+    NotHeld,
+}
+
 /// Who gave the node a listing whose proof is being verified.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ListingOrigin {
@@ -398,13 +548,36 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Sets where the node's proven chain ends: what was derived of a listing before no
-    /// longer holds ([`Extension`]).
+    /// longer holds ([`Extension`]), nor do the digests of a proof ahead, which continued the
+    /// proven chain as it was. One the ranges were written under is kept by
+    /// [`Self::proven_chain_extended`].
     pub(crate) fn set_proven_head(&mut self, proven_head: ProvenHead) {
         self.proven_head = proven_head;
         self.num_proven_head_changes = self
             .num_proven_head_changes
             .checked_add(1)
             .expect("a node's proven chain changes fewer than u64::MAX times while it runs");
+        self.proof_ahead = None;
+    }
+
+    /// Sets where the node's proven chain ends once it wrote ranges under a proof that ends
+    /// past them, `proof_ahead`, which it keeps for the ranges that follow; with `None` this
+    /// is [`Self::set_proven_head`].
+    pub(crate) fn proven_chain_extended(
+        &mut self,
+        proven_head: ProvenHead,
+        proof_ahead: Option<ProofAhead>,
+    ) {
+        self.set_proven_head(proven_head);
+        self.proof_ahead = proof_ahead;
+    }
+
+    /// The verified proof `peer` holds past the node's proven chain, if the node keeps one of
+    /// that peer.
+    pub(crate) fn proof_ahead_from(&self, peer: PeerId) -> Option<&ProofAhead> {
+        self.proof_ahead
+            .as_ref()
+            .filter(|proof_ahead| proof_ahead.peer == peer)
     }
 
     /// How many times the node's proven head was set since it started: what was derived of a
@@ -458,6 +631,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if self.interval_proof_verified(check, verifies, now) {
             return None;
         }
+        if let Some(awaited_check) = self.proofs_ahead_awaiting_verdict.remove(&check) {
+            self.proof_ahead_verified(check, awaited_check, verifies, now);
+            return None;
+        }
         let (extension, origin) = self
             .extensions_awaiting_verdict
             .remove(&check)
@@ -489,10 +666,49 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     && is_connected
                     && self.may_ask_for_proven_ranges()
                 {
-                    self.send_proven_ranges_request(peer, now);
+                    self.send_proven_ranges_request(peer, ProvenChainPart::Ranges, now);
                 }
                 None
             }
+        }
+    }
+
+    /// The verdict of the proof of `awaited_check`, a proof ahead, which the node asked for
+    /// under the name `check`. One that verifies is kept if the proven chain is still the one its
+    /// digests were folded onto and its peer is still there to give the ranges under it; the
+    /// node then goes on with what waited for it: the sync of an interval, or else the
+    /// request for the peer's ranges. One that does not verify is its peer's fault.
+    fn proof_ahead_verified(
+        &mut self,
+        check: ProofCheckId,
+        awaited_check: ProofAheadCheck,
+        verifies: bool,
+        now: u64,
+    ) {
+        let ProofAheadCheck {
+            proof_ahead,
+            num_proven_head_changes,
+        } = awaited_check;
+        let peer = proof_ahead.peer;
+        let is_connected = self.peers.contains_key(&peer);
+        let is_kept =
+            verifies && is_connected && num_proven_head_changes == self.num_proven_head_changes;
+        if is_kept {
+            self.proof_ahead = Some(proof_ahead);
+        }
+        if self.interval_proof_ahead_verified(check, verifies, now) {
+            return;
+        }
+        if !verifies {
+            if is_connected {
+                self.disconnect(
+                    peer,
+                    DisconnectReason::InvalidProvenRanges(ExtendProvenChainError::ProofRejected),
+                    now,
+                );
+            }
+        } else if is_kept && self.may_ask_for_proven_ranges() {
+            self.send_proven_ranges_request(peer, ProvenChainPart::Ranges, now);
         }
     }
 
@@ -511,7 +727,20 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             // The peer is not asked again until its answer comes: see
             // `proven_ranges_unanswered`.
             self.proven_ranges_request = None;
-            self.proven_ranges_unanswered.insert(request.peer);
+            self.proven_ranges_unanswered
+                .insert(request.peer, request.asked_for);
+        }
+        // A peer that owes an answer is not asked again, so it gives no range under a proof
+        // ahead the node holds of it. One an interval is being synced from is asked by that
+        // sync's own requests, which the answer it owes here does not hold back.
+        if let Some(peer) = self
+            .proof_ahead
+            .as_ref()
+            .map(|proof_ahead| proof_ahead.peer)
+            && self.proven_ranges_unanswered.contains_key(&peer)
+            && !self.is_syncing_interval_from(peer)
+        {
+            self.stall_proof_ahead_from(peer);
         }
         self.proven_ranges_asked_at_ip
             .retain(|_, asked_at| !ask_interval_passed(*asked_at, now));
@@ -520,7 +749,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Whether the node has ranges to ask for and may ask now: it has a verifier, is synced,
     /// holds blocks past its proven chain's end, and waits for no such reply and for the
-    /// verdict of no listing, which would move that end.
+    /// verdict of no listing, which would move that end, and of no proof ahead, under which
+    /// it would take the ranges.
     ///
     /// The node extends its proven chain over blocks it holds only
     /// ([`Self::extend_proven_chain`]): one that is behind syncs the blocks first, by their
@@ -529,6 +759,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.proof_verifier.is_some()
             && self.proven_ranges_request.is_none()
             && self.extensions_awaiting_verdict.is_empty()
+            && self.proofs_ahead_awaiting_verdict.is_empty()
             && self.is_synced()
             && self.chain.head().height > self.proven_head.end_height
     }
@@ -549,7 +780,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .iter()
             .filter(|(peer, state)| {
                 state.is_handshaken()
-                    && !self.proven_ranges_unanswered.contains(peer)
+                    && !self.proven_ranges_unanswered.contains_key(peer)
                     && self
                         .proven_ranges_asked_at_ip
                         .get(&state.ip)
@@ -560,11 +791,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         else {
             return;
         };
-        self.send_proven_ranges_request(peer, now);
+        self.send_proven_ranges_request(peer, ProvenChainPart::Ranges, now);
     }
 
-    /// Sends `peer` the request for the ranges after the node's proven chain.
-    fn send_proven_ranges_request(&mut self, peer: PeerId, now: u64) {
+    /// Sends `peer` the request for `part` of what follows the node's proven chain. The
+    /// digests have as long to come as a reply of an interval's sync: theirs can be a bulk
+    /// one, of up to about 34 MB.
+    fn send_proven_ranges_request(&mut self, peer: PeerId, part: ProvenChainPart, now: u64) {
         let after = self.proven_head.end;
         self.proven_ranges_asked_at.insert(peer, now);
         let ip = self
@@ -573,40 +806,134 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .expect("a request goes to a connected peer: one chosen among them, or one whose reply is being handled")
             .ip;
         self.proven_ranges_asked_at_ip.insert(ip, now);
+        let (timeout_secs, message) = match part {
+            ProvenChainPart::Ranges => {
+                (PROOF_REQUEST_TIMEOUT_SECS, Message::GetProvenRanges(after))
+            }
+            ProvenChainPart::Digests => {
+                (INTERVAL_REPLY_TIMEOUT_SECS, Message::GetRangeDigests(after))
+            }
+        };
         self.proven_ranges_request = Some(ProvenRangesRequest {
             peer,
+            asked_for: part,
             after,
-            deadline: now.saturating_add(PROOF_REQUEST_TIMEOUT_SECS),
+            // A local deadline, which decides no block and no state: saturating at `u64::MAX`
+            // only makes it never come.
+            deadline: now.saturating_add(timeout_secs),
         });
-        self.send(peer, Message::GetProvenRanges(after));
+        self.send(peer, message);
+    }
+
+    /// The request `peer` answers with a reply of `part`, which then waits no more; `None`
+    /// for a reply the node does not wait for from that peer: one it never asked for, or the
+    /// late answer to a request it gave up, after which the peer can be asked again.
+    fn take_proven_ranges_request(
+        &mut self,
+        peer: PeerId,
+        part: ProvenChainPart,
+    ) -> Option<ProvenRangesRequest> {
+        let request = self
+            .proven_ranges_request
+            .take_if(|request| request.peer == peer && request.asked_for == part);
+        if request.is_none() && self.proven_ranges_unanswered.get(&peer) == Some(&part) {
+            self.proven_ranges_unanswered.remove(&peer);
+        }
+        request
     }
 
     /// Design §8.5, a `ProvenRanges` reply. One the node does not wait for from this peer is
-    /// ignored: one it never asked for, or the late answer to a request it gave up, after
-    /// which the peer can be asked again. The node derives what a listing must prove
-    /// ([`Self::derive_extension`]) and asks for the proof to be verified; once it is
+    /// ignored ([`Self::take_proven_ranges_request`]). The node derives what a listing must
+    /// prove ([`Self::derive_extension`]) and asks for the proof to be verified; once it is
     /// ([`Self::proof_verified`]) the listing extends the proven chain and that peer is asked
-    /// again at once: a reply is one interval, and more may follow. One that is the
-    /// listing's fault ([`ExtendProvenChainError::is_the_listing_s_fault`]) disconnects the
-    /// peer, and any other costs nothing.
+    /// again at once: a reply is one interval, and more may follow. Ranges that come without
+    /// a proof wait for one: the node asks the peer for the digests of its ranges up to its
+    /// next proof ([`Self::on_range_digests`]). Once it holds that proof ahead, the peer's
+    /// ranges extend the proven chain at once, under it, whether they come with a proof or
+    /// not ([`Self::extend_under_proof_ahead`]); a reply of that peer that does not extend it
+    /// leaves the proof ahead stalled ([`Self::stall_proof_ahead_from`]). A reply that is its
+    /// sender's fault
+    /// ([`ExtendProvenChainError::is_the_listing_s_fault`]) disconnects the peer, and any
+    /// other costs it nothing.
     pub(crate) fn on_proven_ranges(&mut self, peer: PeerId, reply: ProvenRangesReply, now: u64) {
         if self.on_interval_listing(peer, &reply, now) {
             return;
         }
-        let Some(request) = self
-            .proven_ranges_request
-            .filter(|request| request.peer == peer)
-        else {
-            self.proven_ranges_unanswered.remove(&peer);
+        let Some(request) = self.take_proven_ranges_request(peer, ProvenChainPart::Ranges) else {
             return;
         };
-        self.proven_ranges_request = None;
-        let ProvenRangesReply::Ranges(listing) = reply else {
+        if let Err(error) = self.take_proven_ranges(peer, request.after, &reply, now)
+            && error.is_the_listing_s_fault()
+        {
+            self.disconnect(peer, DisconnectReason::InvalidProvenRanges(error), now);
+        }
+    }
+
+    /// Takes `reply`, the answer of `peer` to the request for the ranges after the block
+    /// `after`, as [`Self::on_proven_ranges`] says, and asks for what comes next.
+    ///
+    /// # Errors
+    ///
+    /// [`ExtendProvenChainError`] for ranges that do not extend the proven chain.
+    fn take_proven_ranges(
+        &mut self,
+        peer: PeerId,
+        after: BlockHash,
+        reply: &ProvenRangesReply,
+        now: u64,
+    ) -> Result<(), ExtendProvenChainError> {
+        let (listed_ranges, listing) = match reply {
+            ProvenRangesReply::Nothing => {
+                // The peer lists nothing where the node holds a proof ahead of it: it has
+                // none of those ranges to give now.
+                self.stall_proof_ahead_from(peer);
+                return Ok(());
+            }
+            ProvenRangesReply::Ranges(listing) => (listing.ranges(), Some(listing)),
+            ProvenRangesReply::WithoutProof(ranges) => (ranges.as_slice(), None),
+        };
+        if let Some(proof_ahead) = self.proof_ahead_from(peer) {
+            // The peer lists to the next proof it holds now, which may end past the one the
+            // node verified: it dropped that one since (design §8.7). The ranges past it wait
+            // for the digests of the next.
+            let num_ranges_taken = listed_ranges.len().min(proof_ahead.num_ranges_left());
+            if let Err(error) =
+                self.extend_under_proof_ahead(after, &listed_ranges[..num_ranges_taken])
+            {
+                self.stall_proof_ahead_from(peer);
+                return Err(error);
+            }
+            // More ranges may follow, under this proof or past it.
+            if self.may_ask_for_proven_ranges() {
+                self.send_proven_ranges_request(peer, ProvenChainPart::Ranges, now);
+            }
+        } else if let Some(listing) = listing {
+            let extension = self.derive_extension(after, listing)?;
+            self.await_verdict(extension, ListingOrigin::Peer(peer));
+        } else {
+            self.send_proven_ranges_request(peer, ProvenChainPart::Digests, now);
+        }
+        Ok(())
+    }
+
+    /// Design §8.5, a `RangeDigests` reply. One the node does not wait for from this peer is
+    /// ignored ([`Self::take_proven_ranges_request`]). The node folds the digests onto the
+    /// output its proven chain ends with and asks for the proof to be verified with the
+    /// result; once it is ([`Self::proof_verified`]) it keeps the proof and the digests, and
+    /// asks the peer for the ranges under them.
+    pub(crate) fn on_range_digests(&mut self, peer: PeerId, reply: RangeDigestsReply, now: u64) {
+        if self.on_interval_digests(peer, &reply, now) {
+            return;
+        }
+        let Some(request) = self.take_proven_ranges_request(peer, ProvenChainPart::Digests) else {
             return;
         };
-        match self.derive_extension(request.after, &listing) {
-            Ok(extension) => {
-                self.await_verdict(extension, ListingOrigin::Peer(peer));
+        let RangeDigestsReply::Digests(listing) = reply else {
+            return;
+        };
+        match self.fold_proof_ahead(peer, request.after, &listing) {
+            Ok(proof_ahead) => {
+                self.await_proof_ahead_verdict(proof_ahead);
             }
             Err(error) if error.is_the_listing_s_fault() => {
                 self.disconnect(peer, DisconnectReason::InvalidProvenRanges(error), now);
@@ -615,7 +942,98 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// Forgets what the node keeps of a peer that is gone for asking it for proven ranges.
+    /// What `listing`, the digests `peer` gave of its ranges after the block `after` with the
+    /// proof that ends at the last of them, makes if that proof verifies: the proof ahead,
+    /// with the output the proof must have, which is the digests folded onto the output the
+    /// node's proven chain ends with. Nothing is kept.
+    ///
+    /// # Errors
+    ///
+    /// [`ExtendProvenChainError::NoVerifier`], [`ExtendProvenChainError::WrongFormat`], and
+    /// [`ExtendProvenChainError::NotAtProvenEnd`] if the proven chain no longer ends at
+    /// `after`.
+    pub(crate) fn fold_proof_ahead(
+        &self,
+        peer: PeerId,
+        after: BlockHash,
+        listing: &DigestListing,
+    ) -> Result<ProofAhead, ExtendProvenChainError> {
+        let verifier = self
+            .proof_verifier
+            .as_deref()
+            .ok_or(ExtendProvenChainError::NoVerifier)?;
+        if listing.format() != verifier.format() {
+            return Err(ExtendProvenChainError::WrongFormat {
+                found: listing.format(),
+            });
+        }
+        let proven_end = self.proven_head.end;
+        if after != proven_end {
+            return Err(ExtendProvenChainError::NotAtProvenEnd { proven_end });
+        }
+        let digests: VecDeque<ProofOutput> = listing.digests().iter().copied().collect();
+        Ok(ProofAhead {
+            peer,
+            format: listing.format(),
+            proof: listing.proof().clone(),
+            output: output_after(
+                verifier,
+                self.output_at_proven_end(verifier),
+                digests.iter().copied(),
+            ),
+            digests,
+            is_stalled: false,
+        })
+    }
+
+    /// Asks for the proof of `proof_ahead` to be verified, and keeps it aside until the
+    /// verdict comes ([`Self::proof_verified`]). Returns the name of that check.
+    pub(crate) fn await_proof_ahead_verdict(&mut self, proof_ahead: ProofAhead) -> ProofCheckId {
+        let check = self.ask_for_verdict(proof_ahead.proof.clone(), proof_ahead.output);
+        self.proofs_ahead_awaiting_verdict.insert(
+            check,
+            ProofAheadCheck {
+                proof_ahead,
+                num_proven_head_changes: self.num_proven_head_changes,
+            },
+        );
+        check
+    }
+
+    /// Extends the proven chain from its end, `after`, by `listed_ranges`, of which there is
+    /// at least one and no more than the proof ahead the node holds covers. Each is derived
+    /// from the node's own blocks and must have the digest the peer gave for its place; they
+    /// are then written, with the proof itself as the chain proof if they reach its end.
+    ///
+    /// # Errors
+    ///
+    /// [`ExtendProvenChainError`], with nothing written. The proof ahead stays, but for
+    /// [`ExtendProvenChainError::NotTheDigestSent`]: ranges that are not the ones its peer
+    /// gave the digests of end it.
+    ///
+    /// # Panics
+    ///
+    /// If the node holds no proof ahead.
+    fn extend_under_proof_ahead(
+        &mut self,
+        after: BlockHash,
+        listed_ranges: &[ListedRange],
+    ) -> Result<(), ExtendProvenChainError> {
+        let derived_ranges = self.derive_ranges(after, listed_ranges)?;
+        let listed = listed_size(listed_ranges, &derived_ranges)?;
+        let proof_ahead = self
+            .proof_ahead
+            .take()
+            .expect("the caller found the proof ahead of the peer that sent the ranges");
+        let (chain_proof, proof_ahead) = proof_ahead.matched(&derived_ranges)?.into_parts();
+        let (ops, proven_head) = self.proven_chain_writes(derived_ranges, listed, chain_proof);
+        self.storage.write(ops);
+        self.proven_chain_extended(proven_head, proof_ahead);
+        Ok(())
+    }
+
+    /// Forgets what the node keeps of a peer that is gone for asking it for proven ranges,
+    /// its proof ahead included: the ranges under it were that peer's to give.
     pub(crate) fn forget_proven_ranges_peer(&mut self, peer: PeerId) {
         self.proven_ranges_asked_at.remove(&peer);
         self.proven_ranges_unanswered.remove(&peer);
@@ -624,6 +1042,21 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .is_some_and(|request| request.peer == peer)
         {
             self.proven_ranges_request = None;
+        }
+        if self.proof_ahead_from(peer).is_some() {
+            self.proof_ahead = None;
+        }
+    }
+
+    /// Marks the proof ahead the node holds of `peer`, if it holds one of that peer, as
+    /// stalled: asked for ranges, the peer gave none the node took under it. The proof was
+    /// verified and nothing contradicts it, so it stays, and the ranges the peer gives later
+    /// are taken under it with no second verification; only a prover stops waiting for it.
+    pub(crate) fn stall_proof_ahead_from(&mut self, peer: PeerId) {
+        if let Some(proof_ahead) = &mut self.proof_ahead
+            && proof_ahead.peer == peer
+        {
+            proof_ahead.is_stalled = true;
         }
     }
 
@@ -693,6 +1126,38 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 found: listing.format(),
             });
         }
+        let derived_ranges = self.derive_ranges(after, listing.ranges())?;
+        let listed = listed_size(listing.ranges(), &derived_ranges)?;
+        Ok(Extension {
+            format: listing.format(),
+            proof: listing.proof().clone(),
+            output: output_after(
+                verifier,
+                self.output_at_proven_end(verifier),
+                derived_ranges.iter().map(|derived| derived.range.digest),
+            ),
+            derived_ranges,
+            listed,
+            num_proven_head_changes: self.num_proven_head_changes,
+        })
+    }
+
+    /// `listed_ranges`, the first of which starts after the block `after`, each as the node
+    /// derives it from its own blocks ([`Self::derive_range`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ExtendProvenChainError`]: the node has no verifier, its proven chain does not end at
+    /// `after` or ends off its current chain, or a range does not derive.
+    fn derive_ranges(
+        &self,
+        after: BlockHash,
+        listed_ranges: &[ListedRange],
+    ) -> Result<Vec<DerivedRange>, ExtendProvenChainError> {
+        let verifier = self
+            .proof_verifier
+            .as_deref()
+            .ok_or(ExtendProvenChainError::NoVerifier)?;
         let head = self.proven_head;
         if after != head.end {
             return Err(ExtendProvenChainError::NotAtProvenEnd {
@@ -704,10 +1169,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 proven_end: head.end,
             });
         }
-        let output = self.output_at_proven_end(verifier)?;
-        let mut derived_ranges = Vec::with_capacity(listing.ranges().len());
+        let mut derived_ranges = Vec::with_capacity(listed_ranges.len());
         let (mut range_start, mut range_start_height) = (head.end, head.end_height);
-        for (index, listed_range) in listing.ranges().iter().enumerate() {
+        for (index, listed_range) in listed_ranges.iter().enumerate() {
             let derived = self.derive_range(
                 verifier,
                 index,
@@ -718,15 +1182,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             (range_start, range_start_height) = (derived.range.last, derived.range.last_height);
             derived_ranges.push(derived);
         }
-        let (listed, output) = listed_size_and_output(verifier, listing, output, &derived_ranges)?;
-        Ok(Extension {
-            format: listing.format(),
-            proof: listing.proof().clone(),
-            output,
-            derived_ranges,
-            listed,
-            num_proven_head_changes: self.num_proven_head_changes,
-        })
+        Ok(derived_ranges)
     }
 
     /// Writes `extension`, whose proof verified, if the node's chain is still the one it was
@@ -756,23 +1212,32 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             extension.output,
             &extension.derived_ranges,
         );
-        let (ops, proven_head) =
-            self.proven_chain_writes(extension.derived_ranges, extension.listed, chain_proof);
+        let (ops, proven_head) = self.proven_chain_writes(
+            extension.derived_ranges,
+            extension.listed,
+            Some(chain_proof),
+        );
         self.storage.write(ops);
         self.set_proven_head(proven_head);
         Ok(())
     }
 
-    /// The writes that extend the proven chain by `derived_ranges`, whose size is `listed`,
-    /// under `chain_proof`, the verified chain proof that ends at the last of them; and the
-    /// proven head once they are written. The chain proof this one replaces ends the interval
-    /// so far: it is kept as a checkpoint if the new ranges do not fit that interval, and
-    /// they then start the next one.
+    /// The writes that extend the proven chain by `derived_ranges`, of which there is at
+    /// least one and whose size is `listed`, and the proven head once they are written.
+    /// `chain_proof` is the verified chain proof that ends at the last of them, or `None` for
+    /// ranges under a proof that ends past them ([`ProofAhead`]): the proven chain then ends
+    /// where the node holds no chain proof.
+    ///
+    /// The chain proof at the end so far ends the interval so far. It is kept as a checkpoint
+    /// if the new ranges do not fit that interval, and they then start the next one. It is
+    /// also kept, whatever its interval holds, when no chain proof replaces it: it is then
+    /// the last proof the node holds until the proven chain reaches the proof ahead. A node
+    /// set to keep at most some checkpoints drops its oldest in the write that makes one.
     pub(crate) fn proven_chain_writes(
         &self,
         derived_ranges: Vec<DerivedRange>,
         listed: IntervalSize,
-        chain_proof: ChainProof,
+        chain_proof: Option<ChainProof>,
     ) -> (Vec<WriteOp>, ProvenHead) {
         let head = self.proven_head;
         let mut ops = Vec::new();
@@ -780,9 +1245,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .storage
             .chain_proof()
             .filter(|replaced| replaced.last == head.end);
+        let ends_at_checkpoint = match chain_proof {
+            Some(_) => head.since_checkpoint.ends_at_checkpoint_before(listed),
+            // An interval with no range ends at a checkpoint already.
+            None => !head.since_checkpoint.is_empty(),
+        };
         let since_checkpoint = match replaced {
-            Some(replaced) if head.since_checkpoint.ends_at_checkpoint_before(listed) => {
-                ops.extend(self.digest_drops_at_a_new_checkpoint());
+            Some(replaced) if ends_at_checkpoint => {
+                ops.extend(self.checkpoint_drops_at_a_new_checkpoint());
                 ops.push(WriteOp::PutCheckpoint {
                     chain_proof: replaced,
                 });
@@ -793,6 +1263,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 .checked_plus(listed)
                 .expect("an interval grows by one reply's counts at a time, far under u64::MAX"),
         };
+        let last = derived_ranges
+            .last()
+            .expect("the proven chain is extended by at least one range")
+            .range;
         for derived in derived_ranges {
             ops.push(WriteOp::PutProvenRange {
                 range: derived.range,
@@ -807,12 +1281,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     }),
             );
         }
+        // The latest chain proof is the one at the proven chain's end, or none.
+        ops.push(match chain_proof {
+            Some(chain_proof) => WriteOp::PutChainProof { chain_proof },
+            None => WriteOp::DeleteChainProof,
+        });
         let proven_head = ProvenHead {
-            end: chain_proof.last,
-            end_height: chain_proof.last_height,
+            end: last.last,
+            end_height: last.last_height,
             since_checkpoint,
         };
-        ops.push(WriteOp::PutChainProof { chain_proof });
         (ops, proven_head)
     }
 
@@ -885,16 +1363,29 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.replaced_signatures_to = (range_start, range_start_height);
     }
 
-    /// The chain proof that ends where the node's proven chain does, if it holds one: its
-    /// latest chain proof, or its last checkpoint when a reorg left the proven chain ending
-    /// there (design §8.6). `None` at genesis, and where the proven chain ends at a range
-    /// whose chain proof the node replaced or dropped.
-    pub fn proven_end_proof(&self) -> Option<ChainProof> {
+    /// What the node holds where its proven chain ends ([`ProvenEndProof`]): the chain proof
+    /// that ends there, which is its latest chain proof, or its last checkpoint when a reorg
+    /// left the proven chain ending there (design §8.6); or none, which a node that takes
+    /// ranges under a proof that ends past them tells apart from one with no proof to wait
+    /// for.
+    pub fn proven_end_proof(&self) -> ProvenEndProof {
         let end = self.proven_head.end;
-        self.storage
+        let held_chain_proof = self
+            .storage
             .chain_proof()
             .filter(|chain_proof| chain_proof.last == end)
-            .or_else(|| last_checkpoint(&self.storage).filter(|checkpoint| checkpoint.last == end))
+            .or_else(|| last_checkpoint(&self.storage).filter(|checkpoint| checkpoint.last == end));
+        match held_chain_proof {
+            Some(chain_proof) => ProvenEndProof::Held(chain_proof),
+            None if self
+                .proof_ahead
+                .as_ref()
+                .is_some_and(|proof_ahead| !proof_ahead.is_stalled) =>
+            {
+                ProvenEndProof::Ahead
+            }
+            None => ProvenEndProof::NotHeld,
+        }
     }
 
     /// Takes the node's proven chain back to its last checkpoint, or to genesis if it has
@@ -926,9 +1417,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// write that disconnects the head, the block at `height`: none for a block above the
     /// proven chain's end. Otherwise the range that holds the block goes, and every range
     /// after it, with their records; so do the latest chain proof and the checkpoints that
-    /// end at or above the block. The ranges below stay up to the first, after the last
-    /// checkpoint left, that has lost its digest: the node cannot compute the output past
-    /// it. The caller rebuilds the proven head once the write is done.
+    /// end at or above the block. The ranges below stay: each keeps its digest, so the node
+    /// computes the output its proven chain then ends with from the last checkpoint left, or
+    /// from genesis. The caller rebuilds the proven head once the write is done.
     pub(crate) fn proven_drops_at_disconnect(&self, height: Height) -> Vec<WriteOp> {
         if height > self.proven_head.end_height {
             return Vec::new();
@@ -957,12 +1448,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 || (self.chain.genesis_hash(), Height::GENESIS),
                 |checkpoint| (checkpoint.last, checkpoint.last_height),
             );
-        // The ranges that stay: below the block, each with its digest.
+        // The ranges that stay: those below the block.
         while let Some(range) = self.storage.proven_range(range_start) {
-            if range.last_height >= height
-                || range.last_height <= range_start_height
-                || range.digest.is_none()
-            {
+            if range.last_height >= height || range.last_height <= range_start_height {
                 break;
             }
             (range_start, range_start_height) = (range.last, range.last_height);
@@ -1082,91 +1570,151 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// The output of the chain proof that ends where the node's proven chain does; `None` for
     /// a node with no range. It is the output of the node's latest chain proof when that one
-    /// ends there, and otherwise the output of its last checkpoint with the digests of the
-    /// ranges after it folded on.
-    pub(crate) fn output_at_proven_end(
-        &self,
-        verifier: &dyn ProofVerifier,
-    ) -> Result<Option<ProofOutput>, ExtendProvenChainError> {
+    /// ends there, and otherwise the output of its last checkpoint, or none at genesis, with
+    /// the digests of the ranges after it folded on: one read per range, of as many ranges as
+    /// the proven chain holds past that checkpoint.
+    pub(crate) fn output_at_proven_end(&self, verifier: &dyn ProofVerifier) -> Option<ProofOutput> {
         let head = self.proven_head;
         if let Some(chain_proof) = self.storage.chain_proof()
             && chain_proof.last == head.end
         {
-            return Ok(Some(chain_proof.output));
+            return Some(chain_proof.output);
         }
         let (mut output, mut range_start) = last_checkpoint(&self.storage).map_or_else(
             || (None, self.chain.genesis_hash()),
             |checkpoint| (Some(checkpoint.output), checkpoint.last),
         );
         while range_start != head.end {
-            let range = self
-                .storage
-                .proven_range(range_start)
-                .ok_or(ExtendProvenChainError::NoOutputToFoldOnto)?;
-            let digest = range
-                .digest
-                .ok_or(ExtendProvenChainError::NoOutputToFoldOnto)?;
-            output = Some(output.map_or(digest, |chain_output| {
-                verifier.fold_output(&chain_output, &digest)
-            }));
+            let range = self.storage.proven_range(range_start).expect(
+                "the proven chain ends at the last of the ranges that follow one another from \
+                 the last checkpoint, or from genesis",
+            );
+            output = Some(folded(verifier, output, range.digest));
             range_start = range.last;
         }
-        Ok(output)
+        output
     }
 
-    /// The writes that drop the digests a node stops keeping when it makes a new checkpoint
-    /// (design §8.4). Call the node's checkpoints so far `C1`, …, `Cn`, and the new one
-    /// `Cn+1`. A node keeps a digest for each range after the checkpoint before its last:
-    /// with `Cn+1` the last, that is each range after `Cn`. So every range up to `Cn` loses
-    /// its digest here. Those up to `Cn-1` lost theirs when `Cn` was made, which leaves the
-    /// ranges after `Cn-1` up to `Cn`: the walk starts at `Cn-1`, or at genesis without one,
-    /// and stops at `Cn`.
-    fn digest_drops_at_a_new_checkpoint(&self) -> Vec<WriteOp> {
-        let checkpoint_heights = self.storage.checkpoint_heights();
-        let Some((last_height, earlier_heights)) = checkpoint_heights.split_last() else {
+    /// The writes that drop the checkpoints a node stops keeping when it makes a new one
+    /// (design §8.7): for a node set to keep at most some ([`NodeConfig::checkpoint_cap`]),
+    /// its oldest, so that with the new one it holds the cap at most. None for a node that
+    /// keeps every checkpoint. The checkpoint before the new one always stays: a reorg that
+    /// reverts the new one leaves the node a proof to serve its ranges under.
+    ///
+    /// [`NodeConfig::checkpoint_cap`]: crate::config::NodeConfig::checkpoint_cap
+    fn checkpoint_drops_at_a_new_checkpoint(&self) -> Vec<WriteOp> {
+        let Some(cap) = self.config.checkpoint_cap else {
             return Vec::new();
         };
-        let mut range_start = earlier_heights.last().map_or_else(
-            || self.chain.genesis_hash(),
-            |height| checkpoint_at(&self.storage, *height).last,
-        );
-        let mut ops = Vec::new();
-        while let Some(range) = self.storage.proven_range(range_start) {
-            if range.last_height > *last_height {
-                break;
-            }
-            if range.digest.is_some() {
-                ops.push(WriteOp::PutProvenRange {
-                    range: ProvenRange {
-                        digest: None,
-                        ..range
-                    },
-                });
-            }
-            range_start = range.last;
-        }
-        ops
+        // The new checkpoint is one of those the cap counts.
+        let num_others_kept = cap
+            .get()
+            .checked_sub(1)
+            .expect("a cap is at least two checkpoints");
+        self.storage
+            .checkpoint_heights()
+            .into_iter()
+            .rev()
+            .skip(num_others_kept)
+            .map(|last_height| WriteOp::DeleteCheckpoint { last_height })
+            .collect()
     }
 
     /// Design §8.5, serving `GetProvenRanges(after)`: the ranges of the node's proven chain
-    /// from the one that starts after `after` to its next checkpoint, or to its latest chain
-    /// proof if no checkpoint lies ahead, with their records and that proof; nothing if it
-    /// cannot list exactly that.
+    /// from the one that starts after `after` to the next checkpoint it holds, or to its
+    /// latest chain proof if no checkpoint lies ahead, with their records and that proof; the
+    /// first of them without the proof where one reply does not hold them all; nothing if it
+    /// cannot list that.
     pub(crate) fn on_get_proven_ranges(&mut self, peer: PeerId, after: BlockHash) {
         let reply = self
             .proven_ranges_after(after)
-            .map_or(ProvenRangesReply::Nothing, ProvenRangesReply::Ranges);
+            .unwrap_or(ProvenRangesReply::Nothing);
         self.send(peer, Message::ProvenRanges(reply));
     }
 
-    /// The listing [`Self::on_get_proven_ranges`] sends; `None` where the node has none to
-    /// send. It reads at most the ranges and the records of one reply.
-    fn proven_ranges_after(&self, after: BlockHash) -> Option<RangeListing> {
+    /// Design §8.5, serving `GetRangeDigests(after)`: the digest of each range of the node's
+    /// proven chain from the one that starts after `after` to the next checkpoint it holds,
+    /// or to its latest chain proof if no checkpoint lies ahead, and that proof; nothing if
+    /// it cannot list exactly that within a reply.
+    pub(crate) fn on_get_range_digests(&mut self, peer: PeerId, after: BlockHash) {
+        let reply = self
+            .range_digests_after(after, MAX_RANGE_DIGESTS_PER_REPLY)
+            .map_or(RangeDigestsReply::Nothing, RangeDigestsReply::Digests);
+        self.send(peer, Message::RangeDigests(reply));
+    }
+
+    /// The reply [`Self::on_get_proven_ranges`] sends; `None` where the node has nothing to
+    /// list. A node that dropped the checkpoint an interval ended at (design §8.7) holds no
+    /// proof nearer than the one after it, and the ranges up to that one may pass what the
+    /// asker takes in one reply: it refuses a listing of more entries than an interval's, as
+    /// its sender's fault. The node then sends the ranges that fit, without the proof. It
+    /// reads at most the ranges and the records of one reply, and of one range more.
+    fn proven_ranges_after(&self, after: BlockHash) -> Option<ProvenRangesReply> {
+        let (after_height, end) = self.next_proof_after(after)?;
+        let mut ranges = Vec::new();
+        let mut listed = IntervalSize::EMPTY;
+        let (mut range_start, mut range_start_height) = (after, after_height);
+        while range_start != end.last {
+            let range = self.range_toward(&end, range_start, range_start_height)?;
+            let mut records = Vec::new();
+            for height in range_start_height.0 + 1..=range.last_height.0 {
+                let block_hash = self.storage.main_chain_at(Height(height))?;
+                records.extend(self.storage.block_records(block_hash)?);
+            }
+            // Counts past `u64::MAX` are past every cap of a reply.
+            let Some(with_range) = listed
+                .checked_plus(IntervalSize {
+                    num_ranges: 1,
+                    num_records: count_of(records.len()),
+                    num_entries: range.num_entries,
+                })
+                .filter(IntervalSize::fits_one_reply)
+            else {
+                // A range a node wrote came in one reply, so the first always fits.
+                return ListedRanges::new(ranges)
+                    .ok()
+                    .map(ProvenRangesReply::WithoutProof);
+            };
+            listed = with_range;
+            ranges.push(ListedRange {
+                last: range.last,
+                records,
+            });
+            (range_start, range_start_height) = (range.last, range.last_height);
+        }
+        RangeListing::new(ranges, end.format, end.proof)
+            .ok()
+            .map(ProvenRangesReply::Ranges)
+    }
+
+    /// The listing [`Self::on_get_range_digests`] sends, of at most `max_digests` digests;
+    /// `None` where the node has none to send, which includes more ranges up to its next
+    /// proof than that. It reads the row of each range and the current chain's block at its
+    /// end, of at most `max_digests` ranges.
+    fn range_digests_after(&self, after: BlockHash, max_digests: usize) -> Option<DigestListing> {
+        let (after_height, end) = self.next_proof_after(after)?;
+        let mut digests = Vec::new();
+        let (mut range_start, mut range_start_height) = (after, after_height);
+        while range_start != end.last {
+            if digests.len() == max_digests {
+                return None;
+            }
+            let range = self.range_toward(&end, range_start, range_start_height)?;
+            digests.push(range.digest);
+            (range_start, range_start_height) = (range.last, range.last_height);
+        }
+        DigestListing::new(digests, end.format, end.proof).ok()
+    }
+
+    /// The height of `after` and the proof the node serves the ranges after it under: the
+    /// first checkpoint it holds that ends past `after`, or its latest chain proof if no
+    /// checkpoint lies ahead. `None` if `after` is not a block of its current chain, or it
+    /// holds no proof that ends past it.
+    fn next_proof_after(&self, after: BlockHash) -> Option<(Height, ChainProof)> {
         let after_height = self.chain.get(after)?.height;
         if !self.is_on_current_chain(after, after_height) {
             return None;
         }
-        // Where the listing ends: the first checkpoint past `after`, or the latest chain proof.
         let next_checkpoint = self
             .storage
             .checkpoint_heights()
@@ -1178,37 +1726,23 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 .chain_proof()
                 .filter(|chain_proof| chain_proof.last_height > after_height)
         })?;
-        let mut ranges = Vec::new();
-        let mut num_records = 0;
-        let (mut range_start, mut range_start_height) = (after, after_height);
-        while range_start != end.last {
-            if ranges.len() == MAX_PROVEN_RANGES_PER_REPLY {
-                return None;
-            }
-            let range = self.storage.proven_range(range_start)?;
-            // Each range goes forward, on the current chain, and none passes the proof's end.
-            if range.last_height <= range_start_height
-                || range.last_height > end.last_height
-                || !self.is_on_current_chain(range.last, range.last_height)
-            {
-                return None;
-            }
-            let mut records = Vec::new();
-            for height in range_start_height.0 + 1..=range.last_height.0 {
-                let block_hash = self.storage.main_chain_at(Height(height))?;
-                records.extend(self.storage.block_records(block_hash)?);
-            }
-            num_records += records.len();
-            if num_records > MAX_RECORDS_PER_REPLY {
-                return None;
-            }
-            ranges.push(ListedRange {
-                last: range.last,
-                records,
-            });
-            (range_start, range_start_height) = (range.last, range.last_height);
-        }
-        RangeListing::new(ranges, end.format, end.proof).ok()
+        Some((after_height, end))
+    }
+
+    /// The range that starts after the block `range_start`, at `range_start_height`, if it is
+    /// one the node serves under the proof `end`: it goes forward, ends on the current chain,
+    /// and does not pass the proof's end.
+    fn range_toward(
+        &self,
+        end: &ChainProof,
+        range_start: BlockHash,
+        range_start_height: Height,
+    ) -> Option<ProvenRange> {
+        self.storage.proven_range(range_start).filter(|range| {
+            range.last_height > range_start_height
+                && range.last_height <= end.last_height
+                && self.is_on_current_chain(range.last, range.last_height)
+        })
     }
 
     /// Whether the current chain's block at `height` is `block_hash`.

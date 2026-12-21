@@ -18,6 +18,7 @@ use starknet_pq_api::node_build::NodeBuild;
 use starknet_pq_ledger_core::TransactionVersion;
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_net::unix_clock::now_secs;
+use starknet_pq_p2p::checkpoint_cap::CheckpointCap;
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage};
 use starknet_pq_p2p::units::Height;
@@ -98,6 +99,10 @@ pub struct DevnetConfig {
     ///
     /// [`NodeConfig::replace_proven_signatures`]: starknet_pq_p2p::config::NodeConfig::replace_proven_signatures
     pub replace_proven_signatures: bool,
+    /// The node's [`NodeConfig::checkpoint_cap`].
+    ///
+    /// [`NodeConfig::checkpoint_cap`]: starknet_pq_p2p::config::NodeConfig::checkpoint_cap
+    pub checkpoint_cap: Option<CheckpointCap>,
 }
 
 /// A launched devnet process: the real producer's node, and the transaction simulator's wallet
@@ -267,6 +272,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
             .params
             .node_config(accounts.genesis_accounts(), config.relay_txs, producer);
     node_config.replace_proven_signatures = config.replace_proven_signatures;
+    node_config.checkpoint_cap = config.checkpoint_cap;
     let rules = config.params.rules();
     let run = RunConfig {
         listen: config.listen,

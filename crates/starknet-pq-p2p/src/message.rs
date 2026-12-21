@@ -8,6 +8,7 @@ use crate::hash::{BlockHash, TxHash};
 use crate::proven_ranges_reply::{
     MAX_PROVEN_RANGES_PER_REPLY, MAX_RECORDS_PER_REPLY, ProvenRangesReply,
 };
+use crate::range_digests_reply::{MAX_RANGE_DIGESTS_PER_REPLY, RangeDigestsReply};
 use crate::transaction::{MAX_TX_BODY_BYTES, Transaction, TxBody};
 use crate::tx_list_entry::TxListEntry;
 use crate::units::{NetworkId, ProtocolVersion};
@@ -254,6 +255,11 @@ pub enum Message {
     /// with its hash in `not_found`, and with no copy of other keys. At most
     /// [`MAX_TX_HASHES_PER_REQUEST`] entries.
     GetListedTxs(Vec<TxListEntry>),
+    /// The digest of each range of the replier's proven chain that starts after this block, up
+    /// to its next checkpoint or its latest chain proof, with that proof (design §8.5): for a
+    /// node whose `ProvenRanges` reply came without a proof.
+    GetRangeDigests(BlockHash),
+    RangeDigests(RangeDigestsReply),
 }
 
 impl Message {
@@ -271,19 +277,23 @@ impl Message {
     const GET_PROVEN_RANGES_TAG: u8 = 11;
     const PROVEN_RANGES_TAG: u8 = 12;
     const GET_LISTED_TXS_TAG: u8 = 13;
+    const GET_RANGE_DIGESTS_TAG: u8 = 14;
+    const RANGE_DIGESTS_TAG: u8 = 15;
 
     /// The connection this message travels on.
     pub const fn channel(&self) -> Channel {
         match self {
-            Self::Txs(_) | Self::BlockTxHashes(_) | Self::Bodies(_) | Self::ProvenRanges(_) => {
-                Channel::Bulk
-            }
+            Self::Txs(_)
+            | Self::BlockTxHashes(_)
+            | Self::Bodies(_)
+            | Self::ProvenRanges(_)
+            | Self::RangeDigests(_) => Channel::Bulk,
             _ => Channel::Control,
         }
     }
 
     /// The names of the kinds of message, at each kind's [`Self::kind`].
-    pub const KIND_NAMES: [&'static str; 14] = [
+    pub const KIND_NAMES: [&'static str; 16] = [
         "Handshake",
         "TxAnnounce",
         "GetTxs",
@@ -298,6 +308,8 @@ impl Message {
         "GetProvenRanges",
         "ProvenRanges",
         "GetListedTxs",
+        "GetRangeDigests",
+        "RangeDigests",
     ];
 
     /// The message's kind as an index into [`Self::KIND_NAMES`]: its tag on the wire.
@@ -317,6 +329,8 @@ impl Message {
             Self::GetProvenRanges(_) => Self::GET_PROVEN_RANGES_TAG,
             Self::ProvenRanges(_) => Self::PROVEN_RANGES_TAG,
             Self::GetListedTxs(_) => Self::GET_LISTED_TXS_TAG,
+            Self::GetRangeDigests(_) => Self::GET_RANGE_DIGESTS_TAG,
+            Self::RangeDigests(_) => Self::RANGE_DIGESTS_TAG,
         }) as usize
     }
 
@@ -385,6 +399,14 @@ impl Encode for Message {
                 out.push(Self::GET_LISTED_TXS_TAG);
                 encode_list(entries, out);
             }
+            Self::GetRangeDigests(after) => {
+                out.push(Self::GET_RANGE_DIGESTS_TAG);
+                after.encode_to(out);
+            }
+            Self::RangeDigests(reply) => {
+                out.push(Self::RANGE_DIGESTS_TAG);
+                reply.encode_to(out);
+            }
         }
     }
 }
@@ -426,6 +448,8 @@ impl Decode for Message {
                 "GetListedTxs",
                 MAX_TX_HASHES_PER_REQUEST,
             )?),
+            Self::GET_RANGE_DIGESTS_TAG => Self::GetRangeDigests(BlockHash::decode_from(reader)?),
+            Self::RANGE_DIGESTS_TAG => Self::RangeDigests(RangeDigestsReply::decode_from(reader)?),
             tag => {
                 return Err(DecodeError::UnknownTag {
                     type_name: "Message",
@@ -465,14 +489,21 @@ pub const MAX_BODIES_REPLY_BYTES: usize =
     1 + 4 + MAX_TX_HASHES_PER_REQUEST * MAX_TX_BODY_BYTES + 4 + MAX_TX_HASHES_PER_REQUEST * 32;
 
 /// Longest encoded `ProvenRanges` reply, in bytes: every range with its hash and its count,
-/// every record at its five bytes, and a proof at the most bytes.
+/// every record at its five bytes, the byte that says a proof follows, and a proof at the most
+/// bytes.
 pub const MAX_PROVEN_RANGES_REPLY_BYTES: usize = 1
     + 4
     + MAX_PROVEN_RANGES_PER_REPLY * (32 + 4)
     + MAX_RECORDS_PER_REPLY * 5
     + 1
+    + 1
     + 4
     + MAX_AUTHORIZATION_PROOF_BYTES;
+
+/// Longest encoded `RangeDigests` reply, in bytes: every digest, and a proof at the most
+/// bytes; about 34 MB.
+pub const MAX_RANGE_DIGESTS_REPLY_BYTES: usize =
+    1 + 4 + MAX_RANGE_DIGESTS_PER_REPLY * 32 + 1 + 4 + MAX_AUTHORIZATION_PROOF_BYTES;
 
 // Every message's worst case fits one frame.
 const _: () = assert!(MAX_TXS_REPLY_BYTES <= MAX_MESSAGE_BYTES);
@@ -481,6 +512,7 @@ const _: () = assert!(MAX_BLOCK_TX_HASHES_REPLY_BYTES <= MAX_MESSAGE_BYTES);
 const _: () = assert!(MAX_BLOCK_ANNOUNCE_BYTES <= MAX_MESSAGE_BYTES);
 const _: () = assert!(MAX_BODIES_REPLY_BYTES <= MAX_MESSAGE_BYTES);
 const _: () = assert!(MAX_PROVEN_RANGES_REPLY_BYTES <= MAX_MESSAGE_BYTES);
+const _: () = assert!(MAX_RANGE_DIGESTS_REPLY_BYTES <= MAX_MESSAGE_BYTES);
 
 #[cfg(test)]
 #[path = "message_test.rs"]

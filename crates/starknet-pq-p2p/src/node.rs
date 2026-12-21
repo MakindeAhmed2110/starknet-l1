@@ -9,7 +9,7 @@
 //! `fork_choice` and `header_sync` for blocks, `production` for templates and candidates, and
 //! `fast_sync` and `interval_sync` for proven ranges.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -68,9 +68,13 @@ use interval_sync::{IntervalAttempts, IntervalSync};
 pub use tx_admission::AdmissionRules;
 
 pub use fast_sync::{
-    ExtendProvenChainError, PROOF_REQUEST_TIMEOUT_SECS, PROVEN_RANGES_ASK_INTERVAL_SECS, ProvenHead,
+    ExtendProvenChainError, PROOF_REQUEST_TIMEOUT_SECS, PROVEN_RANGES_ASK_INTERVAL_SECS,
+    ProvenEndProof, ProvenHead,
 };
-use fast_sync::{Extension, ListingOrigin, ProvenRangesRequest, count_of};
+use fast_sync::{
+    Extension, ListingOrigin, ProofAhead, ProofAheadCheck, ProvenChainPart, ProvenRangesRequest,
+    count_of,
+};
 
 /// Heights below `head - FIRST_SEEN_RETENTION` leave `first_seen_at_height` (design §5.2:
 /// "heights near the head").
@@ -136,8 +140,9 @@ pub enum DisconnectReason {
     /// No `Headers` or `BlockTxHashes` reply within `request_timeout_secs` of the request
     /// (design §3.7).
     SyncRequestTimedOut,
-    /// A `ProvenRanges` reply the node asked for that does not hold: its ranges, records or
-    /// proof are not those of the node's own blocks (design §8.5 step 6).
+    /// A `ProvenRanges` or `RangeDigests` reply the node asked for that does not hold: its
+    /// ranges, records, digests or proof are not those of the node's own blocks (design §8.5
+    /// step 6).
     InvalidProvenRanges(ExtendProvenChainError),
     /// A `Headers` reply whose first header has an unknown parent or whose headers do not
     /// chain (design §3.5 step 1).
@@ -578,8 +583,19 @@ pub struct Node<S, R> {
     /// who gave it (design §8.5): at most one from a peer, since the node asks for no ranges
     /// while one waits here.
     extensions_awaiting_verdict: HashMap<ProofCheckId, (Extension, ListingOrigin)>,
-    /// The request for proven ranges a peer has not answered yet (design §8.5): one at a
-    /// time.
+    /// The verified proof of a peer that ends past the node's proven chain, under which the
+    /// node extends that chain by the peer's ranges (design §8.5). Gone when the proven chain
+    /// changes in any other way, when the peer leaves, when its ranges are not those of its
+    /// digests, and when another peer's verified proof takes its place. Kept, and marked as
+    /// stalled, when the peer, asked for ranges, gives none the node takes under it.
+    proof_ahead: Option<ProofAhead>,
+    /// The proofs ahead whose proofs are being verified (design §8.5): at most one the node
+    /// asked a peer for over blocks it holds, since it asks for none while one waits here,
+    /// and one per interval it started to sync, of which a head has at most
+    /// `MAX_INTERVAL_SYNCS_PER_HEAD`.
+    proofs_ahead_awaiting_verdict: HashMap<ProofCheckId, ProofAheadCheck>,
+    /// The request for proven ranges, or for their digests, a peer has not answered yet
+    /// (design §8.5): one at a time.
     proven_ranges_request: Option<ProvenRangesRequest>,
     /// When each peer was last asked for proven ranges, in seconds since the Unix epoch.
     proven_ranges_asked_at: HashMap<PeerId, u64>,
@@ -587,10 +603,11 @@ pub struct Node<S, R> {
     /// within the last [`PROVEN_RANGES_ASK_INTERVAL_SECS`]. It outlives the peer, so that one
     /// that reconnects is not asked sooner than one that stayed.
     proven_ranges_asked_at_ip: HashMap<IpAddr, u64>,
-    /// The peers that let a request for proven ranges pass its deadline and have not answered
-    /// since. None is asked again until its answer comes: a reply names no request, so the
-    /// answer to a second request could not be told from the late answer to the first.
-    proven_ranges_unanswered: HashSet<PeerId>,
+    /// The peers that let a request for proven ranges, or for their digests, pass its deadline
+    /// and have not answered since, each with what it was asked for. None is asked again
+    /// until its answer comes: a reply names no request, so the answer to a second request
+    /// could not be told from the late answer to the first.
+    proven_ranges_unanswered: HashMap<PeerId, ProvenChainPart>,
     /// The interval the node is syncing from proofs, if it is (design §8.5): one at a time.
     interval_sync: Option<IntervalSync>,
     /// The syncs of an interval started at the head, and the peers that declined one there
@@ -708,10 +725,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             num_proven_head_changes: 0,
             num_proof_checks: 0,
             extensions_awaiting_verdict: HashMap::new(),
+            proof_ahead: None,
+            proofs_ahead_awaiting_verdict: HashMap::new(),
             proven_ranges_request: None,
             proven_ranges_asked_at: HashMap::new(),
             proven_ranges_asked_at_ip: HashMap::new(),
-            proven_ranges_unanswered: HashSet::new(),
+            proven_ranges_unanswered: HashMap::new(),
             interval_sync: None,
             interval_attempts: IntervalAttempts::at(genesis.0),
             replaced_signatures_to: genesis,
@@ -962,6 +981,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             Message::Bodies(reply) => self.on_bodies(peer, reply, now),
             Message::GetProvenRanges(after) => self.on_get_proven_ranges(peer, after),
             Message::ProvenRanges(reply) => self.on_proven_ranges(peer, reply, now),
+            Message::GetRangeDigests(after) => self.on_get_range_digests(peer, after),
+            Message::RangeDigests(reply) => self.on_range_digests(peer, reply, now),
         }
         self.forget_past_held_cap(now);
     }

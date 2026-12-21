@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 
 use starknet_pq_devnet::cli::{CliError, default_config};
+use starknet_pq_p2p::checkpoint_cap::CheckpointCap;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
@@ -243,6 +244,17 @@ fn test_a_prover_does_not_mine_and_needs_the_scheme_the_proofs_cover() {
             "--replace-signatures".to_string()
         ))
     );
+    // The one that drops old checkpoints is: a prover resumes from its node's last
+    // checkpoint, which a cap never takes.
+    match parse(&[&["prove"][..], &listen, &["--keep-checkpoints", "7"]].concat()) {
+        Ok(ProverCommand::Prove(config)) => {
+            assert_eq!(
+                config.devnet.checkpoint_cap.map(CheckpointCap::get),
+                Some(7)
+            );
+        }
+        other => panic!("a prover's config, got {other:?}"),
+    }
     // A flag the node does not know is the node's parser's to refuse.
     assert!(matches!(
         parse(&[&["prove"][..], &listen, &["--no-such-flag"]].concat()),

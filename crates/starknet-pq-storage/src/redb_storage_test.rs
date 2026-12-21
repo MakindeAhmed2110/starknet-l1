@@ -648,14 +648,14 @@ fn proven_chain_writes() -> Vec<Vec<WriteOp>> {
         last: first_hash,
         last_height: Height(1),
         num_entries: 3,
-        digest: Some(output(1)),
+        digest: output(1),
     };
     let second_range = ProvenRange {
         after: first_hash,
         last: second_hash,
         last_height: Height(2),
         num_entries: 0,
-        digest: Some(output(2)),
+        digest: output(2),
     };
     vec![
         // An interval commits in one write: its ranges, records and proofs.
@@ -692,11 +692,10 @@ fn proven_chain_writes() -> Vec<Vec<WriteOp>> {
                 chain_proof: chain_proof(second_hash, 2, 12),
             },
         ],
-        // A range written again replaces the row under its `after`: here without its digest,
-        // as one whose digest the node no longer keeps.
+        // A range written again replaces the row under its `after`.
         vec![WriteOp::PutProvenRange {
             range: ProvenRange {
-                digest: None,
+                digest: output(3),
                 ..first_range
             },
         }],
@@ -782,7 +781,7 @@ fn the_proven_chain_reads_back_as_from_the_memory_storage_and_outlives_a_reopen(
             }
         }
     }
-    // What the script leaves: the first range as written the second time, without its digest, its block's records,
+    // What the script leaves: the first range as written the second time, its block's records,
     // its checkpoint, and the chain proof at it.
     let [genesis_hash, first_hash, second_hash] = proven_blocks();
     let reopened = open(&directory);
@@ -790,7 +789,7 @@ fn the_proven_chain_reads_back_as_from_the_memory_storage_and_outlives_a_reopen(
     let kept = reopened.proven_range(genesis_hash).unwrap();
     assert_eq!(
         (kept.last, kept.num_entries, kept.digest),
-        (first_hash, 3, None)
+        (first_hash, 3, output(3))
     );
     assert_eq!(reopened.proven_range(first_hash), None);
     assert_eq!(
