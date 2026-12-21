@@ -343,11 +343,12 @@ restart, which `rate()` and `increase()` allow for.
 `dashboard.json` is a Cloud Monitoring dashboard, "Starknet L1 devnet". Its first screen is an
 overview:
 
-- seven numbers: the chain height, the time since the last block, whether the nodes agree on the
-  head, the processes reporting, the transaction simulator's payments waiting, and the faults and the
-  container restarts of the last hour;
-- three charts: the block interval against its target, payments sent against payments
-  included, and the head's height;
+- eight numbers: the chain height, the time since the last block, whether the nodes agree on the
+  head, the processes reporting, the transaction simulator's payments waiting, the faults and the
+  container restarts of the last hour, and the transactions per second the chain includes;
+- four charts: the block interval against its target, the transactions per second the chain
+  includes from every sender, the transaction simulators' target and sent rates, and the head's
+  height;
 - a table with one row per scraped pod: height, peers, pool, CPU, memory, database size,
   time up and, for a miner, hashes per second.
 
