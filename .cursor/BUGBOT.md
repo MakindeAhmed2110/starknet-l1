@@ -29,6 +29,13 @@ Prioritize evidence-backed defects that:
 - put anything private in the diff, the PR title or its description, which become public with
   the squash commit (row 11 of the checklist).
 
+A change under `bridge/` is Cairo (the contracts for SNL2) or TypeScript (the signer). Read it against
+the checklist's rows for the bridge as well, and against `docs/agents/BRIDGE_DESIGN.md`:
+report a call, record, state or field that the change adds or alters and that differs from the design
+item it implements, unless the same PR changes the item, and cite the item. The checklist's section
+on the bridge says how `.claude/rules/` applies to the two languages, and what to report on a directory
+brought in from another repository.
+
 Cite a tight `file:line` (for the PR title or description, quote the words instead), the
 triggering condition, the impact, and concrete evidence. Do not inflate severity or report style
 preferences as correctness findings.

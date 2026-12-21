@@ -1,6 +1,6 @@
 ---
 name: reliability-review
-description: "Use when reviewing a pull request, branch or diff of this repository (Starknet L1). Gives the repository's own review checks, each chosen by what the diff touches, such as transaction and header encodings, validity and execution rules, exact arithmetic on amounts and gas, stored records, undo of blocks, secret-holding types, parsing of untrusted bytes, peer messages, code style, changes to gates and instruction files, and anything private that must not be published."
+description: "Use when reviewing a pull request, branch or diff of this repository (Starknet L1). Gives the repository's own review checks, each chosen by what the diff touches, such as transaction and header encodings, validity and execution rules, exact arithmetic on amounts and gas, stored records, undo of blocks, secret-holding types, parsing of untrusted bytes, peer messages, code style, the bridge's contracts and signer, changes to gates and instruction files, and anything private that must not be published."
 ---
 
 # Reviewing a change to this repository
@@ -30,6 +30,11 @@ Apply the checks below on top of your usual review; they do not replace it.
 5. The repository is published read-only, and each merged PR's title and description become its
    commit message. Report anything private in the diff, the title or the description, as row 11
    of the checklist lists.
+6. A change under `bridge/` (Cairo contracts, a TypeScript signer) is held to the checklist's rows
+   for the bridge and to `docs/agents/BRIDGE_DESIGN.md`. A call, record, state or field that the
+   change adds or alters and that differs from the design item it implements is a defect unless
+   the same change updates the item. Cite the item. Items 3 and 4 apply to it as the checklist's
+   section on the bridge says.
 
 Every finding, including one from your usual review, names what it rests on: a rule of this
 repository (its file and section), a checklist row, an item of `docs/agents/WORKING_DESIGN.md`,
