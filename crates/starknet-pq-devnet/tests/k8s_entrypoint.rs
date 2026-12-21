@@ -17,11 +17,14 @@ use std::process::Command as Process;
 use std::time::Duration;
 
 use starknet_pq_devnet::chain_params::reward_address;
-use starknet_pq_devnet::cli::{Command, parse_args, parse_tx_simulator_args};
+use starknet_pq_devnet::cli::{Command, parse_args};
 use starknet_pq_devnet::devnet_producer::DevnetConfig;
 use starknet_pq_devnet::rpc_miner_config::{
     RpcMinerCommand, RpcMinerConfig, RpcMinerCredential, parse_rpc_miner_args,
 };
+use starknet_pq_devnet::simulator::SimulatorConfig;
+use starknet_pq_devnet::tx_simulator::TxSimulatorConfig;
+use starknet_pq_devnet::tx_simulator_cli::parse_tx_simulator_args;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
@@ -69,20 +72,45 @@ fn manifest(name: &str) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
-/// The configuration of the node the entrypoint starts for `env`, read by its program's own
-/// parser: `spq-devnet`'s, or `spq-tx-simulator`'s, which takes its flags alone.
-fn parsed(env: &[(&str, &str)]) -> DevnetConfig {
+/// What the entrypoint starts for `env`, read by its program's own parser: a node of
+/// `spq-devnet`, or the transaction simulator of `spq-tx-simulator`, which takes its flags
+/// alone.
+enum Started {
+    Node(DevnetConfig),
+    TxSimulator(TxSimulatorConfig),
+}
+
+fn started(env: &[(&str, &str)]) -> Started {
     let words = command_line(env).unwrap();
     let (program, args) = words.split_first().unwrap();
     let args = args.iter().map(Into::into);
-    let parsed = match program.as_str() {
-        "spq-devnet" => parse_args(args),
-        "spq-tx-simulator" => parse_tx_simulator_args(args),
+    match program.as_str() {
+        "spq-devnet" => match parse_args(args) {
+            Ok(Command::Run(config)) => Started::Node(*config),
+            other => panic!("{words:?} parsed as {other:?}"),
+        },
+        "spq-tx-simulator" => match parse_tx_simulator_args(args) {
+            Ok(Command::Run(config)) => Started::TxSimulator(*config),
+            other => panic!("{words:?} parsed as {other:?}"),
+        },
         other => panic!("{other} is no node's program"),
-    };
-    match parsed {
-        Ok(Command::Run(config)) => *config,
-        other => panic!("{words:?} parsed as {other:?}"),
+    }
+}
+
+/// The configuration of the node the entrypoint starts for `env`: `spq-devnet`'s, or the
+/// transaction simulator's own node.
+fn parsed(env: &[(&str, &str)]) -> DevnetConfig {
+    match started(env) {
+        Started::Node(config) => config,
+        Started::TxSimulator(config) => config.node,
+    }
+}
+
+/// The simulator's own settings the entrypoint starts the transaction simulator with for `env`.
+fn parsed_simulator(env: &[(&str, &str)]) -> SimulatorConfig {
+    match started(env) {
+        Started::TxSimulator(config) => config.simulator,
+        Started::Node(_) => panic!("{env:?} starts no transaction simulator"),
     }
 }
 
@@ -99,7 +127,7 @@ fn a_producer_pod_mines_and_dials_the_producers_before_it() {
         first.params.schemes,
         SchemeSet::single(SignatureScheme::SlhBlake2s128s)
     );
-    assert!(first.relay_txs && first.payment_interval.is_none());
+    assert!(first.relay_txs);
     assert_eq!(first.metrics_listen, Some("0.0.0.0:9464".parse().unwrap()));
 
     let third = parsed(&[("ROLE", "producer"), ("POD_NAME", "producer-2")]);
@@ -117,11 +145,12 @@ fn the_tx_simulator_pod_dials_every_producer_and_splits_its_accounts() {
     let words = command_line(&[("ROLE", "tx-simulator")]).unwrap();
     assert_eq!(words[0], "spq-tx-simulator");
     assert!(words[1].starts_with("--"), "{words:?}");
-    let tx_simulator = parsed(&[("ROLE", "tx-simulator"), ("TXS_PER_BLOCK", "2")]);
+    let env = [("ROLE", "tx-simulator"), ("TXS_PER_BLOCK", "2")];
+    let (tx_simulator, simulator) = (parsed(&env), parsed_simulator(&env));
     assert_eq!(tx_simulator.producer_id, None);
-    assert!(!tx_simulator.relay_txs && tx_simulator.split_accounts);
+    assert!(!tx_simulator.relay_txs && simulator.split_accounts);
     // Two payments per block of the default 10 seconds.
-    assert_eq!(tx_simulator.payment_interval, Some(Duration::from_secs(5)));
+    assert_eq!(simulator.payment_interval, Duration::from_secs(5));
     assert_eq!(
         tx_simulator.peer_names,
         vec![
@@ -131,30 +160,31 @@ fn the_tx_simulator_pod_dials_every_producer_and_splits_its_accounts() {
         ]
     );
     // The names follow the StatefulSet, the Service and the port.
-    let renamed = parsed(&[
+    let renamed_env = [
         ("ROLE", "tx-simulator"),
         ("SPLIT_ACCOUNTS", "false"),
         ("PRODUCER_PREFIX", "bp"),
         ("PEER_DOMAIN", "bps.spq.svc.cluster.local"),
         ("PORT", "9100"),
-    ]);
-    assert!(!renamed.split_accounts);
+    ];
+    let renamed = parsed(&renamed_env);
+    assert!(!parsed_simulator(&renamed_env).split_accounts);
     assert_eq!(renamed.peer_names[2], "bp-2.bps.spq.svc.cluster.local:9100");
     assert_eq!(renamed.listen, "0.0.0.0:9100".parse().unwrap());
 }
 
 #[test]
 fn test_simulator_pods_isolate_their_keys_and_mount_live_settings() {
-    let simulator = parsed(&[
+    let simulator = parsed_simulator(&[
         ("ROLE", "tx-simulator"),
         ("PRODUCER_NUMBER", "3"),
         ("POD_NAME", "simulator-2"),
         ("SIMULATOR_SETTINGS", "/load/settings.json"),
         ("TXS_PER_BLOCK", "ignored"),
     ]);
-    assert_eq!(simulator.simulator.id, (3 << 16) | 2);
+    assert_eq!(simulator.id, (3 << 16) | 2);
     assert_eq!(
-        simulator.simulator.settings,
+        simulator.settings,
         Some(PathBuf::from("/load/settings.json"))
     );
     for (key, value) in [
@@ -182,7 +212,7 @@ fn an_api_pod_serves_the_api_relays_and_produces_nothing() {
     // Not a producer or the transaction simulator: a node that follows the chain and relays the
     // transactions it is sent.
     assert_eq!(api.producer_id, None);
-    assert!(api.relay_txs && api.payment_interval.is_none());
+    assert!(api.relay_txs);
     assert_eq!(
         api.peer_names,
         vec![
@@ -377,16 +407,19 @@ fn test_the_network_s_block_interval_and_start_difficulty_reach_every_pod() {
     assert_eq!(producer.params.difficulty_period_blocks, Some(60));
     // 141 payments per block of a minute.
     assert_eq!(
-        tx_simulator.payment_interval,
-        Some(Duration::from_millis(425))
+        parsed_simulator(&tx_simulator_env).payment_interval,
+        Duration::from_millis(425)
     );
-    assert_eq!(producer.payment_interval, None);
 
     // What is not set is the binary's default.
-    let default = parsed(&[("ROLE", "tx-simulator"), ("DIFFICULTY", "")]);
+    let default_env = [("ROLE", "tx-simulator"), ("DIFFICULTY", "")];
+    let default = parsed(&default_env);
     assert_eq!(default.params.block_interval_secs, 10);
     assert_eq!(default.params.difficulty, 90_000_000);
-    assert_eq!(default.payment_interval, Some(Duration::from_secs(2)));
+    assert_eq!(
+        parsed_simulator(&default_env).payment_interval,
+        Duration::from_secs(2)
+    );
 }
 
 /// `config.yaml` is the environment of every pod: with it the entrypoint starts the network
@@ -497,7 +530,6 @@ fn a_sync_pod_follows_every_producer_and_serves_nothing() {
     let sync = parsed(&[("ROLE", "sync")]);
     assert_eq!(sync.producer_id, None);
     assert_eq!(sync.api_listen, None);
-    assert!(sync.payment_interval.is_none());
     assert_eq!(
         sync.peer_names,
         vec![

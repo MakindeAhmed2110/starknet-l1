@@ -15,6 +15,7 @@ use starknet_pq_devnet::chain_params::{BLOCK_REWARD, CHAIN_ID, ChainParams, rewa
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_devnet::simulator::SimulatorConfig;
+use starknet_pq_devnet::tx_simulator::{self, TxSimulatorConfig};
 use starknet_pq_ledger_core::NonZeroGasPrice;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
@@ -39,8 +40,8 @@ const PARAMS: ChainParams = ChainParams {
     difficulty_period_blocks: None,
 };
 
-/// A producer when `producer_id` is given; otherwise the network's transaction simulator, which
-/// sends ten payments a second.
+/// A producer when `producer_id` is given; otherwise the node of the network's transaction
+/// simulator.
 fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -49,23 +50,29 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         params: PARAMS,
         relay_txs: producer_id.is_some(),
         producer_id,
-        payment_interval: producer_id.is_none().then_some(Duration::from_millis(100)),
-        split_accounts: false,
-        seed: 3,
         status_interval: Duration::from_secs(1),
         run_for: None,
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        simulator: SimulatorConfig {
-            num_accounts: 8,
-            ..SimulatorConfig::default()
-        },
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
         checkpoint_cap: None,
+    }
+}
+
+/// The network's transaction simulator, which dials `peers` and sends ten payments a second.
+fn tx_simulator_config(peers: Vec<SocketAddr>) -> TxSimulatorConfig {
+    TxSimulatorConfig {
+        node: config(peers, None),
+        simulator: SimulatorConfig {
+            num_accounts: 8,
+            payment_interval: Duration::from_millis(100),
+            seed: 3,
+            ..SimulatorConfig::default()
+        },
     }
 }
 
@@ -99,7 +106,9 @@ async fn producers_make_blocks_only_with_miners_which_are_paid_for_them() {
     let producer_2 = launch(&config(vec![addr_0, addr_1], Some(3)))
         .await
         .unwrap();
-    let tx_simulator = launch(&config(vec![addr_0, addr_1], None)).await.unwrap();
+    let tx_simulator = tx_simulator::launch(&tx_simulator_config(vec![addr_0, addr_1]))
+        .await
+        .unwrap();
     wait_for(
         "the producers and the transaction simulator connected",
         || async {
@@ -132,7 +141,7 @@ async fn producers_make_blocks_only_with_miners_which_are_paid_for_them() {
             .unwrap();
         miners.push(miner);
     }
-    let nodes = [&producer_0, &producer_1, &producer_2, &tx_simulator];
+    let nodes = [&producer_0, &producer_1, &producer_2, &tx_simulator.node];
     wait_for("every node on one head at the target height", || {
         all_heads_agree_at(&nodes, TARGET_HEIGHT)
     })

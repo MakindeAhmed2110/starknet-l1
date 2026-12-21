@@ -17,6 +17,7 @@ use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_devnet::simulator::SimulatorConfig;
+use starknet_pq_devnet::tx_simulator::{self, TxSimulator, TxSimulatorConfig};
 use starknet_pq_ledger_core::{Address, NonZeroGasPrice};
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{AccountRecord, ChainHead};
@@ -52,17 +53,10 @@ fn config(peers: Vec<SocketAddr>, data_dir: Option<&Path>) -> DevnetConfig {
         params: PARAMS,
         relay_txs: true,
         producer_id: None,
-        payment_interval: None,
-        split_accounts: false,
-        seed: 1,
         data_dir: data_dir.map(Path::to_path_buf),
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        simulator: SimulatorConfig {
-            num_accounts: 8,
-            ..SimulatorConfig::default()
-        },
         status_interval: Duration::from_secs(1),
         run_for: None,
         verbose: false,
@@ -79,11 +73,19 @@ fn producer_config(data_dir: &Path) -> DevnetConfig {
     }
 }
 
-fn tx_simulator_config(producer: SocketAddr, data_dir: &Path) -> DevnetConfig {
-    DevnetConfig {
-        relay_txs: false,
-        payment_interval: Some(Duration::from_millis(100)),
-        ..config(vec![producer], Some(data_dir))
+/// The transaction simulator, which dials `producer` and keeps its chain in `data_dir` if given.
+fn tx_simulator_config(producer: SocketAddr, data_dir: Option<&Path>) -> TxSimulatorConfig {
+    TxSimulatorConfig {
+        node: DevnetConfig {
+            relay_txs: false,
+            ..config(vec![producer], data_dir)
+        },
+        simulator: SimulatorConfig {
+            num_accounts: 8,
+            payment_interval: Duration::from_millis(100),
+            seed: 1,
+            ..SimulatorConfig::default()
+        },
     }
 }
 
@@ -123,14 +125,8 @@ async fn snapshot(node: &DevnetProducer) -> (ChainHead, Vec<AccountRecord>) {
     (head, accounts)
 }
 
-async fn confirmed(tx_simulator: &DevnetProducer) -> u64 {
-    tx_simulator
-        .status()
-        .await
-        .unwrap()
-        .tx_simulator
-        .expect("the process runs the transaction simulator")
-        .confirmed
+fn confirmed(tx_simulator: &TxSimulator) -> u64 {
+    tx_simulator.stats().confirmed
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -146,16 +142,16 @@ async fn a_restarted_producer_continues_from_its_stored_head_and_state() {
     let miner = LocalMiner::launch(&producer, reward_address(PRODUCER))
         .await
         .unwrap();
-    let tx_simulator = launch(&tx_simulator_config(producer_addr, &tx_simulator_dir))
-        .await
-        .unwrap();
+    let tx_simulator =
+        tx_simulator::launch(&tx_simulator_config(producer_addr, Some(&tx_simulator_dir)))
+            .await
+            .unwrap();
     wait_for("payments in blocks", || async {
-        confirmed(&tx_simulator).await >= 5
-            && producer.handle().head().await.unwrap().height >= Height(5)
+        confirmed(&tx_simulator) >= 5 && producer.handle().head().await.unwrap().height >= Height(5)
     })
     .await;
     let seen_head = producer.handle().head().await.unwrap();
-    let num_confirmed = confirmed(&tx_simulator).await;
+    let num_confirmed = confirmed(&tx_simulator);
     tx_simulator.shutdown().await;
     miner.shutdown().await;
     producer.shutdown().await;
@@ -168,7 +164,7 @@ async fn a_restarted_producer_continues_from_its_stored_head_and_state() {
         "{head:?} is behind {seen_head:?}"
     );
     // The status reports the stored chain before any new block arrives.
-    let status = restarted.status().await.unwrap().producer;
+    let status = restarted.status().await.unwrap();
     assert_eq!((status.height, status.head), (head.height, head.hash));
     assert!(status.blocks_with_txs >= 1, "{status}");
     assert!(
@@ -218,9 +214,10 @@ async fn a_restarted_producer_continues_from_its_stored_head_and_state() {
     let miner = LocalMiner::launch(&producer, reward_address(PRODUCER))
         .await
         .unwrap();
-    let tx_simulator = launch(&tx_simulator_config(producer_addr, &tx_simulator_dir))
-        .await
-        .unwrap();
+    let tx_simulator =
+        tx_simulator::launch(&tx_simulator_config(producer_addr, Some(&tx_simulator_dir)))
+            .await
+            .unwrap();
     // The transaction simulator's node kept its own copy of the chain, at most a block behind the
     // producer's.
     assert!(tx_simulator.handle().head().await.unwrap().height + 1 >= seen_head.height);
@@ -228,7 +225,7 @@ async fn a_restarted_producer_continues_from_its_stored_head_and_state() {
         let now = producer.handle().head().await.unwrap();
         now.height >= Height(head.height.0 + 3)
             && tx_simulator.handle().head().await.unwrap().height >= Height(head.height.0 + 3)
-            && confirmed(&tx_simulator).await >= 3
+            && confirmed(&tx_simulator) >= 3
     })
     .await;
     // The continued chain is on top of the stored one.
@@ -350,13 +347,9 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
     .await
     .unwrap();
     let running_addr = running.handle().local_addr().unwrap();
-    let tx_simulator = launch(&DevnetConfig {
-        relay_txs: false,
-        payment_interval: Some(Duration::from_millis(100)),
-        ..config(vec![running_addr], None)
-    })
-    .await
-    .unwrap();
+    let tx_simulator = tx_simulator::launch(&tx_simulator_config(running_addr, None))
+        .await
+        .unwrap();
     let on_disk = DevnetConfig {
         peers: vec![running_addr],
         ..producer_config(&restarted_dir)
@@ -370,10 +363,8 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
         .await
         .unwrap();
     wait_for("both producers mining payments", || async {
-        let status = first_run.status().await.unwrap().producer;
-        status.own_in_chain >= 2
-            && status.height >= Height(6)
-            && confirmed(&tx_simulator).await >= 3
+        let status = first_run.status().await.unwrap();
+        status.own_in_chain >= 2 && status.height >= Height(6) && confirmed(&tx_simulator) >= 3
     })
     .await;
     let stopped_at = first_run.handle().head().await.unwrap();
@@ -389,7 +380,7 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
     let second_run = launch(&on_disk).await.unwrap();
     // Before anything else, it stands at least where it stopped.
     assert!(second_run.handle().head().await.unwrap().height >= stopped_at.height);
-    let own_blocks_stored = second_run.status().await.unwrap().producer.own_in_chain;
+    let own_blocks_stored = second_run.status().await.unwrap().own_in_chain;
     // It is a new process: its miner starts with it.
     let second_run_miner = LocalMiner::launch(&second_run, reward_address(PRODUCER))
         .await
@@ -398,7 +389,7 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
     wait_for(
         "the restarted producer mining on the common chain",
         || async {
-            let status = second_run.status().await.unwrap().producer;
+            let status = second_run.status().await.unwrap();
             status.own_in_chain >= own_blocks_stored + 2
                 && status.height >= Height(rejoined_at.0 + 3)
         },

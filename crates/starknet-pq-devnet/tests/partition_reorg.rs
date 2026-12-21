@@ -19,6 +19,7 @@ use starknet_pq_devnet::chain_params::{BLOCK_REWARD, ChainParams, FUNDED_BALANCE
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_devnet::simulator::SimulatorConfig;
+use starknet_pq_devnet::tx_simulator::{self, TxSimulatorConfig};
 use starknet_pq_ledger_core::NonZeroGasPrice;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::AccountRecord;
@@ -55,19 +56,12 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         params: PARAMS,
         relay_txs: true,
         producer_id,
-        payment_interval: None,
-        split_accounts: false,
-        seed: 2,
         status_interval: Duration::from_secs(1),
         run_for: None,
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        simulator: SimulatorConfig {
-            num_accounts: 32,
-            ..SimulatorConfig::default()
-        },
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
@@ -108,10 +102,17 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
         .await
         .unwrap();
     let follower = launch(&config(vec![first_addr], None)).await.unwrap();
-    let tx_simulator = launch(&DevnetConfig {
-        relay_txs: false,
-        payment_interval: Some(Duration::from_millis(100)),
-        ..config(vec![first_addr], None)
+    let tx_simulator = tx_simulator::launch(&TxSimulatorConfig {
+        node: DevnetConfig {
+            relay_txs: false,
+            ..config(vec![first_addr], None)
+        },
+        simulator: SimulatorConfig {
+            num_accounts: 32,
+            payment_interval: Duration::from_millis(100),
+            seed: 2,
+            ..SimulatorConfig::default()
+        },
     })
     .await
     .unwrap();
@@ -140,7 +141,7 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
     })
     .await;
     let stale_status = follower.status().await.unwrap();
-    assert_eq!(stale_status.producer.num_reorgs, 0);
+    assert_eq!(stale_status.num_reorgs, 0);
     assert_eq!(
         follower
             .chain_watch()
@@ -219,8 +220,8 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
         AccountRecord::default()
     );
     // The shared source can fund the distributors again. Workers have lost their funding.
-    assert_eq!(switched_status.producer.pool_size, 1, "{switched_status}");
-    assert_eq!(switched_status.producer.own_in_chain, 0);
+    assert_eq!(switched_status.pool_size, 1, "{switched_status}");
+    assert_eq!(switched_status.own_in_chain, 0);
 
     // From then on the follower tracks the second producer without further switches.
     let switched_height = follower.chain_watch().await.height();

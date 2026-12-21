@@ -5,9 +5,10 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::{ChainParams, FUNDED_BALANCE, reward_address};
-use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
+use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_devnet::simulator::SimulatorConfig;
+use starknet_pq_devnet::tx_simulator::{self, TxSimulator, TxSimulatorConfig};
 use starknet_pq_ledger_core::{GasPrice, NonZeroGasPrice};
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::AccountRecord;
@@ -28,7 +29,8 @@ const PARAMS: ChainParams = ChainParams {
     difficulty_period_blocks: None,
 };
 
-fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>, id: u32) -> DevnetConfig {
+/// A producer when `producer_id` is given; otherwise the node of a transaction simulator.
+fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers,
@@ -36,20 +38,12 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>, id: u32) -> DevnetCo
         params: PARAMS,
         relay_txs: producer_id.is_some(),
         producer_id,
-        payment_interval: producer_id.is_none().then_some(Duration::from_millis(50)),
-        split_accounts: false,
-        seed: 3,
         status_interval: Duration::from_secs(1),
         run_for: None,
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        simulator: SimulatorConfig {
-            id,
-            num_accounts: 3,
-            settings: None,
-        },
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
@@ -57,15 +51,25 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>, id: u32) -> DevnetCo
     }
 }
 
-async fn wait_for(simulator: &DevnetProducer, num_active_accounts: usize, confirmed: u64) {
+/// The transaction simulator of instance `id`, which dials `peers`.
+fn tx_simulator_config(peers: Vec<SocketAddr>, id: u32) -> TxSimulatorConfig {
+    TxSimulatorConfig {
+        node: config(peers, None),
+        simulator: SimulatorConfig {
+            id,
+            num_accounts: 3,
+            settings: None,
+            payment_interval: Duration::from_millis(50),
+            split_accounts: false,
+            seed: 3,
+        },
+    }
+}
+
+async fn wait_for(simulator: &TxSimulator, num_active_accounts: usize, confirmed: u64) {
     let started = Instant::now();
     loop {
-        let stats = simulator
-            .status()
-            .await
-            .expect("simulator running")
-            .tx_simulator
-            .expect("simulator enabled");
+        let stats = simulator.stats();
         if stats.num_accounts == num_active_accounts && stats.confirmed >= confirmed {
             return;
         }
@@ -79,7 +83,7 @@ async fn wait_for(simulator: &DevnetProducer, num_active_accounts: usize, confir
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_two_simulators_fund_independent_accounts_and_reload_without_a_reset() {
-    let producer = launch(&config(vec![], Some(1), 0)).await.unwrap();
+    let producer = launch(&config(vec![], Some(1))).await.unwrap();
     let address = producer.handle().local_addr().unwrap();
     let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
@@ -96,10 +100,12 @@ async fn test_two_simulators_fund_independent_accounts_and_reload_without_a_rese
         .unwrap()
     };
     set_load(3, 20, 8);
-    let mut first_config = config(vec![address], None, 1);
+    let mut first_config = tx_simulator_config(vec![address], 1);
     first_config.simulator.settings = Some(path.clone());
-    let first = launch(&first_config).await.unwrap();
-    let second = launch(&config(vec![address], None, 2)).await.unwrap();
+    let first = tx_simulator::launch(&first_config).await.unwrap();
+    let second = tx_simulator::launch(&tx_simulator_config(vec![address], 2))
+        .await
+        .unwrap();
     wait_for(&first, 3, 4).await;
     wait_for(&second, 3, 4).await;
     let source = producer.accounts.address(1);
@@ -121,14 +127,11 @@ async fn test_two_simulators_fund_independent_accounts_and_reload_without_a_rese
 
     set_load(0, 0, 1);
     wait_for(&first, 0, 4).await;
-    let before = first.status().await.unwrap().tx_simulator.unwrap();
+    let before = first.stats();
     fs::write(&path, "{").unwrap();
     // A bad reload must not resume a paused simulator.
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert_eq!(
-        first.status().await.unwrap().tx_simulator.unwrap().sent,
-        before.sent
-    );
+    assert_eq!(first.stats().sent, before.sent);
     let new_worker = PARAMS.worker_key(1, 4).address();
     assert_eq!(
         producer.handle().account(new_worker).await.unwrap(),
@@ -142,7 +145,7 @@ async fn test_two_simulators_fund_independent_accounts_and_reload_without_a_rese
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     first.shutdown().await;
-    let restarted = launch(&first_config).await.unwrap();
+    let restarted = tx_simulator::launch(&first_config).await.unwrap();
     wait_for(&restarted, 5, 2).await;
     assert_eq!(
         producer.handle().account(source).await.unwrap().nonce,
@@ -159,11 +162,11 @@ async fn test_two_simulators_fund_independent_accounts_and_reload_without_a_rese
 
 #[tokio::test]
 async fn the_simulator_refuses_a_price_its_funded_accounts_cannot_afford() {
-    let mut simulator = config(vec![], None, 0);
+    let mut simulator = tx_simulator_config(vec![], 0);
     // The first cycle fits at 93,000 gas per order with just the owner. Counting
     // the guardian too raises the budget to 143,000 gas per order and puts it over.
-    simulator.params.min_price = NonZeroGasPrice::new(GasPrice(1_200_000_000)).unwrap();
-    let Err(error) = launch(&simulator).await else {
+    simulator.node.params.min_price = NonZeroGasPrice::new(GasPrice(1_200_000_000)).unwrap();
+    let Err(error) = tx_simulator::launch(&simulator).await else {
         panic!("the simulator started without enough funds for its first cycle");
     };
     assert!(

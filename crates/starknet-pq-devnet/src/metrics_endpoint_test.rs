@@ -1,4 +1,4 @@
-use starknet_pq_ledger_core::{Amount, GasAmount, GasPrice};
+use starknet_pq_ledger_core::{GasAmount, GasPrice};
 use starknet_pq_p2p::hash::{Address, Digest};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::Height;
@@ -8,7 +8,9 @@ use starknet_pq_producer::runner::Status;
 
 use super::*;
 
-use crate::wallet::{INCLUSION_BOUNDS_MS, SIGNING_BOUNDS_MS, WalletStats};
+use crate::fake_payments::fake_payment_gas;
+use crate::tx_simulator::render_metrics as render_tx_simulator_metrics;
+use crate::wallet::{INCLUSION_BOUNDS_MS, SIGNING_BOUNDS_MS, WalletStats, WalletTimings};
 
 fn head() -> BlockHash {
     let mut bytes = [0xff; 32];
@@ -24,34 +26,23 @@ fn info(role: Role) -> ProcessInfo {
         difficulty: 75_000_000,
         block_interval_secs: 180,
         start_time_secs: 1_794_750_000,
-        // 141 payments per block interval of 180 seconds.
-        tx_simulator_load: (role == Role::TxSimulator).then_some(TxSimulatorLoad {
-            payment_interval: Duration::from_millis(1_276),
-            payment_gas: GasAmount(53_048),
-        }),
     }
 }
 
 /// A snapshot whose every figure is a different number, so a swapped pair shows.
-fn snapshot(
-    tx_simulator: Option<WalletStats>,
-    head_header: Option<BlockHeader>,
-) -> MetricsSnapshot {
+fn snapshot(head_header: Option<BlockHeader>) -> MetricsSnapshot {
     MetricsSnapshot {
-        status: DevnetStatus {
-            producer: Status {
-                height: Height(30),
-                head: head(),
-                num_peers: 3,
-                pool_size: 4,
-                own_in_chain: 10,
-                num_reorgs: 2,
-                max_reorg_depth: 5,
-                blocks_with_txs: 21,
-                txs_pooled: 59,
-                proven_height: Height(24),
-            },
-            tx_simulator,
+        status: Status {
+            height: Height(30),
+            head: head(),
+            num_peers: 3,
+            pool_size: 4,
+            own_in_chain: 10,
+            num_reorgs: 2,
+            max_reorg_depth: 5,
+            blocks_with_txs: 21,
+            txs_pooled: 59,
+            proven_height: Height(24),
         },
         node: NodeMetrics {
             signatures_verified: 61,
@@ -88,7 +79,6 @@ fn snapshot(
             verification_nanos: 250_000_000,
         },
         storage_file_bytes: None,
-        tx_simulator_timings: tx_simulator.map(|_| tx_simulator_timings()),
     }
 }
 
@@ -99,16 +89,6 @@ fn block_intervals() -> Histogram {
         block_intervals.observe_ms(interval_ms);
     }
     block_intervals
-}
-
-/// Two inclusions, after 3 and 12 seconds, and one signing of 90 milliseconds.
-fn tx_simulator_timings() -> WalletTimings {
-    let mut inclusion = Histogram::new(INCLUSION_BOUNDS_MS);
-    inclusion.observe_ms(3_000);
-    inclusion.observe_ms(12_000);
-    let mut signing = Histogram::new(SIGNING_BOUNDS_MS);
-    signing.observe_ms(90);
-    WalletTimings { inclusion, signing }
 }
 
 /// Figures for `Txs` (kind 3) and `BlockAnnounce` (kind 4) only.
@@ -228,33 +208,6 @@ fn message_samples() -> Vec<String> {
     samples
 }
 
-/// The samples of a histogram of `bounds_ms` holding `durations_ms`.
-fn histogram_samples(name: &str, bounds_ms: &[u64], durations_ms: &[u64]) -> Vec<String> {
-    let mut samples: Vec<String> = bounds_ms
-        .iter()
-        .map(|bound_ms| {
-            let count = durations_ms
-                .iter()
-                .filter(|duration_ms| *duration_ms <= bound_ms)
-                .count();
-            format!(
-                "{name}_bucket{{le=\"{}\"}} {count}",
-                seconds_from_millis(*bound_ms)
-            )
-        })
-        .collect();
-    samples.push(format!(
-        "{name}_bucket{{le=\"+Inf\"}} {}",
-        durations_ms.len()
-    ));
-    samples.push(format!(
-        "{name}_sum {}",
-        seconds_from_millis(durations_ms.iter().sum())
-    ));
-    samples.push(format!("{name}_count {}", durations_ms.len()));
-    samples
-}
-
 fn head_header() -> BlockHeader {
     BlockHeader {
         parent_hash: BlockHash::default(),
@@ -296,7 +249,7 @@ fn the_info_line_names_every_scheme_of_the_network() {
         .unwrap(),
         ..info(Role::Producer)
     };
-    let exposition = render(&info, &snapshot(None, Some(head_header())));
+    let exposition = render(&info, &snapshot(Some(head_header())));
     let info_lines: Vec<&str> = exposition
         .lines()
         .filter(|line| line.starts_with("spq_info{"))
@@ -311,7 +264,7 @@ fn the_info_line_names_every_scheme_of_the_network() {
 
 #[test]
 fn a_producer_exposes_every_figure_under_its_own_name() {
-    let exposition = render(&info(Role::Producer), &snapshot(None, Some(head_header())));
+    let exposition = render(&info(Role::Producer), &snapshot(Some(head_header())));
     let mut expected: Vec<String> = [
         "spq_info{network=\"7\",scheme=\"SLH-BLAKE2s-128s\",role=\"producer\"} 1",
         "spq_process_start_time_seconds 1794750000",
@@ -394,11 +347,11 @@ fn durations_are_written_in_seconds() {
 
 #[test]
 fn the_storage_file_size_is_there_for_a_process_with_a_data_directory() {
-    let in_memory = render(&info(Role::Producer), &snapshot(None, None));
+    let in_memory = render(&info(Role::Producer), &snapshot(None));
     assert!(!in_memory.contains("spq_storage_file_bytes"));
     let on_disk = MetricsSnapshot {
         storage_file_bytes: Some(1_572_864),
-        ..snapshot(None, None)
+        ..snapshot(None)
     };
     let exposition = render(&info(Role::Producer), &on_disk);
     assert!(
@@ -409,14 +362,7 @@ fn the_storage_file_size_is_there_for_a_process_with_a_data_directory() {
 
 #[test]
 fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
-    let tx_simulator = WalletStats {
-        num_accounts: 32,
-        ..WalletStats::default()
-    };
-    let exposition = render(
-        &info(Role::TxSimulator),
-        &snapshot(Some(tx_simulator), Some(head_header())),
-    );
+    let exposition = render(&info(Role::Producer), &snapshot(Some(head_header())));
     assert!(exposition.ends_with('\n'));
     let lines: Vec<&str> = exposition.lines().collect();
     let mut num_metrics = 0;
@@ -454,81 +400,14 @@ fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
         assert!(index > first_sample, "{name} has no sample");
         num_metrics += 1;
     }
-    // 26 of every process, 9 new with the chain's and the messages', 4 of the proofs and the
-    // interval syncs, and 12 and 2 of the transaction simulator.
-    assert_eq!(num_metrics, 26 + 9 + 4 + 12 + 2);
+    // 26 of every process, 9 new with the chain's and the messages', and 4 of the proofs and
+    // the interval syncs.
+    assert_eq!(num_metrics, 26 + 9 + 4);
 }
 
 #[test]
-fn the_tx_simulator_adds_its_figures_and_a_missing_head_header_drops_its_three() {
-    let tx_simulator = WalletStats {
-        num_accounts: 32,
-        // Above what a double holds exactly: printed in full all the same.
-        balance: Amount(32_000_000_000_000_000_001),
-        sent: 59,
-        confirmed: 56,
-        pending: 3,
-        rebroadcasts: 4,
-        reverted: 1,
-        waiting: 5,
-        released: 40,
-        dropped: 2,
-    };
-    let exposition = render(
-        &info(Role::TxSimulator),
-        &snapshot(Some(tx_simulator), None),
-    );
-    let samples = samples(&exposition);
-    assert_eq!(
-        samples[0],
-        "spq_info{network=\"7\",scheme=\"SLH-BLAKE2s-128s\",role=\"tx-simulator\"} 1"
-    );
-    let mut tx_simulator_samples: Vec<String> = [
-        "spq_tx_simulator_accounts 32",
-        "spq_tx_simulator_balance 32000000000000000001",
-        "spq_tx_simulator_txs_sent_total 59",
-        "spq_tx_simulator_txs_confirmed 56",
-        "spq_tx_simulator_txs_pending 3",
-        "spq_tx_simulator_rebroadcasts_total 4",
-        "spq_tx_simulator_txs_reverted_total 1",
-        "spq_tx_simulator_transfers_waiting 5",
-        "spq_tx_simulator_transfers_released 40",
-        "spq_tx_simulator_transfers_dropped 2",
-        "spq_tx_simulator_payment_interval_seconds 1.276",
-        "spq_tx_simulator_payment_gas 53048",
-    ]
-    .map(str::to_string)
-    .to_vec();
-    tx_simulator_samples.extend(histogram_samples(
-        "spq_tx_simulator_inclusion_seconds",
-        INCLUSION_BOUNDS_MS,
-        &[3_000, 12_000],
-    ));
-    tx_simulator_samples.extend(histogram_samples(
-        "spq_tx_simulator_signing_seconds",
-        SIGNING_BOUNDS_MS,
-        &[90],
-    ));
-    assert_eq!(
-        samples[samples.len() - tx_simulator_samples.len()..],
-        tx_simulator_samples
-    );
-    assert!(
-        tx_simulator_samples.contains(&"spq_tx_simulator_inclusion_seconds_sum 15".to_string())
-    );
-    assert!(
-        tx_simulator_samples
-            .contains(&"spq_tx_simulator_signing_seconds_bucket{le=\"0.1\"} 1".to_string())
-    );
-    assert!(
-        tx_simulator_samples
-            .contains(&"spq_tx_simulator_signing_seconds_bucket{le=\"0.05\"} 0".to_string())
-    );
-    assert!(
-        tx_simulator_samples.contains(&"spq_tx_simulator_signing_seconds_sum 0.09".to_string())
-    );
-    // Without a transaction simulator there are no timings of its wallet either.
-    assert!(!render(&info(Role::Producer), &snapshot(None, None)).contains("spq_tx_simulator_"));
+fn a_missing_head_header_drops_its_three_figures() {
+    let exposition = render(&info(Role::Producer), &snapshot(None));
     // Without the head's header, the difficulty is the one the chain started at.
     assert!(exposition.contains("\nspq_difficulty_hashes 75000000\n"));
     assert!(!exposition.contains("spq_chain_head_timestamp_seconds"));
@@ -719,12 +598,20 @@ fn a_mining_port_exposes_every_count_under_its_label() {
 /// in it must be one a process exposes, or its panel stays empty without anyone noticing.
 #[test]
 fn the_dashboard_queries_only_metrics_a_process_exposes() {
-    let tx_simulator = WalletStats::default();
     let everything = MetricsSnapshot {
         storage_file_bytes: Some(1),
-        ..snapshot(Some(tx_simulator), Some(head_header()))
+        ..snapshot(Some(head_header()))
     };
     let mut exposition = render(&info(Role::TxSimulator), &everything);
+    exposition.push_str(&render_tx_simulator_metrics(
+        &WalletStats::default(),
+        Duration::ZERO,
+        fake_payment_gas(),
+        &WalletTimings {
+            inclusion: Histogram::new(INCLUSION_BOUNDS_MS),
+            signing: Histogram::new(SIGNING_BOUNDS_MS),
+        },
+    ));
     exposition.push_str(&render_mining_port(&MiningCounts::default()));
     let miner_info = MinerInfo {
         num_threads: NonZeroU16::MIN,

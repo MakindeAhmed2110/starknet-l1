@@ -16,6 +16,7 @@ use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_devnet::simulator::SimulatorConfig;
+use starknet_pq_devnet::tx_simulator::{self, TxSimulatorConfig};
 use starknet_pq_ledger_core::{Address, NonZeroGasPrice};
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{AccountRecord, ChainHead};
@@ -40,8 +41,8 @@ const PARAMS: ChainParams = ChainParams {
     difficulty_period_blocks: None,
 };
 
-/// A producer when `producer_id` is given; otherwise the network's transaction simulator, a node
-/// that does not mine or keep a pool and sends ten payments a second.
+/// A producer when `producer_id` is given; otherwise the node of the network's transaction
+/// simulator, which does not mine or keep a pool.
 fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -50,24 +51,32 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         params: PARAMS,
         relay_txs: producer_id.is_some(),
         producer_id,
-        payment_interval: producer_id.is_none().then_some(Duration::from_millis(100)),
-        // Each account's payments go to one of the transaction simulator's two producers only.
-        split_accounts: producer_id.is_none(),
-        seed: 1,
         status_interval: Duration::from_secs(1),
         run_for: None,
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        simulator: SimulatorConfig {
-            num_accounts: 8,
-            ..SimulatorConfig::default()
-        },
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
         checkpoint_cap: None,
+    }
+}
+
+/// The network's transaction simulator, which dials `peers` and sends ten payments a second.
+fn tx_simulator_config(peers: Vec<SocketAddr>) -> TxSimulatorConfig {
+    TxSimulatorConfig {
+        node: config(peers, None),
+        simulator: SimulatorConfig {
+            num_accounts: 8,
+            payment_interval: Duration::from_millis(100),
+            // Each account's payments go to one of the transaction simulator's two producers
+            // only.
+            split_accounts: true,
+            seed: 1,
+            ..SimulatorConfig::default()
+        },
     }
 }
 
@@ -138,7 +147,9 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
     }
     // The transaction simulator reaches the network through two of the producers; the third learns
     // the transactions from them.
-    let tx_simulator = launch(&config(vec![addr_0, addr_1], None)).await.unwrap();
+    let tx_simulator = tx_simulator::launch(&tx_simulator_config(vec![addr_0, addr_1]))
+        .await
+        .unwrap();
 
     wait_for("full mesh", || async {
         producers[0].handle().num_peers().await.unwrap() == 3
@@ -219,14 +230,7 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
     // state.
     wait_for(
         "the transaction simulator seeing its payments confirmed",
-        || async {
-            tx_simulator
-                .status()
-                .await
-                .unwrap()
-                .tx_simulator
-                .is_some_and(|stats| stats.confirmed >= 3)
-        },
+        || async { tx_simulator.stats().confirmed >= 3 },
     )
     .await;
     // The payments of every other account wait 10 minutes, longer than the test runs: the
@@ -234,44 +238,28 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
     // tests follow a delayed transfer to its release.
     wait_for(
         "the transaction simulator seeing a delayed payment wait",
-        || async {
-            tx_simulator
-                .status()
-                .await
-                .unwrap()
-                .tx_simulator
-                .is_some_and(|stats| stats.waiting >= 1)
-        },
+        || async { tx_simulator.stats().waiting >= 1 },
     )
     .await;
-    let tx_simulator_status = tx_simulator.status().await.unwrap();
-    let tx_simulator_stats = tx_simulator_status
-        .tx_simulator
-        .expect("the process runs the transaction simulator");
+    let tx_simulator_stats = tx_simulator.stats();
     assert_eq!(tx_simulator_stats.num_accounts, 8);
     assert!(
         tx_simulator_stats.sent >= tx_simulator_stats.confirmed,
-        "{tx_simulator_status}"
+        "{tx_simulator_stats}"
     );
-    assert!(*tx_simulator_stats.balance > 0, "{tx_simulator_status}");
-    assert!(
-        tx_simulator_status
-            .to_string()
-            .contains("| tx-simulator: accounts=")
-    );
+    assert!(*tx_simulator_stats.balance > 0, "{tx_simulator_stats}");
     // Every producer pooled the transaction simulator's transactions, the one it is not connected
     // to included.
     for producer in &producers {
         let status = producer.status().await.unwrap();
-        assert_eq!(status.tx_simulator, None);
-        assert!(status.producer.txs_pooled > 0, "{status}");
+        assert!(status.txs_pooled > 0, "{status}");
     }
     // The miners mined every block of the chain, and more when two candidates were mined on
     // one head.
     let mut own_blocks = 0;
     for producer in &producers {
         let status = producer.status().await.unwrap();
-        own_blocks += status.producer.own_in_chain;
+        own_blocks += status.own_in_chain;
     }
     assert!(own_blocks >= TARGET_HEIGHT.0, "{own_blocks}");
     // A miner counts a proof once the producer's answer reaches it, after the block is stored.

@@ -89,14 +89,10 @@ fn relay_config() -> DevnetConfig {
         },
         relay_txs: true,
         producer_id: None,
-        payment_interval: None,
-        split_accounts: false,
-        seed: 1,
         data_dir: None,
         metrics_listen: Some(SocketAddr::from(([127, 0, 0, 1], 0))),
         api_listen: None,
         mining_rpc: None,
-        simulator: Default::default(),
         status_interval: Duration::from_secs(1),
         run_for: None,
         verbose: false,
@@ -285,7 +281,7 @@ async fn a_scrape_reads_the_figures_of_a_running_process() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_process_built_on_the_devnet_adds_its_role_its_lines_and_its_task() {
+async fn a_process_built_on_the_devnet_adds_its_role_its_lines_its_status_and_its_task() {
     let printed = Printed::default();
     let config = DevnetConfig {
         run_for: Some(Duration::from_secs(3)),
@@ -301,6 +297,7 @@ async fn a_process_built_on_the_devnet_adds_its_role_its_lines_and_its_task() {
             "# HELP spq_extra_total An added line.\n# TYPE spq_extra_total counter\nspq_extra_total 7\n"
                 .to_string()
         })),
+        extra_status: Some(Arc::new(|| "extra: 7".to_string())),
         on_launch: Some(Box::new(move |handle| {
             tokio::spawn(async move {
                 let _held = task_alive;
@@ -327,6 +324,16 @@ async fn a_process_built_on_the_devnet_adds_its_role_its_lines_and_its_task() {
         exposition.ends_with("spq_extra_total 7\n"),
         "added after the rest"
     );
+    // Every status line, the last one included, ends with what the process adds.
+    let printed = String::from_utf8(printed.0.lock().unwrap().clone()).unwrap();
+    let status_lines: Vec<&str> = printed
+        .lines()
+        .filter(|line| line.starts_with("h="))
+        .collect();
+    assert!(!status_lines.is_empty(), "{printed}");
+    for line in status_lines {
+        assert!(line.ends_with(" | extra: 7"), "{line}");
+    }
     assert_eq!(head_receiver.await, Ok(0), "the task read the node's head");
     let started = Instant::now();
     while Arc::strong_count(&alive) > 1 {
@@ -420,7 +427,6 @@ async fn a_taken_metrics_address_fails_the_start() {
         metrics_listen: Some(taken.local_addr().unwrap()),
         api_listen: None,
         mining_rpc: None,
-        simulator: Default::default(),
         ..relay_config()
     };
     let mut out = Vec::new();

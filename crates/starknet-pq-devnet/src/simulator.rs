@@ -1,5 +1,6 @@
 //! A devnet workload with stable per-instance accounts and live pacing.
 
+use core::convert::Infallible;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -13,11 +14,13 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::{info, warn};
 
-use crate::chain_params::{ChainParams, FundedAccounts, SIMULATOR_SOURCE, WORKER_BALANCE};
-use crate::devnet_producer::DevnetConfig;
+use crate::chain_params::{
+    ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, FundedAccounts, SIMULATOR_SOURCE, WORKER_BALANCE,
+};
+use crate::devnet_producer::TaskStopped;
 use crate::fake_payments::{FakePayments, MIN_PAYMENT_INTERVAL, RECOVERY_NONCE};
 use crate::simulator_funding::{Funding, missing_credit};
-use crate::wallet::{Wallet, WalletConfig, WalletStats};
+use crate::wallet::{Wallet, WalletConfig, WalletStats, WalletTimings};
 use crate::wallet_loop::{self, Routing, SharedWallet, WalletLoop};
 
 /// A per-process bound on retained keys and wallet state.
@@ -28,6 +31,11 @@ const MAX_SETTINGS_BYTES: u64 = 1_024;
 const REBROADCAST_AFTER_INTERVALS: u64 = 6;
 const KEEP_NONCES: u64 = 16;
 
+/// Payments the transaction simulator sends per block interval when it is told no other number.
+pub const DEFAULT_TXS_PER_BLOCK: u64 = 5;
+/// The seed of the fabricated payments when it is told no other.
+pub const DEFAULT_SEED: u64 = 2026;
+
 /// Simulator settings are local to one process and independent of genesis.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SimulatorConfig {
@@ -36,16 +44,41 @@ pub struct SimulatorConfig {
     pub num_accounts: usize,
     /// A live load file overrides the startup count and pacing.
     pub settings: Option<PathBuf>,
+    /// Initial pacing when no settings file is specified.
+    pub payment_interval: Duration,
+    /// Whether the transaction simulator announces each account's payments to one producer
+    /// only, the accounts dealt out over the producers it is connected to; otherwise to all of
+    /// them.
+    pub split_accounts: bool,
+    /// The seed of the fabricated payments.
+    pub seed: u64,
 }
 
 impl Default for SimulatorConfig {
+    /// [`DEFAULT_TXS_PER_BLOCK`] payments per block interval of a network that names no
+    /// interval, announced to every producer.
     fn default() -> Self {
         Self {
             id: 0,
             num_accounts: 256,
             settings: None,
+            payment_interval: payment_interval(DEFAULT_TXS_PER_BLOCK, DEFAULT_BLOCK_INTERVAL_SECS),
+            split_accounts: false,
+            seed: DEFAULT_SEED,
         }
     }
+}
+
+/// The time between two payments that makes `txs_per_block` of them per block interval of
+/// `block_interval_secs` seconds, to the millisecond below and [`MIN_PAYMENT_INTERVAL`] at
+/// least.
+///
+/// # Panics
+///
+/// If `txs_per_block` is zero.
+pub fn payment_interval(txs_per_block: u64, block_interval_secs: u64) -> Duration {
+    Duration::from_millis(block_interval_secs.saturating_mul(1_000) / txs_per_block)
+        .max(MIN_PAYMENT_INTERVAL)
 }
 
 #[derive(Deserialize)]
@@ -170,9 +203,11 @@ impl Load {
     }
 }
 
+/// What a running simulator shares with its process: the wallet and the load in force, for its
+/// status line and metrics.
+#[derive(Clone)]
 pub(crate) struct Simulator {
-    pub(crate) wallet: SharedWallet,
-    pub(crate) task: JoinHandle<()>,
+    wallet: SharedWallet,
     load: Arc<Mutex<Load>>,
 }
 
@@ -195,6 +230,11 @@ impl Simulator {
             load.interval
         }
     }
+
+    /// How long the simulator's transactions took to sign and to be included.
+    pub(crate) fn timings(&self) -> WalletTimings {
+        wallet_loop::timings(&self.wallet)
+    }
 }
 
 pub(crate) struct Workload {
@@ -202,78 +242,85 @@ pub(crate) struct Workload {
     config: SimulatorConfig,
     load: Load,
     payments: FakePayments,
-    funding: Funding,
     routing: Routing,
+    shared: Simulator,
 }
 
 impl Workload {
-    pub(crate) fn new(
-        config: &DevnetConfig,
-        interval: Duration,
-        accounts: &FundedAccounts,
-    ) -> io::Result<Self> {
-        let load = match &config.simulator.settings {
+    /// The workload `config` asks for on the network `params` describes.
+    ///
+    /// # Errors
+    ///
+    /// The settings file could not be read or is invalid, or the worker balance cannot cover
+    /// the first cycle at the network's minimum price.
+    pub(crate) fn new(config: &SimulatorConfig, params: ChainParams) -> io::Result<Self> {
+        let load = match &config.settings {
             Some(path) => Load::read(path)?,
             None => Load::new(
-                config.simulator.num_accounts,
-                interval,
+                config.num_accounts,
+                config.payment_interval,
                 default_signing_workers(),
             )?,
         };
-        let payments = FakePayments::new(config.seed, config.params.min_price).ok_or_else(|| {
+        let payments = FakePayments::new(config.seed, params.min_price).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "the worker balance cannot cover the first simulator cycle at this minimum price",
             )
         })?;
+        let wallet = Arc::new(Mutex::new(Wallet::new(
+            [],
+            WalletConfig {
+                network: params.network,
+                // The local rebroadcast timer need never fire on overflow.
+                rebroadcast_after_secs: REBROADCAST_AFTER_INTERVALS
+                    .saturating_mul(params.block_interval_secs),
+                keep_nonces: KEEP_NONCES,
+            },
+        )));
         Ok(Self {
-            params: config.params,
-            config: config.simulator.clone(),
+            params,
+            config: config.clone(),
             load,
             payments,
-            funding: Funding::new(
-                accounts.shared_key(SIMULATOR_SOURCE),
-                config.params,
-                config.simulator.id,
-            ),
             routing: if config.split_accounts {
                 Routing::OnePeerPerAccount
             } else {
                 Routing::AllPeers
             },
+            shared: Simulator {
+                wallet,
+                load: Arc::new(Mutex::new(load)),
+            },
         })
     }
 
-    pub(crate) fn spawn(self, handle: NodeHandle) -> Simulator {
-        let wallet = Arc::new(Mutex::new(Wallet::new(
-            [],
-            WalletConfig {
-                network: self.params.network,
-                // The local rebroadcast timer need never fire on overflow.
-                rebroadcast_after_secs: REBROADCAST_AFTER_INTERVALS
-                    .saturating_mul(self.params.block_interval_secs),
-                keep_nonces: KEEP_NONCES,
-            },
-        )));
-        let load = Arc::new(Mutex::new(self.load));
-        let task = tokio::spawn({
-            let wallet = Arc::clone(&wallet);
-            let load = Arc::clone(&load);
-            async move {
-                if let Err(error) = self.run(&handle, wallet, load).await {
-                    warn!(target: "devnet::tx_simulator", %error, "simulator stopped");
-                }
-            }
-        });
-        Simulator { wallet, task, load }
+    /// The wallet and the load in force, which the running workload updates.
+    pub(crate) fn simulator(&self) -> Simulator {
+        self.shared.clone()
     }
 
-    async fn run(
-        mut self,
-        handle: &NodeHandle,
-        wallet: SharedWallet,
-        load: Arc<Mutex<Load>>,
-    ) -> Result<(), ServiceStopped> {
+    /// Sends the workload's payments on the node `handle` reaches, until the node stops.
+    pub(crate) fn spawn(self, handle: NodeHandle) -> JoinHandle<TaskStopped> {
+        tokio::spawn(async move {
+            let Err(stopped) = self.run(&handle).await;
+            warn!(target: "devnet::tx_simulator", error = %stopped, "simulator stopped");
+            Box::new(stopped) as TaskStopped
+        })
+    }
+
+    /// Runs until the node stops: the loop returns no other way.
+    async fn run(mut self, handle: &NodeHandle) -> Result<Infallible, ServiceStopped> {
+        let wallet = Arc::clone(&self.shared.wallet);
+        let load = Arc::clone(&self.shared.load);
+        // The genesis account that funds the workers. Deriving its key takes a moment.
+        let params = self.params;
+        let source = tokio::task::spawn_blocking(move || {
+            FundedAccounts::new(&params).shared_key(SIMULATOR_SOURCE)
+        })
+        .await
+        .expect("deriving the funded keys does not panic");
+        let mut funding = Funding::new(source, self.params, self.config.id);
         let mut driver = WalletLoop::new(Arc::clone(&wallet), self.routing);
         let mut workers = FundedAccounts::default();
         let mut growth = None;
@@ -384,7 +431,7 @@ impl Workload {
                     missing_credits
                 };
                 if !missing_credits.is_empty() {
-                    self.funding.submit(handle, head, &missing_credits).await?;
+                    funding.submit(handle, head, &missing_credits).await?;
                 }
                 reconciled = Some(head);
             }

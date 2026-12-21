@@ -29,6 +29,7 @@ use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_devnet::simulator::SimulatorConfig;
+use starknet_pq_devnet::tx_simulator::{self, TxSimulator, TxSimulatorConfig};
 use starknet_pq_ledger_core::Digest;
 use starknet_pq_ledger_core::NonZeroGasPrice;
 use starknet_pq_net::service::NodeHandle;
@@ -60,13 +61,8 @@ const PARAMS: ChainParams = ChainParams {
     difficulty_period_blocks: None,
 };
 
-/// A producer with `producer_id`, the transaction simulator with `payment_interval`, or else a node
-/// that does neither.
-fn config(
-    peers: Vec<SocketAddr>,
-    producer_id: Option<u64>,
-    payment_interval: Option<Duration>,
-) -> DevnetConfig {
+/// A producer with `producer_id`, or else a node that does not mine or keep a pool.
+fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers,
@@ -74,19 +70,12 @@ fn config(
         params: PARAMS,
         relay_txs: producer_id.is_some(),
         producer_id,
-        payment_interval,
-        split_accounts: false,
-        seed: 5,
         status_interval: Duration::from_secs(1),
         run_for: None,
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        simulator: SimulatorConfig {
-            num_accounts: 4,
-            ..SimulatorConfig::default()
-        },
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
@@ -94,10 +83,21 @@ fn config(
     }
 }
 
+/// The transaction simulator, which dials `peers` and pays every [`PAYMENT_INTERVAL`].
+fn tx_simulator_config(peers: Vec<SocketAddr>) -> TxSimulatorConfig {
+    TxSimulatorConfig {
+        node: config(peers, None),
+        simulator: SimulatorConfig {
+            num_accounts: 4,
+            payment_interval: PAYMENT_INTERVAL,
+            seed: 5,
+            ..SimulatorConfig::default()
+        },
+    }
+}
+
 async fn producer(producer_id: u64, peers: Vec<SocketAddr>) -> DevnetProducer {
-    launch(&config(peers, Some(producer_id), None))
-        .await
-        .unwrap()
+    launch(&config(peers, Some(producer_id))).await.unwrap()
 }
 
 /// A miner on the mining calls of `producer`, whose blocks pay the address of `producer_id`.
@@ -107,8 +107,8 @@ async fn miner_of(producer: &DevnetProducer, producer_id: u64) -> LocalMiner {
         .unwrap()
 }
 
-async fn tx_simulator_of(producer: SocketAddr) -> DevnetProducer {
-    launch(&config(vec![producer], None, Some(PAYMENT_INTERVAL)))
+async fn tx_simulator_of(producer: SocketAddr) -> TxSimulator {
+    tx_simulator::launch(&tx_simulator_config(vec![producer]))
         .await
         .unwrap()
 }
@@ -192,7 +192,7 @@ async fn a_prover_resumes_from_the_chain_proof_it_kept_at_the_range_end_before_a
     let b_addr = on_b.handle().local_addr().unwrap();
     let node = launch(&DevnetConfig {
         proof_format: Some(FORMAT),
-        ..config(vec![first_addr, a_addr], None, None)
+        ..config(vec![first_addr, a_addr], None)
     })
     .await
     .unwrap();

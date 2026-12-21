@@ -118,3 +118,25 @@ fn test_signing_workers_are_bounded_independently_of_the_target() {
         }
     }
 }
+
+#[test]
+fn the_payment_interval_spreads_the_payments_per_block_over_the_block_interval() {
+    assert_eq!(payment_interval(5, 10), Duration::from_secs(2));
+    assert_eq!(payment_interval(141, 60), Duration::from_millis(425));
+    assert_eq!(payment_interval(283, 180), Duration::from_millis(636));
+    // One payment per block, however long the block interval: not one a minute.
+    assert_eq!(payment_interval(1, 600), Duration::from_secs(600));
+    assert_eq!(payment_interval(5, 3_600), Duration::from_secs(720));
+    assert_eq!(payment_interval(1, 86_400), Duration::from_secs(86_400));
+    // And no faster than the transaction simulator sends.
+    assert_eq!(payment_interval(1_024, 1), MIN_PAYMENT_INTERVAL);
+    assert_eq!(payment_interval(100, 1), MIN_PAYMENT_INTERVAL);
+    assert_eq!(payment_interval(99, 1), Duration::from_millis(10));
+    assert_eq!(payment_interval(50, 1), Duration::from_millis(20));
+    assert_eq!(payment_interval(u64::MAX, 1), MIN_PAYMENT_INTERVAL);
+    // The default is the default number of payments over the default block interval.
+    assert_eq!(
+        SimulatorConfig::default().payment_interval,
+        Duration::from_secs(2)
+    );
+}

@@ -55,9 +55,6 @@ fn config(peers: Vec<SocketAddr>, producer_dir: Option<PathBuf>) -> DevnetConfig
         },
         relay_txs: true,
         producer_id: producer_dir.is_some().then_some(PRODUCER_ID),
-        payment_interval: None,
-        split_accounts: false,
-        seed: 5,
         status_interval: Duration::from_secs(1),
         // No deadline: the test stops the producer itself when it is done.
         run_for: None,
@@ -73,7 +70,6 @@ fn config(peers: Vec<SocketAddr>, producer_dir: Option<PathBuf>) -> DevnetConfig
         data_dir: producer_dir,
         metrics_listen: None,
         api_listen: None,
-        simulator: Default::default(),
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,

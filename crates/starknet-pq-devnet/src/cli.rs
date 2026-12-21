@@ -1,4 +1,5 @@
-//! Command-line parsing.
+//! Command-line parsing of `spq-devnet`, and of the node flags that processes built on the
+//! devnet share with it.
 
 use core::fmt;
 use core::num::IntErrorKind;
@@ -19,9 +20,7 @@ use crate::chain_params::{
     MIN_DIFFICULTY,
 };
 use crate::devnet_producer::DevnetConfig;
-use crate::fake_payments::MIN_PAYMENT_INTERVAL;
 use crate::mining_rpc_config::{MiningFlags, MiningFlagsError, MiningPassword};
-use crate::simulator::{MAX_SIMULATOR_ACCOUNTS, SimulatorConfig};
 
 /// Expected hashes per block at the start when `--difficulty` is not given: about 10 seconds
 /// for one miner of 9 million SHA-256d hashes per second (about what one optimized thread
@@ -30,13 +29,9 @@ const DEFAULT_DIFFICULTY: u64 = 90_000_000;
 const DEFAULT_NETWORK: NetworkId = NetworkId(1);
 /// Hash-based, like the rest of the design.
 const DEFAULT_SCHEME: SignatureScheme = SignatureScheme::SlhBlake2s128s;
-const DEFAULT_SEED: u64 = 2026;
 pub const DEFAULT_STATUS_SECS: u64 = 5;
 pub const MAX_STATUS_SECS: u64 = 3_600;
 
-/// Payments the transaction simulator sends per block interval when `--txs-per-block` is not
-/// given.
-const DEFAULT_TX_SIMULATOR_TXS_PER_BLOCK: u64 = 5;
 /// The most checkpoints a node with a proof verifier keeps unless `--keep-checkpoints` says
 /// otherwise (design §8.7).
 const DEFAULT_CHECKPOINT_CAP: CheckpointCap = match CheckpointCap::new(5) {
@@ -45,9 +40,9 @@ const DEFAULT_CHECKPOINT_CAP: CheckpointCap = match CheckpointCap::new(5) {
 };
 /// The value of `--keep-checkpoints` for a node that keeps every checkpoint.
 const KEEP_ALL_CHECKPOINTS: &str = "all";
-const MAX_TXS_PER_INTERVAL: u64 = 1024;
 
 /// The flags every node takes first: where it listens and whom it dials.
+#[macro_export]
 macro_rules! listen_and_peer_flags {
     () => {
         "  --listen ADDR         address to accept peers on (default 127.0.0.1:0, a port the OS picks)
@@ -60,6 +55,7 @@ macro_rules! listen_and_peer_flags {
 
 /// The flags of a node's chain, store and endpoints, which every process of a network but the
 /// miner takes.
+#[macro_export]
 macro_rules! node_flags {
     () => {
         "  --data-dir DIR        keep the chain, the state and the pool in DIR and continue from them
@@ -94,6 +90,7 @@ macro_rules! node_flags {
 }
 
 /// The flags of a node's run, logs and proofs.
+#[macro_export]
 macro_rules! run_and_proof_flags {
     () => {
         "  --status-secs N       seconds between status lines, 1 to 3600 (default 5)
@@ -120,6 +117,7 @@ macro_rules! run_and_proof_flags {
 }
 
 /// What every process of a network must agree on, and where its output goes.
+#[macro_export]
 macro_rules! network_rule {
     () => {
         "\
@@ -153,13 +151,13 @@ The miner is its own binary, `spq-miner` (`spq-miner --help`), and so is the tra
 simulator, `spq-tx-simulator` (`spq-tx-simulator --help`).
 
 ",
-    network_rule!(),
+    crate::network_rule!(),
     "\n",
-    listen_and_peer_flags!(),
+    crate::listen_and_peer_flags!(),
     "  --producer N          produce blocks, with the reward address made from N (1 or more);
                         without it the process only relays
 ",
-    node_flags!(),
+    crate::node_flags!(),
     "  --mining-listen ADDR  serve the mining calls for pool software on ADDR (ip:port):
                         POST /, behind HTTP basic authentication; without it there is no
                         such port. With none of the three credentials below, the cookie
@@ -182,54 +180,15 @@ simulator, `spq-tx-simulator` (`spq-tx-simulator --help`).
                         software reads in its place
   --mining-no-auth      serve the mining calls to every caller, with no credential
 ",
-    run_and_proof_flags!(),
+    crate::run_and_proof_flags!(),
 );
 
-/// The usage text of `spq-tx-simulator`.
-pub const TX_SIMULATOR_USAGE: &str = concat!(
-    "\
-usage: spq-tx-simulator [--listen ADDR] [--peer ADDR]... [--txs-per-block N]
-                        [--seed N] [--split-accounts] [--simulator-id N]
-                        [--simulator-settings FILE] [--tx-simulator-accounts N]
-                        [--data-dir DIR] [--block-interval-secs N] [--difficulty N]
-                        [--fixed-difficulty] [--min-price N] [--scheme NAME[,NAME]]
-                        [--network N] [--metrics-listen ADDR] [--api-listen ADDR]
-                        [--status-secs N] [--run-secs N] [--verbose]
-                        [--insecure-test-proofs | --no-proofs] [--replace-signatures]
-                        [--keep-checkpoints N|all]
-
-`spq-tx-simulator` runs the transaction simulator of a Starknet L1 development network: a node
-that follows the chain, keeps no pool of other people's transactions, and sends fabricated
-payments signed with keys anyone can derive. It funds its own workers from a shared genesis
-source. Give each instance a stable, unique --simulator-id on the network.
-
-",
-    network_rule!(),
-    "\n",
-    listen_and_peer_flags!(),
-    "  --txs-per-block N     payments to send per block interval, 1 to 1024 (default 5), spread
-                        evenly over it and at most 6000 a minute. Each worker can send one
-                        transaction per block
-  --split-accounts      announce each account's payments to one producer only, the accounts
-                        dealt out over the connected producers; the other producers learn
-                        them from that one. Without it, to all connected producers
-  --simulator-id N      unique stable instance number, 0 to 4294967295 (default 0)
-  --tx-simulator-accounts N
-                        active workers, 2 to 8192 (default 256)
-  --simulator-settings FILE
-                        reload active_accounts and target_tps from a JSON file.
-                        Overrides --tx-simulator-accounts and --txs-per-block. Zero pauses load
-  --seed N              seed of the fabricated payments (default 2026)
-",
-    node_flags!(),
-    run_and_proof_flags!(),
-);
-
-/// A parsed command line.
+/// A parsed command line, which runs a process of configuration `C`: `spq-devnet run`'s node by
+/// default.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Command {
-    /// Run a node: `spq-devnet run`'s, or the transaction simulator's.
-    Run(Box<DevnetConfig>),
+pub enum Command<C = DevnetConfig> {
+    /// Run the process.
+    Run(Box<C>),
     /// Print the usage text.
     Help,
 }
@@ -357,14 +316,10 @@ pub fn default_config() -> DevnetConfig {
         },
         relay_txs: true,
         producer_id: None,
-        payment_interval: None,
-        split_accounts: false,
-        seed: DEFAULT_SEED,
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        simulator: SimulatorConfig::default(),
         status_interval: Duration::from_secs(DEFAULT_STATUS_SECS),
         run_for: None,
         verbose: false,
@@ -376,7 +331,8 @@ pub fn default_config() -> DevnetConfig {
 
 /// Parses the arguments of `spq-devnet` after the program name, as the operating system passed
 /// them. The miner and the transaction simulator are other binaries, whose command lines
-/// [`crate::rpc_miner_config::parse_rpc_miner_args`] and [`parse_tx_simulator_args`] read.
+/// [`crate::rpc_miner_config::parse_rpc_miner_args`] and
+/// [`crate::tx_simulator_cli::parse_tx_simulator_args`] read.
 ///
 /// # Errors
 ///
@@ -388,22 +344,23 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
         return Err(CliError::MissingCommand);
     };
     match command.as_str() {
-        "run" => parse_flags(Process::Producer, flags),
+        "run" => parse_flags(NodeFlags::WithProducer, flags),
         "help" | "--help" | "-h" => Ok(Command::Help),
         other => Err(CliError::UnknownCommand(other.to_string())),
     }
 }
 
-/// Parses the arguments of `spq-tx-simulator` after the program name, as the operating system
-/// passed them: its flags, with no command before them.
+/// Parses the flags of a node that produces no blocks, as a process built on the devnet runs
+/// one once it has taken its own flags out: those of `spq-devnet run` but `--producer` and the
+/// flags of the mining calls, which are unknown here.
 ///
 /// # Errors
 ///
 /// As [`parse_args`], for a flag.
-pub fn parse_tx_simulator_args(
+pub fn parse_non_producer_args(
     args: impl IntoIterator<Item = OsString>,
 ) -> Result<Command, CliError> {
-    parse_flags(Process::TxSimulator, &unicode_args(args)?)
+    parse_flags(NodeFlags::WithoutProducer, &unicode_args(args)?)
 }
 
 /// `args` as strings, once no error can show a mining password.
@@ -425,18 +382,13 @@ fn unicode_args(args: impl IntoIterator<Item = OsString>) -> Result<Vec<String>,
         .collect()
 }
 
-/// Parses the flags of `process`, the words after its command if it has one.
-fn parse_flags(process: Process, flags: &[String]) -> Result<Command, CliError> {
-    let tx_simulator = process == Process::TxSimulator;
+/// Parses the flags of a node, the words after its command if it has one, with the producer's
+/// flags if `node_flags` says so.
+fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliError> {
     let mut config = default_config();
-    if tx_simulator {
-        // The transaction simulator's node keeps no pool of other people's transactions.
-        config.relay_txs = false;
-    }
-    let mut txs_per_block = DEFAULT_TX_SIMULATOR_TXS_PER_BLOCK;
     let mut mining_flags = MiningFlags::default();
     let mut is_checkpoint_cap_given = false;
-    let producer = process == Process::Producer;
+    let producer = node_flags == NodeFlags::WithProducer;
     let mut flags = flags.iter();
     while let Some(flag) = flags.next() {
         if flag == "--help" || flag == "-h" {
@@ -458,10 +410,6 @@ fn parse_flags(process: Process, flags: &[String]) -> Result<Command, CliError> 
             config.replace_proven_signatures = true;
             continue;
         }
-        if tx_simulator && flag == "--split-accounts" {
-            config.split_accounts = true;
-            continue;
-        }
         if producer && flag == "--mining-no-auth" {
             mining_flags.no_auth = true;
             continue;
@@ -475,19 +423,14 @@ fn parse_flags(process: Process, flags: &[String]) -> Result<Command, CliError> 
         let run_flag = match flag.as_str() {
             "--listen" => RunFlag::Listen,
             "--peer" => RunFlag::Peer,
-            "--producer" if process == Process::Producer => RunFlag::Producer,
+            "--producer" if producer => RunFlag::Producer,
             "--data-dir" => RunFlag::DataDir,
             "--difficulty" => RunFlag::Difficulty,
             "--min-price" => RunFlag::MinPrice,
             "--scheme" => RunFlag::Scheme,
-            "--txs-per-block" if tx_simulator => RunFlag::TxsPerBlock,
-            "--tx-simulator-accounts" if tx_simulator => RunFlag::TxSimulatorAccounts,
-            "--simulator-id" if tx_simulator => RunFlag::SimulatorId,
-            "--simulator-settings" if tx_simulator => RunFlag::SimulatorSettings,
             "--api-listen" => RunFlag::ApiListen,
             "--network" => RunFlag::Network,
             "--block-interval-secs" => RunFlag::BlockIntervalSecs,
-            "--seed" if tx_simulator => RunFlag::Seed,
             "--metrics-listen" => RunFlag::MetricsListen,
             "--mining-listen" if producer => RunFlag::MiningListen,
             "--mining-user" if producer => RunFlag::MiningUser,
@@ -526,20 +469,6 @@ fn parse_flags(process: Process, flags: &[String]) -> Result<Command, CliError> 
                 config.params.difficulty = parse_in_range(flag, value, MIN_DIFFICULTY, u64::MAX)?;
             }
             RunFlag::Scheme => config.params.schemes = parse_schemes(value)?,
-            RunFlag::TxsPerBlock => {
-                txs_per_block = parse_in_range(flag, value, 1, MAX_TXS_PER_INTERVAL)?;
-            }
-            RunFlag::TxSimulatorAccounts => {
-                config.simulator.num_accounts =
-                    usize::try_from(parse_in_range(flag, value, 2, MAX_SIMULATOR_ACCOUNTS)?)
-                        .expect("the simulator account limit fits");
-            }
-            RunFlag::SimulatorId => {
-                config.simulator.id =
-                    u32::try_from(parse_in_range(flag, value, 0, u64::from(u32::MAX))?)
-                        .expect("checked against the simulator id limit");
-            }
-            RunFlag::SimulatorSettings => config.simulator.settings = Some(PathBuf::from(value)),
             RunFlag::ApiListen => config.api_listen = Some(parse_addr(flag, value)?),
             RunFlag::BlockIntervalSecs => {
                 config.params.block_interval_secs =
@@ -548,7 +477,6 @@ fn parse_flags(process: Process, flags: &[String]) -> Result<Command, CliError> 
             RunFlag::Network => {
                 config.params.network = NetworkId(parse_in_range(flag, value, 0, u64::MAX)?);
             }
-            RunFlag::Seed => config.seed = parse_in_range(flag, value, 0, u64::MAX)?,
             RunFlag::MetricsListen => config.metrics_listen = Some(parse_addr(flag, value)?),
             RunFlag::MiningListen => mining_flags.listen = Some(parse_addr(flag, value)?),
             RunFlag::MiningUser => mining_flags.user = Some(value.clone()),
@@ -585,33 +513,17 @@ fn parse_flags(process: Process, flags: &[String]) -> Result<Command, CliError> 
         // A node with no verifier makes no checkpoint to keep or drop.
         config.checkpoint_cap = None;
     }
-    if tx_simulator {
-        // After every flag: the block interval may follow the payments on the command line.
-        config.payment_interval = Some(payment_interval(
-            txs_per_block,
-            config.params.block_interval_secs,
-        ));
-    }
     Ok(Command::Run(Box::new(config)))
 }
 
-/// The time between two payments that makes `txs_per_block` of them per block interval of
-/// `block_interval_secs` seconds, to the millisecond below and [`MIN_PAYMENT_INTERVAL`] at
-/// least.
-///
-/// # Panics
-///
-/// If `txs_per_block` is zero.
-pub fn payment_interval(txs_per_block: u64, block_interval_secs: u64) -> Duration {
-    Duration::from_millis(block_interval_secs.saturating_mul(1_000) / txs_per_block)
-        .max(MIN_PAYMENT_INTERVAL)
-}
-
-/// What a command line runs: `spq-devnet run` or `spq-tx-simulator`.
+/// Whether a node's flags include the producer's: `--producer` and the flags of the mining
+/// calls.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Process {
-    Producer,
-    TxSimulator,
+enum NodeFlags {
+    /// `spq-devnet run`'s.
+    WithProducer,
+    /// A node built on the devnet that produces no blocks, such as the transaction simulator's.
+    WithoutProducer,
 }
 
 /// The start of a password written in one argument with its flag.
@@ -663,14 +575,9 @@ enum RunFlag {
     Difficulty,
     MinPrice,
     Scheme,
-    TxsPerBlock,
-    TxSimulatorAccounts,
-    SimulatorId,
-    SimulatorSettings,
     ApiListen,
     Network,
     BlockIntervalSecs,
-    Seed,
     MetricsListen,
     MiningListen,
     MiningUser,

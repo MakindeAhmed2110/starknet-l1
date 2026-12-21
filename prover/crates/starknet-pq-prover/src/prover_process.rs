@@ -5,11 +5,9 @@ use core::fmt;
 use std::io::Write;
 use std::net::SocketAddr;
 
-use starknet_pq_devnet::devnet_producer::{
-    DevnetConfig, DevnetStatus, RunExtras, TaskStopped, run_with,
-};
+use starknet_pq_devnet::devnet_producer::{DevnetConfig, RunExtras, TaskStopped, run_with};
 use starknet_pq_devnet::metrics_endpoint::Role;
-use starknet_pq_producer::runner::RunError;
+use starknet_pq_producer::runner::{RunError, Status};
 use starknet_pq_proof_verifier::ProofFormat;
 
 use crate::chain_prover::{ChainProver, DEFAULT_FAILURE_BACKOFF, DEFAULT_POLL_INTERVAL};
@@ -66,7 +64,7 @@ impl std::error::Error for ProverError {}
 pub async fn run(
     config: &ProveConfig,
     out: &mut (impl Write + ?Sized),
-) -> Result<DevnetStatus, ProverError> {
+) -> Result<Status, ProverError> {
     let format = config.format;
     let pool = WorkerPool::listen(config.workers_listen, format.tag())
         .await
@@ -80,6 +78,7 @@ pub async fn run(
     let extras = RunExtras {
         role: Some(Role::Prover),
         extra_metrics: None,
+        extra_status: None,
         on_launch: Some(Box::new(move |handle| {
             tokio::spawn(async move {
                 let prover = ChainProver {

@@ -1,6 +1,6 @@
-//! A devnet node, optionally producing blocks or running a transaction simulator.
+//! A devnet node, optionally producing blocks, and its run loop, which processes built on the
+//! devnet extend.
 
-use core::fmt;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -39,20 +39,16 @@ use crate::chain_params::{
     network_params, reward_address,
 };
 use crate::difficulty_adjustment::DifficultyAdjustment;
-use crate::fake_payments::fake_payment_gas;
 use crate::metrics_endpoint::{
-    ACCEPT_RETRY_DELAY, MAX_CONCURRENT_SCRAPES, MetricsSnapshot, ProcessInfo, Role,
-    TxSimulatorLoad, answer_scrape, next_scrape, render, render_mining_port,
+    ACCEPT_RETRY_DELAY, MAX_CONCURRENT_SCRAPES, MetricsSnapshot, ProcessInfo, Role, answer_scrape,
+    next_scrape, render, render_mining_port,
 };
 use crate::mining_rpc_config::MiningRpcConfig;
-use crate::simulator::{Simulator, SimulatorConfig, Workload};
-use crate::wallet::WalletStats;
-use crate::wallet_loop;
 
 /// The database file inside a process's data directory.
 pub const STORAGE_FILE_NAME: &str = "chain.redb";
 
-/// Everything one devnet process takes.
+/// Everything one devnet node takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DevnetConfig {
     pub listen: SocketAddr,
@@ -66,14 +62,6 @@ pub struct DevnetConfig {
     /// The producer's number, which its reward address is made from; `None` to not produce
     /// blocks.
     pub producer_id: Option<u64>,
-    /// Initial simulator pacing when no settings file is specified. `None` disables the simulator.
-    pub payment_interval: Option<Duration>,
-    /// Whether the transaction simulator announces each account's payments to one producer
-    /// only, the accounts dealt out over the producers it is connected to; otherwise to all of
-    /// them.
-    pub split_accounts: bool,
-    /// The seed of the transaction simulator's fabricated payments.
-    pub seed: u64,
     /// Where the node keeps its chain, state and pool across runs; `None` keeps them in
     /// memory, so every run starts from genesis.
     pub data_dir: Option<PathBuf>,
@@ -86,7 +74,6 @@ pub struct DevnetConfig {
     /// The port [`run`] serves the mining calls on (design §6.8), and what its callers
     /// present; `None` for no such port.
     pub mining_rpc: Option<MiningRpcConfig>,
-    pub simulator: SimulatorConfig,
     pub status_interval: Duration,
     /// How long [`run`] runs; `None` until interrupted.
     pub run_for: Option<Duration>,
@@ -105,13 +92,11 @@ pub struct DevnetConfig {
     pub checkpoint_cap: Option<CheckpointCap>,
 }
 
-/// A launched devnet process: the real producer's node, and the transaction simulator's wallet
-/// if it has one.
+/// A launched devnet node: the real producer's node with the devnet's parameters.
 pub struct DevnetProducer {
     pub producer: RunningProducer,
     /// The accounts the network's genesis funds, with their keys.
     pub accounts: Arc<FundedAccounts>,
-    tx_simulator: Option<Simulator>,
     /// The database file, for a process that keeps its chain on disk.
     storage_path: Option<PathBuf>,
 }
@@ -121,16 +106,13 @@ impl DevnetProducer {
         &self.producer.handle
     }
 
-    /// The process's figures now.
+    /// The node's figures now.
     ///
     /// # Errors
     ///
     /// The service stopped.
-    pub async fn status(&self) -> Result<DevnetStatus, ServiceStopped> {
-        Ok(DevnetStatus {
-            producer: self.producer.status().await?,
-            tx_simulator: self.tx_simulator.as_ref().map(Simulator::stats),
-        })
+    pub async fn status(&self) -> Result<Status, ServiceStopped> {
+        self.producer.status().await
     }
 
     /// The process's figures now, for a scrape of its metrics.
@@ -144,7 +126,7 @@ impl DevnetProducer {
         let node = handle.metrics().await?;
         // The header of the status's head, which the chain may have left since.
         let head_header = handle
-            .header(status.producer.head)
+            .header(status.head)
             .await?
             .map(|stored| stored.header);
         let storage_file_bytes = self
@@ -152,10 +134,6 @@ impl DevnetProducer {
             .as_ref()
             .and_then(|storage_path| std::fs::metadata(storage_path).ok())
             .map(|metadata| metadata.len());
-        let tx_simulator_timings = self
-            .tx_simulator
-            .as_ref()
-            .map(|simulator| wallet_loop::timings(&simulator.wallet));
         let chain_watch = self.chain_watch().await;
         Ok(MetricsSnapshot {
             status,
@@ -167,7 +145,6 @@ impl DevnetProducer {
             messages: handle.message_stats(),
             proof_checks: handle.proof_check_counts(),
             storage_file_bytes,
-            tx_simulator_timings,
         })
     }
 
@@ -221,49 +198,24 @@ impl DevnetProducer {
         self.producer.chain_watch().await
     }
 
-    /// Stops the transaction simulator and the node.
+    /// Stops the node.
     pub async fn shutdown(self) {
-        if let Some(simulator) = self.tx_simulator {
-            simulator.task.abort();
-        }
         self.producer.shutdown().await;
     }
 }
 
-/// The node's status, and the transaction simulator's if the process has one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DevnetStatus {
-    pub producer: Status,
-    pub tx_simulator: Option<WalletStats>,
-}
-
-impl fmt::Display for DevnetStatus {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}", self.producer)?;
-        if let Some(tx_simulator) = &self.tx_simulator {
-            write!(formatter, " | tx-simulator: {tx_simulator}")?;
-        }
-        Ok(())
-    }
-}
-
 /// Launches the real producer's node with the devnet's configuration, rules and funded
-/// accounts, and the transaction simulator when payments are asked for.
+/// accounts.
 ///
 /// # Errors
 ///
-/// Returns an error for invalid simulator settings, insufficient worker funds for the
-/// first cycle, a data directory bound to another network or a node launch failure.
+/// A data directory bound to another network, or a node launch failure.
 pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
     let params = config.params;
     let accounts = tokio::task::spawn_blocking(move || FundedAccounts::new(&params))
         .await
         .map_err(|error| RunError::Io(io::Error::other(error)))?;
     let accounts = Arc::new(accounts);
-    let workload = config
-        .payment_interval
-        .map(|interval| Workload::new(config, interval, &accounts))
-        .transpose()?;
     let producer = config
         .producer_id
         .map(|producer_id| ChainParams::producer_config(reward_address(producer_id)));
@@ -293,11 +245,9 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
             launch_on_storage(node_config, storage, rules, verifier, &run).await?
         }
     };
-    let tx_simulator = workload.map(|workload| workload.spawn(producer.handle.clone()));
     Ok(DevnetProducer {
         producer,
         accounts,
-        tx_simulator,
         storage_path: config
             .data_dir
             .as_ref()
@@ -405,6 +355,9 @@ pub fn api_network_info(params: &ChainParams, accounts: &FundedAccounts) -> Netw
 /// format, each with its `# HELP` and `# TYPE` lines.
 pub type ExtraMetrics = Arc<dyn Fn() -> String + Send + Sync>;
 
+/// What a process built on the devnet adds to each status line, after the node's and ` | `.
+pub type ExtraStatus = Arc<dyn Fn() -> String + Send + Sync>;
+
 /// Why a task started by [`OnLaunch`] returned.
 pub type TaskStopped = Box<dyn std::error::Error + Send + Sync>;
 
@@ -413,12 +366,14 @@ pub type TaskStopped = Box<dyn std::error::Error + Send + Sync>;
 /// panics first the run ends with an error, since the process no longer does its work.
 pub type OnLaunch = Box<dyn FnOnce(NodeHandle) -> JoinHandle<TaskStopped> + Send>;
 
-/// What a process built on the devnet, such as a prover, adds to [`run`].
+/// What a process built on the devnet, such as a prover or the transaction simulator, adds to
+/// [`run`].
 #[derive(Default)]
 pub struct RunExtras {
     /// The role the metrics name, in place of the one `config` implies.
     pub role: Option<Role>,
     pub extra_metrics: Option<ExtraMetrics>,
+    pub extra_status: Option<ExtraStatus>,
     pub on_launch: Option<OnLaunch>,
 }
 
@@ -436,13 +391,13 @@ pub struct RunExtras {
 pub async fn run(
     config: &DevnetConfig,
     out: &mut (impl Write + ?Sized),
-) -> Result<DevnetStatus, RunError> {
+) -> Result<Status, RunError> {
     run_with(config, out, RunExtras::default()).await
 }
 
-/// [`run`] with what `extras` adds: another role and more lines
-/// in the metrics, and a task started with the node's handle and stopped with the node. The
-/// task and the node are stopped however the run ends, an error included.
+/// [`run`] with what `extras` adds: another role and more lines in the metrics, more on each
+/// status line, and a task started with the node's handle and stopped with the node. The task
+/// and the node are stopped however the run ends, an error included.
 ///
 /// # Errors
 ///
@@ -451,7 +406,7 @@ pub async fn run_with(
     config: &DevnetConfig,
     out: &mut (impl Write + ?Sized),
     extras: RunExtras,
-) -> Result<DevnetStatus, RunError> {
+) -> Result<Status, RunError> {
     // Bound before the launch, so a taken metrics port fails before any storage is opened.
     let metrics_listener = match config.metrics_listen {
         Some(metrics_listen) => Some(TcpListener::bind(metrics_listen).await?),
@@ -477,6 +432,11 @@ pub async fn run_with(
         .on_launch
         .map(|on_launch| on_launch(producer.handle().clone()));
     let extra_metrics = extras.extra_metrics;
+    let extra_status = extras.extra_status;
+    let status_line = |status: &Status| match &extra_status {
+        Some(extra_status) => format!("{status} | {}", extra_status()),
+        None => status.to_string(),
+    };
     let api_server = match api_listener {
         Some(api_listener) => match producer.serve_api(&config.params, api_listener) {
             Ok(api_server) => Some(api_server),
@@ -557,18 +517,12 @@ pub async fn run_with(
             tokio::select! {
                 _ = ticker.tick() => {
                     let status = producer.status().await?;
-                    writeln!(out, "{status}")?;
+                    writeln!(out, "{}", status_line(&status))?;
                 }
                 scrape = next_scrape(metrics_listener.as_ref()) => match scrape {
                     Ok(stream) => {
                         // Beyond the slots the connection is dropped: the scraper asks again.
                         if let Ok(slot) = Arc::clone(&scrape_slots).try_acquire_owned() {
-                            if let Some(simulator) = &producer.tx_simulator {
-                                info.tx_simulator_load = Some(TxSimulatorLoad {
-                                    payment_interval: simulator.payment_interval(),
-                                    payment_gas: fake_payment_gas(),
-                                });
-                            }
                             let mut metrics = render(&info, &producer.metrics_snapshot().await?);
                             if mining.is_some() {
                                 metrics.push_str(&render_mining_port(&mining_counters.counts()));
@@ -598,8 +552,8 @@ pub async fn run_with(
             }
         }
         let status = producer.status().await?;
-        writeln!(out, "{status}")?;
-        Ok::<DevnetStatus, RunError>(status)
+        writeln!(out, "{}", status_line(&status))?;
+        Ok::<Status, RunError>(status)
     }
     .await;
     if let Some(extra_task) = extra_task {
@@ -620,9 +574,7 @@ pub async fn run_with(
 
 /// What `config` makes of the process, for its metrics.
 fn process_info(config: &DevnetConfig) -> ProcessInfo {
-    let role = if config.payment_interval.is_some() {
-        Role::TxSimulator
-    } else if config.producer_id.is_some() {
+    let role = if config.producer_id.is_some() {
         Role::Producer
     } else {
         Role::Relay
@@ -634,7 +586,6 @@ fn process_info(config: &DevnetConfig) -> ProcessInfo {
         difficulty: config.params.difficulty,
         block_interval_secs: config.params.block_interval_secs,
         start_time_secs: now_secs(),
-        tx_simulator_load: None,
     }
 }
 

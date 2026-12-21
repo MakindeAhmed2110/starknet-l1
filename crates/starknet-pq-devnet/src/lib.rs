@@ -1,5 +1,5 @@
-//! The processes of a Starknet L1 development network: `spq-devnet`, a block producer or the
-//! transaction simulator, and `spq-miner`, a miner.
+//! The processes of a Starknet L1 development network: `spq-devnet`, a node that may produce
+//! blocks, `spq-tx-simulator`, the transaction simulator, and `spq-miner`, a miner.
 //!
 //! The real block producer is the `starknet-pq-producer` library. This crate is everything a development
 //! network adds around it, none of which belongs in a real block producer:
@@ -11,11 +11,14 @@
 //! - [`difficulty_adjustment`]: the target set again once per period of blocks from the time
 //!   the period took, as in Bitcoin, so that the network holds its block interval.
 //! - [`devnet_rules`]: the consensus rules made of the above.
+//! - [`devnet_producer`]: the block producer library composed with the above, and the run loop
+//!   of a node, which processes built on the devnet extend.
 //! - [`fake_payments`]: fabricated payments between simulator workers, which the devnet's
 //!   transaction simulator signs and sends in place of real users.
-//! - [`devnet_producer`]: the block producer library composed with the above, or the
-//!   transaction simulator (the wallet below on a node that produces no blocks), and the run
-//!   loop of the binary.
+//! - [`simulator`]: the transaction simulator's workload: its workers, their funding and the
+//!   pace of its payments.
+//! - [`tx_simulator`]: the transaction simulator as a process, a node that produces no blocks
+//!   with the workload sending payments on it, and [`tx_simulator_cli`], its command line.
 //! - [`wallet`]: the simulator's wallet, on a node that produces no blocks: the account keys
 //!   and the pending transactions, one per account until its nonce is used (design §4.4).
 //! - [`wallet_loop`]: reads the accounts' state from the node, sends orders, and announces
@@ -50,5 +53,7 @@ pub mod rpc_miner;
 pub mod rpc_miner_config;
 pub mod simulator;
 mod simulator_funding;
+pub mod tx_simulator;
+pub mod tx_simulator_cli;
 pub mod wallet;
 pub mod wallet_loop;

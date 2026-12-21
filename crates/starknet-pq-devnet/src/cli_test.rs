@@ -3,12 +3,12 @@ use starknet_pq_api::aux_calls::TargetName;
 
 use crate::mining_rpc_config::MiningRpcConfig;
 
-/// Parses `args` as the command line of the process its first word names: `tx-simulator`
-/// stands for the `spq-tx-simulator` binary, whose flags follow it, and any other word is
-/// `spq-devnet`'s command.
+/// Parses `args` as a node's command line: `non-producer` stands for a node that produces no
+/// blocks, as a process built on the devnet runs one, whose flags follow it, and any other word
+/// is `spq-devnet`'s command.
 fn parse(args: &[&str]) -> Result<Command, CliError> {
     match args.split_first() {
-        Some((&"tx-simulator", flags)) => parse_tx_simulator_args(flags.iter().map(OsString::from)),
+        Some((&"non-producer", flags)) => parse_non_producer_args(flags.iter().map(OsString::from)),
         _ => parse_args(args.iter().map(OsString::from)),
     }
 }
@@ -36,7 +36,6 @@ fn run_without_flags_is_the_default_relay_node() {
     assert_eq!(config.params.block_interval_secs, 10);
     // The difficulty is adjusted unless the command line says otherwise.
     assert_eq!(config.params.difficulty_period_blocks, Some(60));
-    assert_eq!(config.payment_interval, None);
     assert_eq!(config.run_for, None);
     assert_eq!(config.metrics_listen, None);
     assert!(!config.verbose);
@@ -53,7 +52,7 @@ fn a_node_takes_another_proof_format_or_none() {
         Ok(Command::Run(config)) => config.proof_format,
         other => panic!("a config, got {other:?}"),
     };
-    for process in ["run", "tx-simulator"] {
+    for process in ["run", "non-producer"] {
         assert_eq!(proof_format(&[process]), Some(ProofFormat::Standard));
         assert_eq!(
             proof_format(&[process, "--insecure-test-proofs"]),
@@ -69,7 +68,7 @@ fn a_node_with_a_verifier_may_replace_the_signatures_its_proofs_cover() {
         Ok(Command::Run(config)) => config.replace_proven_signatures,
         other => panic!("a config, got {other:?}"),
     };
-    for process in ["run", "tx-simulator"] {
+    for process in ["run", "non-producer"] {
         assert!(!replaces(&[process]));
         assert!(replaces(&[process, "--replace-signatures"]));
         assert!(replaces(&[
@@ -93,7 +92,7 @@ fn a_node_with_a_verifier_keeps_its_last_five_checkpoints_or_as_many_as_it_is_to
         Ok(Command::Run(config)) => config.checkpoint_cap.map(CheckpointCap::get),
         other => panic!("a config, got {other:?}"),
     };
-    for process in ["run", "tx-simulator"] {
+    for process in ["run", "non-producer"] {
         assert_eq!(cap(&[process]), Some(5));
         assert_eq!(cap(&[process, "--keep-checkpoints", "7"]), Some(7));
         assert_eq!(cap(&[process, "--keep-checkpoints", "all"]), None);
@@ -192,14 +191,10 @@ fn every_flag_applies() {
             },
             relay_txs: true,
             producer_id: Some(3),
-            payment_interval: None,
-            split_accounts: false,
-            seed: DEFAULT_SEED,
             data_dir: Some("/var/lib/spq/producer-3".into()),
             metrics_listen: Some(addr("0.0.0.0:9100")),
             api_listen: Some(addr("127.0.0.1:9545")),
             mining_rpc: None,
-            simulator: SimulatorConfig::default(),
             status_interval: Duration::from_secs(2),
             run_for: Some(Duration::from_secs(60)),
             verbose: true,
@@ -307,18 +302,9 @@ fn numbers_are_checked_for_shape_and_range() {
         assert_eq!(config.params.difficulty, difficulty);
         config.params.target();
     }
-    assert_eq!(
-        parse(&["tx-simulator", "--txs-per-block", "1025"]),
-        Err(CliError::OutOfRange {
-            flag: "--txs-per-block".to_string(),
-            min: 1,
-            max: 1_024,
-            value: "1025".to_string(),
-        })
-    );
     for out_of_range in ["0", "86401"] {
         assert_eq!(
-            parse(&["tx-simulator", "--block-interval-secs", out_of_range]),
+            parse(&["non-producer", "--block-interval-secs", out_of_range]),
             Err(CliError::OutOfRange {
                 flag: "--block-interval-secs".to_string(),
                 min: 1,
@@ -386,22 +372,6 @@ fn a_peer_is_an_address_or_a_name_to_resolve() {
 }
 
 #[test]
-fn only_the_tx_simulator_splits_its_accounts_over_the_producers() {
-    let Ok(Command::Run(config)) = parse(&["tx-simulator", "--split-accounts"]) else {
-        panic!("not a run command");
-    };
-    assert!(config.split_accounts);
-    let Ok(Command::Run(config)) = parse(&["tx-simulator"]) else {
-        panic!("not a run command");
-    };
-    assert!(!config.split_accounts);
-    assert_eq!(
-        parse(&["run", "--split-accounts"]),
-        Err(CliError::UnknownFlag("--split-accounts".to_string()))
-    );
-}
-
-#[test]
 fn non_unicode_arguments_are_rejected() {
     use std::os::unix::ffi::OsStringExt;
 
@@ -438,24 +408,9 @@ fn errors_display_their_cause() {
 
 #[test]
 fn usage_names_the_default_difficulty() {
-    for usage in [USAGE, TX_SIMULATOR_USAGE] {
-        assert!(usage.contains(&format!("(default {DEFAULT_DIFFICULTY})")));
-        assert!(usage.contains(&format!("(default {DEFAULT_BLOCK_INTERVAL_SECS})")));
-        assert!(usage.contains(&format!("Every {DIFFICULTY_PERIOD_BLOCKS} blocks")));
-    }
-    // The least time between two payments, as a rate.
-    let max_txs_per_minute = 60_000 / MIN_PAYMENT_INTERVAL.as_millis();
-    assert_eq!(max_txs_per_minute, 6_000);
-    assert!(TX_SIMULATOR_USAGE.contains(&format!("at most {max_txs_per_minute} a minute")));
-    assert!(TX_SIMULATOR_USAGE.contains(&format!("2 to {MAX_SIMULATOR_ACCOUNTS}")));
-    assert!(TX_SIMULATOR_USAGE.contains(&format!("1 to {MAX_TXS_PER_INTERVAL} (default")));
-    assert!(TX_SIMULATOR_USAGE.contains(&format!(
-        "(default {})",
-        SimulatorConfig::default().num_accounts
-    )));
-    assert!(
-        TX_SIMULATOR_USAGE.contains(&format!("(default {DEFAULT_TX_SIMULATOR_TXS_PER_BLOCK})"))
-    );
+    assert!(USAGE.contains(&format!("(default {DEFAULT_DIFFICULTY})")));
+    assert!(USAGE.contains(&format!("(default {DEFAULT_BLOCK_INTERVAL_SECS})")));
+    assert!(USAGE.contains(&format!("Every {DIFFICULTY_PERIOD_BLOCKS} blocks")));
     // The name the mining port answers the full target under when it is told none.
     assert!(USAGE.contains(&format!(
         "answers the full target under: {}\n                        (default)",
@@ -515,12 +470,10 @@ fn the_scheme_flag_takes_several_schemes_separated_by_commas() {
         assert_eq!(parse(&["run", "--scheme", value]), Err(error), "{value:?}");
     }
 
-    // Each usage names the flag's list form, and its example parses.
+    // The usage names the flag's list form, and its example parses.
     let example = "SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s";
-    for usage in [USAGE, TX_SIMULATOR_USAGE] {
-        assert_eq!(usage.matches("[--scheme NAME[,NAME]]").count(), 1);
-        assert!(usage.contains(&format!("--scheme {example}")));
-    }
+    assert_eq!(USAGE.matches("[--scheme NAME[,NAME]]").count(), 1);
+    assert!(USAGE.contains(&format!("--scheme {example}")));
     let Ok(Command::Run(config)) = parse(&["run", "--scheme", example]) else {
         panic!("the usage's example parses");
     };
@@ -538,47 +491,8 @@ fn the_scheme_flag_takes_several_schemes_separated_by_commas() {
     );
 }
 
-#[test]
-fn the_tx_simulator_is_a_node_without_a_pool_that_sends_payments() {
-    let Ok(Command::Run(config)) = parse(&["tx-simulator", "--peer", "127.0.0.1:9000"]) else {
-        panic!("tx-simulator parses");
-    };
-    assert!(!config.relay_txs);
-    assert_eq!(config.producer_id, None);
-    // 5 payments per block of 10 seconds: one every 2 seconds.
-    assert_eq!(config.payment_interval, Some(Duration::from_secs(2)));
-    assert_eq!(config.seed, DEFAULT_SEED);
-    assert_eq!(config.peers, vec![addr("127.0.0.1:9000")]);
-
-    let Ok(Command::Run(config)) = parse(&["tx-simulator", "--txs-per-block", "20", "--seed", "7"])
-    else {
-        panic!("tx-simulator flags parse");
-    };
-    // 20 payments per block of 10 seconds.
-    assert_eq!(config.payment_interval, Some(Duration::from_millis(500)));
-    assert_eq!(config.seed, 7);
-
-    // The transaction simulator does not mine, and a producer sends no payments.
-    assert_eq!(
-        parse(&["tx-simulator", "--producer", "1"]),
-        Err(CliError::UnknownFlag("--producer".to_string()))
-    );
-    assert_eq!(
-        parse(&["run", "--txs-per-block", "30"]),
-        Err(CliError::UnknownFlag("--txs-per-block".to_string()))
-    );
-    assert_eq!(
-        parse(&["run", "--seed", "7"]),
-        Err(CliError::UnknownFlag("--seed".to_string()))
-    );
-    assert!(matches!(
-        parse(&["tx-simulator", "--txs-per-block", "0"]),
-        Err(CliError::OutOfRange { .. })
-    ));
-}
-
-/// The transaction simulator is another binary, `spq-tx-simulator`: `spq-devnet` does not know
-/// its command, and it takes its flags with no command before them.
+/// The transaction simulator is another binary, `spq-tx-simulator`: `spq-devnet` knows neither
+/// its command nor its flags.
 #[test]
 fn the_tx_simulator_is_its_own_binary() {
     for args in [
@@ -586,32 +500,56 @@ fn the_tx_simulator_is_its_own_binary() {
         &["tx-simulator", "--txs-per-block", "20"],
     ] {
         assert_eq!(
-            parse_args(args.iter().map(OsString::from)),
+            parse(args),
             Err(CliError::UnknownCommand("tx-simulator".to_string())),
             "{args:?}"
         );
     }
-    let flags_alone = |args: &[&str]| parse_tx_simulator_args(args.iter().map(OsString::from));
-    let Ok(Command::Run(config)) = flags_alone(&["--txs-per-block", "20"]) else {
-        panic!("the simulator's flags parse alone");
-    };
-    assert_eq!(config.payment_interval, Some(Duration::from_millis(500)));
-    let Ok(Command::Run(config)) = flags_alone(&[]) else {
-        panic!("no flags is the default simulator");
-    };
-    assert!(!config.relay_txs && config.payment_interval.is_some());
-    assert_eq!(
-        flags_alone(&["run"]),
-        Err(CliError::UnknownFlag("run".to_string()))
-    );
-    for help in ["--help", "-h"] {
-        assert_eq!(flags_alone(&[help]), Ok(Command::Help));
+    for (flag, value) in [
+        ("--txs-per-block", "30"),
+        ("--seed", "7"),
+        ("--simulator-id", "1"),
+        ("--tx-simulator-accounts", "8"),
+        ("--simulator-settings", "load.json"),
+    ] {
+        for command in ["run", "non-producer"] {
+            assert_eq!(
+                parse(&[command, flag, value]),
+                Err(CliError::UnknownFlag(flag.to_string())),
+                "{command} {flag}"
+            );
+        }
     }
-    // Each binary's usage names its own flags and not the other's.
+    for command in ["run", "non-producer"] {
+        assert_eq!(
+            parse(&[command, "--split-accounts"]),
+            Err(CliError::UnknownFlag("--split-accounts".to_string()))
+        );
+    }
     assert!(USAGE.contains("spq-tx-simulator --help"));
     assert!(!USAGE.contains("--txs-per-block") && !USAGE.contains("--seed"));
-    assert!(
-        !TX_SIMULATOR_USAGE.contains("--producer") && !TX_SIMULATOR_USAGE.contains("--mining-")
+}
+
+/// A node that produces no blocks takes neither `--producer` nor the flags of the mining calls.
+#[test]
+fn a_node_that_produces_no_blocks_takes_no_flag_of_a_producer() {
+    assert_eq!(
+        parse(&["non-producer", "--producer", "1"]),
+        Err(CliError::UnknownFlag("--producer".to_string()))
+    );
+    let Ok(Command::Run(config)) = parse(&["non-producer", "--peer", "127.0.0.1:9000"]) else {
+        panic!("a node's flags parse");
+    };
+    assert_eq!(config.producer_id, None);
+    assert_eq!(config.mining_rpc, None);
+    assert_eq!(config.peers, vec![addr("127.0.0.1:9000")]);
+    for help in ["--help", "-h"] {
+        assert_eq!(parse(&["non-producer", help]), Ok(Command::Help));
+    }
+    // It takes no command word either.
+    assert_eq!(
+        parse(&["non-producer", "run"]),
+        Err(CliError::UnknownFlag("run".to_string()))
     );
 }
 
@@ -630,7 +568,7 @@ fn the_miner_command_is_not_a_node_s() {
         );
     }
     // The flags the miner that was a node took are no command's.
-    for command in ["run", "tx-simulator"] {
+    for command in ["run", "non-producer"] {
         assert_eq!(
             parse(&[command, "--job-refresh-secs", "1"]),
             Err(CliError::UnknownFlag("--job-refresh-secs".to_string())),
@@ -641,7 +579,7 @@ fn the_miner_command_is_not_a_node_s() {
 
 #[test]
 fn the_metrics_address_is_an_ip_and_a_port_for_a_producer_or_the_tx_simulator() {
-    for command in ["run", "tx-simulator"] {
+    for command in ["run", "non-producer"] {
         let Ok(Command::Run(config)) = parse(&[command, "--metrics-listen", "[::]:9100"]) else {
             panic!("{command} takes --metrics-listen");
         };
@@ -664,55 +602,8 @@ fn the_metrics_address_is_an_ip_and_a_port_for_a_producer_or_the_tx_simulator() 
 }
 
 #[test]
-fn the_tx_simulator_spreads_its_payments_per_block_over_the_block_interval() {
-    // Whichever of the two flags comes first.
-    for args in [
-        [
-            "tx-simulator",
-            "--txs-per-block",
-            "141",
-            "--block-interval-secs",
-            "60",
-        ],
-        [
-            "tx-simulator",
-            "--block-interval-secs",
-            "60",
-            "--txs-per-block",
-            "141",
-        ],
-    ] {
-        let Ok(Command::Run(config)) = parse(&args) else {
-            panic!("{args:?} parses");
-        };
-        // A minute over 141 payments, to the millisecond below.
-        assert_eq!(config.payment_interval, Some(Duration::from_millis(425)));
-        assert_eq!(config.params.block_interval_secs, 60);
-    }
-    // A producer sends no payments, whatever its block interval.
-    let Ok(Command::Run(config)) = parse(&["run", "--block-interval-secs", "60"]) else {
-        panic!("run parses");
-    };
-    assert_eq!(config.payment_interval, None);
-
-    assert_eq!(payment_interval(5, 10), Duration::from_secs(2));
-    assert_eq!(payment_interval(141, 60), Duration::from_millis(425));
-    assert_eq!(payment_interval(283, 180), Duration::from_millis(636));
-    // One payment per block, however long the block interval: not one a minute.
-    assert_eq!(payment_interval(1, 600), Duration::from_secs(600));
-    assert_eq!(payment_interval(5, 3_600), Duration::from_secs(720));
-    assert_eq!(payment_interval(1, 86_400), Duration::from_secs(86_400));
-    // And no faster than the transaction simulator sends.
-    assert_eq!(payment_interval(1_024, 1), MIN_PAYMENT_INTERVAL);
-    assert_eq!(payment_interval(100, 1), MIN_PAYMENT_INTERVAL);
-    assert_eq!(payment_interval(99, 1), Duration::from_millis(10));
-    assert_eq!(payment_interval(50, 1), Duration::from_millis(20));
-    assert_eq!(payment_interval(u64::MAX, 1), MIN_PAYMENT_INTERVAL);
-}
-
-#[test]
 fn the_difficulty_is_fixed_only_when_asked() {
-    for command in ["run", "tx-simulator"] {
+    for command in ["run", "non-producer"] {
         let Ok(Command::Run(adjusted)) = parse(&[command]) else {
             panic!("{command} parses");
         };
@@ -734,7 +625,7 @@ fn the_difficulty_is_fixed_only_when_asked() {
 
 #[test]
 fn there_is_no_api_unless_an_address_is_given_and_every_process_takes_one() {
-    for command in ["run", "tx-simulator"] {
+    for command in ["run", "non-producer"] {
         let Ok(Command::Run(config)) = parse(&[command]) else {
             panic!("{command} parses");
         };
@@ -758,49 +649,6 @@ fn there_is_no_api_unless_an_address_is_given_and_every_process_takes_one() {
             flag: "--api-listen".to_string(),
         })
     );
-}
-
-#[test]
-fn test_simulator_settings_do_not_change_the_chain() {
-    let Ok(Command::Run(config)) = parse(&[
-        "tx-simulator",
-        "--simulator-id",
-        "4294967295",
-        "--tx-simulator-accounts",
-        "8192",
-        "--simulator-settings",
-        "load.json",
-    ]) else {
-        panic!("valid settings")
-    };
-    assert_eq!(config.params, default_config().params);
-    assert_eq!(
-        config.simulator,
-        SimulatorConfig {
-            id: u32::MAX,
-            num_accounts: 8192,
-            settings: Some(PathBuf::from("load.json"))
-        }
-    );
-    for (flag, value, min, max) in [
-        ("--simulator-id", "4294967296", 0, u64::from(u32::MAX)),
-        ("--tx-simulator-accounts", "1", 2, 8192),
-        ("--tx-simulator-accounts", "8193", 2, 8192),
-    ] {
-        assert_eq!(
-            parse(&["tx-simulator", flag, value]),
-            Err(CliError::OutOfRange {
-                flag: flag.into(),
-                value: value.into(),
-                min,
-                max
-            })
-        );
-        assert_eq!(
-            parse(&["run", flag, value]),
-            Err(CliError::UnknownFlag(flag.into()))
-        );
-    }
 }
 
 #[test]
@@ -884,8 +732,9 @@ fn mining_flags_that_make_no_port_are_refused() {
         CliError::Mining(MiningFlagsError::UserWithoutPassword).to_string(),
         "`--mining-user` needs `--mining-password`"
     );
-    // The transaction simulator does not serve the mining calls.
-    for command in ["tx-simulator"] {
+    // A node that produces no blocks, such as the transaction simulator's, does not serve the
+    // mining calls.
+    for command in ["non-producer"] {
         for flag in [
             "--mining-listen",
             "--mining-user",
@@ -939,7 +788,7 @@ fn a_mining_password_misplaced_on_the_command_line_is_never_shown() {
     // would show a bad value, and as the command.
     for args in [
         &["run", "--mining-password=hunter2"][..],
-        &["tx-simulator", "--mining-password=hunter2"],
+        &["non-producer", "--mining-password=hunter2"],
         &["miner", "--mining-password=hunter2"],
         &["run", "--mining-listen", "--mining-password=hunter2"],
         &["run", "--difficulty", "--mining-password=hunter2"],

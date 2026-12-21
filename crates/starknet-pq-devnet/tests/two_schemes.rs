@@ -8,6 +8,7 @@ use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, api_network_info, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_devnet::simulator::SimulatorConfig;
+use starknet_pq_devnet::tx_simulator::{self, TxSimulatorConfig};
 use starknet_pq_ledger_core::Height;
 use starknet_pq_ledger_core::NonZeroGasPrice;
 use starknet_pq_p2p::scheme_set::SchemeSet;
@@ -38,7 +39,8 @@ fn params() -> ChainParams {
     }
 }
 
-/// A producer when `producer_id` is given; otherwise the network's transaction simulator.
+/// A producer when `producer_id` is given; otherwise the node of the network's transaction
+/// simulator.
 fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -47,23 +49,29 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         params: params(),
         relay_txs: producer_id.is_some(),
         producer_id,
-        payment_interval: producer_id.is_none().then_some(Duration::from_millis(50)),
-        split_accounts: false,
-        seed: 5,
         status_interval: Duration::from_secs(1),
         run_for: None,
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        simulator: SimulatorConfig {
-            num_accounts: NUM_WORKERS,
-            ..SimulatorConfig::default()
-        },
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
         checkpoint_cap: None,
+    }
+}
+
+/// The network's transaction simulator, which dials `peers`.
+fn tx_simulator_config(peers: Vec<SocketAddr>) -> TxSimulatorConfig {
+    TxSimulatorConfig {
+        node: config(peers, None),
+        simulator: SimulatorConfig {
+            num_accounts: NUM_WORKERS,
+            payment_interval: Duration::from_millis(50),
+            seed: 5,
+            ..SimulatorConfig::default()
+        },
     }
 }
 
@@ -102,7 +110,9 @@ async fn accounts_of_both_schemes_are_funded_in_turn_and_their_payments_included
     let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
         .unwrap();
-    let tx_simulator = launch(&config(vec![producer_addr], None)).await.unwrap();
+    let tx_simulator = tx_simulator::launch(&tx_simulator_config(vec![producer_addr]))
+        .await
+        .unwrap();
 
     // Every account, of either scheme, has had payments included.
     let workers: Vec<_> = (0..NUM_WORKERS)
