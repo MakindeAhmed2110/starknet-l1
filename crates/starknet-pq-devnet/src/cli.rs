@@ -22,10 +22,10 @@ use crate::chain_params::{
 use crate::devnet_producer::DevnetConfig;
 use crate::mining_rpc_config::{MiningFlags, MiningFlagsError, MiningPassword};
 
-/// Expected hashes per block at the start when `--difficulty` is not given: about 10 seconds
+/// Expected hashes per block at the start when `--difficulty` is not given: about 20 seconds
 /// for one miner of 9 million SHA-256d hashes per second (about what one optimized thread
 /// does). Producers do not hash, so their number does not count.
-const DEFAULT_DIFFICULTY: u64 = 90_000_000;
+const DEFAULT_DIFFICULTY: u64 = 180_000_000;
 const DEFAULT_NETWORK: NetworkId = NetworkId(1);
 /// Hash-based, like the rest of the design.
 const DEFAULT_SCHEME: SignatureScheme = SignatureScheme::SlhBlake2s128s;
@@ -62,11 +62,11 @@ macro_rules! node_flags {
                         on the next run; without it they are in memory and every run starts
                         from genesis. One directory per process
   --block-interval-secs N
-                        the block interval, 1 to 86400 (default 10). Every 60 blocks the
+                        the block interval, 1 to 86400 (default 20). Every 60 blocks the
                         difficulty is set again from the time they took, so as to hold it,
                         and the timeouts are multiples of it
   --min-price N         minimum base units per unit of gas, 1 or more (default 1)
-  --difficulty N        expected hashes per block at the start, 2 or more (default 90000000).
+  --difficulty N        expected hashes per block at the start, 2 or more (default 180000000).
                         The adjustment corrects it; a value near miners x hash rate x block
                         interval starts at the right pace
   --fixed-difficulty    keep the difficulty at --difficulty: no adjustment. The block interval

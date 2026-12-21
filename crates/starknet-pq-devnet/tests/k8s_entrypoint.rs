@@ -150,8 +150,8 @@ fn the_tx_simulator_pod_dials_every_producer_and_splits_its_accounts() {
     let (tx_simulator, simulator) = (parsed(&env), parsed_simulator(&env));
     assert_eq!(tx_simulator.producer_id, None);
     assert!(!tx_simulator.relay_txs && simulator.split_accounts);
-    // Two payments per block of the default 10 seconds.
-    assert_eq!(simulator.payment_interval, Duration::from_secs(5));
+    // Two payments per block of the default 20 seconds.
+    assert_eq!(simulator.payment_interval, Duration::from_secs(10));
     assert_eq!(
         tx_simulator.peer_names,
         vec![
@@ -415,18 +415,18 @@ fn test_the_network_s_block_interval_and_start_difficulty_reach_every_pod() {
     // What is not set is the binary's default.
     let default_env = [("ROLE", "tx-simulator"), ("DIFFICULTY", "")];
     let default = parsed(&default_env);
-    assert_eq!(default.params.block_interval_secs, 10);
-    assert_eq!(default.params.difficulty, 90_000_000);
+    assert_eq!(default.params.block_interval_secs, 20);
+    assert_eq!(default.params.difficulty, 180_000_000);
     assert_eq!(
         parsed_simulator(&default_env).payment_interval,
-        Duration::from_secs(2)
+        Duration::from_secs(4)
     );
 }
 
 /// `config.yaml` is the environment of every pod: with it the entrypoint starts the network
 /// its comments describe.
 #[test]
-fn test_the_network_configuration_sets_a_minute_per_block_without_the_simulator_load() {
+fn test_the_network_configuration_sets_twenty_seconds_per_block_without_the_simulator_load() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../deploy/k8s/config.yaml");
     let config = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
@@ -468,7 +468,7 @@ fn test_the_network_configuration_sets_a_minute_per_block_without_the_simulator_
         tx_simulator.params.schemes,
         SchemeSet::single(SignatureScheme::SlhBlake2s128s)
     );
-    assert_eq!(tx_simulator.params.block_interval_secs, 60);
+    assert_eq!(tx_simulator.params.block_interval_secs, 20);
     assert_eq!(tx_simulator.params.difficulty_period_blocks, Some(60));
     assert_eq!(tx_simulator.params.difficulty, 36_000_000);
     assert_eq!(tx_simulator.api_listen, None);

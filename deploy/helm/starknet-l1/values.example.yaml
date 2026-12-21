@@ -14,7 +14,7 @@ network:
   id: "1"
   scheme: SLH-BLAKE2s-128s
   producers: 3
-  blockIntervalSecs: 60
+  blockIntervalSecs: 20
   difficulty: "36000000"
   # Minimum base units per unit of gas.
   minPrice: "1"

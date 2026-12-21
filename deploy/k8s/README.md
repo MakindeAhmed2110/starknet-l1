@@ -285,19 +285,18 @@ its stable ID. Keep each pair unique on the network.
 
 What to expect:
 
-- The interval is held on average, about a sixtieth above what is set: 61 seconds for a
-  minute (a period that ran fast tightens the difficulty by more than an equally slow one
-  eases it). Block times are spread out, as proof of work's are: with a minute a block, half
-  the blocks come within 42 seconds of the one before and one in twenty takes more than three
-  minutes.
-- The difficulty moves once per period, in a step. A period is an hour at a minute a block.
+- The interval is held on average, about a sixtieth above what is set: 20.3 seconds for
+  20 (a period that ran fast tightens the difficulty by more than an equally slow one eases
+  it). Block times are spread out, as proof of work's are: with 20 seconds a block, half the
+  blocks come within 14 seconds of the one before and one in twenty takes more than a minute.
+- The difficulty moves once per period, in a step. A period is 20 minutes at 20 seconds a block.
   After a change in hash rate the blocks are off pace until the period ends, and the
   difficulty itself wanders by about a tenth from one period to the next.
 - A sender has one pending nonce at a time. Allow enough active accounts for
   several intervals of traffic so a slow block leaves room for new submissions.
 - The pool keeps a transaction for an hour, or for 60 block intervals where that is longer.
   The block-interval histogram's buckets end at 10 minutes and the dashboard turns "Last
-  block age" red at 5: both suit intervals of a minute or two, not of an hour.
+  block age" red at 5: both suit intervals of 20 seconds to two minutes, not of an hour.
 - Set `signing_workers` in `load.json` to sign orders for different senders
   concurrently. The default is one. Allow roughly one CPU per busy signer in
   the pod's resource request. Changing that request can restart the pod.
@@ -305,8 +304,8 @@ What to expect:
   far ahead of a node's clock (`docs/agents/WORKING_DESIGN.md`, 6.3); within that a producer sets
   it, so this is a rule for a network whose producers are all yours.
 
-At the shipped rate of 2 payments per second, a 60-second interval gives
-a target of 120 submissions per simulator. Funding transfers use block space too.
+At the shipped rate of 2 payments per second, a 20-second interval gives
+a target of 40 submissions per simulator. Funding transfers use block space too.
 
 ## Watch
 
@@ -388,12 +387,12 @@ it (`gcloud monitoring dashboards describe`, without `name` and `etag`): the API
 Two of the numbers change colour at values that suit the shipped `config.yaml`, so change
 them with it:
 
-- "Last block age" turns red at 5 minutes, for blocks a minute apart.
-- "Payments waiting" turns yellow at 360, three 60-second intervals at the default target. One slow block alone leaves more than a block's worth waiting.
+- "Last block age" turns red at 5 minutes, fifteen intervals of 20 seconds.
+- "Payments waiting" turns yellow at 120, three 20-second intervals at the default target. One slow block alone leaves more than a block's worth waiting.
 
 A threshold on a whole number sits half a step before it (`1.5` for red at 2 heads, `7.5` for red
 below 8 processes: three producers, the transaction simulator, the API node and three miners,
-`359.5` for yellow at 360 payments). The API reference disagrees on whether the value
+`119.5` for yellow at 120 payments). The API reference disagrees on whether the value
 must exceed the threshold or can equal it.
 
 The numbers set `outputFullDuration`, without which the console shows a value minutes old
@@ -534,9 +533,9 @@ proof a worker sends.
 leaves unset. By default a range closes at the first block that brings it to 480 signatures,
 or at its 360th block if it holds a signature by then (one with none stays open); a block is
 taken once 6 are above it; and 16 ranges wait for their proofs at once (`spq-prover --help`).
-Under the shipped load a block of one interval holds up to 120 payments, and usually somewhat
-fewer ("Tune"), about 180 signatures since an odd-indexed account's payment has two signatures,
-so a range is about three blocks. A block that takes several intervals holds those intervals'
+Under the shipped load a block of one interval holds up to 40 payments, and usually somewhat
+fewer ("Tune"), about 60 signatures since an odd-indexed account's payment has two signatures,
+so a range is about eight blocks. A block that takes several intervals holds those intervals'
 payments, so a range of such blocks is fewer. A change needs only a restart of the prover pod.
 
 **What to expect** under the standard format. A worker's process peaks near 93 GiB, so each
@@ -560,10 +559,10 @@ times of `authorization_proof_cost`.
   to 16 blocks, 10 at the median: a block was proven about 10 minutes after it arrived, and 14
   at most.
 - **How many workers.** The seconds of a worker that the ranges of a minute take / 60, and one
-  more to catch up after a slow stretch. At 120 payments a minute, a typical three-block range
-  has about 540 signatures. Its 6 leaves and 6 folds, plus one fold onto the chain proof,
-  take about 520 seconds of a worker every three minutes (59 seconds per leaf and 24 per fold).
-  That keeps about 2.9 workers busy. The manifest has 4. At 22 a leaf, on the n2
+  more to catch up after a slow stretch. At 120 payments a minute, a typical eight-block range
+  has about 480 signatures. Its 5 leaves and 5 folds, plus one fold onto the chain proof,
+  take about 440 seconds of a worker every 160 seconds (59 seconds per leaf and 24 per fold).
+  That keeps about 2.7 workers busy. The manifest has 4. At 22 a leaf, on the n2
   workers, the transaction simulator's 85 signatures a minute kept 1.3 of the 5 busy on
   average.
 - **Size.** A proof is 1,185,676 bytes whatever it covers: 151 signatures' worth. A node takes a
@@ -739,7 +738,7 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
   ("Deploy").
   With the prover, start it over too ("Operate the prover"; the script's `--with-prover`).
 - **Check a configuration without a cluster:**
-  `ROLE=producer POD_NAME=producer-2 PRODUCERS=3 NETWORK=1 BLOCK_INTERVAL_SECS=60
+  `ROLE=producer POD_NAME=producer-2 PRODUCERS=3 NETWORK=1 BLOCK_INTERVAL_SECS=20
   SCHEME=SLH-BLAKE2s-128s SPQ_PRINT_COMMAND=1 ./entrypoint.sh` prints the command line.
 
 ## Limits

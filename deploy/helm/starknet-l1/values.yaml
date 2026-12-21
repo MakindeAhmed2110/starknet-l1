@@ -26,7 +26,7 @@ network:
   # Number of producers in the whole network, one per cluster. Each cluster's producer.number
   # is one of 1 to producers.
   producers: 3
-  blockIntervalSecs: 60
+  blockIntervalSecs: 20
   # Expected hashes per block at the start; the difficulty adjustment corrects it.
   difficulty: "36000000"
   # Minimum base units per unit of gas.
@@ -145,9 +145,9 @@ prover:
   rangesInFlight: ""
   reorgDepth: ""
   workers:
-    # At the default 120 payments a minute, about 2.9 workers are busy and the fourth
+    # At the default 120 payments a minute, about 2.7 workers are busy and the fourth
     # catches up after a slow stretch. Three simulators target 360 payments a minute
-    # together, keeping about 9 workers busy.
+    # together, keeping about 8 workers busy.
     replicas: 4
     # Run the workers on spot machines. A worker taken back costs only the range it was
     # proving, which the prover gives to another; no block waits for a proof.

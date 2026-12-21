@@ -156,6 +156,6 @@ fn the_payment_interval_spreads_the_payments_per_block_over_the_block_interval()
     // The default is the default number of payments over the default block interval.
     assert_eq!(
         SimulatorConfig::default().payment_interval,
-        Duration::from_secs(2)
+        Duration::from_secs(4)
     );
 }

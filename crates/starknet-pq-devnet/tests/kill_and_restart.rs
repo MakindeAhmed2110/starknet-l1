@@ -290,11 +290,11 @@ fn killed_producers_come_back_from_disk_and_the_network_converges() {
         &dir("tx-simulator"),
         0,
         &[
-            // Ten payments a second, at the default block interval of 10 seconds.
+            // Ten payments a second, at the default block interval of 20 seconds.
             "--tx-simulator-accounts".to_string(),
             "8".to_string(),
             "--txs-per-block".to_string(),
-            "100".to_string(),
+            "200".to_string(),
             "--peer".to_string(),
             first_addr.to_string(),
         ],

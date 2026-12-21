@@ -25,8 +25,8 @@ fn the_tx_simulator_is_a_node_without_a_pool_that_sends_payments() {
     assert!(!config.node.relay_txs);
     assert_eq!(config.node.producer_id, None);
     assert_eq!(config.node.mining_rpc, None);
-    // 5 payments per block of 10 seconds: one every 2 seconds.
-    assert_eq!(config.simulator.payment_interval, Duration::from_secs(2));
+    // 5 payments per block of 20 seconds: one every 4 seconds.
+    assert_eq!(config.simulator.payment_interval, Duration::from_secs(4));
     assert_eq!(config.simulator.seed, DEFAULT_SEED);
     assert_eq!(
         config.node.peers,
@@ -34,11 +34,8 @@ fn the_tx_simulator_is_a_node_without_a_pool_that_sends_payments() {
     );
 
     let config = parsed(&["--txs-per-block", "20", "--seed", "7"]);
-    // 20 payments per block of 10 seconds.
-    assert_eq!(
-        config.simulator.payment_interval,
-        Duration::from_millis(500)
-    );
+    // 20 payments per block of 20 seconds.
+    assert_eq!(config.simulator.payment_interval, Duration::from_secs(1));
     assert_eq!(config.simulator.seed, 7);
 
     // No flags is the default simulator on a node of the default network.
@@ -47,7 +44,7 @@ fn the_tx_simulator_is_a_node_without_a_pool_that_sends_payments() {
     assert_eq!(
         config.simulator,
         SimulatorConfig {
-            payment_interval: Duration::from_secs(2),
+            payment_interval: Duration::from_secs(4),
             ..SimulatorConfig::default()
         }
     );
@@ -176,7 +173,8 @@ fn the_simulator_s_numbers_are_checked_for_range() {
     ]);
     assert_eq!(config.simulator.id, u32::MAX);
     assert_eq!(config.simulator.num_accounts, 8192);
-    assert_eq!(config.simulator.payment_interval, MIN_PAYMENT_INTERVAL);
+    // 1024 payments over the default 20 seconds.
+    assert_eq!(config.simulator.payment_interval, Duration::from_millis(19));
 }
 
 #[test]

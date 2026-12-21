@@ -123,7 +123,7 @@ kind: Deployment
 metadata:
   name: prover-worker
 spec:
-  # At 120 payments a minute, a range of 6 leaves every three minutes keeps about 2.9
+  # At 120 payments a minute, a range of 5 leaves every 160 seconds keeps about 2.7
   # workers busy. The fourth catches up after a slow stretch (README, "The prover").
   replicas: 4
   selector:

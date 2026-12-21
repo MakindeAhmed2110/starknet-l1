@@ -212,7 +212,7 @@ fn the_limit_holds_where_the_expected_time_is_not_a_multiple_of_four() {
         (10, 1, 3, 9),
         // 3 seconds expected: a whole second is a third.
         (4, 1, 1, 3),
-        // 590 seconds expected at the default interval.
+        // 590 seconds expected at an interval of 10 seconds.
         (60, 10, 148, 590),
     ] {
         let adjustment = DifficultyAdjustment {

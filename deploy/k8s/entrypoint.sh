@@ -35,7 +35,7 @@
 #   PRODUCERS         number of producers in the network
 #   NETWORK, SCHEME   the network's id and signature schemes (names separated by commas), the
 #                     same in every process
-#   BLOCK_INTERVAL_SECS  the block interval the network holds (default 10), the same in every
+#   BLOCK_INTERVAL_SECS  the block interval the network holds (default 20), the same in every
 #                     process: the difficulty is adjusted to it
 #   DIFFICULTY        expected hashes per block at the start (default: the binary's), the
 #                     same in every process; the adjustment corrects it
@@ -98,7 +98,7 @@ port=${PORT:-9000}
 mining_port=${MINING_PORT:-9550}
 
 args=(--listen "0.0.0.0:$port" --network "$network" --scheme "$scheme"
-    --block-interval-secs "${BLOCK_INTERVAL_SECS:-10}" --min-price "${MIN_PRICE:-1}"
+    --block-interval-secs "${BLOCK_INTERVAL_SECS:-20}" --min-price "${MIN_PRICE:-1}"
     --data-dir "${DATA_DIR:-/data}" --status-secs "${STATUS_SECS:-30}")
 if [ -n "${DIFFICULTY:-}" ]; then
     args+=(--difficulty "$DIFFICULTY")

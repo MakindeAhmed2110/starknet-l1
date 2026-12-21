@@ -33,7 +33,7 @@ fn run_without_flags_is_the_default_relay_node() {
         config.params.schemes,
         SchemeSet::single(SignatureScheme::SlhBlake2s128s)
     );
-    assert_eq!(config.params.block_interval_secs, 10);
+    assert_eq!(config.params.block_interval_secs, 20);
     // The difficulty is adjusted unless the command line says otherwise.
     assert_eq!(config.params.difficulty_period_blocks, Some(60));
     assert_eq!(config.run_for, None);

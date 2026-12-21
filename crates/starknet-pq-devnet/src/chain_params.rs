@@ -41,7 +41,7 @@ const MAX_ALERT_TIP: GasPrice = GasPrice(1_000);
 /// The most transactions a block holds (`max_txs_per_block`, design §4.5 step 3).
 const MAX_TXS_PER_BLOCK: usize = 1_024;
 /// The block interval of a network that names none, in seconds.
-pub const DEFAULT_BLOCK_INTERVAL_SECS: u64 = 10;
+pub const DEFAULT_BLOCK_INTERVAL_SECS: u64 = 20;
 /// The longest block interval a network can have, in seconds: a day.
 pub const MAX_BLOCK_INTERVAL_SECS: u64 = 86_400;
 /// How far ahead of a node's clock a block's timestamp may be, in seconds. A placeholder: it
@@ -54,8 +54,8 @@ pub const CHAIN_ID: ChainId = ChainId(0x5350);
 /// The least difficulty of a network, in expected hashes per block: about what the easiest
 /// target a header may hold takes, which just under half of all hashes meet.
 pub const MIN_DIFFICULTY: u64 = 2;
-/// Blocks per difficulty adjustment: an hour of blocks a minute apart. Bitcoin's 2016 are two
-/// weeks of its blocks; a devnet is watched for hours.
+/// Blocks per difficulty adjustment: 20 minutes of blocks 20 seconds apart. Bitcoin's 2016 are
+/// two weeks of its blocks; a devnet is watched for hours.
 pub const DIFFICULTY_PERIOD_BLOCKS: u64 = 60;
 /// The reward minted per block, on top of the priority fees of its transactions.
 pub const BLOCK_REWARD: Amount = Amount(1_000_000);
