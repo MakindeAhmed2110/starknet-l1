@@ -292,10 +292,10 @@ impl ChainParams {
         }
     }
 
-    /// The producer settings of the producer rewarded at `reward_address`.
-    pub const fn producer_config(reward_address: Address) -> ProducerConfig {
+    /// The producer settings of the devnet: every candidate pays the address its mining call
+    /// names.
+    pub const fn producer_config() -> ProducerConfig {
         ProducerConfig {
-            reward_address,
             maturity_secs: MATURITY_SECS,
             rebuild_interval_secs: REBUILD_INTERVAL_SECS,
             candidate_refresh: CandidateRefreshSecs::DEFAULT,

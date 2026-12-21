@@ -2179,7 +2179,7 @@ parameter (`0x5350` on the devnets).
 | `release_commitment` | Merkle root of final releases in examination order (item 30). Each leaf contains the original 32-byte transaction hash followed by 0 for released or 1 for dropped. Both drop reasons share the same tag. Reschedules add no leaf. With no final release the root is the empty-list root. Leaf, node and empty-list hashes have their own domain tags (`SNPQ/RELEASE-LIST/...`). Each node derives the list from the parent state and timestamp and checks the root when applying the block (`Executor::apply_kinds`, 4.2). |
 | `gas_used` | sum of the gas of the block's transactions, each in the state it executes against (6.2); ≤ `block_gas_limit` |
 | `base_price` | a `u128`, as a transaction's `price` is; from the parent header: its base price and its `gas_used` (EIP-1559 style). Every included transaction executes, so the parent's `gas_used` is its paid gas; no lagged field is needed. Rounded down, and by at least one unit when the gas is off the target (item 19) |
-| `reward_address` | the producer's reward account, from the config (6.4) |
+| `reward_address` | the account the block reward is minted into: the one the mining call that asked for the candidate named (6.4, 6.8) |
 | `timestamp` | the local clock, or one second after the parent's timestamp if that is later (6.3) |
 | `difficulty_target` | the difficulty adjustment over the ancestors, in Bitcoin's compact form (below) |
 
@@ -2279,9 +2279,9 @@ block timestamps is only as long as those timestamps are honest.
 
 ### 6.4 The reward
 
-The header names the producer's account, `reward_address`, as a coinbase output does in Bitcoin. The reward is
-minted into that account's balance when the block is applied (4.2) and removed when the block is reverted. The
-producer configures the address once; nothing per block is managed.
+The header names the account the reward is paid to, `reward_address`, as a coinbase output does in Bitcoin: the
+one the mining call that asked for the candidate named (6.8). The reward is minted into that account's balance
+when the block is applied (4.2) and removed when the block is reverted. A producer configures no address.
 
 The reward is a constant, `R₀`, a config value. It does not depend on what the block holds.
 
@@ -2369,7 +2369,7 @@ accounts from the first block.
 - its transaction list is empty. With an empty state it has to be: no account can pay, so any transaction fails
   the Balance rule. An empty block is valid (4.1);
 - its `gas_used` is 0, and its base price is computed from the genesis header like that of any other block;
-- applying it mints `R₀` into its producer's `reward_address`. That is the first balance on the chain.
+- applying it mints `R₀` into its header's `reward_address`, the one the mining call named (6.8). That is the first balance on the chain.
 
 So the rewards create the chain's supply. Blocks stay empty until a producer that was paid sends a transaction;
 its transaction is valid on the state from the block after its reward, enters the pool (4.4) and can be included.
@@ -2407,11 +2407,9 @@ header's `reward_address` (6.4), which is the address the pool names. No rule pa
 from that, and an AuxPoW names nobody (6.1). This answers the requirements' open question of whether miners build
 blocks themselves or commit to another party's.
 
-A producer that serves these calls takes `reward_address` from the call, not from its config. That departs from
-6.4, where the producer configures the address once, and it is what pool software expects: the pool, not the
-daemon's operator, says where each candidate pays. Consensus is the same either way, since a block pays the
-address its header names whatever chose it. The configured address is still in the templates a producer
-emits (6.5), which no miner is given: every block a miner makes pays the address of its call.
+A producer that serves these calls takes `reward_address` from the call (6.4): the pool, not the daemon's
+operator, says where each candidate pays, as pool software expects. A producer configures no address at all: its
+template (6.5) names none, and every block a miner makes pays the address of its call.
 
 **How a pool and its producer talk.** Through the two calls merge-mined chains since Namecoin offer, as JSON-RPC
 on the producer:

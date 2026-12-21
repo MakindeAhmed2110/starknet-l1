@@ -108,7 +108,6 @@ fn new_node() -> TestNode {
 
 pub(super) fn with_producer(mut config: NodeConfig) -> NodeConfig {
     config.producer = Some(ProducerConfig {
-        reward_address: address(PRODUCER),
         maturity_secs: 0,
         rebuild_interval_secs: 1,
         candidate_refresh: CandidateRefreshSecs::new(30).unwrap(),
@@ -1068,11 +1067,11 @@ fn a_network_of_two_schemes_admits_both_and_puts_them_in_one_block() {
     expected.sort();
     assert_eq!(tx_hashes, expected);
     assert_eq!(
-        template.header.gas_used,
+        template.header(address(PRODUCER)).gas_used,
         GasAmount(2 * one_transfer_gas().0)
     );
     let candidate = mine_candidate(&mut node, address(PRODUCER), NOW + 1);
-    assert_eq!(candidate.header, template.header);
+    assert_eq!(candidate.header, template.header(address(PRODUCER)));
     assert_eq!(balance(&node, 3), FUNDS + 200);
 }
 
@@ -2875,13 +2874,10 @@ fn test_rebuilding_templates_reads_pooled_transactions_from_memory() {
     assert_eq!(built.tx_list.len(), 2);
     let num_tx_reads = node.storage().num_tx_reads.get();
     let at = |timestamp: u64| {
-        Some(Template {
-            header: BlockHeader {
-                timestamp,
-                ..built.header
-            },
-            ..built.clone()
-        })
+        Some(Arc::new(SharedTemplate {
+            timestamp,
+            ..SharedTemplate::clone(&built)
+        }))
     };
 
     // One second can change a deadline, so execute both transactions again.
@@ -2905,7 +2901,7 @@ fn test_rebuilding_templates_reads_pooled_transactions_from_memory() {
     assert_eq!(rebuilt.tx_list.len(), 3);
     assert_eq!(rebuilt.tx_list[0].tx_hash, third.tx_hash(TEST_NETWORK));
     assert_eq!(
-        rebuilt.header.tx_list_commitment,
+        rebuilt.header(address(PRODUCER)).tx_list_commitment,
         tx_list_root(&rebuilt.tx_list)
     );
     assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
@@ -4469,7 +4465,7 @@ fn test_multiple_sender_keys_are_authorized_and_relayed() {
         template.tx_list,
         vec![TxListEntry::of_transaction(&tx, TEST_NETWORK)]
     );
-    let block = relayed(template.header, template.tx_list);
+    let block = relayed(template.header(address(PRODUCER)), template.tx_list.clone());
     let peer = pool_peer(&mut node, 1);
     node.handle_message(peer, Message::BlockAnnounce(block.clone()), NOW + 1);
     assert_eq!(node.head().hash, block.hash());
@@ -4824,10 +4820,7 @@ fn a_peer_that_never_answers_a_header_request_is_dropped_and_mining_resumes() {
     );
     assert_eq!(node.num_peers(), 0);
     assert!(node.is_synced());
-    assert_eq!(
-        node.template().unwrap().header.parent_hash,
-        node.head().hash
-    );
+    assert_eq!(node.template().unwrap().parent_hash, node.head().hash);
 }
 
 #[test]
@@ -5033,10 +5026,7 @@ fn a_header_sync_paused_behind_blocks_the_peer_announced_resumes_and_then_times_
         vec![(peer, DisconnectReason::SyncRequestTimedOut)]
     );
     assert!(node.is_synced());
-    assert_eq!(
-        node.template().unwrap().header.parent_hash,
-        node.head().hash
-    );
+    assert_eq!(node.template().unwrap().parent_hash, node.head().hash);
 }
 
 // Fork choice and state validation (design §4.5 step 10, §4.6, §5.4).
@@ -5676,7 +5666,7 @@ fn a_new_node_syncs_headers_then_hash_lists_then_transactions() {
     );
     // Mining resumes on the synced head.
     let last = node.template().unwrap();
-    assert_eq!(last.header.parent_hash, hashes[2]);
+    assert_eq!(last.parent_hash, hashes[2]);
 }
 
 #[test]
@@ -5832,7 +5822,7 @@ fn a_template_on_a_head_stamped_ahead_of_the_clock_is_stamped_after_the_head() {
 
     let stamped = |node: &mut TestNode, now: u64| {
         node.request_template(now)
-            .map(|template| template.header.timestamp)
+            .map(|template| template.timestamp)
     };
     // Until the clock passes the head the block is stamped a second after the head; from then on
     // it carries the clock.
@@ -6026,13 +6016,12 @@ fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
     let template = node.request_template(NOW + 1).unwrap().clone();
     assert_eq!(template.height, Height(1));
     assert!(template.tx_list.is_empty());
-    assert_eq!(template.header.gas_used, GasAmount(0));
-    assert_eq!(template.header.reward_address, address(PRODUCER));
+    assert_eq!(template.header(address(PRODUCER)).gas_used, GasAmount(0));
     assert_eq!(balance(&node, PRODUCER), 0);
 
-    // The candidate that pays the configured address is the template's block.
+    // The candidate that pays the address its call names is the template's block.
     let found = mine_candidate(&mut node, address(PRODUCER), NOW + 1);
-    assert_eq!(found.header, template.header);
+    assert_eq!(found.header, template.header(address(PRODUCER)));
     assert_eq!(node.head().hash, found.block_hash);
     assert_eq!(balance(&node, PRODUCER), REWARD);
 
@@ -6049,9 +6038,12 @@ fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
         vec![TxListEntry::of_transaction(&spend, TEST_NETWORK)]
     );
     // The genesis state is empty: the transfer creates account 1's record.
-    assert_eq!(template.header.gas_used, one_transfer_gas_creating());
+    assert_eq!(
+        template.header(address(PRODUCER)).gas_used,
+        one_transfer_gas_creating()
+    );
     let found = mine_candidate(&mut node, address(PRODUCER), NOW + 3);
-    assert_eq!(found.header, template.header);
+    assert_eq!(found.header, template.header(address(PRODUCER)));
     assert_eq!(balance(&node, 1), 400);
     assert_eq!(
         balance(&node, PRODUCER),
@@ -6082,19 +6074,19 @@ fn a_template_takes_pool_transactions_by_price_and_an_own_block_goes_to_all_peer
     // Both pay account 9, which has no record: the first one in the block creates it, the
     // second one finds it. The header's `gas_used` is the selection executed in order.
     assert_eq!(
-        template.header.gas_used,
+        template.header(address(PRODUCER)).gas_used,
         GasAmount(one_transfer_gas_creating().0 + one_transfer_gas().0)
     );
     assert_eq!(
-        template.header.tx_list_commitment,
+        template.header(address(PRODUCER)).tx_list_commitment,
         tx_list_root(&template.tx_list)
     );
 
-    // The candidate that pays the configured address is the template's block, stamped at the
+    // The candidate that pays the address its call names is the template's block, stamped at the
     // template's time whenever it is asked for.
     let candidate = mine_candidate(&mut node, address(PRODUCER), NOW + 1);
     let (mined, block_hash) = (candidate.header, candidate.block_hash);
-    assert_eq!(mined, template.header);
+    assert_eq!(mined, template.header(address(PRODUCER)));
     let actions = node.drain_actions();
     let announced = Message::BlockAnnounce(relayed(mined, template.tx_list.clone()));
     assert!(messages_to(&actions, pool).contains(&announced));
@@ -6107,7 +6099,7 @@ fn a_template_takes_pool_transactions_by_price_and_an_own_block_goes_to_all_peer
     );
     // The bid at the minimum stays in the pool while the base price remains higher.
     let next_template = node.template().unwrap();
-    assert_eq!(next_template.header.parent_hash, block_hash);
+    assert_eq!(next_template.parent_hash, block_hash);
     assert!(next_template.tx_list.is_empty());
     assert!(node.pool().contains(at_minimum.tx_hash(TEST_NETWORK)));
 }
@@ -6688,7 +6680,7 @@ fn a_header_sync_whose_blocks_age_out_ends_and_the_node_mines_again() {
     assert_eq!(
         node.request_template(forgotten_at)
             .unwrap()
-            .header
+            .header(address(PRODUCER))
             .parent_hash,
         head
     );
@@ -6915,7 +6907,10 @@ fn an_own_block_needs_an_aux_pow_of_its_header_with_the_work() {
     let genesis = node.head().hash;
     let candidate = node.candidate_for(address(PRODUCER), NOW + 1).unwrap();
     assert_eq!(candidate.header.timestamp, NOW + 1);
-    assert_eq!(candidate.header, node.template().unwrap().header);
+    assert_eq!(
+        candidate.header,
+        node.template().unwrap().header(address(PRODUCER))
+    );
 
     let of_another_block = aux_pow(&header(genesis, 99));
     assert_eq!(
@@ -7527,7 +7522,7 @@ fn an_address_is_answered_with_the_same_candidate_while_the_head_and_the_transac
             block_hash: first.header.hash(),
             header: BlockHeader {
                 reward_address: address(50),
-                ..node.template().unwrap().header
+                ..node.template().unwrap().header(address(PRODUCER))
             },
             height: Height(1),
             credit: Amount(REWARD),
@@ -7543,7 +7538,7 @@ fn an_address_is_answered_with_the_same_candidate_while_the_head_and_the_transac
     // Each request refreshes the template, but the same transactions keep the candidate.
     for seconds in [1, REFRESH_SECS - 1, REFRESH_SECS, 10 * REFRESH_SECS] {
         assert_eq!(node.candidate_for(address(50), NOW + seconds), Ok(first));
-        assert_eq!(node.template().unwrap().header.timestamp, NOW + seconds);
+        assert_eq!(node.template().unwrap().timestamp, NOW + seconds);
     }
     assert_eq!(
         node.address_candidate(first.block_hash)
@@ -7573,7 +7568,7 @@ fn two_addresses_get_two_candidates_of_one_template_that_differ_in_the_address_a
 
     let first = node.candidate_for(address(50), NOW + 1).unwrap();
     let second = node.candidate_for(address(51), NOW + 1).unwrap();
-    let of_the_config = node.candidate_for(address(PRODUCER), NOW + 1).unwrap();
+    let for_the_producer = node.candidate_for(address(PRODUCER), NOW + 1).unwrap();
     // One template: no transaction was read to choose or to execute it again.
     assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
     assert_eq!(node.drain_actions(), vec![]);
@@ -7581,7 +7576,7 @@ fn two_addresses_get_two_candidates_of_one_template_that_differ_in_the_address_a
         first.header,
         BlockHeader {
             reward_address: address(50),
-            ..template.header
+            ..template.header(address(PRODUCER))
         }
     );
     assert_eq!(
@@ -7596,19 +7591,23 @@ fn two_addresses_get_two_candidates_of_one_template_that_differ_in_the_address_a
         }
     );
     assert_ne!(second.block_hash, first.block_hash);
-    // The candidate of the configured address is the block of the template the node built.
-    assert_eq!(of_the_config.header, template.header);
+    // The candidate for the producer's address is the block of the template the node built.
+    assert_eq!(for_the_producer.header, template.header(address(PRODUCER)));
 
     // The credit is the reward and the priority fees: the transaction at priority 3 goes
     // first and creates the record, the one at priority 2 finds it.
     let credit = REWARD + 3 * gas_creating() + 2 * gas();
     assert_eq!(*first.credit, credit);
-    assert_eq!(*of_the_config.credit, credit);
-    // It is what applying the block credits: the block of its candidate pays the configured
+    assert_eq!(*for_the_producer.credit, credit);
+    // It is what applying the block credits: the block of its candidate pays the producer's
     // address exactly that.
     assert_eq!(
-        node.aux_proof_submitted(of_the_config.block_hash, &proof_of(&of_the_config), NOW + 1),
-        Ok(of_the_config.block_hash)
+        node.aux_proof_submitted(
+            for_the_producer.block_hash,
+            &proof_of(&for_the_producer),
+            NOW + 1
+        ),
+        Ok(for_the_producer.block_hash)
     );
     assert_eq!(*node.account(address(PRODUCER)).balance, credit);
 }
@@ -7657,7 +7656,7 @@ fn new_transactions_give_an_address_a_new_candidate_only_once_the_refresh_time_p
     let newcomer = node.candidate_for(address(51), NOW + 1).unwrap();
     assert_eq!(
         newcomer.header.tx_list_commitment,
-        with_tx.header.tx_list_commitment
+        with_tx.header(address(PRODUCER)).tx_list_commitment
     );
 
     // The last second before the refresh time: the address's candidate stands.
@@ -7674,7 +7673,7 @@ fn new_transactions_give_an_address_a_new_candidate_only_once_the_refresh_time_p
             header: BlockHeader {
                 reward_address: address(50),
                 timestamp: NOW + REFRESH_SECS,
-                ..with_tx.header
+                ..with_tx.header(address(PRODUCER))
             },
             height: Height(1),
             credit: Amount(REWARD + 2 * gas()),
@@ -7979,8 +7978,8 @@ fn a_proof_for_a_hash_that_is_of_no_candidate_is_refused_before_it_is_read() {
     let genesis = node.head().hash;
     let held = node.candidate_for(address(50), NOW).unwrap();
     // A header of the same template that no call answered with: the one the node built,
-    // which pays the configured address.
-    let of_the_template = node.template().unwrap().header;
+    // for the producer's address.
+    let of_the_template = node.template().unwrap().header(address(PRODUCER));
     assert_ne!(of_the_template.hash(), held.block_hash);
     assert_eq!(
         node.aux_proof_submitted(
@@ -8343,7 +8342,7 @@ fn a_node_nobody_calls_builds_no_template_and_the_first_call_gets_one() {
     // The first call is answered at once, on the head.
     let now = NOW + 2;
     let template = node.request_template(now).unwrap().clone();
-    assert_eq!(template.header.parent_hash, head);
+    assert_eq!(template.parent_hash, head);
     assert_eq!(node.template(), Some(&template));
     // And so is the first candidate a pool asks for.
     let mut fresh = node_with(with_producer(funded(&[(1, FUNDS)])));
@@ -8362,7 +8361,7 @@ fn production_stops_at_the_idle_bound_after_the_last_call_and_starts_on_the_next
     node.tick(NOW + idle_secs - 1);
     let block = block_on(node.head().hash, &[], 1);
     let head = announce_as_head(&mut node, peer, block);
-    assert_eq!(node.template().unwrap().header.parent_hash, head);
+    assert_eq!(node.template().unwrap().parent_hash, head);
 
     // At the bound it stops: no template, no candidate, and a new head builds nothing.
     node.tick(NOW + idle_secs);
@@ -8641,8 +8640,11 @@ fn test_delayed_transfer_survives_restart_and_releases_in_a_later_block() {
     let due_time = requested_at + DELAY_SECS;
     // A block a second before it releases nothing.
     let early = node.request_template(due_time - 1).unwrap();
-    assert_eq!(early.header.timestamp, due_time - 1);
-    assert_eq!(early.header.release_commitment, release_commitment(&[]));
+    assert_eq!(early.timestamp, due_time - 1);
+    assert_eq!(
+        early.header(address(PRODUCER)).release_commitment,
+        release_commitment(&[])
+    );
 
     // At the due time the node's template commits to the release.
     let release_block = requested_block(&mut node, due_time);
@@ -8674,7 +8676,7 @@ fn test_delayed_transfer_survives_restart_and_releases_in_a_later_block() {
 
 fn requested_block(node: &mut TestNode, now: u64) -> RelayedBlock {
     let template = node.request_template(now).unwrap();
-    relayed(template.header, template.tx_list.clone())
+    relayed(template.header(address(PRODUCER)), template.tx_list.clone())
 }
 
 /// Announce the block at its timestamp and check that the node adopts it.
@@ -8788,7 +8790,7 @@ fn admission_keeps_the_transaction_until_the_producer_checks_releases() {
     assert_eq!(node.template(), before_tick.as_ref());
 
     let template = node.request_template(due_time).unwrap();
-    assert_eq!(template.header.timestamp, due_time);
+    assert_eq!(template.timestamp, due_time);
     assert!(!node.pool().contains(hash));
     assert_eq!(node.metrics().txs_dropped_in_template, 1);
 }
@@ -8804,7 +8806,7 @@ fn test_admission_reads_the_head_alone_and_a_transaction_that_fails_in_a_templat
     deliver(&mut node, peer, &second);
     assert!(node.pool().contains(second.tx_hash(TEST_NETWORK)));
     let before_release = node.request_template(due_time - 1).unwrap();
-    assert_eq!(before_release.header.timestamp, due_time - 1);
+    assert_eq!(before_release.timestamp, due_time - 1);
     assert_eq!(
         listed_tx_hashes(&before_release.tx_list),
         vec![second.tx_hash(TEST_NETWORK)]
@@ -8861,8 +8863,8 @@ fn test_a_candidate_that_lists_a_transaction_a_later_template_dropped_is_still_m
         listed_tx_hashes(&before_release.tx_list),
         vec![second.tx_hash(TEST_NETWORK)]
     );
-    // The configured reward address gives the same header as the template.
-    let header = before_release.header;
+    // A call for the producer's address gets the template's header for that address.
+    let header = before_release.header(address(PRODUCER));
     let candidate = node.candidate_for(address(PRODUCER), due_time - 1).unwrap();
     assert_eq!(candidate.header, header);
     // The template that releases the first transfer drops the second, which it leaves
@@ -8914,7 +8916,7 @@ fn test_a_proof_for_a_candidate_many_templates_old_stores_its_block_with_a_dropp
     // Only the first request drops the transaction. Each one returns an empty template.
     for now in due_time..=due_time + NUM_LATER_TEMPLATES {
         let template = node.request_template(now).unwrap();
-        assert_eq!(template.header.timestamp, now);
+        assert_eq!(template.timestamp, now);
         assert_eq!(template.tx_list, vec![]);
     }
     assert!(!node.pool().contains(second.tx_hash(TEST_NETWORK)));
@@ -9295,7 +9297,10 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
     // Released by the first block at the due time, which commits to it, and not before.
     let due_time = requested_at + DELAY_SECS;
     let early = node.request_template(due_time - 1).unwrap();
-    assert_eq!(early.header.release_commitment, release_commitment(&[]));
+    assert_eq!(
+        early.header(address(PRODUCER)).release_commitment,
+        release_commitment(&[])
+    );
     let release_block = requested_block(&mut node, due_time);
     assert_eq!(
         release_block.header.release_commitment,

@@ -155,8 +155,9 @@ simulator, `spq-tx-simulator` (`spq-tx-simulator --help`).
     crate::network_rule!(),
     "\n",
     crate::listen_and_peer_flags!(),
-    "  --producer N          produce blocks, with the reward address made from N (1 or more);
-                        without it the process only relays
+    "  --producer N          produce blocks for the mining calls (1 or more); N names the address
+                        the node counts as its own in its figures and logs. Without it the
+                        process only relays
 ",
     crate::node_flags!(),
     "  --mining-listen ADDR  serve the mining calls for pool software on ADDR (ip:port) in place

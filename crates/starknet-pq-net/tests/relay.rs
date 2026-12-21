@@ -120,7 +120,6 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
         invalid_cache_size: 64,
         known_inventory_size: 256,
         producer: producer.then_some(ProducerConfig {
-            reward_address: Address::from([1; 32]),
             maturity_secs: 0,
             rebuild_interval_secs: 1,
             candidate_refresh: CandidateRefreshSecs::new(30).unwrap(),
@@ -319,10 +318,11 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     let template = producer.template().await.unwrap().unwrap();
     assert_eq!(listed_tx_hashes(&template.tx_list), vec![tx_hash]);
 
-    // The candidate that pays the configured address is the template's block, as the template
-    // stands when the call is answered: a later second may have stamped it anew.
+    // The candidate that pays an address is the template's block for that address, as the
+    // template stands when the call is answered: a later second may have stamped it anew.
+    let reward_address = Address::from([1; 32]);
     let candidate = producer
-        .candidate_for(template.header.reward_address)
+        .candidate_for(reward_address)
         .await
         .unwrap()
         .unwrap();
@@ -331,7 +331,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
         mined,
         BlockHeader {
             timestamp: mined.timestamp,
-            ..template.header
+            ..template.header(reward_address)
         }
     );
     let aux_pow = easiest_aux_pow(&mined);
@@ -1119,7 +1119,7 @@ async fn mine_a_block(node: &NodeHandle, reward_address: Address) -> BlockHash {
         node.template()
             .await
             .unwrap()
-            .is_some_and(|template| template.header.parent_hash == head_hash)
+            .is_some_and(|template| template.parent_hash == head_hash)
     })
     .await;
     let candidate = node.candidate_for(reward_address).await.unwrap().unwrap();

@@ -30,7 +30,7 @@ use crate::message::{
 use crate::peer::{Direction, InFlightRequest, Peer, PeerCounts};
 use crate::pending::{BlockOrigin, PendingBlocks};
 use crate::pool::TxPool;
-use crate::producer::{BuiltBlock, SharedTemplate, Template};
+use crate::producer::{BuiltBlock, SharedTemplate};
 use crate::proof_check::ProofCheckId;
 use crate::recent::RecentSet;
 use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};
@@ -489,7 +489,9 @@ struct ProducerState {
     /// Unix time in seconds of the last mining call: a template or candidate asked for, or a
     /// proof of work handed in.
     last_mining_call: u64,
-    template: Option<Template>,
+    /// The template mining calls are answered from: its candidates differ only in the reward
+    /// address the caller names. `None` while production is paused.
+    template: Option<Arc<SharedTemplate>>,
     /// Shared contents of the last template, retained during pauses.
     last_shared: Option<Arc<SharedTemplate>>,
     /// The last block worked out for a template, kept across a pause of block production (a
@@ -519,12 +521,7 @@ impl ProducerState {
 
     /// Shared contents of the current template, absent while production is stopped.
     fn shared_template(&self) -> Option<&Arc<SharedTemplate>> {
-        self.template.as_ref()?;
-        Some(
-            self.last_shared
-                .as_ref()
-                .expect("a producer with a template keeps the shared part it was made from"),
-        )
+        self.template.as_ref()
     }
 }
 
@@ -870,8 +867,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// The current template while production is active.
-    pub fn template(&self) -> Option<&Template> {
+    /// The current template while production is active: what every candidate is made from,
+    /// whatever reward address it pays.
+    pub fn template(&self) -> Option<&Arc<SharedTemplate>> {
         self.producer
             .as_ref()
             .and_then(|producer| producer.template.as_ref())

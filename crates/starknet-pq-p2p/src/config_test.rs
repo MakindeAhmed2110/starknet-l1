@@ -96,7 +96,6 @@ fn invalid_configs_are_named() {
     );
     let mut producer = config();
     producer.producer = Some(ProducerConfig {
-        reward_address: Address::default(),
         maturity_secs: 0,
         rebuild_interval_secs: 0,
         candidate_refresh: CandidateRefreshSecs::new(30).unwrap(),

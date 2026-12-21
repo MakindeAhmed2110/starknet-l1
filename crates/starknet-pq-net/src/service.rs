@@ -25,7 +25,7 @@ use starknet_pq_p2p::node::{
     SubmitOutcome, TxInclusion,
 };
 use starknet_pq_p2p::peer::{Direction, PeerCounts};
-use starknet_pq_p2p::producer::Template;
+use starknet_pq_p2p::producer::SharedTemplate;
 use starknet_pq_p2p::proof_check::ProofCheckId;
 use starknet_pq_p2p::proven_ranges_reply::RangeListing;
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
@@ -334,7 +334,7 @@ enum Command {
         oneshot::Sender<Result<Option<BlockContents>, BlockReadError>>,
     ),
     SyncState(oneshot::Sender<SyncState>),
-    Template(oneshot::Sender<Option<Template>>),
+    Template(oneshot::Sender<Option<Arc<SharedTemplate>>>),
     Header(BlockHash, oneshot::Sender<Option<StoredHeader>>),
     PoolSize(oneshot::Sender<usize>),
     MainChainAt(Height, oneshot::Sender<Option<BlockHash>>),
@@ -588,8 +588,10 @@ impl NodeHandle {
         self.ask(Command::SyncState).await
     }
 
-    /// Requests the current template, refreshing it if due. Returns `None` while production is stopped.
-    pub async fn template(&self) -> Result<Option<Template>, ServiceStopped> {
+    /// Requests the current template, refreshing it if due: a mining call, which starts
+    /// production on a node that has none. Returns `None` while the node has no template: it
+    /// produces no blocks, or it is still syncing.
+    pub async fn template(&self) -> Result<Option<Arc<SharedTemplate>>, ServiceStopped> {
         self.ask(Command::Template).await
     }
 
@@ -1186,7 +1188,7 @@ where
                 });
             }
             Command::Template(reply) => {
-                let _ = reply.send(self.node.request_template(now).cloned());
+                let _ = reply.send(self.node.request_template(now).map(Arc::clone));
             }
             Command::Header(block_hash, reply) => {
                 let _ = reply.send(self.node.chain().get(block_hash).copied());

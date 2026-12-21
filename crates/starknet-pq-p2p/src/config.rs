@@ -25,9 +25,6 @@ use crate::units::{NetworkId, ProtocolVersion};
 /// Block-production settings; `None` for a node that produces no blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProducerConfig {
-    /// The account the block reward is minted into, named in every header this producer builds
-    /// (design §6.4).
-    pub reward_address: Address,
     /// A transaction is mature, and so goes into a template, this many seconds after it
     /// entered the pool (design §6.2).
     pub maturity_secs: u64,

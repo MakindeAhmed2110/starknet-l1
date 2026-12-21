@@ -1394,7 +1394,7 @@ fn the_verdict_of_an_interval_whose_peer_left_commits_it_if_it_verifies_and_disc
         assert_eq!(
             syncer
                 .request_template(NOW)
-                .map(|template| template.header.parent_hash),
+                .map(|template| template.parent_hash),
             Some(head)
         );
         assert_eq!(syncer.proven_head().end, head, "verifies: {verifies}");

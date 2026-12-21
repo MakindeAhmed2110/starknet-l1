@@ -35,6 +35,10 @@ pub struct RunConfig {
     /// Peers to dial by `host:port` name. A name is resolved again every few seconds, so a peer
     /// whose address changes (a restarted pod) is found again.
     pub peer_names: Vec<String>,
+    /// The address the blocks this node counts as its own pay, for its figures and logs alone
+    /// (`own_in_chain`); `None` counts none. The node makes candidates for whatever address a
+    /// mining call names.
+    pub reward_address: Option<Address>,
 }
 
 /// How often a peer's name is resolved again.
@@ -210,7 +214,8 @@ where
     S: Storage + Send + 'static,
     R: ConsensusRules + Clone + Send + 'static,
 {
-    let reward_address = config.producer.map(|producer| producer.reward_address);
+    let reward_address = run.reward_address;
+    let produces = config.producer.is_some();
     let network = config.network;
     let mut node = Node::new(config, storage, rules, now_secs())
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -253,24 +258,24 @@ where
     let listen = handle
         .local_addr()
         .map_or_else(|| "none".to_string(), |addr| addr.to_string());
-    match reward_address {
-        Some(reward_address) => info!(
+    if produces {
+        info!(
             target: "producer::runner",
             %listen,
             network = network.0,
             height = start_head.height.0,
             head = %short(start_head.hash),
-            reward_address = %short_address(reward_address),
             "block producer started"
-        ),
-        None => info!(
+        );
+    } else {
+        info!(
             target: "producer::runner",
             %listen,
             network = network.0,
             height = start_head.height.0,
             head = %short(start_head.hash),
             "started without producing blocks"
-        ),
+        );
     }
     Ok(RunningProducer {
         handle,

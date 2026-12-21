@@ -216,9 +216,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
         .await
         .map_err(|error| RunError::Io(io::Error::other(error)))?;
     let accounts = Arc::new(accounts);
-    let producer = config
-        .producer_id
-        .map(|producer_id| ChainParams::producer_config(reward_address(producer_id)));
+    let producer = config.producer_id.map(|_| ChainParams::producer_config());
     let mut node_config =
         config
             .params
@@ -230,6 +228,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
         listen: config.listen,
         peers: config.peers.clone(),
         peer_names: config.peer_names.clone(),
+        reward_address: config.producer_id.map(reward_address),
     };
     let verifier = config
         .proof_format

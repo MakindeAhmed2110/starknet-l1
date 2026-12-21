@@ -33,7 +33,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// template built for this call when it is synced (none until then), and goes on until no
     /// call came for
     /// [`IDLE_PRODUCTION_INTERVALS`] block intervals ([`Node::tick`]).
-    pub fn request_template(&mut self, now: u64) -> Option<&Template> {
+    pub fn request_template(&mut self, now: u64) -> Option<&Arc<SharedTemplate>> {
         let config = self.config.producer?;
         let producer = self.producer.get_or_insert_with(|| {
             info!(target: "producer::chain", "block production started: a mining call came");
@@ -421,9 +421,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             None if producer.template.is_none() && !reset_interval_on_pause => return,
             None => (None, Vec::new()),
         };
-        let template = shared.as_ref().map(|shared| {
-            SharedTemplate::clone(shared).into_template(producer_config.reward_address)
-        });
+        let template = shared.clone();
         // Earlier candidates stay usable only while producing on the same head (§6.8).
         let on_the_same_head = producer
             .last_shared
