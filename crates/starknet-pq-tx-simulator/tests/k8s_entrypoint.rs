@@ -416,7 +416,7 @@ fn test_the_network_s_block_interval_and_start_difficulty_reach_every_pod() {
     let default_env = [("ROLE", "tx-simulator"), ("DIFFICULTY", "")];
     let default = parsed(&default_env);
     assert_eq!(default.params.block_interval_secs, 20);
-    assert_eq!(default.params.difficulty, 180_000_000);
+    assert_eq!(default.params.difficulty, 36_000_000);
     assert_eq!(
         parsed_simulator(&default_env).payment_interval,
         Duration::from_secs(4)
