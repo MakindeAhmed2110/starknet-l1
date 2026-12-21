@@ -59,7 +59,7 @@ is logged and the next one is made a second later; no proof is handed in twice.
 It prints what it mines on, then a status line every `--status-secs`:
 `miner: hashes … | proofs accepted … refused … failed … | polls failed …`. With
 `--metrics-listen ADDR` it answers `GET /metrics` with the same figures ("Metrics", below). A
-producer run with `--mining-listen` serves the two calls (below).
+producer with a data directory or a mining flag serves the two calls (below).
 
 `scripts/devnet.sh 3` runs the network with such miners: every producer serves the mining calls
 on a port of its own (`BASE_PORT+40+i`) and writes its cookie to
@@ -104,9 +104,11 @@ rows reuse the space.
 
 ## The mining calls' port
 
-With `--mining-listen ADDR` a `run` process serves the mining calls for pool software on `ADDR`
-(design section 6.8): JSON-RPC at `POST /`, on a port of its own, behind HTTP basic
-authentication. A caller presents one of:
+A `run` process with a data directory serves the mining calls for pool software on
+`127.0.0.1:9550` with no flag, as Bitcoin Core and Dogecoin Core serve their RPC on localhost,
+and `--mining-listen ADDR` moves them to `ADDR`; a process without `--data-dir` serves them only
+when a mining flag is given (design section 6.8). They are JSON-RPC at `POST /`, on a port of
+their own, behind HTTP basic authentication. A caller presents one of:
 
 - the cookie: the process writes `__cookie__:PASSWORD` to a file readable by its owner alone,
   with a password new at every start, and removes the file when it stops. Pool software on the
@@ -123,7 +125,8 @@ authentication. A caller presents one of:
 A caller without a credential is answered 401, and one with a wrong one is answered 401 after
 250 ms. `--mining-no-auth` serves every caller. A process with the port on, authentication on,
 no credential, no cookie path and no data directory does not start. `spq-prover prove` passes
-these flags on to its node, which then serves the port as well.
+these flags on to its node, which then serves the port as well; with none of them its node serves
+no mining calls, even with a data directory.
 
 The port serves the two mining calls, in Namecoin's fields, byte orders and error codes, and beside them `help` and `getnetworkinfo`. A request is one
 JSON object with `method`, positional `params` and `id`; its `jsonrpc` member may be `"2.0"`,
@@ -568,9 +571,9 @@ The others are gauges.
 | `spq_interval_syncs_total{outcome}` | syncs of an interval of blocks from proofs (design section 8.5), by how each ended: `committed` (its blocks were written without their signatures), `declined` (its peer listed nothing, not in time, or an interval the node does not take; the next peer is asked), `faulted` (its peer sent what no honest peer sends, or stopped answering, and is disconnected if still connected) or `abandoned` (its peer left before the interval was fetched). Each sync started is counted once. A node that syncs by signatures although its peers hold proofs shows declines and faults here |
 | `spq_proofs_verified_total`, `spq_proofs_rejected_total`, `spq_proof_verification_seconds_total` | authorization proofs of listings that verified and that did not, and the time spent verifying them. A proof is verified on a thread of its own, so this time is not in `spq_message_handling_seconds_total` |
 | `spq_storage_file_bytes` | (with `--data-dir`) size of the database file |
-| `spq_mining_calls_total{method}` | (with `--mining-listen`) calls on the mining port that reached a method: `createauxblock`, `submitauxblock`, `help`, `getnetworkinfo`, and `other` for every method the port does not serve |
-| `spq_mining_submissions_total{outcome}` | (with `--mining-listen`) calls of `submitauxblock` that were answered (one whose caller hangs up first is counted by its method alone), by what became of them: `stored` (answered `true`, the block joined the chain); `proof_fails`, `transaction_gone` and `not_connected` (answered `false`: the proof fails, or passes and a transaction of the block is gone, or its state validation fails); and by error code `wrong_params` (-1), `wrong_type` (-3), `unknown_block` (-8), `syncing` (-10), `undecodable_proof` (-22) and `internal` (-32603) |
-| `spq_mining_requests_refused_total{reason}` | (with `--mining-listen`) requests the mining port refused before it read a method: `authentication` (401), `malformed` (what is not an HTTP request, another path or HTTP method, a body that broke off, or a body that is not one call), `too_large` (413), `timed_out` (a body that did not arrive in time, or a connection closed before its first request's head did) and `over_capacity` (429) |
+| `spq_mining_calls_total{method}` | (with the mining port) calls on the mining port that reached a method: `createauxblock`, `submitauxblock`, `help`, `getnetworkinfo`, and `other` for every method the port does not serve |
+| `spq_mining_submissions_total{outcome}` | (with the mining port) calls of `submitauxblock` that were answered (one whose caller hangs up first is counted by its method alone), by what became of them: `stored` (answered `true`, the block joined the chain); `proof_fails`, `transaction_gone` and `not_connected` (answered `false`: the proof fails, or passes and a transaction of the block is gone, or its state validation fails); and by error code `wrong_params` (-1), `wrong_type` (-3), `unknown_block` (-8), `syncing` (-10), `undecodable_proof` (-22) and `internal` (-32603) |
+| `spq_mining_requests_refused_total{reason}` | (with the mining port) requests the mining port refused before it read a method: `authentication` (401), `malformed` (what is not an HTTP request, another path or HTTP method, a body that broke off, or a body that is not one call), `too_large` (413), `timed_out` (a body that did not arrive in time, or a connection closed before its first request's head did) and `over_capacity` (429) |
 | `spq_miner_threads`, `spq_miner_hashes_total` | (miner) threads that hash, and the SHA-256d hashes they computed: its rate is the miner's hash rate |
 | `spq_miner_proofs_total{outcome}` | (miner) proofs of work it found: `accepted` and `refused` (the producer answered `submitauxblock` with `true` and with `false`), and `failed` (the call failed or timed out, or the miner dropped the proof without calling: its work was no longer among the last `createauxblock` answers it remembers) |
 | `spq_miner_polls_failed_total` | (miner) calls of `createauxblock` that gave no work: the call failed, timed out or answered what is not work |

@@ -65,7 +65,9 @@ The other flags of `prove` are those of `spq-devnet run`, but `--no-proofs`, sin
 node verifies what its prover gives it, and `--replace-signatures`, since it keeps every
 signature its prover proves from. Its node keeps the proofs of its last 5 checkpoints, or as
 many as `--keep-checkpoints` says: the prover goes on from the last one, and after a reorg
-below all it keeps it proves the chain again from genesis. See `spq-devnet --help`.";
+below all it keeps it proves the chain again from genesis. See `spq-devnet --help`. A prover's
+node serves the mining calls only when a mining flag is given, not by default with a data
+directory.";
 
 /// A parsed command line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,6 +173,7 @@ fn parse_prove_args(
     let mut max_ranges_in_flight = DEFAULT_RANGES_IN_FLIGHT;
     let mut reorg_depth = DEFAULT_REORG_DEPTH;
     let mut devnet_args = vec![OsString::from("run")];
+    let mut any_mining_flag = false;
     while let Some(arg) = args.next() {
         let flag = arg.to_str().unwrap_or_default().to_string();
         match flag.as_str() {
@@ -214,7 +217,10 @@ fn parse_prove_args(
                     _ => max_ranges_in_flight = parse_count(&flag, value, MAX_RANGES_IN_FLIGHT)?,
                 }
             }
-            _ => devnet_args.push(arg),
+            _ => {
+                any_mining_flag |= flag.starts_with("--mining-");
+                devnet_args.push(arg);
+            }
         }
     }
     let mut devnet = match parse_devnet_args(devnet_args)? {
@@ -228,6 +234,12 @@ fn parse_prove_args(
     }
     if devnet.producer_id.is_some() {
         return Err(ProverCliError::ProverMines);
+    }
+    // A prover's node mines nothing, so it serves the mining calls only when told to: the
+    // localhost port a node with a data directory opens by default would only take the port
+    // from another node on the machine.
+    if !any_mining_flag {
+        devnet.mining_rpc = None;
     }
     // A prover keeps no pool: it proves blocks, not the transactions waiting for one.
     devnet.relay_txs = false;

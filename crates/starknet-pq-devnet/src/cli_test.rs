@@ -1,7 +1,7 @@
 use super::*;
 use starknet_pq_api::aux_calls::TargetName;
 
-use crate::mining_rpc_config::MiningRpcConfig;
+use crate::mining_rpc_config::{DEFAULT_MINING_LISTEN, MiningRpcConfig};
 
 /// Parses `args` as a node's command line: `non-producer` stands for a node that produces no
 /// blocks, as a process built on the devnet runs one, whose flags follow it, and any other word
@@ -194,7 +194,15 @@ fn every_flag_applies() {
             data_dir: Some("/var/lib/spq/producer-3".into()),
             metrics_listen: Some(addr("0.0.0.0:9100")),
             api_listen: Some(addr("127.0.0.1:9545")),
-            mining_rpc: None,
+            // With a data directory, the mining calls on localhost, behind its cookie file.
+            mining_rpc: Some(MiningRpcConfig {
+                listen: DEFAULT_MINING_LISTEN,
+                auth: true,
+                user_password: None,
+                salted_hashes: Vec::new(),
+                cookie_file: None,
+                target_name: TargetName::default(),
+            }),
             status_interval: Duration::from_secs(2),
             run_for: Some(Duration::from_secs(60)),
             verbose: true,
@@ -491,6 +499,23 @@ fn the_scheme_flag_takes_several_schemes_separated_by_commas() {
     );
 }
 
+#[test]
+fn only_a_run_node_with_a_data_directory_serves_the_mining_calls_with_no_flag() {
+    let mining_listen = |args: &[&str]| match parse(args) {
+        Ok(Command::Run(config)) => config.mining_rpc.map(|mining_rpc| mining_rpc.listen),
+        other => panic!("a config, got {other:?}"),
+    };
+    assert_eq!(
+        mining_listen(&["run", "--data-dir", "/var/lib/spq"]),
+        Some(DEFAULT_MINING_LISTEN)
+    );
+    assert_eq!(mining_listen(&["run"]), None);
+    assert_eq!(
+        mining_listen(&["non-producer", "--data-dir", "/var/lib/spq"]),
+        None
+    );
+}
+
 /// The transaction simulator is another binary, `spq-tx-simulator`: `spq-devnet` knows neither
 /// its command nor its flags.
 #[test]
@@ -715,12 +740,13 @@ fn mining_flags_that_make_no_port_are_refused() {
         parse(&["run", "--mining-listen", "127.0.0.1:9332"]),
         Err(CliError::Mining(MiningFlagsError::NoCredential))
     );
-    assert_eq!(
-        parse(&["run", "--mining-user", "operator", "--mining-password", "x"]),
-        Err(CliError::Mining(MiningFlagsError::WithoutListen {
-            flag: "--mining-user"
-        }))
-    );
+    // A credential with no address is the default port's.
+    let Ok(Command::Run(config)) =
+        parse(&["run", "--mining-user", "operator", "--mining-password", "x"])
+    else {
+        panic!("a credential applies to the default port");
+    };
+    assert_eq!(config.mining_rpc.unwrap().listen, DEFAULT_MINING_LISTEN);
     assert_eq!(
         parse(&["run", "--mining-listen", "localhost:9332"]),
         Err(CliError::NotAnAddress {

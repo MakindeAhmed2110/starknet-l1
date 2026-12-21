@@ -143,9 +143,10 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-di
 
 `run` runs one block producer of a Starknet L1 development network: the real producer (relay,
 sync, templates, signature verification, execution) with the devnet's parameters. A producer
-does no proof of work: with --mining-listen it hands block candidates to the miners that call
-its mining RPC, and has a block once one of them hands in a proof of work for one. A network
-without a miner makes no blocks.
+does no proof of work: it hands block candidates to the miners that call its mining RPC, and
+has a block once one of them hands in a proof of work for one. A node with a data directory
+serves the mining calls on 127.0.0.1:9550 with no flag, to callers that read its cookie file,
+as Bitcoin Core and Dogecoin Core serve their RPC. A network without a miner makes no blocks.
 
 The miner is its own binary, `spq-miner` (`spq-miner --help`), and so is the transaction
 simulator, `spq-tx-simulator` (`spq-tx-simulator --help`).
@@ -158,10 +159,11 @@ simulator, `spq-tx-simulator` (`spq-tx-simulator --help`).
                         without it the process only relays
 ",
     crate::node_flags!(),
-    "  --mining-listen ADDR  serve the mining calls for pool software on ADDR (ip:port):
-                        POST /, behind HTTP basic authentication; without it there is no
-                        such port. With none of the three credentials below, the cookie
-                        file is written in the data directory
+    "  --mining-listen ADDR  serve the mining calls for pool software on ADDR (ip:port) in place
+                        of 127.0.0.1:9550: POST /, behind HTTP basic authentication. With
+                        none of the three credentials below, the cookie file is written in
+                        the data directory. Without --data-dir and every mining flag there
+                        is no such port
   --mining-user USER    with --mining-password, a user the mining calls accept. The
   --mining-password PW  password is on the command line, where other users of the machine
                         can read it: prefer --mining-auth or the cookie file. PW is the
@@ -498,10 +500,13 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
             }
         }
     }
-    // After every flag: the data directory may follow on the command line.
-    config.mining_rpc = mining_flags
-        .into_config(config.data_dir.as_deref())
-        .map_err(CliError::Mining)?;
+    // After every flag: the data directory may follow on the command line. A node that
+    // produces no blocks serves no mining calls, and takes none of their flags.
+    if producer {
+        config.mining_rpc = mining_flags
+            .into_config(config.data_dir.as_deref())
+            .map_err(CliError::Mining)?;
+    }
     // After every flag: `--no-proofs` may follow on the command line.
     if config.replace_proven_signatures && config.proof_format.is_none() {
         return Err(CliError::ReplaceSignaturesWithoutProofs);

@@ -33,8 +33,9 @@ data:
   # container port and to the Services' target port.
   API_PORT: "9545"
   # Producers and the miners (miner.yaml): the port a producer
-  # serves `createauxblock` and `submitauxblock` on, once it is given the `auth` key of the
-  # `spq-mining` Secret; keep equal to the `mining` ports of producers.yaml.
+  # serves `createauxblock` and `submitauxblock` on to the cluster, once it is given the `auth`
+  # key of the `spq-mining` Secret (without it, on 127.0.0.1:9550 alone); keep equal to the
+  # `mining` ports of producers.yaml.
   MINING_PORT: "9550"
   # Every node: the proof format, "standard", "insecure-test" or "none". A node
   # verifies the proofs of its format and asks its peers for proven ranges; with "none" it

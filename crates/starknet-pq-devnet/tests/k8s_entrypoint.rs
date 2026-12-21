@@ -19,6 +19,7 @@ use std::time::Duration;
 use starknet_pq_devnet::chain_params::reward_address;
 use starknet_pq_devnet::cli::{Command, parse_args};
 use starknet_pq_devnet::devnet_producer::DevnetConfig;
+use starknet_pq_devnet::mining_rpc_config::DEFAULT_MINING_LISTEN;
 use starknet_pq_devnet::rpc_miner_config::{
     RpcMinerCommand, RpcMinerConfig, RpcMinerCredential, parse_rpc_miner_args,
 };
@@ -763,16 +764,19 @@ fn parsed_miner(env: &[(&str, &str)]) -> RpcMinerConfig {
 }
 
 #[test]
-fn a_producer_pod_serves_the_mining_calls_only_when_told_who_may_call() {
+fn a_producer_pod_serves_the_mining_calls_to_the_cluster_only_when_told_who_may_call() {
+    // Otherwise on localhost alone, behind the cookie in its data directory, as every node.
     let closed = parsed(&[("ROLE", "producer"), ("POD_NAME", "producer-1")]);
-    assert!(closed.mining_rpc.is_none());
-    // The port alone opens nothing: there would be nobody to serve.
+    let on_localhost = closed.mining_rpc.unwrap();
+    assert_eq!(on_localhost.listen, DEFAULT_MINING_LISTEN);
+    assert!(on_localhost.salted_hashes.is_empty());
+    // The port alone opens nothing to the cluster: there would be nobody to serve.
     let port_alone = parsed(&[
         ("ROLE", "producer"),
         ("POD_NAME", "producer-1"),
         ("MINING_PORT", "9550"),
     ]);
-    assert!(port_alone.mining_rpc.is_none());
+    assert_eq!(port_alone.mining_rpc.unwrap().listen, DEFAULT_MINING_LISTEN);
 
     let open = parsed(&[
         ("ROLE", "producer"),
@@ -802,11 +806,17 @@ fn a_producer_pod_serves_the_mining_calls_only_when_told_who_may_call() {
         "0.0.0.0:9600".parse().unwrap()
     );
 
-    // No other node serves them, whatever its environment holds.
-    for role in ["api", "sync", "tx-simulator"] {
+    // No other node serves them to the cluster, whatever its environment holds: a node with a
+    // data directory serves them on localhost alone, behind its cookie, and the simulator not
+    // at all.
+    for role in ["api", "sync"] {
         let node = parsed(&[("ROLE", role), ("MINING_AUTH", MINING_AUTH)]);
-        assert!(node.mining_rpc.is_none(), "{role}");
+        let mining = node.mining_rpc.unwrap();
+        assert_eq!(mining.listen, DEFAULT_MINING_LISTEN, "{role}");
+        assert!(mining.salted_hashes.is_empty(), "{role}");
     }
+    let tx_simulator = parsed(&[("ROLE", "tx-simulator"), ("MINING_AUTH", MINING_AUTH)]);
+    assert!(tx_simulator.mining_rpc.is_none());
 }
 
 #[test]

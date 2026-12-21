@@ -1,6 +1,10 @@
 //! The mining calls' port (design §6.8) as a process is told to serve it: where it listens
 //! and what its callers present, from the command line.
 //!
+//! A node with a data directory serves it with no flag, as Bitcoin Core and Dogecoin Core serve
+//! their RPC: on [`DEFAULT_MINING_LISTEN`], on localhost alone, to the callers that read its
+//! cookie file. `--mining-listen` only moves it, and the other flags change who may call it.
+//!
 //! A credential is given in three ways, as Bitcoin Core takes them: a user and a password, a
 //! user with a salted hash of its password (any number of them), and a cookie file the
 //! process writes for itself. The cookie is written when its path is given, and when no
@@ -9,7 +13,7 @@
 
 use core::fmt;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 
 use starknet_pq_api::aux_calls::TargetName;
@@ -18,6 +22,11 @@ use starknet_pq_api::mining_credential::{
     CredentialError, MiningAuth, MiningCredentials, SaltedHash, UserPassword,
 };
 use zeroize::Zeroizing;
+
+/// Where a node serves the mining calls when no `--mining-listen` moves them: on localhost
+/// alone, so that only a pool on the same machine (or in the same pod) reaches them.
+pub const DEFAULT_MINING_LISTEN: SocketAddr =
+    SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9550));
 
 /// The cookie file's name in a data directory, as in Bitcoin Core.
 const COOKIE_FILE_NAME: &str = ".cookie";
@@ -139,8 +148,6 @@ impl fmt::Debug for MiningRpcConfig {
 /// Why the mining flags of a command line are not a configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MiningFlagsError {
-    /// `flag` is given without `--mining-listen`: there is no port for it to apply to.
-    WithoutListen { flag: &'static str },
     /// `--mining-user` without `--mining-password`.
     UserWithoutPassword,
     /// `--mining-password` without `--mining-user`.
@@ -159,7 +166,6 @@ pub enum MiningFlagsError {
 impl fmt::Display for MiningFlagsError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::WithoutListen { flag } => write!(formatter, "`{flag}` needs `--mining-listen`"),
             Self::UserWithoutPassword => {
                 write!(formatter, "`--mining-user` needs `--mining-password`")
             }
@@ -177,8 +183,8 @@ impl fmt::Display for MiningFlagsError {
             ),
             Self::NoCredential => write!(
                 formatter,
-                "`--mining-listen` needs a credential (`--mining-user` and `--mining-password`, \
-                 or `--mining-auth`), a place for its cookie file (`--mining-cookie-file` or \
+                "the mining calls need a credential (`--mining-user` and `--mining-password`, \
+                 or `--mining-auth`), a place for their cookie file (`--mining-cookie-file` or \
                  `--data-dir`), or `--mining-no-auth`"
             ),
         }
@@ -211,7 +217,10 @@ pub struct MiningFlags {
 
 impl MiningFlags {
     /// The configuration these flags are, for a process whose data directory is `data_dir`
-    /// (`None` for a process that has none); `None` when no flag is given.
+    /// (`None` for a process that has none). With no `--mining-listen` the port is at
+    /// [`DEFAULT_MINING_LISTEN`]. `None`, no port, when no flag is given and there is no data
+    /// directory for the cookie file: a node kept in memory serves the mining calls only when
+    /// told how.
     ///
     /// # Errors
     ///
@@ -220,24 +229,17 @@ impl MiningFlags {
         self,
         data_dir: Option<&Path>,
     ) -> Result<Option<MiningRpcConfig>, MiningFlagsError> {
-        let Some(listen) = self.listen else {
-            let flag = if self.user.is_some() {
-                "--mining-user"
-            } else if self.password.is_some() {
-                "--mining-password"
-            } else if !self.salted_hashes.is_empty() {
-                "--mining-auth"
-            } else if self.cookie_file.is_some() {
-                "--mining-cookie-file"
-            } else if self.no_auth {
-                "--mining-no-auth"
-            } else if self.target_name.is_some() {
-                "--mining-target-name"
-            } else {
-                return Ok(None);
-            };
-            return Err(MiningFlagsError::WithoutListen { flag });
-        };
+        let any_flag = self.listen.is_some()
+            || self.user.is_some()
+            || self.password.is_some()
+            || !self.salted_hashes.is_empty()
+            || self.cookie_file.is_some()
+            || self.no_auth
+            || self.target_name.is_some();
+        if !any_flag && data_dir.is_none() {
+            return Ok(None);
+        }
+        let listen = self.listen.unwrap_or(DEFAULT_MINING_LISTEN);
         let user_password = match (self.user, self.password) {
             (Some(user), Some(password)) => Some((user, password)),
             (Some(_), None) => return Err(MiningFlagsError::UserWithoutPassword),

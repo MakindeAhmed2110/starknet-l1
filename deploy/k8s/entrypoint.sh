@@ -47,10 +47,12 @@
 #   STATUS_SECS       seconds between status lines (default 30)
 #   METRICS_PORT      the port that answers GET /metrics for Prometheus (default 9464); 0 for
 #                     no metrics endpoint
-#   MINING_PORT       (producer, miner) the port a producer serves the mining calls on
-#                     (default 9550). A producer serves it only with MINING_AUTH
+#   MINING_PORT       (producer, miner) the port a producer serves the mining calls on to the
+#                     cluster (default 9550), only with MINING_AUTH
 #   MINING_AUTH       (producer) who may call the mining port: `user:salt$hash`, a user and a
-#                     salted hash of its password (`--mining-auth`). Unset: no mining port
+#                     salted hash of its password (`--mining-auth`). Unset: a node serves the
+#                     mining calls on 127.0.0.1:9550 alone, behind the cookie in its data
+#                     directory
 #   MINING_COOKIE_FILE
 #                     (miner) the file with the miner's credential, one line of
 #                     `user:password` (default /mining/cookie)

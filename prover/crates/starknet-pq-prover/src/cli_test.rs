@@ -310,3 +310,35 @@ fn a_mining_password_misplaced_on_the_command_line_is_never_shown() {
         ProverCliError::NotForWork("--mining-password".to_string())
     );
 }
+
+#[test]
+fn test_a_prover_s_node_serves_the_mining_calls_only_when_told_to() {
+    let mining_listen = |args: &[&str]| match parse(args) {
+        Ok(ProverCommand::Prove(config)) => config.devnet.mining_rpc.map(|mining| mining.listen),
+        other => panic!("a prover's config, got {other:?}"),
+    };
+    let prove = ["prove", "--workers-listen", "127.0.0.1:9700"];
+    // A data directory alone opens no port, where a `spq-devnet run` node would open
+    // 127.0.0.1:9550 and take it from another node on the machine.
+    assert_eq!(
+        mining_listen(&[&prove[..], &["--data-dir", "/var/lib/spq"]].concat()),
+        None
+    );
+    assert_eq!(mining_listen(&prove), None);
+    // A mining flag is passed on to the node, which serves the port where it is told.
+    assert_eq!(
+        mining_listen(
+            &[
+                &prove[..],
+                &[
+                    "--data-dir",
+                    "/var/lib/spq",
+                    "--mining-listen",
+                    "127.0.0.1:9332"
+                ]
+            ]
+            .concat()
+        ),
+        Some("127.0.0.1:9332".parse().unwrap())
+    );
+}
