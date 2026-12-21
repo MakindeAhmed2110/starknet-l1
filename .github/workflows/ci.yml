@@ -73,6 +73,8 @@ jobs:
         run: |
           python3 -m unittest discover -s .github/scripts -p 'workspace_lints_test.py'
           python3 .github/scripts/workspace_lints.py
+      - name: Shared pre-push hook tests
+        run: python3 -B -m unittest discover -s scripts -p 'push_command_test.py'
       - name: Each module's tests are in its own test file
         run: |
           python3 -m unittest discover -s .github/scripts -p 'test_modules_test.py'

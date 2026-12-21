@@ -99,6 +99,8 @@ updates the list.
   `.claude/skills/simplicity-review/SKILL.md` and `.claude/skills/reliability-review/SKILL.md`.
   Address applicable findings before pushing. In this self-review a simplicity suggestion is
   the author's to weigh; one Starky raises on the PR blocks merge like its other findings.
+  The `ship` skill (`.claude/skills/ship/SKILL.md`) takes a change through this review, the
+  verification below and the PR, in order.
 
 ## Verification
 
@@ -111,6 +113,20 @@ cargo nextest run --workspace --all-targets --locked
 cargo test --doc --workspace --locked
 cargo deny check   # if installed; CI always runs it
 ```
+
+Run `scripts/pre-push.sh` before pushing. Claude Code and Codex also invoke it automatically
+for Bash commands through `.claude/settings.json` and `.codex/hooks.json`. In Codex, trust the
+project and review the hook with `/hooks` in the CLI. New or changed hooks are skipped until trusted.
+When CI selects root packages, the script runs formatting and Clippy across the root workspace,
+then unit and doc tests for the selected packages. It skips all four when CI selects none.
+A failed check or a dirty working tree blocks the push. A successful run is cached by Git tree.
+
+Push in a standalone command with an explicit HEAD refspec, for example
+`git push -u origin HEAD:topic` or `git push origin HEAD`. Supply a literal remote and branch.
+Start the agent in the checkout you intend to push. Do not use `git -C` to push from another
+worktree, bare pushes, shell wrappers, aliases, variables, pipelines or compound commands.
+The hook checks Bash tool calls and cannot see arbitrary pushes inside other programs. CI still
+checks what reaches the PR.
 
 The prover workspace in `prover/` has its own toolchain, lockfile and `deny.toml`. When a change
 touches it, or a crate it uses by path, run the same commands from inside `prover/` as well, with
@@ -174,5 +190,6 @@ unpushed work is CI-verified.
 | `rust-toolchain.toml` | Pinned toolchain; CI installs from it. |
 | `deny.toml` | Supply-chain policy (advisories, licenses, sources). |
 | `.claude/rules/` | Testing and code-style rules. |
-| `.claude/skills/` | `verify`: how to smoke-test a change on a running network (`scripts/verify-devnet.sh`). `simplicity-review`: what an author, and a reviewer of a PR, checks for unnecessary complexity. `reliability-review`: what a reviewer, person or bot, checks on a change to this repository. |
+| `scripts/` | `pre-push.sh`: the shared Claude Code and Codex push checks, and `push_command.py`, which tells it whether a command pushes and what. |
+| `.claude/skills/` | `ship`: the steps from a finished diff to a pushed branch and its PR. `verify`: how to smoke-test a change on a running network (`scripts/verify-devnet.sh`). `simplicity-review`: what an author, and a reviewer of a PR, checks for unnecessary complexity. `reliability-review`: what a reviewer, person or bot, checks on a change to this repository. |
 | `.cursor/BUGBOT.md` | What the review bot prioritises. |
