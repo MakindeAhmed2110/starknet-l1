@@ -19,9 +19,11 @@ Bugbot takes its instructions from `.cursor/BUGBOT.md`. Starky takes its from th
 from the `reliability-review` and `simplicity-review` skills (`.claude/skills/`), and reads
 them at the base of the PR under review, so a change to them takes effect for the PRs after
 it. Both reviewers are pointed at `docs/agents/RELIABILITY_CHECKLIST.md`.
-`.github/review-guidance.txt` lists the files a review must apply: Starky reviews nothing, and
-its check fails, when one of them is not a regular file at the PR's base or head. A PR that
-moves one updates the list.
+`.github/review-guidance.txt` lists the files every review must read in full. Starky reads the
+list at the PR's base, and posts nothing and fails its check when its review does not say it
+read each one, or when merging the PR would break the list or a file it names (deleted, made a
+link, grown past its size cap) where the base is not broken already. A PR that moves one
+updates the list.
 
 ## Golden rules
 

@@ -1,7 +1,8 @@
-# The files a review of this repository must apply, one path a line.
-# Starky reads this list at a PR's base and at its head. It reviews nothing,
-# and its check fails, unless the list and every file it names are regular
-# files (not links) at both, and its review says it applied each.
+# The files every review of this repository must read in full, one path a line.
+# Starky reads this list at a PR's base. It posts nothing, and its check fails,
+# when its review does not say it read each file, or when merging the PR would
+# break the list or a file it names (deleted, made a link, grown past its size
+# cap) where the base is not broken already.
 # A PR that moves one of these files updates this list in the same change.
 # Only files that every review reads in full belong here. A document a review
 # looks up by section, such as docs/agents/WORKING_DESIGN.md, is not listed.
