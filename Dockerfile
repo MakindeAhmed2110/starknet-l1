@@ -20,7 +20,7 @@ COPY . .
 # The commit the binary says it was built from (the API's `spq_getNetwork`); empty for none.
 # Every RUN after an ARG has it in its environment, and runs again when its value changes.
 ARG SPQ_NODE_COMMIT=""
-RUN cargo build --release --locked -p starknet-pq-devnet
+RUN cargo build --release --locked -p starknet-pq-devnet -p starknet-pq-tx-simulator
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 RUN useradd --uid 10001 --create-home spq && mkdir /data && chown 10001 /data

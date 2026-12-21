@@ -28,6 +28,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 starknet-pq-test-utils.workspace = true
+starknet-pq-tx-simulator.workspace = true
 
 [lints]
 workspace = true

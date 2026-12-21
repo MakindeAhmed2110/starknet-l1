@@ -23,13 +23,13 @@ use starknet_pq_devnet::mining_rpc_config::DEFAULT_MINING_LISTEN;
 use starknet_pq_devnet::rpc_miner_config::{
     RpcMinerCommand, RpcMinerConfig, RpcMinerCredential, parse_rpc_miner_args,
 };
-use starknet_pq_devnet::simulator::SimulatorConfig;
-use starknet_pq_devnet::tx_simulator::TxSimulatorConfig;
-use starknet_pq_devnet::tx_simulator_cli::parse_tx_simulator_args;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_proof_verifier::ProofFormat;
+use starknet_pq_tx_simulator::simulator::SimulatorConfig;
+use starknet_pq_tx_simulator::tx_simulator::TxSimulatorConfig;
+use starknet_pq_tx_simulator::tx_simulator_cli::parse_tx_simulator_args;
 
 /// Runs the entrypoint with `env` on top of a network of three producers, asking it to print
 /// its command line: the words after the program name, or the error it printed. The program

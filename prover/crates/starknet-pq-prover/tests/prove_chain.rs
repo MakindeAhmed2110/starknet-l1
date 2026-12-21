@@ -33,8 +33,6 @@ use starknet_pq_authorization_proof::AuthorizationEntry;
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
-use starknet_pq_devnet::simulator::SimulatorConfig;
-use starknet_pq_devnet::tx_simulator::{self, TxSimulatorConfig};
 use starknet_pq_ledger_core::Digest;
 use starknet_pq_ledger_core::NonZeroGasPrice;
 use starknet_pq_net::service::{BlockParts, BlockSelector, NodeHandle};
@@ -53,6 +51,8 @@ use starknet_pq_prover::worker_protocol::{
     JobId, MAX_PROVER_MESSAGE_BYTES, NotProvenReason, ProverMessage, WorkerMessage, read_message,
     write_message,
 };
+use starknet_pq_tx_simulator::simulator::SimulatorConfig;
+use starknet_pq_tx_simulator::tx_simulator::{self, TxSimulatorConfig};
 use tokio::net::TcpStream;
 
 /// Expected hashes per block: the miner is unoptimized in tests, so a block every few hundred

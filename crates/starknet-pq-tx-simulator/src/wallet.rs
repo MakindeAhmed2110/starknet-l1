@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use starknet_pq_devnet::chain_params::FundedAccounts;
 use starknet_pq_ledger_core::transaction::{
     Transaction, TxBodyError, check_recipients, have_positive_amounts, total_amount,
 };
@@ -473,6 +474,45 @@ impl WalletAccount {
     pub fn transfers_wait(&self) -> bool {
         PolicyRef::Stored(&self.policy).transfer_triplets()[0].delay() != Delay::Zero
     }
+}
+
+/// The wallet's accounts for `accounts` from index `first` on, with their intended policies,
+/// guardians and recovery keys: account 0 is the guardian of each that names one.
+pub(crate) fn wallet_accounts_from(accounts: &FundedAccounts, first: usize) -> Vec<WalletAccount> {
+    let independent = |index| {
+        WalletAccount::new(accounts.shared_key(index), accounts.policy(index).clone())
+            .expect("an independent worker signs alone")
+    };
+    let existing_guardian = (first > 0).then(|| independent(0));
+    let mut wallet_accounts = Vec::new();
+    for index in first..accounts.len() {
+        let policy = accounts.policy(index);
+        let account = match existing_guardian
+            .as_ref()
+            .or_else(|| wallet_accounts.first())
+        {
+            Some(guardian) if PolicyRef::Stored(policy).guardian().is_some() => {
+                let account = WalletAccount::with_guardian(
+                    accounts.shared_key(index),
+                    policy.clone(),
+                    guardian,
+                )
+                .expect(
+                    "a funded account with a guardian lists its key alone, at a threshold \
+                             of 1, and names account 0",
+                );
+                match accounts.shared_recovery_key(index) {
+                    Some(recovery_key) => account
+                        .with_recovery_key(recovery_key)
+                        .expect("the recovered account has a guardian and a recovery delay"),
+                    None => account,
+                }
+            }
+            _ => independent(index),
+        };
+        wallet_accounts.push(account);
+    }
+    wallet_accounts
 }
 
 /// The guardian the wallet can sign for.

@@ -18,11 +18,11 @@ use starknet_pq_p2p::transaction::{
     Action, Amount, Nonce, Transfer, Transfers, TxBody, action_least_gas,
 };
 
-use crate::chain_params::{
-    MAX_POLICY_CHANGE_TIP, RECOVERED_ACCOUNT_INDEX, WORKER_BALANCE, account_index, has_long_delay,
-};
 use crate::wallet::{Order, Payment};
 use crate::wallet_loop::OrderSource;
+use starknet_pq_devnet::chain_params::{
+    MAX_POLICY_CHANGE_TIP, RECOVERED_ACCOUNT_INDEX, WORKER_BALANCE, account_index, has_long_delay,
+};
 
 /// Amounts are drawn from `1..=MAX_PAYMENT_AMOUNT`.
 const MAX_PAYMENT_AMOUNT: Amount = Amount(100);

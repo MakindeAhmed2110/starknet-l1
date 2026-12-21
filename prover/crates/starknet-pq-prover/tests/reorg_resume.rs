@@ -28,8 +28,6 @@ use starknet_pq_authorization_proof::AuthorizationEntry;
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
-use starknet_pq_devnet::simulator::SimulatorConfig;
-use starknet_pq_devnet::tx_simulator::{self, TxSimulator, TxSimulatorConfig};
 use starknet_pq_ledger_core::Digest;
 use starknet_pq_ledger_core::NonZeroGasPrice;
 use starknet_pq_net::service::NodeHandle;
@@ -42,6 +40,8 @@ use starknet_pq_prover::chain_prover::{ChainProver, PROVEN_SCHEME};
 use starknet_pq_prover::range_policy::RangePolicy;
 use starknet_pq_prover::worker_pool::WorkerPool;
 use starknet_pq_prover::worker_process::{WorkerConfig, run_worker};
+use starknet_pq_tx_simulator::simulator::SimulatorConfig;
+use starknet_pq_tx_simulator::tx_simulator::{self, TxSimulator, TxSimulatorConfig};
 
 /// Expected hashes per block: the miner is unoptimized in tests, so a block every few hundred
 /// milliseconds.

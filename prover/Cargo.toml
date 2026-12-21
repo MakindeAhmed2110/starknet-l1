@@ -57,6 +57,8 @@ starknet-pq-producer = { path = "../crates/starknet-pq-producer" }
 starknet-pq-proof-verifier = { path = "../crates/starknet-pq-proof-verifier" }
 # Deterministic fake accounts and signed transactions: only ever a dev-dependency.
 starknet-pq-test-utils = { path = "../crates/starknet-pq-test-utils" }
+# The transaction simulator, which a flow runs beside a prover: only ever a dev-dependency.
+starknet-pq-tx-simulator = { path = "../crates/starknet-pq-tx-simulator" }
 tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
 tracing = { version = "0.1.0", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
@@ -101,6 +103,8 @@ debug = true
 [profile.dev.package.starknet-pq-devnet-accounts]
 debug = true
 [profile.dev.package.starknet-pq-storage]
+debug = true
+[profile.dev.package.starknet-pq-tx-simulator]
 debug = true
 
 # The leaf circuit is built gate by gate here, about 4,000 BLAKE2s compressions per signature:

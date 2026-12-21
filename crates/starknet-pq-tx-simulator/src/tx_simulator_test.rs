@@ -1,9 +1,11 @@
+use std::path::Path;
+
+use starknet_pq_devnet::metrics_endpoint::seconds_from_millis;
 use starknet_pq_ledger_core::Amount;
 use starknet_pq_metrics::histogram::Histogram;
 
 use super::*;
 
-use crate::metrics_endpoint::seconds_from_millis;
 use crate::wallet::{INCLUSION_BOUNDS_MS, SIGNING_BOUNDS_MS};
 
 /// Two inclusions, after 3 and 12 seconds, and one signing of 90 milliseconds.
@@ -139,4 +141,53 @@ fn the_status_line_names_the_simulator_before_its_figures() {
     assert_eq!(part, format!("tx-simulator: {stats}"));
     assert!(part.starts_with("tx-simulator: accounts=8 "), "{part}");
     assert!(part.contains(" confirmed=3 "), "{part}");
+}
+
+/// The dashboard in `deploy/k8s/dashboard.json` queries metrics by name: each
+/// `spq_tx_simulator_` name in it must be one the transaction simulator exposes, or its panel
+/// stays empty without anyone noticing. The node's names are `starknet-pq-devnet`'s to check.
+#[test]
+fn the_dashboard_queries_only_tx_simulator_metrics_it_exposes() {
+    let exposition = render_metrics(
+        &WalletStats::default(),
+        Duration::ZERO,
+        fake_payment_gas(),
+        &timings(),
+    );
+    let mut exposed = Vec::new();
+    for line in exposition.lines() {
+        let Some(declared) = line.strip_prefix("# TYPE ") else {
+            continue;
+        };
+        let (name, kind) = declared.split_once(' ').unwrap();
+        if kind == "histogram" {
+            exposed.extend(["_bucket", "_sum", "_count"].map(|suffix| format!("{name}{suffix}")));
+        } else {
+            exposed.push(name.to_string());
+        }
+    }
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/k8s/dashboard.json");
+    let dashboard = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let mut queried: Vec<&str> = dashboard
+        .match_indices("spq_tx_simulator_")
+        .map(|(start, _)| {
+            let name = &dashboard[start..];
+            let end = name
+                .find(|character: char| !(character.is_ascii_lowercase() || character == '_'))
+                .unwrap_or(name.len());
+            &name[..end]
+        })
+        .collect();
+    queried.sort_unstable();
+    queried.dedup();
+    // The dashboard shows the simulator's load, its inclusion and signing times.
+    assert!(queried.len() >= 5, "{queried:?}");
+    for name in queried {
+        assert!(
+            exposed.iter().any(|exposed_name| exposed_name == name),
+            "{name} is not exposed"
+        );
+    }
 }

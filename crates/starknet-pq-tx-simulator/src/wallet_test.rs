@@ -1,7 +1,9 @@
+use starknet_pq_devnet::chain_params::ChainParams;
 use starknet_pq_ledger_core::{
     AccountPolicyState, BLOCK_GAS_LIMIT, BoundedVec, DelayParams, Digest, LogicalKey,
-    METADATA_BYTES, NumRequiredSignatures, PendingPolicyChange, PreparationError, PublicKey,
-    SchemeSet, SignaturePosition, SignatureScheme, SignerError, TipCaps, Transfer, Triplet,
+    METADATA_BYTES, NonZeroGasPrice, NumRequiredSignatures, PendingPolicyChange, PreparationError,
+    PublicKey, SchemeSet, SignaturePosition, SignatureScheme, SignerError, TipCaps, Transfer,
+    Triplet,
 };
 use starknet_pq_p2p::executor::Executor;
 use starknet_pq_p2p::hash::BlockHash;
@@ -2019,4 +2021,58 @@ const OVERDRAW: Order = Order::Overdraw {
 fn most_fees(body: &TxBody) -> u128 {
     let max_gas = action_max_gas(body, signatures(false));
     max_fee(max_gas, body.price).unwrap().0
+}
+
+fn chain_params() -> ChainParams {
+    ChainParams {
+        network: NetworkId(7),
+        difficulty: 10,
+        min_price: NonZeroGasPrice::MIN,
+        schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
+        block_interval_secs: 10,
+        difficulty_period_blocks: None,
+    }
+}
+
+#[test]
+fn the_wallet_takes_each_funded_account_with_its_policy_guardian_and_recovery_key() {
+    let accounts = FundedAccounts::derive(&chain_params(), 8, None);
+    let wallet_accounts = wallet_accounts_from(&accounts, 0);
+    assert_eq!(wallet_accounts.len(), accounts.len());
+    for (index, wallet_account) in wallet_accounts.iter().enumerate() {
+        assert_eq!(wallet_account.address(), accounts.address(index));
+        assert_eq!(wallet_account.policy(), accounts.policy(index));
+        // Odd accounts name account 0 as their guardian, and their payments wait.
+        assert_eq!(wallet_account.transfers_wait(), index % 2 == 1);
+        // The wallet holds a recovery key for account 5 alone.
+        assert_eq!(
+            wallet_account.recovery_key().map(SigningKey::public_key),
+            accounts.recovery_key(index).map(SigningKey::public_key)
+        );
+    }
+    assert!(wallet_accounts[5].recovery_key().is_some());
+    // A devnet of 5 accounts funds no account 5, so the wallet holds no recovery key.
+    let few = FundedAccounts::derive(&chain_params(), 5, None);
+    assert_eq!(
+        wallet_accounts_from(&few, 0)
+            .iter()
+            .filter(|account| account.recovery_key().is_some())
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn test_a_grown_simulator_adds_the_new_workers_with_their_recovery_key() {
+    let params = chain_params();
+    let mut workers = FundedAccounts::default();
+    workers.extend_workers(&params, 1, 2);
+    workers.extend_workers(&params, 1, 6);
+    let added = wallet_accounts_from(&workers, 2);
+    assert_eq!(added.len(), 4);
+    assert_eq!(added[0].address(), workers.address(2));
+    assert_eq!(
+        added[3].recovery_key().unwrap().address(),
+        workers.recovery_key(5).unwrap().address()
+    );
 }

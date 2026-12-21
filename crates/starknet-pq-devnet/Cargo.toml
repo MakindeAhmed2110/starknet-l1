@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "The spq-devnet, spq-tx-simulator and spq-miner binaries: a block producer, the transaction simulator or a miner of a Starknet L1 development network, the block producer library with the devnet's parameters, funded accounts and signed fabricated transactions"
+description = "The spq-devnet and spq-miner binaries: a block producer or a miner of a Starknet L1 development network, the block producer library with the devnet's parameters and funded accounts"
 
 [[bin]]
 name = "spq-devnet"
@@ -15,16 +15,10 @@ path = "src/main.rs"
 name = "spq-miner"
 path = "src/bin/spq-miner.rs"
 
-[[bin]]
-name = "spq-tx-simulator"
-path = "src/bin/spq-tx-simulator.rs"
-
 [lints]
 workspace = true
 
 [dependencies]
-serde = { version = "1.0.219", default-features = false, features = ["derive", "std"] }
-serde_json = { version = "1.0.140", default-features = false, features = ["std"] }
 starknet-pq-metrics = { path = "../starknet-pq-metrics" }
 starknet-pq-api = { path = "../starknet-pq-api" }
 starknet-pq-miner = { path = "../starknet-pq-miner" }
@@ -44,6 +38,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 
 [dev-dependencies]
 num-traits = { workspace = true }
+serde_json = { version = "1.0.140", default-features = false, features = ["std"] }
 # The stored row of a proof of work is read as bytes, past the storage crate's decoder.
 redb = { version = "4.5.0", default-features = false, features = ["std"] }
 tempfile = "3.27.0"

@@ -334,8 +334,8 @@ pub fn default_config() -> DevnetConfig {
 
 /// Parses the arguments of `spq-devnet` after the program name, as the operating system passed
 /// them. The miner and the transaction simulator are other binaries, whose command lines
-/// [`crate::rpc_miner_config::parse_rpc_miner_args`] and
-/// [`crate::tx_simulator_cli::parse_tx_simulator_args`] read.
+/// [`crate::rpc_miner_config::parse_rpc_miner_args`] and `parse_tx_simulator_args` of the
+/// `starknet-pq-tx-simulator` crate read.
 ///
 /// # Errors
 ///

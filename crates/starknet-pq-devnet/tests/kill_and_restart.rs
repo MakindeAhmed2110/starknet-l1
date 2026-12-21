@@ -1,9 +1,8 @@
-//! The `spq-devnet` and `spq-miner` binaries as real processes on disk: two producers, a miner on
-//! the mining calls of each and the transaction simulator. Each producer in turn is killed with
-//! SIGKILL while the rest keep running and is started again on its data directory: it comes back at
-//! the height it had stored, the others reach it again on the address it had, its miner on the
-//! mining port it had, all processes converge on one head, and the transaction simulator's payments
-//! keep being included.
+//! The `spq-devnet` and `spq-miner` binaries as real processes on disk: two producers and a miner on
+//! the mining calls of each. Each producer in turn is killed with SIGKILL while the rest keep
+//! running and is started again on its data directory: it comes back at the height it had stored,
+//! the other producer reaches it again on the address it had, its miner on the mining port it had,
+//! and both converge on one head, which keeps growing from the miners' blocks.
 //!
 //! The processes are observed through what they print: the `listening on` and `mining calls
 //! on` lines and the status lines on stdout, and the `block producer started` log line on
@@ -37,8 +36,6 @@ struct Printed {
     mining: Option<SocketAddr>,
     /// Height and short head of the last status line.
     status: Option<(u64, String)>,
-    /// `confirmed` of the transaction simulator's figures on the last status line.
-    confirmed: Option<u64>,
 }
 
 /// One `spq-devnet` or `spq-miner` process. Killed when dropped, so a failed assertion leaves none behind.
@@ -51,7 +48,7 @@ struct Process {
 impl Process {
     /// Starts a node, `program` with the network's flags, `--data-dir <data_dir>` and `flags`;
     /// its stderr goes to `<data_dir>.<run>.log`. `program` is the binary and the words before
-    /// the flags: `spq-devnet run`, or `spq-tx-simulator` alone.
+    /// the flags: `spq-devnet run`.
     fn start(program: (PathBuf, &[&str]), data_dir: &Path, run: u32, flags: &[String]) -> Self {
         let (binary, command) = program;
         let mut args: Vec<String> = command.iter().map(|word| word.to_string()).collect();
@@ -106,10 +103,6 @@ impl Process {
 
     fn height(&self) -> u64 {
         self.printed().status.map_or(0, |(height, _)| height)
-    }
-
-    fn confirmed(&self) -> u64 {
-        self.printed().confirmed.unwrap_or(0)
     }
 
     /// The address the process listens on, once it printed it.
@@ -175,14 +168,6 @@ fn spq_devnet_binary() -> PathBuf {
     )
 }
 
-/// The `spq-tx-simulator` binary, found as `spq-devnet` is.
-fn spq_tx_simulator_binary() -> PathBuf {
-    std::env::var_os("CARGO_BIN_EXE_spq-tx-simulator").map_or_else(
-        || PathBuf::from(env!("CARGO_BIN_EXE_spq-tx-simulator")),
-        PathBuf::from,
-    )
-}
-
 /// The `spq-miner` binary, found as `spq-devnet` is.
 fn spq_miner_binary() -> PathBuf {
     std::env::var_os("CARGO_BIN_EXE_spq-miner").map_or_else(
@@ -204,7 +189,6 @@ fn read_stdout_line(line: &str, printed: &mut Printed) {
         printed.mining = addr.parse().ok();
     } else if let (Some(height), Some(head)) = (field(line, "h"), field(line, "head")) {
         printed.status = height.parse().ok().map(|height| (height, head.to_string()));
-        printed.confirmed = field(line, "confirmed").and_then(|confirmed| confirmed.parse().ok());
     }
 }
 
@@ -284,26 +268,8 @@ fn killed_producers_come_back_from_disk_and_the_network_converges() {
     // its producer is down, and are answered again once the producer is back on its port.
     let _first_miner = miner(dir("first-miner.log"), 1, first_mining);
     let _second_miner = miner(dir("second-miner.log"), 2, second_mining);
-    // The transaction simulator knows only the first producer.
-    let tx_simulator = Process::start(
-        (spq_tx_simulator_binary(), &[]),
-        &dir("tx-simulator"),
-        0,
-        &[
-            // Ten payments a second, at the default block interval of 20 seconds.
-            "--tx-simulator-accounts".to_string(),
-            "8".to_string(),
-            "--txs-per-block".to_string(),
-            "200".to_string(),
-            "--peer".to_string(),
-            first_addr.to_string(),
-        ],
-    );
     assert_eq!(first.started_at_height(), 0);
-    wait_for_one_head("the first blocks", &[&first, &second, &tx_simulator], 3);
-    wait_for("the first payments in blocks", || {
-        (tx_simulator.confirmed() >= 3).then_some(())
-    });
+    wait_for_one_head("the first blocks", &[&first, &second], 3);
 
     // The second producer is killed, and the first continues.
     let killed_at = second.height();
@@ -327,19 +293,17 @@ fn killed_producers_come_back_from_disk_and_the_network_converges() {
     );
     let height = wait_for_one_head(
         "the restarted second producer catching up",
-        &[&first, &second, &tx_simulator],
+        &[&first, &second],
         first.height() + 2,
     );
 
-    // The first producer, the only one the transaction simulator knows, is killed: the transaction
-    // simulator has nobody to send to, and the second continues.
-    let confirmed_before = tx_simulator.confirmed();
+    // The first producer, which knows no peer, is killed, and the second continues.
     let killed_at = first.height();
     first.kill();
     wait_for("the second producer continuing alone", || {
         (second.height() >= height.max(killed_at) + 3).then_some(())
     });
-    // The second producer dials it again and the transaction simulator too; the payments resume.
+    // The second producer dials it again: it is the one that reconnects them.
     let first = producer(&dir("first"), 1, 1, (first_addr, first_mining), &[]);
     let started_at = first.started_at_height();
     assert!(
@@ -348,12 +312,9 @@ fn killed_producers_come_back_from_disk_and_the_network_converges() {
     );
     wait_for_one_head(
         "the restarted first producer catching up",
-        &[&first, &second, &tx_simulator],
+        &[&first, &second],
         second.height() + 2,
     );
-    wait_for("payments included after the restarts", || {
-        (tx_simulator.confirmed() >= confirmed_before + 3).then_some(())
-    });
 }
 
 /// SIGTERM stops a process cleanly: it exits with success after closing its storage, and the

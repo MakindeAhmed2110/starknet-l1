@@ -8,10 +8,6 @@ use starknet_pq_producer::runner::Status;
 
 use super::*;
 
-use crate::fake_payments::fake_payment_gas;
-use crate::tx_simulator::render_metrics as render_tx_simulator_metrics;
-use crate::wallet::{INCLUSION_BOUNDS_MS, SIGNING_BOUNDS_MS, WalletStats, WalletTimings};
-
 fn head() -> BlockHash {
     let mut bytes = [0xff; 32];
     bytes[..6].copy_from_slice(&[0x00, 0x01, 0x02, 0x03, 0x04, 0x05]);
@@ -595,7 +591,8 @@ fn a_mining_port_exposes_every_count_under_its_label() {
 }
 
 /// The dashboard in `deploy/k8s/dashboard.json` queries metrics by name: every `spq_` name
-/// in it must be one a process exposes, or its panel stays empty without anyone noticing.
+/// in it must be one a process exposes, or its panel stays empty without anyone noticing. The
+/// transaction simulator's own, `spq_tx_simulator_`, are its crate's to check.
 #[test]
 fn the_dashboard_queries_only_metrics_a_process_exposes() {
     let everything = MetricsSnapshot {
@@ -603,15 +600,6 @@ fn the_dashboard_queries_only_metrics_a_process_exposes() {
         ..snapshot(Some(head_header()))
     };
     let mut exposition = render(&info(Role::TxSimulator), &everything);
-    exposition.push_str(&render_tx_simulator_metrics(
-        &WalletStats::default(),
-        Duration::ZERO,
-        fake_payment_gas(),
-        &WalletTimings {
-            inclusion: Histogram::new(INCLUSION_BOUNDS_MS),
-            signing: Histogram::new(SIGNING_BOUNDS_MS),
-        },
-    ));
     exposition.push_str(&render_mining_port(&MiningCounts::default()));
     let miner_info = MinerInfo {
         num_threads: NonZeroU16::MIN,
@@ -644,6 +632,7 @@ fn the_dashboard_queries_only_metrics_a_process_exposes() {
                 .unwrap_or(name.len());
             &name[..end]
         })
+        .filter(|name| !name.starts_with("spq_tx_simulator_"))
         .collect();
     queried.sort_unstable();
     queried.dedup();

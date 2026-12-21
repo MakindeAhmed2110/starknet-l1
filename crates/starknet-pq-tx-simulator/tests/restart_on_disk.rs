@@ -2,7 +2,8 @@
 //! again: the producer comes back with the head and the account state it stopped at, without a peer
 //! to sync from, and that state is what a new node computes by validating the stored chain; then
 //! the two continue the chain. A data directory of another network is refused. And the order in
-//! which processes start does not matter.
+//! which processes start does not matter. The transaction simulator's payments resume when the one
+//! producer it knows comes back on its address.
 
 #![expect(
     clippy::unwrap_used,
@@ -16,13 +17,13 @@ use std::time::{Duration, Instant};
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
-use starknet_pq_devnet::simulator::SimulatorConfig;
-use starknet_pq_devnet::tx_simulator::{self, TxSimulator, TxSimulatorConfig};
 use starknet_pq_ledger_core::{Address, NonZeroGasPrice};
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{AccountRecord, ChainHead};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
+use starknet_pq_tx_simulator::simulator::SimulatorConfig;
+use starknet_pq_tx_simulator::tx_simulator::{self, TxSimulator, TxSimulatorConfig};
 use tempfile::TempDir;
 
 const PRODUCER: u64 = 1;
@@ -332,9 +333,10 @@ async fn moving_snapshot(
     }
 }
 
-/// A producer on disk is stopped and started again while another producer keeps mining the
-/// transaction simulator's payments: it comes back at its stored head or later, catches up, mines
-/// again, and the two agree on the account state.
+/// A producer on disk is stopped and started again on its address while another producer keeps
+/// mining: it comes back at its stored head or later, catches up, mines again, and the two agree
+/// on the account state. The transaction simulator knows only the restarted producer: it has
+/// nobody to send to while it is down, dials it again, and its payments are included again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
     let directory = TempDir::new().unwrap();
@@ -347,14 +349,19 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
     .await
     .unwrap();
     let running_addr = running.handle().local_addr().unwrap();
-    let tx_simulator = tx_simulator::launch(&tx_simulator_config(running_addr, None))
-        .await
-        .unwrap();
     let on_disk = DevnetConfig {
         peers: vec![running_addr],
         ..producer_config(&restarted_dir)
     };
     let first_run = launch(&on_disk).await.unwrap();
+    // The second run listens where the first did, for the transaction simulator to dial again.
+    let on_disk = DevnetConfig {
+        listen: first_run.handle().local_addr().unwrap(),
+        ..on_disk
+    };
+    let tx_simulator = tx_simulator::launch(&tx_simulator_config(on_disk.listen, None))
+        .await
+        .unwrap();
     // Each producer has a miner on its mining calls.
     let running_miner = LocalMiner::launch(&running, reward_address(OTHER_PRODUCER))
         .await
@@ -370,6 +377,9 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
     let stopped_at = first_run.handle().head().await.unwrap();
     first_run_miner.shutdown().await;
     first_run.shutdown().await;
+    // A payment confirmed is one the wallet sent, so beyond this count only payments it sent
+    // after the stop can be confirmed: none mined by the other producer meanwhile counts.
+    let sent_before_restart = tx_simulator.stats().sent;
 
     // The chain goes on without it.
     wait_for("the other producer continuing alone", || async {
@@ -394,6 +404,10 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
                 && status.height >= Height(rejoined_at.0 + 3)
         },
     )
+    .await;
+    wait_for("payments included after the restart", || async {
+        confirmed(&tx_simulator) >= sent_before_restart + 3
+    })
     .await;
     let (head, running_accounts, restarted_accounts) = common_snapshot(&running, &second_run).await;
     assert!(head.height > rejoined_at);

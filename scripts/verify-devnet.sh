@@ -32,7 +32,7 @@ run_secs=$((step_timeout_secs * 6))
 cd "$(dirname "$0")/.."
 # Cargo says where it put the binary: the target directory and a build target (CARGO_TARGET_DIR,
 # CARGO_BUILD_TARGET or a config file) both move it. Compiler messages still go to the terminal.
-build_messages=$(cargo build --release -p starknet-pq-devnet --message-format=json-render-diagnostics)
+build_messages=$(cargo build --release -p starknet-pq-devnet -p starknet-pq-tx-simulator --message-format=json-render-diagnostics)
 node_bin=$(sed -n 's/.*"executable":"\([^"]*spq-devnet\)".*/\1/p' <<<"$build_messages" | tail -n 1)
 miner_bin=$(sed -n 's/.*"executable":"\([^"]*spq-miner\)".*/\1/p' <<<"$build_messages" | tail -n 1)
 tx_simulator_bin=$(sed -n 's/.*"executable":"\([^"]*spq-tx-simulator\)".*/\1/p' <<<"$build_messages" | tail -n 1)

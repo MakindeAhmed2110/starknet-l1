@@ -1,5 +1,5 @@
 use starknet_pq_ledger_core::{
-    Delay, GasAmount, LedgerHash, LedgerHasher, NonZeroGasPrice, Triplet,
+    Delay, GasAmount, LedgerHash, LedgerHasher, NonZeroGasPrice, PolicyRef, Triplet,
 };
 use starknet_pq_p2p::merkle::tx_list_root;
 
@@ -127,10 +127,6 @@ fn funded_accounts_are_distinct_reproducible_and_differ_per_network() {
     assert_eq!(genesis[3].0, accounts.address(3));
     assert_eq!(accounts.key(3).address(), accounts.address(3));
     assert_eq!(accounts.key(3).scheme(), SignatureScheme::SlhBlake2s128s);
-    let wallet_accounts = accounts.wallet_accounts_from(0);
-    assert_eq!(wallet_accounts.len(), accounts.len());
-    assert_eq!(wallet_accounts[3].address(), accounts.address(3));
-    assert_eq!(wallet_accounts[3].policy(), accounts.policy(3));
     // The same network gives the same accounts; another network, others.
     assert_eq!(
         FundedAccounts::derive(&params(7, 99), 8, None).address(3),
@@ -198,8 +194,7 @@ fn funded_accounts_start_at_their_key_hash_and_odd_accounts_install_a_policy() {
         accounts.policy(4),
         &AccountPolicy::single_key(accounts.key(4).public_key().clone())
     );
-    let wallet = accounts.wallet_accounts_from(0);
-    for (index, entry) in wallet.iter().enumerate() {
+    for index in 0..accounts.len() {
         let policy = accounts.policy(index);
         let active = PolicyRef::Stored(policy);
         assert_eq!(policy.keys().len(), 1);
@@ -210,7 +205,6 @@ fn funded_accounts_start_at_their_key_hash_and_odd_accounts_install_a_policy() {
         );
         let odd = index % 2 == 1;
         assert_eq!(active.guardian(), odd.then(|| accounts.address(0)));
-        assert_eq!(entry.transfers_wait(), odd);
     }
     assert_eq!(accounts.genesis_accounts()[3].0, accounts.address(3));
     assert_eq!(
@@ -252,17 +246,18 @@ fn test_account_5_alone_has_recovery_on_with_a_recovery_key_anyone_can_derive() 
     let seed = [block(0).as_bytes().as_slice(), &block(1).as_bytes()[..16]].concat();
     assert_eq!(seed.len(), SignatureScheme::SlhBlake2s128s.seed_bytes());
     let recovery_key = SigningKey::from_seed(SignatureScheme::SlhBlake2s128s, &seed).unwrap();
-    // Account 5 alone has one, and the wallet holds it for account 5 alone.
-    let wallet_accounts = accounts.wallet_accounts_from(0);
-    assert_eq!(wallet_accounts.len(), accounts.len());
-    for (index, wallet_account) in wallet_accounts.iter().enumerate() {
+    // Account 5 alone has one.
+    for index in 0..accounts.len() {
         let expected = (index == 5).then(|| recovery_key.public_key());
         assert_eq!(
             accounts.recovery_key(index).map(SigningKey::public_key),
             expected
         );
         assert_eq!(
-            wallet_account.recovery_key().map(SigningKey::public_key),
+            accounts
+                .shared_recovery_key(index)
+                .as_deref()
+                .map(SigningKey::public_key),
             expected
         );
     }
@@ -271,13 +266,6 @@ fn test_account_5_alone_has_recovery_on_with_a_recovery_key_anyone_can_derive() 
     assert_eq!(
         (0..few.len())
             .filter(|&index| few.recovery_key(index).is_some())
-            .count(),
-        0
-    );
-    assert_eq!(
-        few.wallet_accounts_from(0)
-            .iter()
-            .filter(|account| account.recovery_key().is_some())
             .count(),
         0
     );
@@ -350,13 +338,6 @@ fn test_growing_a_simulator_keeps_its_keys_and_separates_instances() {
     let restarted = FundedAccounts::derive(&params, 6, Some(1));
     let other = FundedAccounts::derive(&params, 6, Some(2));
     assert!(Arc::ptr_eq(&before, &first.shared_key(0)));
-    let added = first.wallet_accounts_from(2);
-    assert_eq!(added.len(), 4);
-    assert_eq!(added[0].address(), first.address(2));
-    assert_eq!(
-        added[3].recovery_key().unwrap().address(),
-        first.recovery_key(5).unwrap().address()
-    );
     assert_eq!(first.len(), 6);
     for index in 0..6 {
         assert_eq!(first.address(index), restarted.address(index));

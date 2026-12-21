@@ -1,6 +1,6 @@
 ---
 name: verify
-description: "Smoke-test a change on the real binary before committing. Use after any change to the crates a running node is made of (starknet-pq-ledger-core, starknet-pq-p2p, -net, -producer, -miner, -storage, -metrics, -devnet, -devnet-accounts) or to scripts/, and whenever asked to verify, run or try the node."
+description: "Smoke-test a change on the real binary before committing. Use after any change to the crates a running node is made of (starknet-pq-ledger-core, starknet-pq-p2p, -net, -producer, -miner, -storage, -metrics, -devnet, -devnet-accounts, -tx-simulator) or to scripts/, and whenever asked to verify, run or try the node."
 ---
 
 # Verify a change on a running network
@@ -54,11 +54,11 @@ machine the whole run takes 10 to 20 seconds.
 ## What it does not cover
 
 Reorganizations, restarts from disk, a late joiner and the difficulty adjustment have tests of
-their own in `crates/starknet-pq-devnet/tests`, which CI runs. When a change touches one of those,
-run that test by name as well, for example:
+their own in `crates/starknet-pq-devnet/tests` and `crates/starknet-pq-tx-simulator/tests`,
+which CI runs. When a change touches one of those, run that test by name as well, for example:
 
 ```bash
-cargo nextest run -p starknet-pq-devnet --test partition_reorg
+cargo nextest run -p starknet-pq-tx-simulator --test partition_reorg
 ```
 
 To look at a longer run by hand, `scripts/devnet.sh` runs a network until interrupted and writes

@@ -13,7 +13,7 @@ use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_p2p::node::SubmitOutcome;
 use tracing::warn;
 
-use crate::chain_params::{ChainParams, simulator_index};
+use starknet_pq_devnet::chain_params::{ChainParams, simulator_index};
 
 const DISTRIBUTOR_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-DISTRIBUTOR/v0");
 /// At maximum load, 16 distributors split 8,192 workers and pay their batch fees.

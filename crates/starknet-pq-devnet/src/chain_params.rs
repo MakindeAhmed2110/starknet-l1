@@ -8,8 +8,8 @@ use std::sync::Arc;
 pub use starknet_pq_devnet_accounts::{FUNDED_KEY_TAG, RECOVERED_ACCOUNT_INDEX, has_long_delay};
 use starknet_pq_devnet_accounts::{devnet_seed, funded_policy, funded_seed};
 use starknet_pq_ledger_core::{
-    AccountPolicy, Amount, BLOCK_GAS_LIMIT, DelayParams, GasPrice, NonZeroGasPrice, PolicyRef,
-    SigningKey, TipCaps, UNIT_DECIMALS,
+    AccountPolicy, Amount, BLOCK_GAS_LIMIT, DelayParams, GasPrice, NonZeroGasPrice, SigningKey,
+    TipCaps, UNIT_DECIMALS,
 };
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
@@ -25,7 +25,6 @@ use starknet_pq_pow::compact_target::{CompactTarget, FULL_TARGET_BYTES, FullTarg
 
 use crate::devnet_rules::DevnetRules;
 use crate::difficulty_adjustment::DifficultyAdjustment;
-use crate::wallet::WalletAccount;
 
 // The rules of a devnet and the bounds of its parameters, which every node of a network holds
 // the same: in the order of the fields of `NodeConfig`, then of `DevnetRules`.
@@ -321,13 +320,17 @@ impl FundedAccounts {
         Self::derive(params, NUM_FUNDED_ACCOUNTS, None)
     }
 
-    pub(crate) fn derive(params: &ChainParams, count: usize, instance: Option<u32>) -> Self {
+    /// The first `count` accounts: the funded ones for `instance` `None`, or the workers of
+    /// transaction simulator `instance`.
+    pub fn derive(params: &ChainParams, count: usize, instance: Option<u32>) -> Self {
         let mut accounts = Self::default();
         accounts.extend(params, instance, count);
         accounts
     }
 
-    pub(crate) fn extend_workers(&mut self, params: &ChainParams, instance: u32, count: usize) {
+    /// Grows the workers of transaction simulator `instance` to `count`, keeping the keys it
+    /// holds.
+    pub fn extend_workers(&mut self, params: &ChainParams, instance: u32, count: usize) {
         self.extend(params, Some(instance), count);
     }
 
@@ -398,7 +401,8 @@ impl FundedAccounts {
         }
     }
 
-    pub(crate) fn shared_key(&self, index: usize) -> Arc<SigningKey> {
+    /// The signing key of account `index`, shared.
+    pub fn shared_key(&self, index: usize) -> Arc<SigningKey> {
         Arc::clone(&self.keys[index])
     }
 
@@ -422,6 +426,13 @@ impl FundedAccounts {
             .filter(|_| account_index(index) == RECOVERED_ACCOUNT_INDEX)
     }
 
+    /// [`Self::recovery_key`], shared.
+    pub fn shared_recovery_key(&self, index: usize) -> Option<Arc<SigningKey>> {
+        self.recovery_key
+            .clone()
+            .filter(|_| account_index(index) == RECOVERED_ACCOUNT_INDEX)
+    }
+
     /// The original address, unchanged by setup or recovery.
     pub fn address(&self, index: usize) -> Address {
         self.keys[index].address()
@@ -430,42 +441,6 @@ impl FundedAccounts {
     /// The policy intended for this account after setup.
     pub fn policy(&self, index: usize) -> &AccountPolicy {
         &self.policies[index]
-    }
-
-    /// The suffix of new accounts with their intended policies, guardians and recovery keys.
-    pub(crate) fn wallet_accounts_from(&self, first: usize) -> Vec<WalletAccount> {
-        let independent = |index| {
-            WalletAccount::new(self.shared_key(index), self.policy(index).clone())
-                .expect("an independent worker signs alone")
-        };
-        let existing_guardian = (first > 0).then(|| independent(0));
-        let mut accounts = Vec::new();
-        for (index, (key, policy)) in self.keys.iter().zip(&self.policies).enumerate().skip(first) {
-            let account = match existing_guardian.as_ref().or_else(|| accounts.first()) {
-                Some(guardian) if PolicyRef::Stored(policy).guardian().is_some() => {
-                    let account = WalletAccount::with_guardian(
-                        Arc::clone(key),
-                        policy.clone(),
-                        guardian,
-                    )
-                    .expect(
-                        "a funded account with a guardian lists its key alone, at a threshold \
-                         of 1, and names account 0",
-                    );
-                    match &self.recovery_key {
-                        Some(recovery_key) if account_index(index) == RECOVERED_ACCOUNT_INDEX => {
-                            account
-                                .with_recovery_key(Arc::clone(recovery_key))
-                                .expect("the recovered account has a guardian and a recovery delay")
-                        }
-                        _ => account,
-                    }
-                }
-                _ => independent(index),
-            };
-            accounts.push(account);
-        }
-        accounts
     }
 
     /// The state after genesis: every account holds [`FUNDED_BALANCE`].
@@ -478,13 +453,13 @@ impl FundedAccounts {
 }
 
 /// Each instance owns a separate range of worker and distributor keys.
-pub(crate) fn simulator_index(instance: u32, position: usize) -> u64 {
+pub fn simulator_index(instance: u32, position: usize) -> u64 {
     let position = u32::try_from(position).expect("the simulator account limit fits in u32");
     (u64::from(instance) << 32) | u64::from(position)
 }
 
 /// A position in the funded accounts list, in the units used for key derivation.
-pub(crate) fn account_index(position: usize) -> u64 {
+pub fn account_index(position: usize) -> u64 {
     u64::try_from(position).expect("a funded account index fits in u64")
 }
 

@@ -2,10 +2,10 @@ use std::time::Duration;
 
 use super::*;
 
-use crate::chain_params::{DEFAULT_BLOCK_INTERVAL_SECS, DIFFICULTY_PERIOD_BLOCKS};
-use crate::cli::{USAGE, default_config};
 use crate::fake_payments::MIN_PAYMENT_INTERVAL;
 use crate::simulator::DEFAULT_SEED;
+use starknet_pq_devnet::chain_params::{DEFAULT_BLOCK_INTERVAL_SECS, DIFFICULTY_PERIOD_BLOCKS};
+use starknet_pq_devnet::cli::{USAGE, default_config};
 
 fn parse(args: &[&str]) -> Result<Command<TxSimulatorConfig>, CliError> {
     parse_tx_simulator_args(args.iter().map(OsString::from))

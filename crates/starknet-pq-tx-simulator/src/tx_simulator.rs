@@ -11,13 +11,13 @@ use starknet_pq_net::service::NodeHandle;
 use starknet_pq_producer::runner::{RunError, Status};
 use tokio::task::JoinHandle;
 
-use crate::devnet_producer::{
-    DevnetConfig, DevnetProducer, RunExtras, TaskStopped, launch as launch_node, run_with,
-};
 use crate::fake_payments::fake_payment_gas;
-use crate::metrics_endpoint::{Exposition, Role, seconds_from_millis};
 use crate::simulator::{Simulator, SimulatorConfig, Workload};
 use crate::wallet::{WalletStats, WalletTimings};
+use starknet_pq_devnet::devnet_producer::{
+    DevnetConfig, DevnetProducer, RunExtras, TaskStopped, launch as launch_node, run_with,
+};
+use starknet_pq_devnet::metrics_endpoint::{Exposition, Role, seconds_from_millis};
 
 /// Everything the transaction simulator takes: its node's settings and its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,14 +70,14 @@ pub async fn launch(config: &TxSimulatorConfig) -> Result<TxSimulator, RunError>
     })
 }
 
-/// Runs the simulator's node as [`crate::devnet_producer::run`] runs a node, sending payments on
+/// Runs the simulator's node as [`starknet_pq_devnet::devnet_producer::run`] runs a node, sending payments on
 /// it: each status line ends with the simulator's figures, and the metrics hold its own.
 ///
 /// # Errors
 ///
 /// The simulator's settings are invalid, its workers' balance cannot cover the first cycle at
 /// the network's minimum price, the payments stopped because the node did, or as
-/// [`crate::devnet_producer::run`].
+/// [`starknet_pq_devnet::devnet_producer::run`].
 pub async fn run(
     config: &TxSimulatorConfig,
     out: &mut (impl Write + ?Sized),

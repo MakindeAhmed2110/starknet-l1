@@ -2,6 +2,7 @@
 # Each line: a path, or a directory ending in `/`, then the package whose tests read it, or
 # `prover` for the prover workspace.
 deploy/k8s/ starknet-pq-devnet
+deploy/k8s/ starknet-pq-tx-simulator
 Dockerfile starknet-pq-devnet
 prover/Dockerfile starknet-pq-devnet
 crates/starknet-pq-proof-verifier/tests/vectors/ prover
@@ -14,8 +15,9 @@ docs/signed_transaction_vectors.json starknet-pq-ledger-core
 source crates/starknet-pq-ledger-core/src/slh_dsa_test.rs
 source crates/starknet-pq-ledger-core/src/transaction_test.rs
 source crates/starknet-pq-devnet/src/metrics_endpoint_test.rs
-source crates/starknet-pq-devnet/tests/k8s_entrypoint.rs
 source crates/starknet-pq-devnet/tests/k8s_move_to_namespace.rs
 source crates/starknet-pq-devnet/tests/k8s_start_over.rs
+source crates/starknet-pq-tx-simulator/src/tx_simulator_test.rs
+source crates/starknet-pq-tx-simulator/tests/k8s_entrypoint.rs
 source prover/crates/starknet-pq-circuit-proofs/tests/authorization_proof.rs
 source prover/crates/starknet-pq-circuit-proofs/src/slh_circuit_test.rs

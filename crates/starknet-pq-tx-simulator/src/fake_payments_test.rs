@@ -12,8 +12,8 @@ use std::sync::Arc;
 const PINNED_GAS: u64 = 50_000 + 2 * 500 + 125 * 16;
 
 use super::*;
-use crate::chain_params::{ChainParams, FundedAccounts, WORKER_BALANCE};
-use crate::wallet::{Wallet, WalletConfig};
+use crate::wallet::{Wallet, WalletConfig, wallet_accounts_from};
+use starknet_pq_devnet::chain_params::{ChainParams, FundedAccounts, WORKER_BALANCE};
 
 fn default_payments(accounts: Arc<FundedAccounts>, range: Range<usize>, seed: u64) -> FakePayments {
     let mut payments = FakePayments::new(seed, NonZeroGasPrice::MIN).unwrap();
@@ -250,7 +250,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
     let accounts = accounts();
     let payments = default_payments(Arc::clone(&accounts), 0..accounts.len(), 3);
     let mut wallet = Wallet::new(
-        accounts.wallet_accounts_from(0),
+        wallet_accounts_from(&accounts, 0),
         WalletConfig {
             network: NetworkId(7),
             rebroadcast_after_secs: 30,
@@ -323,7 +323,7 @@ fn test_the_overdrawn_amount_exceeds_fees_at_the_default_price() {
     // account, with its guardian's signature and a recipient the wallet budgets as new.
     let accounts = accounts();
     let mut wallet = Wallet::new(
-        accounts.wallet_accounts_from(0),
+        wallet_accounts_from(&accounts, 0),
         WalletConfig {
             network: NetworkId(7),
             rebroadcast_after_secs: 30,

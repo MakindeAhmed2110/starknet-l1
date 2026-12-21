@@ -3074,8 +3074,6 @@ dependencies = [
 name = "starknet-pq-devnet"
 version = "0.1.0"
 dependencies = [
- "serde",
- "serde_json",
  "starknet-pq-api",
  "starknet-pq-devnet-accounts",
  "starknet-pq-ledger-core",
@@ -3209,6 +3207,7 @@ dependencies = [
  "starknet-pq-producer",
  "starknet-pq-proof-verifier",
  "starknet-pq-test-utils",
+ "starknet-pq-tx-simulator",
  "stwo",
  "tokio",
  "tracing",
@@ -3231,6 +3230,23 @@ name = "starknet-pq-test-utils"
 version = "0.1.0"
 dependencies = [
  "starknet-pq-ledger-core",
+]
+
+[[package]]
+name = "starknet-pq-tx-simulator"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "starknet-pq-devnet",
+ "starknet-pq-devnet-accounts",
+ "starknet-pq-ledger-core",
+ "starknet-pq-metrics",
+ "starknet-pq-net",
+ "starknet-pq-p2p",
+ "starknet-pq-producer",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

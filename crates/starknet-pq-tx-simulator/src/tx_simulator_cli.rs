@@ -4,13 +4,13 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use crate::cli::{
-    CliError, Command, check_mining_password_placement, parse_in_range, parse_non_producer_args,
-};
 use crate::simulator::{
     DEFAULT_TXS_PER_BLOCK, MAX_SIMULATOR_ACCOUNTS, SimulatorConfig, payment_interval,
 };
 use crate::tx_simulator::TxSimulatorConfig;
+use starknet_pq_devnet::cli::{
+    CliError, Command, check_mining_password_placement, parse_in_range, parse_non_producer_args,
+};
 
 /// The most payments `--txs-per-block` asks for per block interval.
 const MAX_TXS_PER_INTERVAL: u64 = 1024;
@@ -43,9 +43,9 @@ payments signed with keys anyone can derive. It funds its own workers from a sha
 source. Give each instance a stable, unique --simulator-id on the network.
 
 ",
-    crate::network_rule!(),
+    starknet_pq_devnet::network_rule!(),
     "\n",
-    crate::listen_and_peer_flags!(),
+    starknet_pq_devnet::listen_and_peer_flags!(),
     "  --txs-per-block N     payments to send per block interval, 1 to 1024 (default 5), spread
                         evenly over it and at most 6000 a minute. Each worker can send one
                         transaction per block
@@ -60,8 +60,8 @@ source. Give each instance a stable, unique --simulator-id on the network.
                         Overrides --tx-simulator-accounts and --txs-per-block. Zero pauses load
   --seed N              seed of the fabricated payments (default 2026)
 ",
-    crate::node_flags!(),
-    crate::run_and_proof_flags!(),
+    starknet_pq_devnet::node_flags!(),
+    starknet_pq_devnet::run_and_proof_flags!(),
 );
 
 /// Parses the arguments of `spq-tx-simulator` after the program name, as the operating system
@@ -69,7 +69,7 @@ source. Give each instance a stable, unique --simulator-id on the network.
 ///
 /// # Errors
 ///
-/// As [`crate::cli::parse_args`], for a flag: the simulator's own, or one its node refuses,
+/// As [`starknet_pq_devnet::cli::parse_args`], for a flag: the simulator's own, or one its node refuses,
 /// among them `--producer` and the flags of the mining calls.
 pub fn parse_tx_simulator_args(
     args: impl IntoIterator<Item = OsString>,

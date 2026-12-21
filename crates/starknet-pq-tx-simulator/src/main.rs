@@ -6,8 +6,8 @@ use std::process::ExitCode;
 
 use starknet_pq_devnet::cli::Command;
 use starknet_pq_devnet::process_runtime::start_logs_and_runtime;
-use starknet_pq_devnet::tx_simulator::run;
-use starknet_pq_devnet::tx_simulator_cli::{TX_SIMULATOR_USAGE, parse_tx_simulator_args};
+use starknet_pq_tx_simulator::tx_simulator::run;
+use starknet_pq_tx_simulator::tx_simulator_cli::{TX_SIMULATOR_USAGE, parse_tx_simulator_args};
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();

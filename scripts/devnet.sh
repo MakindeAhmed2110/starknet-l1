@@ -59,7 +59,7 @@ fi
 network=1
 
 cd "$(dirname "$0")/.."
-cargo build --release -p starknet-pq-devnet
+cargo build --release -p starknet-pq-devnet -p starknet-pq-tx-simulator
 node_bin=target/release/spq-devnet
 miner_bin=target/release/spq-miner
 tx_simulator_bin=target/release/spq-tx-simulator

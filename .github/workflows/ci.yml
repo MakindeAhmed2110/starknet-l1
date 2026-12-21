@@ -84,8 +84,9 @@ jobs:
       - name: Rust files that build paths to read are declared in .github/test-inputs.txt
         run: python3 .github/scripts/test_selection.py check-inputs
       # The block producer library is the real producer, the miner library the real miner and
-      # the devnet crate the node that runs: none links the test utilities.
-      - name: No test utilities in the producer, miner and devnet
+      # the devnet crate the node that runs: none links the test utilities. The node links none
+      # of the transaction simulator either, whose wallet signs fabricated payments.
+      - name: No test utilities in the producer, miner and devnet, and no simulator in the node
         run: |
           for package in starknet-pq-producer starknet-pq-miner starknet-pq-devnet; do
             dependencies=$(cargo tree -p "$package" -e normal,features --prefix none --format '{p} {f}' --locked)
@@ -94,6 +95,11 @@ jobs:
               exit 1
             fi
           done
+          dependencies=$(cargo tree -p starknet-pq-devnet -e normal,features --prefix none --format '{p} {f}' --locked)
+          if grep -E '^starknet-pq-tx-simulator ' <<<"$dependencies"; then
+            echo "starknet-pq-devnet links starknet-pq-tx-simulator" >&2
+            exit 1
+          fi
 
   # The tests are built once, here, and run in three parts by test-partition, each on its own
   # runner. The build keeps only line tables of debug info (file and line in a panic), which

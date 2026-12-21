@@ -7,13 +7,13 @@ use std::time::{Duration, Instant};
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, api_network_info, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
-use starknet_pq_devnet::simulator::SimulatorConfig;
-use starknet_pq_devnet::tx_simulator::{self, TxSimulatorConfig};
 use starknet_pq_ledger_core::Height;
 use starknet_pq_ledger_core::NonZeroGasPrice;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
+use starknet_pq_tx_simulator::simulator::SimulatorConfig;
+use starknet_pq_tx_simulator::tx_simulator::{self, TxSimulatorConfig};
 
 const WAIT: Duration = Duration::from_secs(120);
 const NUM_WORKERS: usize = 4;

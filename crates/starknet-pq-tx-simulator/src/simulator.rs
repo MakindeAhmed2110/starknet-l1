@@ -14,14 +14,14 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::{info, warn};
 
-use crate::chain_params::{
-    ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, FundedAccounts, SIMULATOR_SOURCE, WORKER_BALANCE,
-};
-use crate::devnet_producer::TaskStopped;
 use crate::fake_payments::{FakePayments, MIN_PAYMENT_INTERVAL, RECOVERY_NONCE};
 use crate::simulator_funding::{Funding, missing_credit};
-use crate::wallet::{Wallet, WalletConfig, WalletStats, WalletTimings};
+use crate::wallet::{Wallet, WalletConfig, WalletStats, WalletTimings, wallet_accounts_from};
 use crate::wallet_loop::{self, Routing, SharedWallet, WalletLoop};
+use starknet_pq_devnet::chain_params::{
+    ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, FundedAccounts, SIMULATOR_SOURCE, WORKER_BALANCE,
+};
+use starknet_pq_devnet::devnet_producer::TaskStopped;
 
 /// A per-process bound on retained keys and wallet state.
 pub const MAX_SIMULATOR_ACCOUNTS: u64 = 8_192;
@@ -377,7 +377,7 @@ impl Workload {
                 growth = Some(tokio::task::spawn_blocking(move || {
                     let first = deriving.len();
                     deriving.extend_workers(&params, instance, count);
-                    let additions = deriving.wallet_accounts_from(first);
+                    let additions = wallet_accounts_from(&deriving, first);
                     for (account, payer) in (first..count).zip(&additions) {
                         if let Some(recovery_key) = payer.recovery_key() {
                             info!(target: "devnet::tx_simulator", account, address = %payer.address(),

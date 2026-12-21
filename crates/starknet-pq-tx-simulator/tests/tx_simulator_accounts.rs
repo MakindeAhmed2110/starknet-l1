@@ -7,14 +7,14 @@ use std::time::{Duration, Instant};
 use starknet_pq_devnet::chain_params::{ChainParams, FUNDED_BALANCE, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
-use starknet_pq_devnet::simulator::SimulatorConfig;
-use starknet_pq_devnet::tx_simulator::{self, TxSimulator, TxSimulatorConfig};
 use starknet_pq_ledger_core::{GasPrice, NonZeroGasPrice};
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::AccountRecord;
 use starknet_pq_p2p::transaction::{Nonce, SignatureScheme};
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_producer::runner::RunError;
+use starknet_pq_tx_simulator::simulator::SimulatorConfig;
+use starknet_pq_tx_simulator::tx_simulator::{self, TxSimulator, TxSimulatorConfig};
 use tempfile::tempdir;
 
 const WAIT: Duration = Duration::from_secs(120);

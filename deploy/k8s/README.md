@@ -439,8 +439,8 @@ The miners' panels read what each miner counts. A pool that calls the mining por
 scraped, so for it there are only the producers' panels of the mining port, under the
 miners' ones.
 
-The metric names in the file are checked by a test of `starknet-pq-devnet`, since a panel on
-a name no process exposes stays empty without anyone noticing.
+The metric names in the file are checked by tests of `starknet-pq-devnet` and, for the
+transaction simulator's, of `starknet-pq-tx-simulator`, since a panel on a name no process exposes stays empty without anyone noticing.
 
 Queries a dashboard starts from, with `pod` as the label that tells the processes apart:
 
