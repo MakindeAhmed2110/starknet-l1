@@ -33,9 +33,7 @@ const TEST_DIFFICULTY: u64 = 100_000;
 /// Blocks on the second node's chain before the checks.
 const TARGET_HEIGHT: Height = Height(5);
 const WAIT: Duration = Duration::from_secs(120);
-/// The producer's number, which names the address its own blocks would pay.
-const PRODUCER_ID: u64 = 1;
-/// The number in the miner's address, which is no producer's.
+/// The number in the miner's address.
 const MINER_ADDRESS_ID: u64 = 77;
 
 /// A node of the test's network: a producer with the mining port on when `producer_dir` is
@@ -54,7 +52,7 @@ fn config(peers: Vec<SocketAddr>, producer_dir: Option<PathBuf>) -> DevnetConfig
             difficulty_period_blocks: None,
         },
         relay_txs: true,
-        producer_id: producer_dir.is_some().then_some(PRODUCER_ID),
+        produce_blocks: producer_dir.is_some(),
         status_interval: Duration::from_secs(1),
         // No deadline: the test stops the producer itself when it is done.
         run_for: None,
@@ -239,16 +237,6 @@ async fn a_miner_on_the_mining_port_mines_blocks_a_second_node_accepts_and_is_pa
         *BLOCK_REWARD * u128::from(at_head.head.height.0),
         "the miner's balance at height {}",
         at_head.head.height.0
-    );
-    // And the producer's own address holds nothing: its blocks pay who asked for them.
-    assert_eq!(
-        *second_node
-            .handle()
-            .account(reward_address(PRODUCER_ID))
-            .await
-            .unwrap()
-            .balance,
-        0
     );
 
     // The second node's chain, from its head down to genesis: every block pays the miner and

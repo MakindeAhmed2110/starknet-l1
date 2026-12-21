@@ -96,8 +96,9 @@ fn test_a_prover_address_that_is_not_utf8_is_refused() {
 /// The config `prove` gives with `--workers-listen 127.0.0.1:9100` and nothing else.
 fn default_prove_config() -> ProveConfig {
     let mut devnet = default_config();
-    // A prover keeps no pool.
+    // A prover keeps no pool and produces no blocks.
     devnet.relay_txs = false;
+    devnet.produce_blocks = false;
     assert_eq!(devnet.proof_format, Some(ProofFormat::Standard));
     ProveConfig {
         format: ProofFormat::Standard,
@@ -199,7 +200,9 @@ fn test_a_prover_does_not_mine_and_needs_the_scheme_the_proofs_cover() {
     let listen = ["--workers-listen", "127.0.0.1:9100"];
     assert_eq!(
         parse(&[&["prove"][..], &listen, &["--producer", "1"]].concat()),
-        Err(ProverCliError::ProverMines)
+        Err(ProverCliError::Flag(CliError::UnknownFlag(
+            "--producer".to_string()
+        )))
     );
     // A network that does not accept the scheme the proofs cover: nothing would be proven.
     for schemes in [
@@ -313,8 +316,15 @@ fn a_mining_password_misplaced_on_the_command_line_is_never_shown() {
 
 #[test]
 fn test_a_prover_s_node_serves_the_mining_calls_only_when_told_to() {
+    // The port, and whether the node produces blocks for the calls it serves there.
     let mining_listen = |args: &[&str]| match parse(args) {
-        Ok(ProverCommand::Prove(config)) => config.devnet.mining_rpc.map(|mining| mining.listen),
+        Ok(ProverCommand::Prove(config)) => {
+            assert!(
+                !config.devnet.produce_blocks,
+                "a prover's node produced blocks"
+            );
+            config.devnet.mining_rpc.map(|mining| mining.listen)
+        }
         other => panic!("a prover's config, got {other:?}"),
     };
     let prove = ["prove", "--workers-listen", "127.0.0.1:9700"];
@@ -325,7 +335,8 @@ fn test_a_prover_s_node_serves_the_mining_calls_only_when_told_to() {
         None
     );
     assert_eq!(mining_listen(&prove), None);
-    // A mining flag is passed on to the node, which serves the port where it is told.
+    // A mining flag is passed on to the node, which serves the port where it is told, and
+    // still hands out no candidate.
     assert_eq!(
         mining_listen(
             &[

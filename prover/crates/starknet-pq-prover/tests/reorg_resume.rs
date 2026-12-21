@@ -61,15 +61,15 @@ const PARAMS: ChainParams = ChainParams {
     difficulty_period_blocks: None,
 };
 
-/// A producer with `producer_id`, or else a node that does not mine or keep a pool.
-fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
+/// A producer when `produce_blocks`, or else a node that does not mine or keep a pool.
+fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers,
         peer_names: vec![],
         params: PARAMS,
-        relay_txs: producer_id.is_some(),
-        producer_id,
+        relay_txs: produce_blocks,
+        produce_blocks,
         status_interval: Duration::from_secs(1),
         run_for: None,
         data_dir: None,
@@ -86,7 +86,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
 /// The transaction simulator, which dials `peers` and pays every [`PAYMENT_INTERVAL`].
 fn tx_simulator_config(peers: Vec<SocketAddr>) -> TxSimulatorConfig {
     TxSimulatorConfig {
-        node: config(peers, None),
+        node: config(peers, false),
         simulator: SimulatorConfig {
             num_accounts: 4,
             payment_interval: PAYMENT_INTERVAL,
@@ -96,8 +96,8 @@ fn tx_simulator_config(peers: Vec<SocketAddr>) -> TxSimulatorConfig {
     }
 }
 
-async fn producer(producer_id: u64, peers: Vec<SocketAddr>) -> DevnetProducer {
-    launch(&config(peers, Some(producer_id))).await.unwrap()
+async fn producer(peers: Vec<SocketAddr>) -> DevnetProducer {
+    launch(&config(peers, true)).await.unwrap()
 }
 
 /// A miner on the mining calls of `producer`, whose blocks pay the address of `producer_id`.
@@ -183,16 +183,16 @@ async fn settled(what: &str, node: &NodeHandle, producer: &NodeHandle) -> (Block
 #[ignore = "Generating proofs takes minutes on a CI runner."]
 async fn a_prover_resumes_from_the_chain_proof_it_kept_at_the_range_end_before_a_fork() {
     // The first stretch: one producer mines, two follow it, and so does the prover's node.
-    let first = producer(1, vec![]).await;
+    let first = producer(vec![]).await;
     let first_addr = first.handle().local_addr().unwrap();
     let first_miner = miner_of(&first, 1).await;
-    let on_a = producer(2, vec![first_addr]).await;
+    let on_a = producer(vec![first_addr]).await;
     let a_addr = on_a.handle().local_addr().unwrap();
-    let on_b = producer(3, vec![first_addr]).await;
+    let on_b = producer(vec![first_addr]).await;
     let b_addr = on_b.handle().local_addr().unwrap();
     let node = launch(&DevnetConfig {
         proof_format: Some(FORMAT),
-        ..config(vec![first_addr, a_addr], None)
+        ..config(vec![first_addr, a_addr], false)
     })
     .await
     .unwrap();

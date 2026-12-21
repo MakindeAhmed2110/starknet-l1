@@ -47,15 +47,15 @@ const PARAMS: ChainParams = ChainParams {
     difficulty_period_blocks: None,
 };
 
-/// A node that keeps a pool: a producer when `producer_id` is given, a relay otherwise.
-fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
+/// A node that keeps a pool: a producer when `produce_blocks`, a relay otherwise.
+fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers,
         peer_names: vec![],
         params: PARAMS,
         relay_txs: true,
-        producer_id,
+        produce_blocks,
         status_interval: Duration::from_secs(1),
         run_for: None,
         data_dir: None,
@@ -96,16 +96,16 @@ where
 async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_state() {
     // The first producer mines the transaction simulator's transactions; the follower relays and
     // holds its chain.
-    let first_producer = launch(&config(vec![], Some(FIRST_PRODUCER))).await.unwrap();
+    let first_producer = launch(&config(vec![], true)).await.unwrap();
     let first_addr = first_producer.handle().local_addr().unwrap();
     let first_miner = LocalMiner::launch(&first_producer, reward_address(FIRST_PRODUCER))
         .await
         .unwrap();
-    let follower = launch(&config(vec![first_addr], None)).await.unwrap();
+    let follower = launch(&config(vec![first_addr], false)).await.unwrap();
     let tx_simulator = tx_simulator::launch(&TxSimulatorConfig {
         node: DevnetConfig {
             relay_txs: false,
-            ..config(vec![first_addr], None)
+            ..config(vec![first_addr], false)
         },
         simulator: SimulatorConfig {
             num_accounts: 32,
@@ -162,9 +162,7 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
     assert!(*first_reward.balance > *BLOCK_REWARD * u128::from(stale_height.0));
 
     // The second producer mines a heavier chain on its own, without transactions.
-    let second_producer = launch(&config(vec![], Some(SECOND_PRODUCER)))
-        .await
-        .unwrap();
+    let second_producer = launch(&config(vec![], true)).await.unwrap();
     let second_addr = second_producer.handle().local_addr().unwrap();
     let second_miner = LocalMiner::launch(&second_producer, reward_address(SECOND_PRODUCER))
         .await

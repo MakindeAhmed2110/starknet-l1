@@ -48,16 +48,16 @@ const PARAMS: ChainParams = ChainParams {
     difficulty_period_blocks: Some(PERIOD_BLOCKS),
 };
 
-/// A node of `params`' network that keeps a pool, in memory; a producer when `producer_id` is
-/// given.
-fn config(params: ChainParams, peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
+/// A node of `params`' network that keeps a pool, in memory; a producer when
+/// `produce_blocks`.
+fn config(params: ChainParams, peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers,
         peer_names: vec![],
         params,
         relay_txs: true,
-        producer_id,
+        produce_blocks,
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
@@ -154,7 +154,7 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
     let data_dir = tempfile::TempDir::new().unwrap();
     let producer_config = DevnetConfig {
         data_dir: Some(data_dir.path().to_path_buf()),
-        ..config(PARAMS, vec![], Some(1))
+        ..config(PARAMS, vec![], true)
     };
     let producer = launch(&producer_config).await.unwrap();
     let miner = LocalMiner::launch(&producer, reward_address(1))
@@ -258,7 +258,7 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
 
     // A node that joins now validates every header's target under the same rule and follows
     // the chain.
-    let joiner = launch(&config(PARAMS, vec![producer_addr], None))
+    let joiner = launch(&config(PARAMS, vec![producer_addr], false))
         .await
         .unwrap();
     let continued_head = *by_height.last().expect("the chain has a head");
@@ -284,7 +284,7 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
         fixed_params.genesis_header(Vec::new()),
         PARAMS.genesis_header(Vec::new())
     );
-    let fixed = launch(&config(fixed_params, vec![], None)).await.unwrap();
+    let fixed = launch(&config(fixed_params, vec![], false)).await.unwrap();
     let mut events = fixed.handle().subscribe();
     fixed.handle().add_static_peer(producer_addr).await.unwrap();
     let dropped = async {

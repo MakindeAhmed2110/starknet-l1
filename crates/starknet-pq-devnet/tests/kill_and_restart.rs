@@ -215,18 +215,15 @@ fn wait_for_one_head(what: &str, processes: &[&Process], min_height: u64) -> u64
     })
 }
 
-/// Producer `id`, which serves the mining calls on `mining` to every caller: the port is on
-/// the loopback interface, for this test's miner.
+/// A producer, which serves the mining calls on `mining` to every caller: the port is on the
+/// loopback interface, for this test's miner.
 fn producer(
     data_dir: &Path,
     run: u32,
-    id: u32,
     (listen, mining): (SocketAddr, SocketAddr),
     peers: &[SocketAddr],
 ) -> Process {
     let mut flags = vec![
-        "--producer".to_string(),
-        id.to_string(),
         "--listen".to_string(),
         listen.to_string(),
         "--mining-listen".to_string(),
@@ -239,9 +236,8 @@ fn producer(
     Process::start((spq_devnet_binary(), &["run"]), data_dir, run, &flags)
 }
 
-/// A miner on the mining calls at `mining`, the port of producer `id`, whose reward address
-/// its blocks pay: the producer's number in 64 hex digits. It is no node and keeps nothing;
-/// its stderr goes to `log`.
+/// A miner on the mining calls at `mining`, whose blocks pay the reward address numbered
+/// `id`: `id` in 64 hex digits. It is no node and keeps nothing; its stderr goes to `log`.
 fn miner(log: PathBuf, id: u32, mining: SocketAddr) -> Process {
     let args = [
         "--mining-rpc".to_string(),
@@ -260,9 +256,9 @@ fn killed_producers_come_back_from_disk_and_the_network_converges() {
     let dir = |name: &str| directory.path().join(name);
     let any_port: SocketAddr = "127.0.0.1:0".parse().unwrap();
 
-    let first = producer(&dir("first"), 0, 1, (any_port, any_port), &[]);
+    let first = producer(&dir("first"), 0, (any_port, any_port), &[]);
     let (first_addr, first_mining) = (first.listen(), first.mining());
-    let second = producer(&dir("second"), 0, 2, (any_port, any_port), &[first_addr]);
+    let second = producer(&dir("second"), 0, (any_port, any_port), &[first_addr]);
     let (second_addr, second_mining) = (second.listen(), second.mining());
     // A miner on each producer's mining calls. Neither is ever killed: its calls fail while
     // its producer is down, and are answered again once the producer is back on its port.
@@ -282,7 +278,6 @@ fn killed_producers_come_back_from_disk_and_the_network_converges() {
     let second = producer(
         &dir("second"),
         1,
-        2,
         (second_addr, second_mining),
         &[first_addr],
     );
@@ -304,7 +299,7 @@ fn killed_producers_come_back_from_disk_and_the_network_converges() {
         (second.height() >= height.max(killed_at) + 3).then_some(())
     });
     // The second producer dials it again: it is the one that reconnects them.
-    let first = producer(&dir("first"), 1, 1, (first_addr, first_mining), &[]);
+    let first = producer(&dir("first"), 1, (first_addr, first_mining), &[]);
     let started_at = first.started_at_height();
     assert!(
         started_at >= killed_at,
@@ -325,7 +320,7 @@ fn a_terminated_producer_stops_cleanly_and_continues_on_the_next_run() {
     let data_dir = directory.path().join("producer");
     let any_port: SocketAddr = "127.0.0.1:0".parse().unwrap();
 
-    let first_run = producer(&data_dir, 0, 1, (any_port, any_port), &[]);
+    let first_run = producer(&data_dir, 0, (any_port, any_port), &[]);
     let _miner = miner(directory.path().join("miner.log"), 1, first_run.mining());
     wait_for("the first blocks", || {
         (first_run.height() >= 3).then_some(())
@@ -335,6 +330,6 @@ fn a_terminated_producer_stops_cleanly_and_continues_on_the_next_run() {
     assert!(success, "{log}");
     assert!(log.contains("stopped"), "{log}");
 
-    let second_run = producer(&data_dir, 1, 1, (any_port, any_port), &[]);
+    let second_run = producer(&data_dir, 1, (any_port, any_port), &[]);
     assert!(second_run.started_at_height() >= height);
 }

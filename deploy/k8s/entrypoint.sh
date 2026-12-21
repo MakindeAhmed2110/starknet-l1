@@ -25,8 +25,8 @@
 #                     A miner without it is miner-0. The simulator uses the unchanged pod
 #                     ordinal as the low 16 bits of its ID.
 #   PRODUCER_NUMBER   (producer, miner, tx-simulator) the producer's number, 1 to PRODUCERS, in place of the
-#                     one POD_NAME gives: the producer produces as it, and a miner mines on it
-#                     and pays its reward address by default. Producer 1 keeps its signatures.
+#                     one POD_NAME gives: the producer dials the ones before it, and a miner
+#                     mines on it and pays its reward address by default. Producer 1 keeps its signatures.
 #                     A simulator uses the cluster number as the high 16 bits of its ID.
 #   PEERS             (every node) the peers to dial, space-separated host:port or IPv4:port, in
 #                     place of the producers' names. Set but empty: none. Unset: the names
@@ -221,7 +221,6 @@ producer)
     if [ "$number" -gt 1 ]; then
         replace_signatures
     fi
-    args+=(--producer "$number")
     # The mining calls, for the callers that hold the password MINING_AUTH is the hash of.
     if [ -n "${MINING_AUTH:-}" ]; then
         args+=(--mining-listen "0.0.0.0:$mining_port" --mining-auth "$MINING_AUTH")
@@ -285,8 +284,8 @@ tx-simulator)
     dial_peers 0 "$producers"
     ;;
 api)
-    # A node that produces nothing: it follows the chain, answers the API from it and relays
-    # the transactions it is sent to the producers.
+    # A node no miner calls: it follows the chain, answers the API from it and relays the
+    # transactions it is sent to the producers.
     command=run
     proof_format
     replace_signatures
@@ -294,8 +293,8 @@ api)
     dial_peers 0 "$producers"
     ;;
 sync)
-    # A node that produces and serves nothing: it syncs from its volume on, from proofs where
-    # its peers hold them, and follows the chain.
+    # A node no miner calls and that serves nothing: it syncs from its volume on, from proofs
+    # where its peers hold them, and follows the chain.
     command=run
     proof_format
     replace_signatures

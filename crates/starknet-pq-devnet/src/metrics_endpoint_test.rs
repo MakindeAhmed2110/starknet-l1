@@ -243,7 +243,7 @@ fn the_info_line_names_every_scheme_of_the_network() {
             SignatureScheme::SlhDsaSha2_128s,
         ])
         .unwrap(),
-        ..info(Role::Producer)
+        ..info(Role::Node)
     };
     let exposition = render(&info, &snapshot(Some(head_header())));
     let info_lines: Vec<&str> = exposition
@@ -253,16 +253,16 @@ fn the_info_line_names_every_scheme_of_the_network() {
     assert_eq!(
         info_lines,
         vec![
-            "spq_info{network=\"7\",scheme=\"SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s\",role=\"producer\"} 1"
+            "spq_info{network=\"7\",scheme=\"SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s\",role=\"node\"} 1"
         ]
     );
 }
 
 #[test]
-fn a_producer_exposes_every_figure_under_its_own_name() {
-    let exposition = render(&info(Role::Producer), &snapshot(Some(head_header())));
+fn a_node_exposes_every_figure_under_its_own_name() {
+    let exposition = render(&info(Role::Node), &snapshot(Some(head_header())));
     let mut expected: Vec<String> = [
-        "spq_info{network=\"7\",scheme=\"SLH-BLAKE2s-128s\",role=\"producer\"} 1",
+        "spq_info{network=\"7\",scheme=\"SLH-BLAKE2s-128s\",role=\"node\"} 1",
         "spq_process_start_time_seconds 1794750000",
         "spq_difficulty_hashes 268435455",
         "spq_block_interval_target_seconds 180",
@@ -343,13 +343,13 @@ fn durations_are_written_in_seconds() {
 
 #[test]
 fn the_storage_file_size_is_there_for_a_process_with_a_data_directory() {
-    let in_memory = render(&info(Role::Producer), &snapshot(None));
+    let in_memory = render(&info(Role::Node), &snapshot(None));
     assert!(!in_memory.contains("spq_storage_file_bytes"));
     let on_disk = MetricsSnapshot {
         storage_file_bytes: Some(1_572_864),
         ..snapshot(None)
     };
-    let exposition = render(&info(Role::Producer), &on_disk);
+    let exposition = render(&info(Role::Node), &on_disk);
     assert!(
         exposition
             .contains("# TYPE spq_storage_file_bytes gauge\nspq_storage_file_bytes 1572864\n")
@@ -358,7 +358,7 @@ fn the_storage_file_size_is_there_for_a_process_with_a_data_directory() {
 
 #[test]
 fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
-    let exposition = render(&info(Role::Producer), &snapshot(Some(head_header())));
+    let exposition = render(&info(Role::Node), &snapshot(Some(head_header())));
     assert!(exposition.ends_with('\n'));
     let lines: Vec<&str> = exposition.lines().collect();
     let mut num_metrics = 0;
@@ -403,7 +403,7 @@ fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
 
 #[test]
 fn a_missing_head_header_drops_its_three_figures() {
-    let exposition = render(&info(Role::Producer), &snapshot(None));
+    let exposition = render(&info(Role::Node), &snapshot(None));
     // Without the head's header, the difficulty is the one the chain started at.
     assert!(exposition.contains("\nspq_difficulty_hashes 75000000\n"));
     assert!(!exposition.contains("spq_chain_head_timestamp_seconds"));
@@ -414,8 +414,7 @@ fn a_missing_head_header_drops_its_three_figures() {
 
 #[test]
 fn roles_are_named_in_the_info_metric() {
-    assert_eq!(Role::Producer.name(), "producer");
-    assert_eq!(Role::Relay.name(), "relay");
+    assert_eq!(Role::Node.name(), "node");
     assert_eq!(Role::TxSimulator.name(), "tx-simulator");
     assert_eq!(Role::Prover.name(), "prover");
     assert_eq!(Role::Miner.name(), "miner");

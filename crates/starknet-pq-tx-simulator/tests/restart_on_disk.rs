@@ -53,7 +53,7 @@ fn config(peers: Vec<SocketAddr>, data_dir: Option<&Path>) -> DevnetConfig {
         peer_names: vec![],
         params: PARAMS,
         relay_txs: true,
-        producer_id: None,
+        produce_blocks: false,
         data_dir: data_dir.map(Path::to_path_buf),
         metrics_listen: None,
         api_listen: None,
@@ -69,7 +69,7 @@ fn config(peers: Vec<SocketAddr>, data_dir: Option<&Path>) -> DevnetConfig {
 
 fn producer_config(data_dir: &Path) -> DevnetConfig {
     DevnetConfig {
-        producer_id: Some(PRODUCER),
+        produce_blocks: true,
         ..config(vec![], Some(data_dir))
     }
 }
@@ -343,7 +343,7 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
     let restarted_dir = directory.path().join("restarted");
 
     let running = launch(&DevnetConfig {
-        producer_id: Some(OTHER_PRODUCER),
+        produce_blocks: true,
         ..config(vec![], None)
     })
     .await

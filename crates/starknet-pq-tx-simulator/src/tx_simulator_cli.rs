@@ -70,7 +70,7 @@ source. Give each instance a stable, unique --simulator-id on the network.
 /// # Errors
 ///
 /// As [`starknet_pq_devnet::cli::parse_args`], for a flag: the simulator's own, or one its node refuses,
-/// among them `--producer` and the flags of the mining calls.
+/// among them the flags of the mining calls.
 pub fn parse_tx_simulator_args(
     args: impl IntoIterator<Item = OsString>,
 ) -> Result<Command<TxSimulatorConfig>, CliError> {

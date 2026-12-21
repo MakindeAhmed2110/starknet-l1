@@ -3,10 +3,9 @@
 # the mining calls on 127.0.0.1:BASE_PORT+40+<i> with its cookie in devnet-logs/producer-<i>.cookie,
 # MINERS miners, the transaction simulator, which sends signed payments to the first
 # TX_SIMULATOR_PEERS of the producers (the others learn the transactions from those), and after a
-# minute a late joiner that produces nothing (with DATA_DIR set it serves the mining calls on
-# BASE_PORT+40+N, behind its cookie in DATA_DIR, which no miner uses). A miner is no node: miner <i> is given the port and the
-# cookie of producer <i modulo N>, and mines there for blocks that pay that producer's reward
-# address, so that the producer counts them as its own. Each producer logs to
+# minute a late joiner that no miner calls. Every node produces for the miners that call it. A
+# miner is no node: miner <i> is given the port and the cookie of producer <i modulo N>, and mines
+# there for blocks that pay the reward address numbered <i modulo N> + 1. Each producer logs to
 # devnet-logs/producer-<i>.log, each miner to devnet-logs/miner-<i>.log, and the transaction
 # simulator to devnet-logs/tx-simulator.log (status lines and logs together).
 #
@@ -72,26 +71,24 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 start_node() {
-    # start_node <index> <producer-id or 0> <extra args...>
-    local index=$1 producer=$2
+    # start_node <index> <mined: 1 for a node the miners call, which writes a cookie for them,
+    # or 0> <extra args...>
+    local index=$1 mined=$2
     shift 2
     local args=(run --listen "127.0.0.1:$((base_port + index))" --network "$network" \
         --difficulty "$difficulty" --min-price "$min_price" --block-interval-secs "$block_interval_secs" \
         --run-secs "$run_secs")
-    if [ "$producer" -gt 0 ]; then
-        args+=(--producer "$producer")
-    fi
     if [ -n "$data_dir" ]; then
         args+=(--data-dir "$data_dir/producer-$index")
     fi
     if [ "$index" -eq 0 ] && [ -n "${API_PORT:-}" ]; then
         args+=(--api-listen "127.0.0.1:$API_PORT")
     fi
-    if [ "$producer" -eq 0 ] && [ -n "$data_dir" ]; then
+    if [ "$mined" -eq 0 ] && [ -n "$data_dir" ]; then
         # A node with a data directory serves the mining calls on 127.0.0.1:9550 by default:
         # a port of this run's own leaves that one to other nodes on the machine.
         args+=(--mining-listen "127.0.0.1:$((base_port + 40 + index))")
-    elif [ "$producer" -gt 0 ]; then
+    elif [ "$mined" -eq 1 ]; then
         # A cookie an earlier run left would be read before this run's replaces it.
         rm -f "devnet-logs/producer-$index.cookie"
         args+=(--mining-listen "127.0.0.1:$((base_port + 40 + index))" \
@@ -99,7 +96,11 @@ start_node() {
     fi
     "$node_bin" "${args[@]}" "$@" >"devnet-logs/producer-$index.log" 2>&1 &
     pids+=($!)
-    echo "producer-$index: pid $! on 127.0.0.1:$((base_port + index)) (producer $producer)"
+    if [ "$mined" -eq 1 ]; then
+        echo "producer-$index: pid $! on 127.0.0.1:$((base_port + index))"
+    else
+        echo "producer-$index: pid $! on 127.0.0.1:$((base_port + index)), no miner calls it"
+    fi
 }
 
 for ((i = 0; i < count; i++)); do
@@ -110,7 +111,7 @@ for ((i = 0; i < count; i++)); do
     if [ "$i" -gt 1 ]; then
         peers+=(--peer "127.0.0.1:$((base_port + i - 1))")
     fi
-    start_node "$i" "$((i + 1))" ${peers[@]+"${peers[@]}"}
+    start_node "$i" 1 ${peers[@]+"${peers[@]}"}
 done
 
 # wait_for_cookie <producer index>: until the producer wrote its cookie file, which a miner
@@ -136,7 +137,7 @@ for ((i = 0; i < miner_count; i++)); do
     # No node: the miner asks one producer for work and hands its proofs in there.
     mined_producer=$((i % count))
     wait_for_cookie "$mined_producer"
-    # The reward address of producer number p is p in 64 hex digits.
+    # The reward address numbered p is p in 64 hex digits.
     reward_address=$(printf '%064x' "$((mined_producer + 1))")
     "$miner_bin" --mining-rpc "http://127.0.0.1:$((base_port + 40 + mined_producer))/" \
         --mining-cookie-file "devnet-logs/producer-$mined_producer.cookie" \

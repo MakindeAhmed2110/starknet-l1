@@ -46,10 +46,9 @@ const HEAD_END: &[u8] = b"\r\n\r\n";
 /// What the process is in its network.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
-    /// Produces blocks.
-    Producer,
-    /// Relays and validates without producing blocks.
-    Relay,
+    /// A node of `spq-devnet run`: it relays, validates and produces blocks for the miners
+    /// that call it.
+    Node,
     /// Follows the chain and sends payments.
     TxSimulator,
     /// Follows the chain and proves its authorizations (design §8.9): `spq-prover prove`.
@@ -62,8 +61,7 @@ impl Role {
     /// The value of the `role` label.
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Producer => "producer",
-            Self::Relay => "relay",
+            Self::Node => "node",
             Self::TxSimulator => "tx-simulator",
             Self::Prover => "prover",
             Self::Miner => "miner",

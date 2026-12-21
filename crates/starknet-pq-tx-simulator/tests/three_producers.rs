@@ -41,16 +41,16 @@ const PARAMS: ChainParams = ChainParams {
     difficulty_period_blocks: None,
 };
 
-/// A producer when `producer_id` is given; otherwise the node of the network's transaction
+/// A producer when `produce_blocks`; otherwise the node of the network's transaction
 /// simulator, which does not mine or keep a pool.
-fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
+fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers,
         peer_names: vec![],
         params: PARAMS,
-        relay_txs: producer_id.is_some(),
-        producer_id,
+        relay_txs: produce_blocks,
+        produce_blocks,
         status_interval: Duration::from_secs(1),
         run_for: None,
         data_dir: None,
@@ -67,7 +67,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
 /// The network's transaction simulator, which dials `peers` and sends ten payments a second.
 fn tx_simulator_config(peers: Vec<SocketAddr>) -> TxSimulatorConfig {
     TxSimulatorConfig {
-        node: config(peers, None),
+        node: config(peers, false),
         simulator: SimulatorConfig {
             num_accounts: 8,
             payment_interval: Duration::from_millis(100),
@@ -129,13 +129,11 @@ async fn all_heads_agree_at(producers: &[DevnetProducer], height: Height) -> boo
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn three_producers_converge_on_one_chain_and_one_state() {
-    let producer_0 = launch(&config(vec![], Some(1))).await.unwrap();
+    let producer_0 = launch(&config(vec![], true)).await.unwrap();
     let addr_0 = producer_0.handle().local_addr().unwrap();
-    let producer_1 = launch(&config(vec![addr_0], Some(2))).await.unwrap();
+    let producer_1 = launch(&config(vec![addr_0], true)).await.unwrap();
     let addr_1 = producer_1.handle().local_addr().unwrap();
-    let producer_2 = launch(&config(vec![addr_0, addr_1], Some(3)))
-        .await
-        .unwrap();
+    let producer_2 = launch(&config(vec![addr_0, addr_1], true)).await.unwrap();
     let producers = [producer_0, producer_1, producer_2];
     // Each producer has a miner on its mining calls, which names the producer's own address.
     let mut miners = Vec::new();

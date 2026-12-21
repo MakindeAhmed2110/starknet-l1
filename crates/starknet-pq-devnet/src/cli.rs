@@ -132,7 +132,7 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
 /// The usage text of `spq-devnet`.
 pub const USAGE: &str = concat!(
     "\
-usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-dir DIR]
+usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--data-dir DIR]
                       [--block-interval-secs N] [--difficulty N] [--fixed-difficulty] [--min-price N]
                       [--scheme NAME[,NAME]] [--network N]
                       [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
@@ -142,12 +142,13 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-di
                       [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
                       [--replace-signatures] [--keep-checkpoints N|all]
 
-`run` runs one block producer of a Starknet L1 development network: the real producer (relay,
-sync, templates, signature verification, execution) with the devnet's parameters. A producer
-does no proof of work: it hands block candidates to the miners that call its mining RPC, and
-has a block once one of them hands in a proof of work for one. A node with a data directory
-serves the mining calls on 127.0.0.1:9550 with no flag, to callers that read its cookie file,
-as Bitcoin Core and Dogecoin Core serve their RPC. A network without a miner makes no blocks.
+`run` runs one node of a Starknet L1 development network: the real producer (relay, sync,
+templates, signature verification, execution) with the devnet's parameters. Every node
+produces blocks, and does no proof of work: it hands block candidates to the miners that call
+its mining RPC, and has a block once one of them hands in a proof of work for one. A node with
+a data directory serves the mining calls on 127.0.0.1:9550 with no flag, to callers that read
+its cookie file, as Bitcoin Core and Dogecoin Core serve their RPC. A network without a miner
+makes no blocks.
 
 The miner is its own binary, `spq-miner` (`spq-miner --help`), and so is the transaction
 simulator, `spq-tx-simulator` (`spq-tx-simulator --help`).
@@ -156,10 +157,6 @@ simulator, `spq-tx-simulator` (`spq-tx-simulator --help`).
     crate::network_rule!(),
     "\n",
     crate::listen_and_peer_flags!(),
-    "  --producer N          produce blocks for the mining calls (1 or more); N names the address
-                        the node counts as its own in its figures and logs. Without it the
-                        process only relays
-",
     crate::node_flags!(),
     "  --mining-listen ADDR  serve the mining calls for pool software on ADDR (ip:port) in place
                         of 127.0.0.1:9550: POST /, behind HTTP basic authentication. With
@@ -319,7 +316,7 @@ pub fn default_config() -> DevnetConfig {
             difficulty_period_blocks: Some(DIFFICULTY_PERIOD_BLOCKS),
         },
         relay_txs: true,
-        producer_id: None,
+        produce_blocks: true,
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
@@ -355,8 +352,8 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
 }
 
 /// Parses the flags of a node that produces no blocks, as a process built on the devnet runs
-/// one once it has taken its own flags out: those of `spq-devnet run` but `--producer` and the
-/// flags of the mining calls, which are unknown here.
+/// one once it has taken its own flags out: those of `spq-devnet run` but the flags of the
+/// mining calls, which are unknown here.
 ///
 /// # Errors
 ///
@@ -427,7 +424,6 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
         let run_flag = match flag.as_str() {
             "--listen" => RunFlag::Listen,
             "--peer" => RunFlag::Peer,
-            "--producer" if producer => RunFlag::Producer,
             "--data-dir" => RunFlag::DataDir,
             "--difficulty" => RunFlag::Difficulty,
             "--min-price" => RunFlag::MinPrice,
@@ -460,9 +456,6 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
                 Err(_) if is_host_and_port(value) => config.peer_names.push(value.clone()),
                 Err(error) => return Err(error),
             },
-            RunFlag::Producer => {
-                config.producer_id = Some(parse_in_range(flag, value, 1, u64::MAX)?)
-            }
             RunFlag::DataDir => config.data_dir = Some(PathBuf::from(value)),
             RunFlag::MinPrice => {
                 let price = parse_in_range(flag, value, 1, u64::MAX)?;
@@ -504,6 +497,7 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
     }
     // After every flag: the data directory may follow on the command line. A node that
     // produces no blocks serves no mining calls, and takes none of their flags.
+    config.produce_blocks = producer;
     if producer {
         config.mining_rpc = mining_flags
             .into_config(config.data_dir.as_deref())
@@ -523,8 +517,7 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
     Ok(Command::Run(Box::new(config)))
 }
 
-/// Whether a node's flags include the producer's: `--producer` and the flags of the mining
-/// calls.
+/// Whether a node produces blocks, and so takes the flags of the mining calls.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NodeFlags {
     /// `spq-devnet run`'s.
@@ -577,7 +570,6 @@ pub fn check_mining_password_placement(args: &[OsString]) -> Result<(), CliError
 enum RunFlag {
     Listen,
     Peer,
-    Producer,
     DataDir,
     Difficulty,
     MinPrice,

@@ -39,16 +39,16 @@ fn params() -> ChainParams {
     }
 }
 
-/// A producer when `producer_id` is given; otherwise the node of the network's transaction
+/// A producer when `produce_blocks`; otherwise the node of the network's transaction
 /// simulator.
-fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
+fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers,
         peer_names: vec![],
         params: params(),
-        relay_txs: producer_id.is_some(),
-        producer_id,
+        relay_txs: produce_blocks,
+        produce_blocks,
         status_interval: Duration::from_secs(1),
         run_for: None,
         data_dir: None,
@@ -65,7 +65,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
 /// The network's transaction simulator, which dials `peers`.
 fn tx_simulator_config(peers: Vec<SocketAddr>) -> TxSimulatorConfig {
     TxSimulatorConfig {
-        node: config(peers, None),
+        node: config(peers, false),
         simulator: SimulatorConfig {
             num_accounts: NUM_WORKERS,
             payment_interval: Duration::from_millis(50),
@@ -77,7 +77,7 @@ fn tx_simulator_config(peers: Vec<SocketAddr>) -> TxSimulatorConfig {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn accounts_of_both_schemes_are_funded_in_turn_and_their_payments_included() {
-    let producer = launch(&config(vec![], Some(1))).await.unwrap();
+    let producer = launch(&config(vec![], true)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
 
     let network = api_network_info(&params(), &producer.accounts);

@@ -13,8 +13,8 @@ use crate::devnet_producer::{DevnetConfig, launch};
 const WAIT: Duration = Duration::from_secs(60);
 const TARGET_HEIGHT: Height = Height(3);
 
-/// A node in memory of a network of its own: a producer when `producer_id` is given.
-fn config(producer_id: Option<u64>) -> DevnetConfig {
+/// A node in memory of a network of its own: a producer when `produce_blocks`.
+fn config(produce_blocks: bool) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers: vec![],
@@ -29,7 +29,7 @@ fn config(producer_id: Option<u64>) -> DevnetConfig {
             difficulty_period_blocks: None,
         },
         relay_txs: true,
-        producer_id,
+        produce_blocks,
         status_interval: Duration::from_secs(1),
         run_for: None,
         data_dir: None,
@@ -61,7 +61,7 @@ where
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_local_miner_makes_a_producer_s_blocks_and_is_paid_for_them() {
-    let producer = launch(&config(Some(1))).await.unwrap();
+    let producer = launch(&config(true)).await.unwrap();
     let miner_address = reward_address(77);
     let miner = LocalMiner::launch(&producer, miner_address).await.unwrap();
     assert!(miner.mining_addr().ip().is_loopback());
@@ -98,7 +98,7 @@ async fn a_local_miner_makes_a_producer_s_blocks_and_is_paid_for_them() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_local_miner_on_a_node_that_produces_nothing_is_given_no_work() {
-    let node = launch(&config(None)).await.unwrap();
+    let node = launch(&config(false)).await.unwrap();
     let miner = LocalMiner::launch(&node, reward_address(77)).await.unwrap();
     wait_for("the miner's first call refused", || async {
         let status = miner.status();

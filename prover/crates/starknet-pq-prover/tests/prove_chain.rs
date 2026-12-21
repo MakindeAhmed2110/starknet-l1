@@ -80,15 +80,15 @@ fn params() -> ChainParams {
     }
 }
 
-/// A producer with `producer_id`, or else a node that does not mine or keep a pool.
-fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
+/// A producer when `produce_blocks`, or else a node that does not mine or keep a pool.
+fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers,
         peer_names: vec![],
         params: params(),
-        relay_txs: producer_id.is_some(),
-        producer_id,
+        relay_txs: produce_blocks,
+        produce_blocks,
         status_interval: Duration::from_secs(1),
         run_for: None,
         data_dir: None,
@@ -105,7 +105,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
 /// The transaction simulator, which dials `peers` and pays every [`PAYMENT_INTERVAL`].
 fn tx_simulator_config(peers: Vec<SocketAddr>) -> TxSimulatorConfig {
     TxSimulatorConfig {
-        node: config(peers, None),
+        node: config(peers, false),
         simulator: SimulatorConfig {
             num_accounts: 4,
             payment_interval: PAYMENT_INTERVAL,
@@ -220,7 +220,7 @@ async fn blocks_with_txs(handle: &NodeHandle) -> Vec<BlockWithTxs> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "Generating proofs takes minutes on a CI runner."]
 async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
-    let producer = launch(&config(vec![], Some(1))).await.unwrap();
+    let producer = launch(&config(vec![], true)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
     let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
@@ -231,7 +231,7 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     // The prover's node: it does not mine and keeps no pool, and has the format's verifier.
     let with_verifier = |peers: Vec<SocketAddr>| DevnetConfig {
         proof_format: Some(FORMAT),
-        ..config(peers, None)
+        ..config(peers, false)
     };
     let node = launch(&with_verifier(vec![producer_addr])).await.unwrap();
     let handle = node.handle().clone();

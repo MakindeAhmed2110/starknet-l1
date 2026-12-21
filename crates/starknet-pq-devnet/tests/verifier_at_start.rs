@@ -35,7 +35,7 @@ fn config(peers: Vec<SocketAddr>) -> DevnetConfig {
             difficulty_period_blocks: None,
         },
         relay_txs: false,
-        producer_id: None,
+        produce_blocks: false,
         data_dir: None,
         metrics_listen: None,
         api_listen: None,

@@ -88,7 +88,7 @@ fn relay_config() -> DevnetConfig {
             difficulty_period_blocks: None,
         },
         relay_txs: true,
-        producer_id: None,
+        produce_blocks: false,
         data_dir: None,
         metrics_listen: Some(SocketAddr::from(([127, 0, 0, 1], 0))),
         api_listen: None,
@@ -144,7 +144,7 @@ async fn scrape_a_relay_at_genesis(printed: Printed) {
     assert_eq!(
         sample(
             exposition,
-            "spq_info{network=\"77\",scheme=\"SLH-BLAKE2s-128s\",role=\"relay\"}"
+            "spq_info{network=\"77\",scheme=\"SLH-BLAKE2s-128s\",role=\"node\"}"
         ),
         "1"
     );
@@ -536,7 +536,7 @@ async fn scrape_a_producer_on_disk(printed: Printed, storage_file: std::path::Pa
     assert_eq!(
         sample(
             &exposition,
-            "spq_info{network=\"77\",scheme=\"SLH-BLAKE2s-128s\",role=\"producer\"}"
+            "spq_info{network=\"77\",scheme=\"SLH-BLAKE2s-128s\",role=\"node\"}"
         ),
         "1"
     );
@@ -554,7 +554,7 @@ async fn a_mining_producer_on_disk_reports_its_blocks_and_its_storage() {
     let data_dir = tempfile::TempDir::new().unwrap();
     let printed = Printed::default();
     let config = DevnetConfig {
-        producer_id: Some(1),
+        produce_blocks: true,
         data_dir: Some(data_dir.path().to_path_buf()),
         // Loopback, for this test's own miner: every caller is served.
         mining_rpc: Some(MiningRpcConfig {

@@ -23,7 +23,7 @@ fn parsed(args: &[&str]) -> TxSimulatorConfig {
 fn the_tx_simulator_is_a_node_without_a_pool_that_sends_payments() {
     let config = parsed(&["--peer", "127.0.0.1:9000"]);
     assert!(!config.node.relay_txs);
-    assert_eq!(config.node.producer_id, None);
+    assert!(!config.node.produce_blocks);
     assert_eq!(config.node.mining_rpc, None);
     // 5 payments per block of 20 seconds: one every 4 seconds.
     assert_eq!(config.simulator.payment_interval, Duration::from_secs(4));

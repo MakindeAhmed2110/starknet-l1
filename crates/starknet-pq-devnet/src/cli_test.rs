@@ -18,14 +18,14 @@ fn addr(text: &str) -> SocketAddr {
 }
 
 #[test]
-fn run_without_flags_is_the_default_relay_node() {
+fn run_without_flags_is_a_node_that_produces_blocks() {
     assert_eq!(
         parse(&["run"]),
         Ok(Command::Run(Box::new(default_config())))
     );
     let config = default_config();
     assert_eq!(config.listen, addr("127.0.0.1:0"));
-    assert_eq!(config.producer_id, None);
+    assert!(config.produce_blocks);
     assert_eq!(config.params.difficulty, DEFAULT_DIFFICULTY);
     assert_eq!(config.params.min_price.get(), GasPrice(1));
     assert_eq!(config.params.network, DEFAULT_NETWORK);
@@ -146,8 +146,6 @@ fn every_flag_applies() {
         "127.0.0.1:9001",
         "--peer",
         "[::1]:9002",
-        "--producer",
-        "3",
         "--difficulty",
         "1000",
         "--min-price",
@@ -190,7 +188,7 @@ fn every_flag_applies() {
                 difficulty_period_blocks: None,
             },
             relay_txs: true,
-            producer_id: Some(3),
+            produce_blocks: true,
             data_dir: Some("/var/lib/spq/producer-3".into()),
             metrics_listen: Some(addr("0.0.0.0:9100")),
             api_listen: Some(addr("127.0.0.1:9545")),
@@ -219,7 +217,7 @@ fn help_wins_anywhere() {
     assert_eq!(parse(&["--help"]), Ok(Command::Help));
     assert_eq!(parse(&["-h"]), Ok(Command::Help));
     assert_eq!(
-        parse(&["run", "--producer", "1", "--help"]),
+        parse(&["run", "--listen", "127.0.0.1:9000", "--help"]),
         Ok(Command::Help)
     );
 }
@@ -250,22 +248,13 @@ fn missing_unknown_and_valueless_arguments_are_rejected() {
         })
     );
     assert_eq!(
-        parse(&["run", "--producer", "1", "extra"]),
+        parse(&["run", "--listen", "127.0.0.1:9000", "extra"]),
         Err(CliError::UnknownFlag("extra".to_string()))
     );
 }
 
 #[test]
 fn numbers_are_checked_for_shape_and_range() {
-    assert_eq!(
-        parse(&["run", "--producer", "0"]),
-        Err(CliError::OutOfRange {
-            flag: "--producer".to_string(),
-            min: 1,
-            max: u64::MAX,
-            value: "0".to_string(),
-        })
-    );
     assert_eq!(
         parse(&["run", "--difficulty", "many"]),
         Err(CliError::NotAWholeNumber {
@@ -404,13 +393,13 @@ fn errors_display_their_cause() {
     );
     assert_eq!(
         CliError::OutOfRange {
-            flag: "--producer".to_string(),
+            flag: "--block-interval-secs".to_string(),
             min: 1,
             max: 9,
             value: "0".to_string(),
         }
         .to_string(),
-        "`--producer` must be between 1 and 9, got 0"
+        "`--block-interval-secs` must be between 1 and 9, got 0"
     );
 }
 
@@ -555,17 +544,25 @@ fn the_tx_simulator_is_its_own_binary() {
     assert!(!USAGE.contains("--txs-per-block") && !USAGE.contains("--seed"));
 }
 
-/// A node that produces no blocks takes neither `--producer` nor the flags of the mining calls.
+/// A node that produces no blocks takes no flag of the mining calls, and no node takes the
+/// producer's number it once took: every `run` node produces blocks.
 #[test]
 fn a_node_that_produces_no_blocks_takes_no_flag_of_a_producer() {
+    for command in ["run", "non-producer"] {
+        assert_eq!(
+            parse(&[command, "--producer", "1"]),
+            Err(CliError::UnknownFlag("--producer".to_string()))
+        );
+    }
+    assert!(!USAGE.contains("--producer"));
     assert_eq!(
-        parse(&["non-producer", "--producer", "1"]),
-        Err(CliError::UnknownFlag("--producer".to_string()))
+        parse(&["non-producer", "--mining-listen", "127.0.0.1:9550"]),
+        Err(CliError::UnknownFlag("--mining-listen".to_string()))
     );
     let Ok(Command::Run(config)) = parse(&["non-producer", "--peer", "127.0.0.1:9000"]) else {
         panic!("a node's flags parse");
     };
-    assert_eq!(config.producer_id, None);
+    assert!(!config.produce_blocks);
     assert_eq!(config.mining_rpc, None);
     assert_eq!(config.peers, vec![addr("127.0.0.1:9000")]);
     for help in ["--help", "-h"] {

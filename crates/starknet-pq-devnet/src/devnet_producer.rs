@@ -59,9 +59,10 @@ pub struct DevnetConfig {
     /// Whether the node keeps a transaction pool and peers announce transactions to it. A
     /// producer does; the transaction simulator's node does not.
     pub relay_txs: bool,
-    /// The producer's number, which its reward address is made from; `None` to not produce
-    /// blocks.
-    pub producer_id: Option<u64>,
+    /// Whether the node produces blocks: it hands a block candidate to each mining call and
+    /// stores the block of a proof of work handed in for one. Every `spq-devnet run` node
+    /// does; the transaction simulator's and the prover's do not.
+    pub produce_blocks: bool,
     /// Where the node keeps its chain, state and pool across runs; `None` keeps them in
     /// memory, so every run starts from genesis.
     pub data_dir: Option<PathBuf>,
@@ -216,7 +217,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
         .await
         .map_err(|error| RunError::Io(io::Error::other(error)))?;
     let accounts = Arc::new(accounts);
-    let producer = config.producer_id.map(|_| ChainParams::producer_config());
+    let producer = config.produce_blocks.then(ChainParams::producer_config);
     let mut node_config =
         config
             .params
@@ -368,7 +369,7 @@ pub type OnLaunch = Box<dyn FnOnce(NodeHandle) -> JoinHandle<TaskStopped> + Send
 /// [`run`].
 #[derive(Default)]
 pub struct RunExtras {
-    /// The role the metrics name, in place of the one `config` implies.
+    /// The role the metrics name, in place of a node's.
     pub role: Option<Role>,
     pub extra_metrics: Option<ExtraMetrics>,
     pub extra_status: Option<ExtraStatus>,
@@ -572,15 +573,10 @@ pub async fn run_with(
 
 /// What `config` makes of the process, for its metrics.
 fn process_info(config: &DevnetConfig) -> ProcessInfo {
-    let role = if config.producer_id.is_some() {
-        Role::Producer
-    } else {
-        Role::Relay
-    };
     ProcessInfo {
         network: config.params.network,
         schemes: config.params.schemes,
-        role,
+        role: Role::Node,
         difficulty: config.params.difficulty,
         block_interval_secs: config.params.block_interval_secs,
         start_time_secs: now_secs(),

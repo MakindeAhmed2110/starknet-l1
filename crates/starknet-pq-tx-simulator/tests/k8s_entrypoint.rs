@@ -1,5 +1,5 @@
 //! The pod entrypoint (`deploy/k8s/entrypoint.sh`) builds command lines the binary accepts:
-//! producer <i> produces as number i + 1 and dials the producers before it by name, and the
+//! producer <i> is number i + 1 and dials the producers before it by name, and the
 //! transaction simulator, an API node, a syncing node and the prover dial all of them. A proving
 //! worker dials the prover alone. A producer given who may call it serves the mining calls, and a
 //! miner is no node: it is given one producer's mining port and a credential.
@@ -118,7 +118,7 @@ fn parsed_simulator(env: &[(&str, &str)]) -> SimulatorConfig {
 #[test]
 fn a_producer_pod_mines_and_dials_the_producers_before_it() {
     let first = parsed(&[("ROLE", "producer"), ("POD_NAME", "producer-0")]);
-    assert_eq!(first.producer_id, Some(1));
+    assert!(first.produce_blocks);
     assert!(first.peer_names.is_empty() && first.peers.is_empty());
     assert_eq!(first.listen, "0.0.0.0:9000".parse().unwrap());
     assert_eq!(first.data_dir, Some("/data".into()));
@@ -132,7 +132,6 @@ fn a_producer_pod_mines_and_dials_the_producers_before_it() {
     assert_eq!(first.metrics_listen, Some("0.0.0.0:9464".parse().unwrap()));
 
     let third = parsed(&[("ROLE", "producer"), ("POD_NAME", "producer-2")]);
-    assert_eq!(third.producer_id, Some(3));
     assert_eq!(
         third.peer_names,
         vec!["producer-0.producers:9000", "producer-1.producers:9000"]
@@ -148,7 +147,7 @@ fn the_tx_simulator_pod_dials_every_producer_and_splits_its_accounts() {
     assert!(words[1].starts_with("--"), "{words:?}");
     let env = [("ROLE", "tx-simulator"), ("TXS_PER_BLOCK", "2")];
     let (tx_simulator, simulator) = (parsed(&env), parsed_simulator(&env));
-    assert_eq!(tx_simulator.producer_id, None);
+    assert!(!tx_simulator.produce_blocks);
     assert!(!tx_simulator.relay_txs && simulator.split_accounts);
     // Two payments per block of the default 20 seconds.
     assert_eq!(simulator.payment_interval, Duration::from_secs(10));
@@ -207,12 +206,12 @@ fn test_simulator_pods_isolate_their_keys_and_mount_live_settings() {
 }
 
 #[test]
-fn an_api_pod_serves_the_api_relays_and_produces_nothing() {
+fn an_api_pod_serves_the_api_and_relays() {
     let api = parsed(&[("ROLE", "api")]);
     assert_eq!(api.api_listen, Some("0.0.0.0:9545".parse().unwrap()));
-    // Not a producer or the transaction simulator: a node that follows the chain and relays the
-    // transactions it is sent.
-    assert_eq!(api.producer_id, None);
+    // Not the transaction simulator: a node that follows the chain and relays the transactions
+    // it is sent, and that produces for the miners that call it, as every node.
+    assert!(api.produce_blocks);
     assert!(api.relay_txs);
     assert_eq!(
         api.peer_names,
@@ -529,7 +528,6 @@ fn a_pod_outside_the_network_is_refused() {
 #[test]
 fn a_sync_pod_follows_every_producer_and_serves_nothing() {
     let sync = parsed(&[("ROLE", "sync")]);
-    assert_eq!(sync.producer_id, None);
     assert_eq!(sync.api_listen, None);
     assert_eq!(
         sync.peer_names,
@@ -541,6 +539,8 @@ fn a_sync_pod_follows_every_producer_and_serves_nothing() {
     );
     assert_eq!(sync.data_dir, Some("/data".into()));
     assert_eq!(sync.metrics_listen, Some("0.0.0.0:9464".parse().unwrap()));
+    // It produces for the miners that call it, as every node; no miner calls it.
+    assert!(sync.produce_blocks);
     let producer = parsed(&[("ROLE", "producer"), ("POD_NAME", "producer-0")]);
     assert_eq!(sync.params, producer.params);
 }
@@ -666,7 +666,6 @@ fn the_prover_pod_proves_with_workers_and_dials_every_producer() {
         Ok(Command::Run(config)) => *config,
         other => panic!("{node_words:?} parsed as {other:?}"),
     };
-    assert_eq!(node.producer_id, None);
     assert_eq!(
         node.peer_names,
         vec![
@@ -792,7 +791,6 @@ fn a_producer_pod_serves_the_mining_calls_to_the_cluster_only_when_told_who_may_
     assert!(mining_rpc.user_password.is_none());
     assert_eq!(mining_rpc.cookie_file, None);
     // It is the same producer otherwise.
-    assert_eq!(open.producer_id, Some(2));
     assert_eq!(open.peer_names, vec!["producer-0.producers:9000"]);
 
     let moved = parsed(&[
@@ -928,16 +926,21 @@ fn the_manifests_agree_on_the_mining_port_and_its_secret() {
 /// A network over several clusters (deploy/helm/starknet-l1): each producer's number is
 /// given, not taken from its pod's ordinal, and its pod's name is not needed.
 #[test]
-fn a_producer_pod_given_its_number_produces_as_it_whatever_its_pod() {
-    for (number, producer_id) in [("1", 1), ("2", 2), ("3", 3)] {
+fn a_producer_pod_given_its_number_takes_its_place_whatever_its_pod() {
+    // Without PEERS it dials the producers before its number by name, as one of the
+    // StatefulSet.
+    for (number, num_before) in [("1", 0), ("2", 1), ("3", 2)] {
+        let before: Vec<String> = (0..num_before)
+            .map(|ordinal| format!("producer-{ordinal}.producers:9000"))
+            .collect();
         let producer = parsed(&[
             ("ROLE", "producer"),
             ("POD_NAME", "producer-0"),
             ("PRODUCER_NUMBER", number),
         ]);
-        assert_eq!(producer.producer_id, Some(producer_id), "{number}");
+        assert_eq!(producer.peer_names, before, "{number}");
         let unnamed = parsed(&[("ROLE", "producer"), ("PRODUCER_NUMBER", number)]);
-        assert_eq!(unnamed.producer_id, Some(producer_id), "{number}");
+        assert_eq!(unnamed.peer_names, before, "{number}");
     }
     // Producer 1 keeps its signatures, whatever its pod's ordinal; the others drop them.
     for (number, replaces) in [("1", false), ("2", true), ("3", true)] {
@@ -949,12 +952,6 @@ fn a_producer_pod_given_its_number_produces_as_it_whatever_its_pod() {
         ]);
         assert_eq!(producer.replace_proven_signatures, replaces, "{number}");
     }
-    // Without PEERS it dials the producers before it by name, as one of the StatefulSet.
-    let third = parsed(&[("ROLE", "producer"), ("PRODUCER_NUMBER", "3")]);
-    assert_eq!(
-        third.peer_names,
-        vec!["producer-0.producers:9000", "producer-1.producers:9000"]
-    );
 }
 
 #[test]

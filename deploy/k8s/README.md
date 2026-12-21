@@ -45,7 +45,7 @@ payment to all producers.
 
 ## The API
 
-`api-0` is a node that produces nothing: it follows the chain, serves the JSON-RPC API for
+`api-0` is a node no miner calls: it follows the chain, serves the JSON-RPC API for
 wallets and explorers on port 9545 (`POST /v0`, and `POST /v0/submit` for a submission; the methods are in
 [`docs/DEVNET.md`](../../docs/DEVNET.md)), and relays the transactions it is sent to the
 producers. Inside the cluster it is `http://api:9545/v0`. From a laptop:
@@ -459,7 +459,7 @@ Queries a dashboard starts from, with `pod` as the label that tells the processe
 | Block interval, median and 95th percentile | `histogram_quantile(0.5, sum by (le) (rate(spq_block_interval_seconds_bucket[30m])))`, and `0.95` |
 | Time to inclusion, 95th percentile | `histogram_quantile(0.95, sum by (le) (rate(spq_tx_simulator_inclusion_seconds_bucket[15m])))` |
 | Time to sign a payment, mean | `sum(rate(spq_tx_simulator_signing_seconds_sum[15m])) / sum(rate(spq_tx_simulator_signing_seconds_count[15m]))` |
-| Time to handle a received transaction on a producer, mean (mostly its signature verification) | `(rate(spq_message_handling_seconds_total{message="Txs"}[5m]) / ignoring (message) rate(spq_signatures_verified_total[5m])) and on (pod) spq_info{role="producer"}` |
+| Time to handle a received transaction on a node, mean (mostly its signature verification) | `(rate(spq_message_handling_seconds_total{message="Txs"}[5m]) / ignoring (message) rate(spq_signatures_verified_total[5m])) and on (pod) spq_info{role="node"}` |
 | Bytes on the wire by kind of message | `sum by (message) (rate(spq_message_bytes_total{direction="sent"}[5m]))` |
 | Database growth | `deriv(spq_storage_file_bytes[30m])` |
 

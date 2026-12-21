@@ -52,7 +52,7 @@ fn config(data_dir: Option<PathBuf>, mining_rpc: MiningRpcConfig) -> DevnetConfi
             difficulty_period_blocks: None,
         },
         relay_txs: true,
-        producer_id: None,
+        produce_blocks: false,
         status_interval: Duration::from_secs(1),
         run_for: Some(Duration::from_secs(4)),
         data_dir,
@@ -226,7 +226,7 @@ fn aux_pow_for(aux_block: &AuxBlock) -> AuxPow {
 async fn a_producer_hands_out_a_candidate_and_stores_the_block_of_its_proof() {
     let data_dir = TempDir::new().unwrap();
     let mut config = config(Some(data_dir.path().to_path_buf()), cookie_port());
-    config.producer_id = Some(1);
+    config.produce_blocks = true;
     config.params.difficulty = 16;
     // Long enough for a slow machine: the test stops the node itself when it is done.
     config.run_for = Some(WAIT);
@@ -337,7 +337,7 @@ async fn a_port_told_the_name_answers_the_full_target_as_underscore_target() {
             ..cookie_port()
         },
     );
-    config.producer_id = Some(1);
+    config.produce_blocks = true;
     config.run_for = Some(WAIT);
     let printed = Printed::default();
     let mut out = printed.clone();

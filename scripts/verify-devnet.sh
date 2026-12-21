@@ -68,12 +68,12 @@ cookie_file=$log_dir/producer-0.cookie
 # no node and whose figures are read from the status lines it prints.
 num_with_metrics=3
 
-"$node_bin" run --listen "127.0.0.1:$base_port" --producer 1 \
+"$node_bin" run --listen "127.0.0.1:$base_port" \
     --mining-listen "127.0.0.1:$mining_port" --mining-cookie-file "$cookie_file" \
     --metrics-listen "127.0.0.1:${metrics_ports[0]}" "${common[@]}" \
     >"$log_dir/producer-0.log" 2>&1 &
 pids+=($!)
-"$node_bin" run --listen "127.0.0.1:$((base_port + 1))" --producer 2 \
+"$node_bin" run --listen "127.0.0.1:$((base_port + 1))" \
     --peer "127.0.0.1:$base_port" --api-listen "127.0.0.1:$api_port" \
     --metrics-listen "127.0.0.1:${metrics_ports[1]}" "${common[@]}" \
     >"$log_dir/producer-1.log" 2>&1 &
@@ -95,7 +95,7 @@ until [ -s "$cookie_file" ]; do
     fi
     sleep 1
 done
-# One thread. Its blocks pay the reward address of the producer it mines on, number 1.
+# One thread. Its blocks pay the reward address numbered 1.
 "$miner_bin" --mining-rpc "http://127.0.0.1:$mining_port/" \
     --mining-cookie-file "$cookie_file" --reward-address "$(printf '%064x' 1)" \
     --threads 1 --status-secs 2 --run-secs "$run_secs" \

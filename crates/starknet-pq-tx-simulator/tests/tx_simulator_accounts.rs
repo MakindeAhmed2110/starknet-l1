@@ -29,15 +29,15 @@ const PARAMS: ChainParams = ChainParams {
     difficulty_period_blocks: None,
 };
 
-/// A producer when `producer_id` is given; otherwise the node of a transaction simulator.
-fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
+/// A producer when `produce_blocks`; otherwise the node of a transaction simulator.
+fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers,
         peer_names: vec![],
         params: PARAMS,
-        relay_txs: producer_id.is_some(),
-        producer_id,
+        relay_txs: produce_blocks,
+        produce_blocks,
         status_interval: Duration::from_secs(1),
         run_for: None,
         data_dir: None,
@@ -54,7 +54,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
 /// The transaction simulator of instance `id`, which dials `peers`.
 fn tx_simulator_config(peers: Vec<SocketAddr>, id: u32) -> TxSimulatorConfig {
     TxSimulatorConfig {
-        node: config(peers, None),
+        node: config(peers, false),
         simulator: SimulatorConfig {
             id,
             num_accounts: 3,
@@ -83,7 +83,7 @@ async fn wait_for(simulator: &TxSimulator, num_active_accounts: usize, confirmed
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_two_simulators_fund_independent_accounts_and_reload_without_a_reset() {
-    let producer = launch(&config(vec![], Some(1))).await.unwrap();
+    let producer = launch(&config(vec![], true)).await.unwrap();
     let address = producer.handle().local_addr().unwrap();
     let miner = LocalMiner::launch(&producer, reward_address(1))
         .await

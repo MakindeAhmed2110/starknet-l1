@@ -13,7 +13,7 @@ use starknet_pq_p2p::units::{Height, NetworkId};
 
 const WAIT: Duration = Duration::from_secs(120);
 
-fn config(producer_id: Option<u64>, peer_names: Vec<String>) -> DevnetConfig {
+fn config(produce_blocks: bool, peer_names: Vec<String>) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers: vec![],
@@ -27,7 +27,7 @@ fn config(producer_id: Option<u64>, peer_names: Vec<String>) -> DevnetConfig {
             difficulty_period_blocks: None,
         },
         relay_txs: true,
-        producer_id,
+        produce_blocks,
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
@@ -43,7 +43,7 @@ fn config(producer_id: Option<u64>, peer_names: Vec<String>) -> DevnetConfig {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_peer_given_by_name_is_resolved_and_dialed() {
-    let producer = launch(&config(Some(1), vec![])).await.unwrap();
+    let producer = launch(&config(true, vec![])).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
     let port = producer_addr.port();
     let miner = LocalMiner::launch(&producer, reward_address(1))
@@ -55,7 +55,7 @@ async fn a_peer_given_by_name_is_resolved_and_dialed() {
         format!("localhost:{port}"),
         "no-such-host.invalid:9000".to_string(),
     ];
-    let follower = launch(&config(None, names)).await.unwrap();
+    let follower = launch(&config(false, names)).await.unwrap();
     let started = Instant::now();
     loop {
         let synced = follower.handle().num_peers().await.unwrap() == 1

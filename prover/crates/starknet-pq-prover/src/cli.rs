@@ -26,8 +26,7 @@ pub const USAGE: &str = "\
 usage: spq-prover prove --workers-listen ADDR [--range-signatures N] [--range-blocks K]
                         [--range-depth D] [--ranges-in-flight M] [--reorg-depth R]
                         [--insecure-test-proofs]
-                        [spq-devnet run flags, without --producer, --no-proofs and
-                        --replace-signatures]
+                        [spq-devnet run flags, without --no-proofs and --replace-signatures]
        spq-prover work --prover HOST:PORT [--insecure-test-proofs]
 
 `prove` runs a prover of a Starknet L1 development network (design section 8.9): a node that
@@ -88,8 +87,6 @@ pub enum ProverCliError {
     UnknownCommand(String),
     /// `prove` without `--workers-listen`.
     MissingWorkersListen,
-    /// `prove` with `--producer`: a prover does not mine.
-    ProverMines,
     /// `prove` on a network that does not accept [`PROVEN_SCHEME`], the one scheme the proofs
     /// cover: no transaction would be proven, so no range would ever close.
     ProvenSchemeNotAccepted,
@@ -111,7 +108,6 @@ impl fmt::Display for ProverCliError {
             Self::MissingWorkersListen => {
                 write!(formatter, "`prove` needs `--workers-listen ADDR`")
             }
-            Self::ProverMines => write!(formatter, "a prover does not mine: drop `--producer`"),
             Self::ProvenSchemeNotAccepted => write!(
                 formatter,
                 "proofs cover {} signatures only, and the network does not accept them",
@@ -141,8 +137,8 @@ impl From<CliError> for ProverCliError {
 /// not one of its flags or lacks its value, or `--prover` is not given; for `prove`, a flag
 /// without its value or with one out of range, a flag the devnet node refuses, the devnet
 /// node's `--no-proofs` and `--replace-signatures`, which a prover's node does not take,
-/// `--workers-listen` not given, a node that mines, or a network that does not accept the scheme
-/// the proofs cover.
+/// `--workers-listen` not given, or a network that does not accept the scheme the proofs
+/// cover.
 pub fn parse_args(
     args: impl IntoIterator<Item = OsString>,
 ) -> Result<ProverCommand, ProverCliError> {
@@ -232,12 +228,10 @@ fn parse_prove_args(
     if !devnet.params.schemes.contains(PROVEN_SCHEME) {
         return Err(ProverCliError::ProvenSchemeNotAccepted);
     }
-    if devnet.producer_id.is_some() {
-        return Err(ProverCliError::ProverMines);
-    }
-    // A prover's node mines nothing, so it serves the mining calls only when told to: the
-    // localhost port a node with a data directory opens by default would only take the port
-    // from another node on the machine.
+    // A prover's node produces no blocks: it hands no candidate to a mining call.
+    devnet.produce_blocks = false;
+    // It serves the mining calls only when told to: the localhost port a node with a data
+    // directory opens by default would only take the port from another node on the machine.
     if !any_mining_flag {
         devnet.mining_rpc = None;
     }

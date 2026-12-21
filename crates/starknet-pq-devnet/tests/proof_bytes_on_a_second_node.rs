@@ -37,9 +37,9 @@ use tokio::net::TcpListener;
 
 const WAIT: Duration = Duration::from_secs(60);
 
-/// A node that keeps its chain in `data_dir`: a producer when `producer_id` is given, with no
+/// A node that keeps its chain in `data_dir`: a producer when `produce_blocks`, with no
 /// miner but the test.
-fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>, data_dir: &Path) -> DevnetConfig {
+fn config(peers: Vec<SocketAddr>, produce_blocks: bool, data_dir: &Path) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers,
@@ -54,7 +54,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>, data_dir: &Path) -> 
             difficulty_period_blocks: None,
         },
         relay_txs: true,
-        producer_id,
+        produce_blocks,
         status_interval: Duration::from_secs(1),
         run_for: None,
         data_dir: Some(data_dir.to_path_buf()),
@@ -151,11 +151,11 @@ fn aux_pow_row_on_disk(data_dir: &Path, block_hash: BlockHash) -> Vec<u8> {
 async fn a_second_node_stores_the_one_encoding_of_a_proof_whatever_was_handed_in() {
     let producer_dir = TempDir::new().unwrap();
     let second_dir = TempDir::new().unwrap();
-    let producer = launch(&config(vec![], Some(1), producer_dir.path()))
+    let producer = launch(&config(vec![], true, producer_dir.path()))
         .await
         .unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
-    let second = launch(&config(vec![producer_addr], None, second_dir.path()))
+    let second = launch(&config(vec![producer_addr], false, second_dir.path()))
         .await
         .unwrap();
     wait_for("the two nodes connected", || async {

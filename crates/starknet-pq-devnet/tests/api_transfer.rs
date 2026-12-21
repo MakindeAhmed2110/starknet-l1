@@ -62,17 +62,17 @@ const GUARDIAN: usize = 0;
 const PRIORITY: u128 = 3;
 const AMOUNT: u128 = 1_234;
 
-/// A node of the test network: a producer when `producer_id` is given, else one that relays
+/// A node of the test network: a producer when `produce_blocks`, else one that relays
 /// and keeps a pool. No process is a transaction simulator, so the only transactions are the
 /// test's.
-fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
+fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers,
         peer_names: vec![],
         params: PARAMS,
         relay_txs: true,
-        producer_id,
+        produce_blocks,
         status_interval: Duration::from_secs(1),
         run_for: None,
         data_dir: None,
@@ -310,9 +310,9 @@ async fn wait_for_api_ready(api: SocketAddr) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code() {
-    let producer = launch(&config(vec![], Some(1))).await.unwrap();
+    let producer = launch(&config(vec![], true)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
-    let api_node = launch(&config(vec![producer_addr], None)).await.unwrap();
+    let api_node = launch(&config(vec![producer_addr], false)).await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api_server = api_node.serve_api(&PARAMS, listener).unwrap();
     let api = api_server.local_addr();
@@ -1052,9 +1052,9 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
-    let producer = launch(&config(vec![], Some(1))).await.unwrap();
+    let producer = launch(&config(vec![], true)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
-    let api_node = launch(&config(vec![producer_addr], None)).await.unwrap();
+    let api_node = launch(&config(vec![producer_addr], false)).await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api_server = api_node.serve_api(&PARAMS, listener).unwrap();
     let api = api_server.local_addr();
@@ -1144,9 +1144,9 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
-    let producer = launch(&config(vec![], Some(1))).await.unwrap();
+    let producer = launch(&config(vec![], true)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
-    let api_node = launch(&config(vec![producer_addr], None)).await.unwrap();
+    let api_node = launch(&config(vec![producer_addr], false)).await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api_server = api_node.serve_api(&PARAMS, listener).unwrap();
     let api = api_server.local_addr();
@@ -1241,9 +1241,9 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_transfer_that_waits_is_queued_until_its_release_time() {
-    let producer = launch(&config(vec![], Some(1))).await.unwrap();
+    let producer = launch(&config(vec![], true)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
-    let api_node = launch(&config(vec![producer_addr], None)).await.unwrap();
+    let api_node = launch(&config(vec![producer_addr], false)).await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api_server = api_node.serve_api(&PARAMS, listener).unwrap();
     let api = api_server.local_addr();
@@ -1377,7 +1377,7 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_api_port_answers_health_checks_and_preflights_and_nothing_else() {
-    let node = launch(&config(vec![], None)).await.unwrap();
+    let node = launch(&config(vec![], false)).await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api_server = node.serve_api(&PARAMS, listener).unwrap();
     let api = api_server.local_addr();
@@ -1492,7 +1492,7 @@ async fn a_process_serves_the_api_where_its_configuration_says_and_stops_it_with
     let config = DevnetConfig {
         api_listen: Some(SocketAddr::from(([127, 0, 0, 1], 0))),
         run_for: Some(Duration::from_secs(3)),
-        ..config(vec![], None)
+        ..config(vec![], false)
     };
     let printed = Printed::default();
     let mut out = printed.clone();
@@ -1512,7 +1512,7 @@ async fn a_taken_api_address_fails_the_start() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let config = DevnetConfig {
         api_listen: Some(taken.local_addr().unwrap()),
-        ..config(vec![], None)
+        ..config(vec![], false)
     };
     let mut out = Vec::new();
     let error = run(&config, &mut out).await.unwrap_err();
