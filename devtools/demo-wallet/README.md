@@ -145,9 +145,10 @@ The wallet displays amounts in STRK. Enter STRK in Send, pasted lists and Mint, 
   increase applies immediately. A decrease or clear requires the current
   duration to have elapsed from the last change. Alerts persist until changed.
   Send includes the largest active watcher delay when previewing a payment.
-- **The faucet.** Account 0 pays for Mint and its fee. Only one mint can use the next
-  nonce. A busy faucet retries in the next block, up to five attempts. Genesis also funds
-  account 1, reserved for the transaction simulator.
+- **The faucet.** Account 0 pays for up to 1,000 STRK per mint and covers the fee.
+  Only one mint can use the next nonce. A busy faucet retries in the next block, up to
+  five attempts. The faucet and account 1 (the simulator source) each start with
+  10 billion STRK at genesis.
 - **Watching.** Paste a full address (64 hex digits, with or without `0x`) or enter
   a demo number from 0 to 511. You can watch your own accounts, including the active one.
   The copy button beside a shortened address copies its full value.

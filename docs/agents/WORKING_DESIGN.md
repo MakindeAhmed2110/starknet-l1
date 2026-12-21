@@ -349,7 +349,7 @@ through them (`Executor::apply_kinds`, item 34):
       the signers of each role, one bit each. The node fetches and verifies the
       entire signed copy when a signer does not resolve to a key of the policy in force
       or the proof scheme cannot cover every signature (8.2–8.3).
-    - **Devnet.** Genesis funds the demo faucet and one simulator source.
+    - **Devnet.** Genesis gives the demo faucet and the simulator source 10 billion STRK each.
       Each simulator funds its own worker accounts using transfers. Worker
       indices start at zero in each instance. Even accounts keep the initial policy.
       Odd accounts install a policy with account 0 as guardian for transfers.

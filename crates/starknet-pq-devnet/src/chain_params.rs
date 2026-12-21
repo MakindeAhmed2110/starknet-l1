@@ -9,7 +9,7 @@ pub use starknet_pq_devnet_accounts::{FUNDED_KEY_TAG, RECOVERED_ACCOUNT_INDEX, h
 use starknet_pq_devnet_accounts::{devnet_seed, funded_policy, funded_seed};
 use starknet_pq_ledger_core::{
     AccountPolicy, Amount, BLOCK_GAS_LIMIT, DelayParams, GasPrice, NonZeroGasPrice, PolicyRef,
-    SigningKey, TipCaps,
+    SigningKey, TipCaps, UNIT_DECIMALS,
 };
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
@@ -67,8 +67,8 @@ pub const GENESIS_TIMESTAMP: u64 = 1_762_000_000;
 /// Genesis funds the demo faucet at index zero and the simulator at index one.
 pub const NUM_FUNDED_ACCOUNTS: usize = 2;
 pub const SIMULATOR_SOURCE: usize = 1;
-/// Each genesis source can fund many independent workloads.
-pub const FUNDED_BALANCE: Amount = Amount(1_000_000_000_000_000_000_000_000_000);
+/// The faucet and simulator source each start with 10 billion STRK.
+pub const FUNDED_BALANCE: Amount = Amount(10_000_000_000 * 10_u128.pow(UNIT_DECIMALS));
 /// Each simulator worker starts with this amount.
 pub const WORKER_BALANCE: Amount = Amount(1_000_000_000_000_000);
 const WORKER_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-WORKER/v0");

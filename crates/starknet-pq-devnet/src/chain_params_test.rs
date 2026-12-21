@@ -181,7 +181,12 @@ fn the_pinned_addresses_are_the_ones_the_genesis_state_funds() {
     let pinned: Vec<(String, Amount)> = PINNED_FUNDED_ADDRESSES
         .iter()
         .filter(|&&(network, scheme, index, _)| network == 1 && scheme == SLH_BLAKE2S && index < 2)
-        .map(|&(_, _, _, address_hex)| (address_hex.to_owned(), FUNDED_BALANCE))
+        .map(|&(_, _, _, address_hex)| {
+            (
+                address_hex.to_owned(),
+                Amount(10_000_000_000_000_000_000_000_000_000),
+            )
+        })
         .collect();
     assert_eq!(funded, pinned);
 }

@@ -7,7 +7,7 @@
 export const MAX_AMOUNT = (1n << 128n) - 1n;
 
 // Matches starknet_pq_ledger_core::UNIT_DECIMALS.
-const STRK_DECIMALS = 18;
+export const STRK_DECIMALS = 18;
 
 export function formatCount(count: number | string): string {
   return count.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");

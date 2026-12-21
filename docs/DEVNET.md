@@ -240,7 +240,7 @@ view and cannot establish which branch was previously current.
 Version 1 is supported. The schemes are `slh_dsa_sha2_128s`, `slh_blake2s_128s`,
 `slh_blake2s_128f` and `slh_dsa_sha2_128f`, in that order. With `k` schemes, index `i` of
 scheme position `j` is funded when `i * k + j < funded_accounts`. Devnet genesis
-funds two accounts, the demo faucet at position 0 and the simulator source at 1.
+funds the demo faucet at position 0 and the simulator source at 1 with 10 billion STRK each.
 `node_commit` is
 null unless built with `SPQ_NODE_COMMIT`. `delay_params` gives the priority
 caps `max_policy_change_tip` and `max_alert_tip` and the `block_release_gas_limit`.

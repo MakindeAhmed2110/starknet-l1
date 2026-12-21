@@ -98,6 +98,31 @@ function renderSheet(signer: Partial<SignerClient>, api: NodeApi, onMinted = vi.
 }
 
 describe("MintSheet", () => {
+  it("accepts 1,000 STRK and rejects one base unit more before preview", async () => {
+    const previewTransfer = vi.fn<SignerClient["previewTransfer"]>().mockResolvedValue({
+      ...preview, totalAmount: "1000000000000000000000", balanceAfter: null,
+    });
+    renderSheet(
+      { loadKey: vi.fn<SignerClient["loadKey"]>().mockResolvedValue(faucetKey), previewTransfer },
+      new NodeApi("https://node.test/v0", fakeNodeFetch(() => new Response("[]"))),
+    );
+    await screen.findByText("0.001 STRK");
+    expect(screen.getByText("At most 1,000 STRK at a time.")).toBeDefined();
+    const input = screen.getByLabelText("Amount (STRK)");
+    const mint = screen.getByRole("button", { name: "Mint" });
+    fireEvent.change(input, { target: { value: "1000.000000000000000001" } });
+    fireEvent.click(mint);
+    expect(screen.getByText("Mint at most 1,000 STRK at a time.")).toBeDefined();
+    expect(previewTransfer).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: "1,000" } });
+    fireEvent.click(mint);
+    await screen.findByText(/The faucet holds 0.001 STRK/);
+    expect(previewTransfer.mock.calls[0]?.[1].transfers).toEqual([
+      { recipient: me.address, amount: "1000000000000000000000" },
+    ]);
+  });
+
   it("loads the faucet again from Try again when the first load failed", async () => {
     const loadKey = vi
       .fn<SignerClient["loadKey"]>()

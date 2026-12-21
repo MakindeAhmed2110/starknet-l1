@@ -8,6 +8,7 @@
  * again at the next block when the node's answer says the faucet is busy.
  */
 
+import { STRK_DECIMALS } from "./amounts";
 import type { SubmitOutcome } from "./nodeApi";
 
 const first = 500;
@@ -23,7 +24,7 @@ export const DEMO_ACCOUNTS = {
 /** What Mint sends when the person changes nothing: enough for thousands of transfers' fees. */
 export const DEFAULT_MINT_AMOUNT = "1000000000";
 /** The most one Mint sends, so one click cannot empty the faucet. */
-export const MAX_MINT_AMOUNT = 1_000_000_000_000n;
+export const MAX_MINT_AMOUNT = 1_000n * 10n ** BigInt(STRK_DECIMALS);
 /** How many blocks Mint tries before it gives up on a busy faucet. */
 export const MAX_MINT_ATTEMPTS = 5;
 
