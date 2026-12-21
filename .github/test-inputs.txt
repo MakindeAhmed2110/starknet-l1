@@ -17,6 +17,7 @@ source crates/starknet-pq-ledger-core/src/transaction_test.rs
 source crates/starknet-pq-devnet/src/metrics_endpoint_test.rs
 source crates/starknet-pq-devnet/tests/k8s_move_to_namespace.rs
 source crates/starknet-pq-devnet/tests/k8s_start_over.rs
+source crates/starknet-pq-tx-simulator/src/simulator_test.rs
 source crates/starknet-pq-tx-simulator/src/tx_simulator_test.rs
 source crates/starknet-pq-tx-simulator/tests/k8s_entrypoint.rs
 source prover/crates/starknet-pq-circuit-proofs/tests/authorization_proof.rs

@@ -351,11 +351,19 @@ through them (`Executor::apply_kinds`, item 34):
       or the proof scheme cannot cover every signature (8.2–8.3).
     - **Devnet.** Genesis gives the demo faucet and the simulator source 10 billion STRK each.
       Each simulator funds its own worker accounts using transfers. Worker
-      indices start at zero in each instance. Even accounts keep the initial policy.
-      Odd accounts install a policy with account 0 as guardian for transfers.
+      indices start at zero in each instance. By default, even accounts keep the
+      initial policy and odd accounts install a policy with account 0 as guardian for transfers.
       The first transfer and change rows wait ten minutes at indices 1 modulo 4
       and thirty minutes at indices 3 modulo 4. The first change row requires
       only the owner. Account 5 adds a guardian-only recovery row.
+      With `single_key` enabled, every worker keeps its own initial key and sends
+      only immediate transfers. The simulator signs and submits them normally.
+      Workers cycle through the network schemes unless `scheme_probabilities`
+      assigns integer percentages totaling 100 to enabled schemes. The simulator
+      draws once per worker from the network ID, simulator ID and worker index.
+      These percentages describe workers, so transaction shares can differ.
+      Both options are fixed at startup. Changing either can change addresses
+      and require fresh funding. Resizing preserves the existing workers.
     - **Wallet.** The development wallet follows the active policy at the head.
       It selects the transfer row and the required logical keys for each role.
       On the devnet it uses the first enabled slot of each key. Policy changes
@@ -446,7 +454,7 @@ only when its nonce is used (a node still drops what it holds after a TTL); no L
 skipped transactions and no record of charges; the base price is computed from the parent's gas, since every included
 transaction executes.
 
-The devnet simulator uses the worker policies in item 34. It sends transfers, resubmits
+The default simulator workload uses the worker policies in item 34. It sends transfers, resubmits
 the active policy to cancel queued payments and exercises delayed payments that cannot be
 funded at release.
 

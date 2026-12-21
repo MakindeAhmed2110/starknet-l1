@@ -16,7 +16,7 @@ use crate::wallet::{Wallet, WalletConfig, wallet_accounts_from};
 use starknet_pq_devnet::chain_params::{ChainParams, FundedAccounts, WORKER_BALANCE};
 
 fn default_payments(accounts: Arc<FundedAccounts>, range: Range<usize>, seed: u64) -> FakePayments {
-    let mut payments = FakePayments::new(seed, NonZeroGasPrice::MIN).unwrap();
+    let mut payments = FakePayments::new(seed, NonZeroGasPrice::MIN, false).unwrap();
     payments.recipients = range.map(|index| accounts.address(index)).collect();
     payments
 }
@@ -39,7 +39,7 @@ fn accounts() -> Arc<FundedAccounts> {
 #[test]
 #[should_panic(expected = "a payment requires a ready sender and a distinct recipient")]
 fn test_a_single_ready_worker_cannot_make_a_payment() {
-    let mut payments = FakePayments::new(1, NonZeroGasPrice::MIN).unwrap();
+    let mut payments = FakePayments::new(1, NonZeroGasPrice::MIN, false).unwrap();
     payments.recipients.push(Address::from([1; 32]));
     payments.payment(0, Nonce(0));
 }
@@ -61,7 +61,7 @@ fn the_same_seed_account_and_nonce_give_the_same_payment() {
 fn simulator_budgets_the_guardian_and_the_fees_before_the_overdraft() {
     let affordable = |price| {
         let min = NonZeroGasPrice::new(GasPrice(price)).unwrap();
-        FakePayments::new(1, min).is_some()
+        FakePayments::new(1, min, false).is_some()
     };
     // Four fees at p + 20 and one at 2p + 20, plus the outstanding amount.
     // 143,000 × (6p + 100) + 1,000,000,000 must leave at least one unit to send.
@@ -73,7 +73,8 @@ fn simulator_budgets_the_guardian_and_the_fees_before_the_overdraft() {
 #[test]
 fn payments_are_within_the_fake_limits_and_go_to_another_funded_account() {
     let accounts = accounts();
-    let mut payments = FakePayments::new(1, NonZeroGasPrice::new(GasPrice(7)).unwrap()).unwrap();
+    let mut payments =
+        FakePayments::new(1, NonZeroGasPrice::new(GasPrice(7)).unwrap(), false).unwrap();
     payments.recipients = (0..accounts.len())
         .map(|index| accounts.address(index))
         .collect();
@@ -366,4 +367,30 @@ fn test_a_worker_s_overdraft_promises_the_overdraft_amount() {
             .unwrap(),
         }
     );
+}
+
+#[test]
+fn single_key_workers_only_pay_even_at_setup_recovery_and_overdraft_nonces() {
+    let mut payments = FakePayments::new(1, NonZeroGasPrice::MIN, true).unwrap();
+    payments.recipients = (0..6).map(|index| Address::from([index; 32])).collect();
+    for account in [1, 3, 5] {
+        for nonce in (0..=5).map(Nonce) {
+            assert_eq!(
+                payments.next_order(account, nonce),
+                Order::Pay(payments.payment(account, nonce))
+            );
+            assert!(!payments.is_urgent(account, nonce));
+        }
+    }
+}
+
+#[test]
+fn single_key_budget_covers_one_owner_signature_and_the_maximum_payment() {
+    // The first payment reserves 93,000 gas at twice the minimum plus 20 and transfers 100.
+    let affordable = |price| {
+        let min = NonZeroGasPrice::new(GasPrice(price)).unwrap();
+        FakePayments::new(1, min, true).is_some()
+    };
+    assert!(affordable(5_376_344_076));
+    assert!(!affordable(5_376_344_077));
 }

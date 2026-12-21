@@ -56,7 +56,12 @@ source. Give each instance a stable, unique --simulator-id on the network.
   --tx-simulator-accounts N
                         active workers, 2 to 8192 (default 256)
   --simulator-settings FILE
-                        reload active_accounts and target_tps from a JSON file.
+                        JSON file. Reload active_accounts, target_tps and signing_workers.
+                        At startup, single_key (default false) selects owner-only payments.
+                        Optional scheme_probabilities assigns schemes per worker using integer
+                        percentages totaling 100, e.g. {\"SLH-BLAKE2s-128f\":100}. Only schemes
+                        enabled by --scheme may have positive weight. Defaults to round robin.
+                        Changing either setting requires a restart and can change addresses.
                         Overrides --tx-simulator-accounts and --txs-per-block. Zero pauses load
   --seed N              seed of the fabricated payments (default 2026)
 ",

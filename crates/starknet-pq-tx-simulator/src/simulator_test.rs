@@ -1,4 +1,10 @@
 use super::*;
+use crate::wallet::WalletAccount;
+use crate::wallet_loop::OrderSource;
+use starknet_pq_devnet::cli::default_config;
+use starknet_pq_ledger_core::{
+    AccountRecord, Action, NetworkId, Nonce, RoleLists, SchemeSet, SignatureScheme,
+};
 use std::fs;
 use tempfile::tempdir;
 
@@ -10,6 +16,7 @@ fn test_live_load_is_bounded_and_pauses_at_zero() {
     assert_eq!(
         Load::read(&path).unwrap(),
         Load {
+            workers: WorkerSettings::default(),
             num_active_accounts: 8192,
             signing_workers: 1,
             interval: MIN_PAYMENT_INTERVAL
@@ -129,6 +136,7 @@ fn test_signing_workers_are_bounded_independently_of_the_target() {
             assert_eq!(
                 load.unwrap(),
                 Load {
+                    workers: WorkerSettings::default(),
                     num_active_accounts: 500,
                     interval: Duration::from_millis(500),
                     signing_workers: count,
@@ -158,4 +166,175 @@ fn the_payment_interval_spreads_the_payments_per_block_over_the_block_interval()
         SimulatorConfig::default().payment_interval,
         Duration::from_secs(4)
     );
+}
+
+#[test]
+fn invalid_worker_settings_are_rejected_before_launch() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("load.json");
+    let config = SimulatorConfig {
+        settings: Some(path.clone()),
+        ..SimulatorConfig::default()
+    };
+    let params = default_config().params;
+    for (entry, kind, message) in [
+        (
+            r#""single_key":1"#,
+            io::ErrorKind::InvalidData,
+            "expected a boolean",
+        ),
+        (
+            r#""scheme_probabilities":null"#,
+            io::ErrorKind::InvalidData,
+            "expected a map of signature schemes",
+        ),
+        (
+            r#""scheme_probabilities":[100,0,0,0]"#,
+            io::ErrorKind::InvalidData,
+            "expected a map of signature schemes",
+        ),
+        (
+            r#""scheme_probabilities":{}"#,
+            io::ErrorKind::InvalidData,
+            "scheme_probabilities must sum to 100",
+        ),
+        (
+            r#""scheme_probabilities":{"unknown":100}"#,
+            io::ErrorKind::InvalidData,
+            "unknown signature scheme unknown",
+        ),
+        (
+            r#""scheme_probabilities":{"SLH-BLAKE2s-128s":99}"#,
+            io::ErrorKind::InvalidData,
+            "scheme_probabilities must sum to 100",
+        ),
+        (
+            r#""scheme_probabilities":{"SLH-BLAKE2s-128s":101}"#,
+            io::ErrorKind::InvalidData,
+            "scheme_probabilities must sum to 100",
+        ),
+        (
+            r#""scheme_probabilities":{"SLH-BLAKE2s-128s":-1}"#,
+            io::ErrorKind::InvalidData,
+            "expected u8",
+        ),
+        (
+            r#""scheme_probabilities":{"SLH-BLAKE2s-128s":0.5}"#,
+            io::ErrorKind::InvalidData,
+            "expected u8",
+        ),
+        (
+            r#""scheme_probabilities":{"SLH-BLAKE2s-128s":0,"SLH-BLAKE2s-128s":100}"#,
+            io::ErrorKind::InvalidData,
+            "duplicate signature scheme SLH-BLAKE2s-128s",
+        ),
+        (
+            r#""scheme_probabilities":{"SLH-BLAKE2s-128f":100}"#,
+            io::ErrorKind::InvalidInput,
+            "SLH-BLAKE2s-128f, which the network does not accept",
+        ),
+    ] {
+        fs::write(
+            &path,
+            format!(r#"{{"active_accounts":2,"target_tps":1,{entry}}}"#),
+        )
+        .unwrap();
+        let Err(error) = Workload::new(&config, params) else {
+            panic!("accepted invalid setting {entry}");
+        };
+        assert_eq!(error.kind(), kind, "{entry}");
+        assert!(error.to_string().contains(message), "{entry}: {error}");
+    }
+}
+
+#[test]
+fn only_pacing_and_capacity_change_on_reload() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("load.json");
+    let write = |single_key, percent: u8, count| {
+        let rest = 100 - percent;
+        let settings = serde_json::json!({
+            "active_accounts": count,
+            "target_tps": 1,
+            "single_key": single_key,
+            "scheme_probabilities": {"SLH-BLAKE2s-128s": percent, "SLH-BLAKE2s-128f": rest},
+        });
+        fs::write(&path, settings.to_string()).unwrap();
+    };
+    write(true, 20, 2);
+    let initial = Load::read(&path).unwrap();
+    write(true, 20, 6);
+    assert_eq!(initial.reload(&path).unwrap().num_active_accounts, 6);
+    for (single_key, percent) in [(false, 20), (true, 21)] {
+        write(single_key, percent, 8);
+        assert_eq!(
+            initial.reload(&path).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}
+
+#[test]
+fn weighted_workers_keep_their_scheme_on_growth_and_restart_and_sign_alone() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("load.json");
+    fs::write(&path, include_str!("../load.example.json")).unwrap();
+    let config = SimulatorConfig {
+        id: 1,
+        settings: Some(path),
+        ..SimulatorConfig::default()
+    };
+    let blake = SignatureScheme::SlhBlake2s128f;
+    let sha = SignatureScheme::SlhDsaSha2_128f;
+    let params = ChainParams {
+        network: NetworkId(1),
+        schemes: SchemeSet::new(&[blake, sha]).unwrap(),
+        ..default_config().params
+    };
+    let mut workload = Workload::new(&config, params).unwrap();
+    let settings = workload.load.workers;
+    let mut accounts = settings.accounts(&params, config.id, 0..2);
+    accounts.extend(settings.accounts(&params, config.id, 2..6));
+    let addresses = |workers: &[WalletAccount]| {
+        workers
+            .iter()
+            .map(WalletAccount::address)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        addresses(&accounts),
+        addresses(&settings.accounts(&params, config.id, 0..6))
+    );
+    assert_eq!(
+        accounts
+            .iter()
+            .map(|account| account.key().scheme())
+            .collect::<Vec<_>>(),
+        [blake, blake, blake, sha, sha, sha]
+    );
+    workload.payments.recipients = addresses(&accounts);
+    let owner = accounts[5].key().public_key().clone();
+    let mut wallet = workload.shared.wallet.lock().unwrap();
+    wallet.extend(accounts);
+    wallet.observe_account(
+        5,
+        AccountRecord {
+            balance: WORKER_BALANCE,
+            nonce: Nonce(0),
+        },
+        1_000,
+        |_| true,
+    );
+    let payment = wallet
+        .send(5, workload.payments.next_order(5, Nonce(0)), 1_000)
+        .unwrap();
+    assert!(matches!(payment.body.action, Action::Transfer { .. }));
+    assert_eq!(
+        payment.authorization.signers(),
+        RoleLists::from_single_signers(Some(owner), None)
+    );
+    payment
+        .authorization
+        .verify_signatures(&payment.tx_hash(params.network), params.schemes)
+        .unwrap();
 }

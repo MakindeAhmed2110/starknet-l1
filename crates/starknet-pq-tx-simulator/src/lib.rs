@@ -20,3 +20,4 @@ pub mod tx_simulator;
 pub mod tx_simulator_cli;
 pub mod wallet;
 pub mod wallet_loop;
+mod worker_settings;

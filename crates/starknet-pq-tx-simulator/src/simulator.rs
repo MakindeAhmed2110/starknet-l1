@@ -18,6 +18,7 @@ use crate::fake_payments::{FakePayments, MIN_PAYMENT_INTERVAL, RECOVERY_NONCE};
 use crate::simulator_funding::{Funding, missing_credit};
 use crate::wallet::{Wallet, WalletConfig, WalletStats, WalletTimings, wallet_accounts_from};
 use crate::wallet_loop::{self, Routing, SharedWallet, WalletLoop};
+use crate::worker_settings::{SchemeProbabilities, WorkerSettings};
 use starknet_pq_devnet::chain_params::{
     ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, FundedAccounts, SIMULATOR_SOURCE, WORKER_BALANCE,
 };
@@ -90,6 +91,10 @@ struct Settings {
     target_tps: u32,
     #[serde(default = "default_signing_workers")]
     signing_workers: usize,
+    #[serde(default)]
+    single_key: bool,
+    #[serde(default)]
+    scheme_probabilities: SchemeProbabilities,
 }
 
 const fn default_signing_workers() -> usize {
@@ -98,6 +103,7 @@ const fn default_signing_workers() -> usize {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Load {
+    workers: WorkerSettings,
     signing_workers: usize,
     num_active_accounts: usize,
     interval: Duration,
@@ -125,6 +131,7 @@ impl Load {
             ));
         }
         Ok(Self {
+            workers: WorkerSettings::default(),
             signing_workers,
             num_active_accounts,
             interval: if interval.is_zero() {
@@ -157,6 +164,8 @@ impl Load {
             num_active_accounts,
             target_tps,
             signing_workers,
+            single_key,
+            scheme_probabilities,
         } = serde_json::from_slice(&bytes)?;
         let interval = match target_tps {
             0 => Duration::ZERO,
@@ -168,7 +177,23 @@ impl Load {
                 ));
             }
         };
-        Self::new(num_active_accounts, interval, signing_workers)
+        let mut load = Self::new(num_active_accounts, interval, signing_workers)?;
+        load.workers = WorkerSettings {
+            single_key,
+            scheme_probabilities,
+        };
+        Ok(load)
+    }
+
+    fn reload(self, path: &Path) -> io::Result<Self> {
+        let updated = Self::read(path)?;
+        if updated.workers != self.workers {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "changing single_key or scheme_probabilities requires a simulator restart",
+            ));
+        }
+        Ok(updated)
     }
 
     /// One turn of the signing loop. A full queue leaves the deadline due so
@@ -262,12 +287,15 @@ impl Workload {
                 default_signing_workers(),
             )?,
         };
-        let payments = FakePayments::new(config.seed, params.min_price).ok_or_else(|| {
-            io::Error::new(
+        load.workers.scheme_probabilities.validate(params.schemes)?;
+        let Some(payments) =
+            FakePayments::new(config.seed, params.min_price, load.workers.single_key)
+        else {
+            return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "the worker balance cannot cover the first simulator cycle at this minimum price",
-            )
-        })?;
+            ));
+        };
         let wallet = Arc::new(Mutex::new(Wallet::new(
             [],
             WalletConfig {
@@ -323,6 +351,7 @@ impl Workload {
         let mut funding = Funding::new(source, self.params, self.config.id);
         let mut driver = WalletLoop::new(Arc::clone(&wallet), self.routing);
         let mut workers = FundedAccounts::default();
+        let mut num_workers = 0;
         let mut growth = None;
         let mut next_reload = Instant::now() + RELOAD_INTERVAL;
         let mut next_send = Instant::now();
@@ -341,7 +370,7 @@ impl Workload {
             if Instant::now() >= next_reload {
                 next_reload = Instant::now() + RELOAD_INTERVAL;
                 if let Some(path) = &self.config.settings {
-                    match Load::read(path) {
+                    match self.load.reload(path) {
                         Ok(updated) if updated != self.load => {
                             self.load = updated;
                             *load.lock().expect("the load lock is never poisoned") = updated;
@@ -360,25 +389,28 @@ impl Workload {
                 let task = growth.take().expect("the derivation just finished");
                 let (expanded, additions) = task.await.map_err(|_| ServiceStopped)?;
                 workers = expanded;
-                wallet
-                    .lock()
-                    .expect("the wallet lock is never poisoned")
-                    .extend(additions);
+                let mut wallet = wallet.lock().expect("the wallet lock is never poisoned");
+                wallet.extend(additions);
+                num_workers = wallet.num_accounts();
                 reconciled = None;
             }
             if !self.load.paused()
                 && growth.is_none()
-                && self.load.num_active_accounts > workers.len()
+                && self.load.num_active_accounts > num_workers
             {
                 let params = self.params;
                 let instance = self.config.id;
                 let count = self.load.num_active_accounts;
+                let settings = self.load.workers;
                 let mut deriving = std::mem::take(&mut workers);
                 growth = Some(tokio::task::spawn_blocking(move || {
-                    let first = deriving.len();
-                    deriving.extend_workers(&params, instance, count);
-                    let additions = wallet_accounts_from(&deriving, first);
-                    for (account, payer) in (first..count).zip(&additions) {
+                    let additions = if settings == WorkerSettings::default() {
+                        deriving.extend_workers(&params, instance, count);
+                        wallet_accounts_from(&deriving, num_workers)
+                    } else {
+                        settings.accounts(&params, instance, num_workers..count)
+                    };
+                    for (account, payer) in (num_workers..count).zip(&additions) {
                         if let Some(recovery_key) = payer.recovery_key() {
                             info!(target: "devnet::tx_simulator", account, address = %payer.address(),
                                 recovery_public_key = %Digest(recovery_key.public_key().as_bytes().try_into().expect("32-byte public key")),

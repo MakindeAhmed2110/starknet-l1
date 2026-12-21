@@ -56,11 +56,11 @@ pub const RECOVERY_NONCE: Nonce = Nonce(1);
 /// recipient. The body's encoding is fixed-width, so the network, the sender, the recipient,
 /// the nonce, the amount and the priority do not change it.
 pub fn fake_payment_gas() -> GasAmount {
-    action_least_gas(&sample_payment(MAX_PAYMENT_PRIORITY))
+    action_least_gas(&sample_payment(MAX_PAYMENT_PRIORITY, MAX_PAYMENT_AMOUNT))
 }
 
-/// One transfer at the maximum priority, reserving the amount promised before an overdraft.
-fn sample_payment(price: GasPrice) -> TxBody {
+/// One transfer at the maximum priority for computing gas and the initial budget.
+fn sample_payment(price: GasPrice, amount: Amount) -> TxBody {
     TxBody {
         version: TransactionVersion::V1,
         sender: Address::default(),
@@ -71,7 +71,7 @@ fn sample_payment(price: GasPrice) -> TxBody {
             triplet_index: TripletIndex::new(0).expect("the initial transfer row"),
             transfers: Transfers::new(vec![Transfer {
                 recipient: Address::from([1; 32]),
-                amount: OVERDRAWN_AMOUNT,
+                amount,
             }])
             .expect("one transfer is within the limit"),
         },
@@ -83,6 +83,7 @@ fn sample_payment(price: GasPrice) -> TxBody {
 pub(crate) struct FakePayments {
     /// The ready prefix can be empty during funding. Sending requires two workers.
     pub(crate) recipients: Vec<Address>,
+    single_key: bool,
     seed: u64,
     /// Twice the network's minimum, leaving room for the whole priority.
     max_base_price: GasPrice,
@@ -90,24 +91,30 @@ pub(crate) struct FakePayments {
 
 impl FakePayments {
     /// Returns `None` if a fresh worker cannot cover the first cycle at `min_price`.
-    pub(crate) fn new(seed: u64, min_price: NonZeroGasPrice) -> Option<Self> {
+    pub(crate) fn new(seed: u64, min_price: NonZeroGasPrice, single_key: bool) -> Option<Self> {
         let max_base_price = min_price.get().checked_add(min_price.get())?;
         let price = max_base_price.checked_add(MAX_PAYMENT_PRIORITY)?;
-        // Budget for the longest startup sequence. The guardian-signed transfer
-        // costs more gas than the simulator's single-key policy changes. Before the overdraft,
-        // setup, payment, cancellation and the next payment have paid at most the fixed
-        // price plus priority. The wallet reserves the full bid for the next fee.
-        let body = sample_payment(price);
-        let both = RoleLists::from_single_signers(Some(()), Some(()));
-        let gas = action_max_gas(&body, num_required_signatures(&both));
-        let fee = gas.checked_mul(min_price.get().checked_add(body.priority)?)?;
-        let previous_fees = Amount(fee.0.checked_mul(4)?);
-        let budget = previous_fees.checked_add(action_max_cost(&body, gas)?)?;
+        // A single-key worker only needs its first payment. In the mixed workload
+        // reserve four earlier fees and the outstanding amount before the overdraft.
+        let amount = if single_key {
+            MAX_PAYMENT_AMOUNT
+        } else {
+            OVERDRAWN_AMOUNT
+        };
+        let body = sample_payment(price, amount);
+        let roles = RoleLists::from_single_signers(Some(()), (!single_key).then_some(()));
+        let gas = action_max_gas(&body, num_required_signatures(&roles));
+        let mut budget = action_max_cost(&body, gas)?;
+        if !single_key {
+            let fee = gas.checked_mul(min_price.get().checked_add(body.priority)?)?;
+            budget = budget.checked_add(Amount(fee.0.checked_mul(4)?))?;
+        }
         if budget >= WORKER_BALANCE {
             return None;
         }
         Some(Self {
             recipients: Vec::new(),
+            single_key,
             seed,
             max_base_price,
         })
@@ -170,6 +177,9 @@ impl FakePayments {
     /// index.
     fn order(&self, account: usize, nonce: Nonce) -> Order {
         let mut payment = self.payment(account, nonce);
+        if self.single_key {
+            return Order::Pay(payment);
+        }
         let (price, priority) = (payment.price, payment.priority);
         let index = account_index(account);
         if *nonce == 0 && index % 2 == 1 {
@@ -214,7 +224,7 @@ impl OrderSource for FakePayments {
     /// payment at the nonce before it is released, a long delay after that payment's block,
     /// and the account's turn may come later than that.
     fn is_urgent(&self, account: usize, nonce: Nonce) -> bool {
-        follows_a_payment(account_index(account), nonce)
+        !self.single_key && follows_a_payment(account_index(account), nonce)
     }
 }
 
