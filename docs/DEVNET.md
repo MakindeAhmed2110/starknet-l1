@@ -48,12 +48,15 @@ To run a network on Kubernetes, one producer, miner or transaction simulator per
 
 ## A miner on a producer's mining RPC
 
-`spq-miner --mining-rpc URL --reward-address HEX` runs a miner that is no node: it calls
-`createauxblock` at the mining RPC of one producer every second, hashes the work it is answered on
-`--threads` threads (default: one per core of the machine), and hands in each proof with
-`submitauxblock` (design section 6.8). Its blocks pay `--reward-address`. It authenticates with
-`--mining-user` and `--mining-password`, or with a cookie file, one line of `user:password`
-(`--mining-cookie-file`, read once when the miner starts), or not at all. A call that fails
+`spq-miner --reward-address HEX --mining-cookie-file DIR/.cookie` runs a miner that is no node,
+beside a node started with `--data-dir DIR` on the same machine. It calls `createauxblock` at the
+mining RPC of one node every second, hashes the work it is answered on `--threads` threads
+(default: one per core of the machine), and hands in each proof with `submitauxblock` (design
+section 6.8). Its blocks pay `--reward-address`. The mining RPC is `--mining-rpc URL`, by default
+`http://127.0.0.1:9550/`, where a node with a data directory serves it. The miner authenticates
+with `--mining-user` and `--mining-password`, or with a cookie file, one line of `user:password`
+(`--mining-cookie-file`, read once when the miner starts), or not at all on a node started with
+`--mining-no-auth`. A call that fails
 is logged and the next one is made a second later; no proof is handed in twice.
 
 It prints what it mines on, then a status line every `--status-secs`:

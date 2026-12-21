@@ -1,6 +1,7 @@
 use std::io::Write as _;
 
 use super::*;
+use crate::mining_rpc_config::DEFAULT_MINING_LISTEN;
 
 /// `pool:s3cret` in base64.
 const POOL_AUTHORIZATION: &str = "Basic cG9vbDpzM2NyZXQ=";
@@ -50,10 +51,10 @@ fn credentials_in_file(contents: &[u8]) -> Result<String, CookieFileError> {
 /// A miner's command line as the miner that was a node took it is refused, and its
 /// arguments are shown only when none may hold a secret.
 #[test]
-fn a_miner_command_line_without_the_mining_rpc_is_refused() {
+fn a_miner_command_line_of_a_node_is_refused() {
     assert_eq!(
         parse_rpc_miner_args(&os_args(&[])).unwrap_err(),
-        RpcMinerCliError::MissingMiningRpc
+        RpcMinerCliError::MissingRewardAddress
     );
     assert_eq!(
         parse_rpc_miner_args(&os_args(&["--peer", "127.0.0.1:9000"])).unwrap_err(),
@@ -100,7 +101,7 @@ fn help_wins_anywhere_and_a_command_line_without_it_runs() {
 }
 
 #[test]
-fn the_two_required_flags_give_the_defaults() {
+fn explicit_flags_leave_the_other_options_at_their_defaults() {
     let config = parse_with(&[]).unwrap();
     assert_eq!(
         config.endpoint,
@@ -228,10 +229,6 @@ fn threads_are_between_one_and_the_most_a_pool_takes() {
 #[test]
 fn a_command_line_that_lacks_or_garbles_a_flag_starts_no_miner() {
     let error = |args: &[&str]| parse_rpc_miner_config(&os_args(args)).unwrap_err();
-    assert_eq!(
-        error(&["--reward-address", REWARD_ADDRESS_HEX]),
-        RpcMinerCliError::MissingMiningRpc
-    );
     assert_eq!(
         error(&["--mining-rpc", "http://h:1"]),
         RpcMinerCliError::MissingRewardAddress
@@ -490,7 +487,7 @@ fn an_error_on_a_command_line_that_names_a_password_shows_no_argument() {
             "s3cret"
         ]))
         .unwrap_err(),
-        RpcMinerCliError::MissingMiningRpc
+        RpcMinerCliError::MissingRewardAddress
     );
     // An error that shows no argument stays what it is.
     assert_eq!(
@@ -589,4 +586,35 @@ fn the_command_word_of_spq_devnet_is_refused() {
         error,
         RpcMinerCliError::Cli(CliError::UnknownFlag("miner".to_string()))
     );
+}
+
+#[test]
+fn without_mining_rpc_the_miner_calls_the_node_on_the_same_machine() {
+    let config = parse_rpc_miner_config(&os_args(&[
+        "--reward-address",
+        REWARD_ADDRESS_HEX,
+        "--mining-cookie-file",
+        "/var/lib/spq/.cookie",
+    ]))
+    .unwrap();
+    assert_eq!(config.endpoint.host_and_port(), "127.0.0.1:9550");
+    assert_eq!(config.endpoint.path(), "/");
+    assert!(matches!(
+        &config.credential,
+        RpcMinerCredential::CookieFile(path) if path == Path::new("/var/lib/spq/.cookie")
+    ));
+    // The node's default, where a node with a data directory serves its mining calls.
+    assert_eq!(
+        DEFAULT_MINING_RPC,
+        format!("http://{DEFAULT_MINING_LISTEN}/")
+    );
+    // A given URL still wins.
+    let config = parse_rpc_miner_config(&os_args(&[
+        "--reward-address",
+        REWARD_ADDRESS_HEX,
+        "--mining-rpc",
+        "http://h:1",
+    ]))
+    .unwrap();
+    assert_eq!(config.endpoint.host_and_port(), "h:1");
 }

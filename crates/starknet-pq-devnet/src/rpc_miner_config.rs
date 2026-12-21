@@ -24,16 +24,18 @@ use crate::cli::{CliError, DEFAULT_STATUS_SECS, MAX_STATUS_SECS, parse_addr, par
 
 /// The usage text of `spq-miner`.
 pub const USAGE: &str = "\
-usage: spq-miner --mining-rpc URL --reward-address HEX [--threads N]
+usage: spq-miner --reward-address HEX [--mining-rpc URL] [--threads N]
                  [--mining-user NAME --mining-password PASSWORD | --mining-cookie-file FILE]
                  [--metrics-listen ADDR] [--status-secs N] [--run-secs N] [--verbose]
 
 `spq-miner` runs a miner of a Starknet L1 development network, which is no node: it asks the
-producer whose mining RPC is at --mining-rpc for work every second, does SHA-256d work for it
+node whose mining RPC is at --mining-rpc for work every second, does SHA-256d work for it
 on a simulated Bitcoin block header, and hands in each proof it finds. Its blocks pay
 --reward-address. Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops it.
 
-  --mining-rpc URL      take work from the mining RPC at URL, an http URL. Required
+  --mining-rpc URL      take work from the mining RPC at URL, an http URL (default
+                        http://127.0.0.1:9550/, where a node with a data directory serves
+                        it on the same machine; pass its cookie with --mining-cookie-file)
   --reward-address HEX  the address the miner's blocks pay: 64 hex digits, with or without
                         0x. Required
   --threads N           threads that hash, 1 to 65535 (default: one per core of the machine)
@@ -52,8 +54,12 @@ on a simulated Bitcoin block header, and hands in each proof it finds. Its block
   --run-secs N          stop after N seconds, a year at most; 0 runs until Ctrl-C (default 0)
   --verbose             log at debug level";
 
-/// The flag that names the mining RPC the miner is given its work by. Required.
+/// The flag that names the mining RPC the miner is given its work by; [`DEFAULT_MINING_RPC`] without it.
 const MINING_RPC_FLAG: &str = "--mining-rpc";
+
+/// Where the miner takes work when no `--mining-rpc` is given: the mining RPC a node with a data
+/// directory serves on the same machine (`DEFAULT_MINING_LISTEN`).
+pub const DEFAULT_MINING_RPC: &str = "http://127.0.0.1:9550/";
 
 /// The longest `--run-secs`: a year. It keeps the time the run ends within what a clock holds.
 pub const MAX_RUN_SECS: u64 = 365 * 24 * 60 * 60;
@@ -184,8 +190,6 @@ pub enum RpcMinerCliError {
     /// A flag is unknown, lacks its value, or holds a number that is malformed or out of
     /// range; or an argument other than the password is not UTF-8.
     Cli(CliError),
-    /// No `--mining-rpc`.
-    MissingMiningRpc,
     /// The value of `--mining-rpc` is not the URL of a mining RPC.
     MiningRpc(EndpointError),
     /// No `--reward-address`.
@@ -214,14 +218,12 @@ impl fmt::Display for RpcMinerCliError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cli(error) => write!(formatter, "{error}"),
-            Self::MissingMiningRpc => write!(formatter, "`{MINING_RPC_FLAG}` is missing"),
             Self::MiningRpc(error) => {
                 write!(formatter, "`{MINING_RPC_FLAG}` needs an http URL: {error}")
             }
             Self::MissingRewardAddress => write!(
                 formatter,
-                "`--reward-address` is missing: a miner on `{MINING_RPC_FLAG}` names the \
-                 address its blocks pay"
+                "`--reward-address` is missing: a miner names the address its blocks pay"
             ),
             Self::NotARewardAddress { value } => write!(
                 formatter,
@@ -260,8 +262,7 @@ impl RpcMinerCliError {
         match self {
             Self::Cli(error) => !matches!(error, CliError::MissingValue { .. }),
             Self::NotARewardAddress { .. } => true,
-            Self::MissingMiningRpc
-            | Self::MiningRpc(_)
+            Self::MiningRpc(_)
             | Self::MissingRewardAddress
             | Self::UserWithoutPassword
             | Self::PasswordWithoutUser
@@ -411,7 +412,11 @@ fn parse_rpc_miner_config(args: &[OsString]) -> Result<RpcMinerConfig, RpcMinerC
         (None, None, None) => RpcMinerCredential::None,
     };
     Ok(RpcMinerConfig {
-        endpoint: endpoint.ok_or(RpcMinerCliError::MissingMiningRpc)?,
+        endpoint: match endpoint {
+            Some(endpoint) => endpoint,
+            None => AuxRpcEndpoint::from_url(DEFAULT_MINING_RPC)
+                .expect("the default mining RPC is an http URL"),
+        },
         credential,
         reward_address: reward_address.ok_or(RpcMinerCliError::MissingRewardAddress)?,
         num_threads,
