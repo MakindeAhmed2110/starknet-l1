@@ -96,9 +96,11 @@ fn test_a_prover_address_that_is_not_utf8_is_refused() {
 /// The config `prove` gives with `--workers-listen 127.0.0.1:9100` and nothing else.
 fn default_prove_config() -> ProveConfig {
     let mut devnet = default_config();
-    // A prover keeps no pool and produces no blocks.
+    // A prover keeps no pool, produces no blocks, and accepts peers on a port the OS picks on
+    // localhost.
     devnet.relay_txs = false;
     devnet.produce_blocks = false;
+    devnet.listen = "127.0.0.1:0".parse().unwrap();
     assert_eq!(devnet.proof_format, Some(ProofFormat::Standard));
     ProveConfig {
         format: ProofFormat::Standard,
@@ -311,6 +313,20 @@ fn a_mining_password_misplaced_on_the_command_line_is_never_shown() {
     assert_eq!(
         error,
         ProverCliError::NotForWork("--mining-password".to_string())
+    );
+}
+
+#[test]
+fn test_a_prover_s_node_takes_no_node_s_port_unless_told_to() {
+    let listen = |args: &[&str]| match parse(args) {
+        Ok(ProverCommand::Prove(config)) => config.devnet.listen,
+        other => panic!("a prover's config, got {other:?}"),
+    };
+    let prove = ["prove", "--workers-listen", "127.0.0.1:9700"];
+    assert_eq!(listen(&prove), "127.0.0.1:0".parse().unwrap());
+    assert_eq!(
+        listen(&[&prove[..], &["--listen", "0.0.0.0:9000"]].concat()),
+        "0.0.0.0:9000".parse().unwrap()
     );
 }
 

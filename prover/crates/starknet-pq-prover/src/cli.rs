@@ -5,8 +5,8 @@ use core::fmt;
 use std::ffi::OsString;
 
 use starknet_pq_devnet::cli::{
-    CliError, Command, check_mining_password_placement, parse_args as parse_devnet_args,
-    parse_in_range,
+    CliError, Command, NON_PRODUCER_LISTEN, check_mining_password_placement,
+    parse_args as parse_devnet_args, parse_in_range,
 };
 use starknet_pq_proof_verifier::ProofFormat;
 
@@ -170,6 +170,7 @@ fn parse_prove_args(
     let mut reorg_depth = DEFAULT_REORG_DEPTH;
     let mut devnet_args = vec![OsString::from("run")];
     let mut any_mining_flag = false;
+    let mut is_listen_given = false;
     while let Some(arg) = args.next() {
         let flag = arg.to_str().unwrap_or_default().to_string();
         match flag.as_str() {
@@ -215,6 +216,7 @@ fn parse_prove_args(
             }
             _ => {
                 any_mining_flag |= flag.starts_with("--mining-");
+                is_listen_given |= flag == "--listen";
                 devnet_args.push(arg);
             }
         }
@@ -234,6 +236,10 @@ fn parse_prove_args(
     // directory opens by default would only take the port from another node on the machine.
     if !any_mining_flag {
         devnet.mining_rpc = None;
+    }
+    // Nor does it take the port a `spq-devnet run` node listens on by default.
+    if !is_listen_given {
+        devnet.listen = NON_PRODUCER_LISTEN;
     }
     // A prover keeps no pool: it proves blocks, not the transactions waiting for one.
     devnet.relay_txs = false;

@@ -4,7 +4,7 @@
 use core::fmt;
 use core::num::IntErrorKind;
 use std::ffi::OsString;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -46,7 +46,9 @@ const KEEP_ALL_CHECKPOINTS: &str = "all";
 #[macro_export]
 macro_rules! listen_and_peer_flags {
     () => {
-        "  --listen ADDR         address to accept peers on (default 127.0.0.1:0, a port the OS picks)
+        "  --listen ADDR         address to accept peers on (default 0.0.0.0:9000 for `spq-devnet run`,
+                        as Bitcoin Core listens on 8333; 127.0.0.1:0, a port the OS picks,
+                        for a process built on the devnet's node)
   --peer ADDR           a peer to dial, as ip:port or as host:port (a name is resolved again
                         every few seconds, so a peer whose address changes is found again);
                         repeatable. A peer that is not up yet is dialed again until it is
@@ -310,10 +312,20 @@ impl fmt::Display for CliError {
 
 impl std::error::Error for CliError {}
 
+/// Where `spq-devnet run` accepts peers when no `--listen` moves it: every interface, on a port
+/// of the network's own, as Bitcoin Core listens on 8333.
+pub const DEFAULT_LISTEN: SocketAddr =
+    SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 9000));
+
+/// Where a process built on the devnet's node accepts peers when no `--listen` moves it: on
+/// localhost, on a port the OS picks, so that it takes no port a node on the machine uses.
+pub const NON_PRODUCER_LISTEN: SocketAddr =
+    SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+
 /// The configuration `run` starts from before its flags apply.
 pub fn default_config() -> DevnetConfig {
     DevnetConfig {
-        listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+        listen: DEFAULT_LISTEN,
         peers: Vec::new(),
         peer_names: Vec::new(),
         params: ChainParams {
@@ -401,6 +413,9 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
     let mut mining_flags = MiningFlags::default();
     let mut is_checkpoint_cap_given = false;
     let producer = node_flags == NodeFlags::WithProducer;
+    if !producer {
+        config.listen = NON_PRODUCER_LISTEN;
+    }
     let mut flags = flags.iter();
     while let Some(flag) = flags.next() {
         if flag == "--help" || flag == "-h" {

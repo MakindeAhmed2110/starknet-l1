@@ -24,7 +24,7 @@ fn run_without_flags_is_a_node_that_produces_blocks() {
         Ok(Command::Run(Box::new(default_config())))
     );
     let config = default_config();
-    assert_eq!(config.listen, addr("127.0.0.1:0"));
+    assert_eq!(config.listen, addr("0.0.0.0:9000"));
     assert!(config.produce_blocks);
     assert_eq!(config.params.difficulty, DEFAULT_DIFFICULTY);
     assert_eq!(config.params.fee_params, DEFAULT_FEE_PARAMS);
@@ -879,5 +879,24 @@ fn an_inline_mining_password_that_is_not_utf8_is_not_shown() {
     assert_eq!(
         parse_args([OsString::from("run"), inline]),
         Err(CliError::MiningPasswordNotUnicode)
+    );
+}
+
+#[test]
+fn only_a_run_node_listens_on_the_network_s_port_by_default() {
+    let listen = |args: &[&str]| match parse(args) {
+        Ok(Command::Run(config)) => config.listen,
+        other => panic!("a config, got {other:?}"),
+    };
+    assert_eq!(listen(&["run"]), DEFAULT_LISTEN);
+    assert_eq!(listen(&["non-producer"]), NON_PRODUCER_LISTEN);
+    // A given address wins for both.
+    assert_eq!(
+        listen(&["run", "--listen", "127.0.0.1:9100"]),
+        addr("127.0.0.1:9100")
+    );
+    assert_eq!(
+        listen(&["non-producer", "--listen", "127.0.0.1:9101"]),
+        addr("127.0.0.1:9101")
     );
 }
