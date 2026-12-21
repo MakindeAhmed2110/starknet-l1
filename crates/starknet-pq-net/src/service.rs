@@ -15,7 +15,7 @@ use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_ledger_core::GasPrice;
 use starknet_pq_p2p::authorization_record::SignerKeys;
 use starknet_pq_p2p::block::BlockHeader;
-use starknet_pq_p2p::chain::{ChainIndex, Forks};
+use starknet_pq_p2p::chain::{ChainIndex, ForkRange, Forks};
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::message::{Channel, Message};
@@ -318,7 +318,7 @@ enum Command {
     AddCandidate(SocketAddr),
     AddStaticPeer(SocketAddr),
     Head(oneshot::Sender<ChainHead>),
-    Forks(oneshot::Sender<Forks>),
+    Forks(Option<ForkRange>, oneshot::Sender<Forks>),
     Metrics(oneshot::Sender<NodeMetrics>),
     NumPeers(oneshot::Sender<usize>),
     PeerCounts(oneshot::Sender<PeerCounts>),
@@ -552,9 +552,9 @@ impl NodeHandle {
         self.ask(Command::HeadWithHeader).await
     }
 
-    /// A bounded snapshot of the competing branches at one head.
-    pub async fn forks(&self) -> Result<Forks, ServiceStopped> {
-        self.ask(Command::Forks).await
+    /// Current and competing blocks in the inclusive range, or the latest window for `None`.
+    pub async fn forks(&self, range: Option<ForkRange>) -> Result<Forks, ServiceStopped> {
+        self.ask(|reply| Command::Forks(range, reply)).await
     }
 
     /// The canonical inclusion and delayed status at one head.
@@ -1155,8 +1155,8 @@ where
                         }),
                 );
             }
-            Command::Forks(reply) => {
-                let _ = reply.send(self.node.chain().forks());
+            Command::Forks(range, reply) => {
+                let _ = reply.send(self.node.chain().forks(range));
             }
             Command::TxStatus(tx_hash, reply) => {
                 let _ = reply.send(self.tx_status(tx_hash));

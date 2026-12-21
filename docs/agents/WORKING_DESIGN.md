@@ -1671,9 +1671,12 @@ Steps in the agreed order (2.5), with the local work.
 The node indexes stored side blocks by height and hash in memory, excluding those marked
 state-invalid. It rebuilds the index on startup and updates it on storage, connection,
 disconnection and invalidation. Fork choice does not consult this index. `spq_getForks`
-reports the current head and up to 64 of these blocks, ordered by height then hash, from
-19 heights below the head (or genesis) upward, including taller branches. A parent hash
-links each block to its branch. The result reports whether the limit omitted any blocks.
+reads the current head, current chain and up to 64 competing blocks in height then hash
+order. Each block reference gives the height, hash and parent hash. The default interval
+starts 19 heights below the head (or at genesis) and includes taller branches. An explicit
+pair of inclusive bounds limits both lists to a range of at most 256 heights. The same
+read reports whether the competing list was truncated and the closest competing height
+on either side of the interval, if any.
 
 ### 4.6 Switching to a fork
 

@@ -1005,3 +1005,17 @@ describe("accountIn", () => {
     expect(() => accountIn(states, "0x03")).toThrow("the node answered no result");
   });
 });
+
+it("sends both fork bounds as decimal strings and leaves them out for live reads", async () => {
+  const { batches, fetchImpl } = nodeFetch(() => ({ result: {
+    head: { height: "0", hash }, current: [{ height: "0", hash, parent_hash: "0x" + "00".repeat(32) }],
+    blocks: [], older_height: null, newer_height: null, truncated: false,
+  } }));
+  const api = new NodeApi(endpoint, fetchImpl);
+  await api.forks();
+  await api.forks({ fromHeight: 0, toHeight: 255 });
+  expect(batches).toEqual([
+    [{ jsonrpc: "2.0", method: "spq_getForks", id: 1 }],
+    [{ jsonrpc: "2.0", method: "spq_getForks", id: 2, params: { from_height: "0", to_height: "255" } }],
+  ]);
+});

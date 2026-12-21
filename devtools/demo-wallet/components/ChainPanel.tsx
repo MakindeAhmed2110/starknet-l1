@@ -27,6 +27,8 @@ import {
   type TransactionTarget,
 } from "./ExplorerResults";
 import { ForkGraph } from "./ForkGraph";
+import { HistoryRows } from "./HistoryRows";
+import { useBlockHistory, type BlockHistory } from "./useBlockHistory";
 import { ExplorerLink, type explorerTarget } from "./ExplorerLink";
 import { CopyChip, CopyFull } from "./Copy";
 import { Icon, MiniButton, type IconName } from "./Icons";
@@ -511,86 +513,95 @@ type SelectionProps = PanelProps & { block: BlockInfo | undefined; height: numbe
 
 function BlockList(props: SelectionProps) {
   const [forks, setForks] = useState(false);
+  const history = useBlockHistory(props.api, props.head, props.window, forks);
+  // The inspector and search box can also return the explorer to the live head.
+  const pinned = props.selectedHeight !== undefined || !!props.exact;
+  const wasPinned = useRef(pinned);
+  useEffect(() => {
+    if (wasPinned.current && !pinned) history.latest();
+    wasPinned.current = pinned;
+  }, [pinned, history]);
+
+  function latest() {
+    history.latest();
+    props.onSelect(undefined);
+  }
   return (
     <nav className="recent-blocks" aria-label="Recent blocks">
       <div className="recent-head">
         <h3>Recent blocks</h3>
+        {(history.range || forks) && (
+          <button className="back-head" onClick={latest} aria-label="Show latest blocks">Latest</button>
+        )}
         <div className="seg" role="group" aria-label="Block view">
           <button aria-pressed={!forks} onClick={() => setForks(false)}>List</button>
           <button aria-pressed={forks} onClick={() => setForks(true)}><Icon name="fork" size={14} /> Forks</button>
         </div>
       </div>
       {forks ? (
-        <ForkGraph api={props.api} head={props.head} current={props.window} selected={props.block?.hash} />
+        <ForkGraph history={history} head={props.head} selected={props.block?.hash} />
       ) : (
-        <BlockOptions {...props} />
+        <BlockOptions {...props} history={history} />
       )}
     </nav>
   );
 }
 
-function BlockOptions(props: SelectionProps) {
-  const blocks = [...props.window].reverse();
-  const most = Math.max(1, ...blocks.map((block) => block.txHashes.length));
+function BlockOptions(props: SelectionProps & { history: BlockHistory }) {
+  const { history } = props;
+  const blocks = [...history.current].reverse();
+  const most = Math.max(1, ...props.window.map(block => block.txHashes.length));
   const mine = (block: BlockInfo) => props.me !== undefined && touches(block, props.me, props.myHashes);
   const age = (block: BlockInfo) => timeAgo(block.timestamp * 1000, props.now);
   const description = (block: BlockInfo) =>
     `Block ${fmt(block.height)}, ${counted(block.txHashes.length, "transaction")}${mine(block) ? ", with one of yours" : ""}`;
-  const ref = useRef<HTMLDivElement>(null);
+  const { scroller } = history;
   // Scroll on selection or when its block loads. Following the live head should leave manual scrolling alone.
   const selection = props.exact?.hash ?? props.selectedHeight;
   const selectedHash = selection === undefined ? undefined : props.block?.hash;
   useEffect(() => {
-    const scroller = ref.current;
-    const selected = scroller?.querySelector<HTMLElement>("[aria-pressed=true]");
-    if (scroller && selected) {
+    const list = scroller.current;
+    const selected = list?.querySelector<HTMLElement>("[aria-pressed=true]");
+    if (selection !== undefined && list && selected) {
       const top = selected.offsetTop;
-      if (top < scroller.scrollTop) scroller.scrollTop = top;
-      if (top + selected.clientHeight > scroller.scrollTop + scroller.clientHeight)
-        scroller.scrollTop = top + selected.clientHeight - scroller.clientHeight;
+      if (top < list.scrollTop) list.scrollTop = top;
+      if (top + selected.clientHeight > list.scrollTop + list.clientHeight)
+        list.scrollTop = top + selected.clientHeight - list.clientHeight;
     }
-  }, [selection, selectedHash]);
+  }, [selection, selectedHash, scroller]);
   return (
     <>
       <span className="with-dot"><span className="mine-dot" /> Yours</span>
-      <div className="block-scroll" ref={ref}>
-        {blocks.map((block) => (
-          <button
-            key={block.hash}
-            className="block-option num"
-            aria-label={description(block)}
-            aria-pressed={props.block?.hash === block.hash}
-            onClick={() => props.onSelect(block.height)}
-          >
-            <span className="height-cell">
-              #{block.height}
-              {mine(block) && <span className="mine-dot" />}
-            </span>
-            <span className="block-age">{age(block).replace(" ago", "")}</span>
-            <span className="mini-hist" aria-hidden="true">
-              <span style={{ width: (block.txHashes.length / most) * 100 + "%" }} />
-            </span>
-            <span className="count-cell">{block.txHashes.length} tx</span>
-          </button>
-        ))}
-      </div>
-      <div className="select-wrap field">
-        <select
-          aria-label="Choose recent block"
-          value={props.block?.hash ?? ""}
-          onChange={(event) => props.onSelect(blocks.find((b) => b.hash === event.target.value)?.height)}
-        >
-          {!blocks.some((b) => b.hash === props.block?.hash) && (
-            <option value={props.block?.hash ?? ""}>Block {props.height ?? "…"}</option>
-          )}
-          {blocks.map((block) => (
-            <option key={block.hash} value={block.hash}>
-              #{block.height} · {age(block)} · {block.txHashes.length} tx{mine(block) ? " · Yours" : ""}
-            </option>
-          ))}
-        </select>
-        <Icon name="down" />
-      </div>
+      <HistoryRows history={history}>
+        {blocks.map(({ hash, height }) => {
+          const held = props.held.get(height);
+          const block = held?.hash === hash ? held : undefined;
+          return (
+            <button
+              key={hash}
+              data-height={height}
+              className="block-option num"
+              aria-label={block ? description(block) : `Block ${fmt(height)}, ${hash}`}
+              aria-pressed={props.block?.hash === hash}
+              onClick={() => props.onSelect(height)}
+            >
+              <span className="height-cell">
+                #{height}
+                {block && mine(block) && <span className="mine-dot" />}
+              </span>
+              {block ? (
+                <>
+                  <span className="block-age">{age(block).replace(" ago", "")}</span>
+                  <span className="mini-hist" aria-hidden="true">
+                    <span style={{ width: Math.min(100, block.txHashes.length / most * 100) + "%" }} />
+                  </span>
+                  <span className="count-cell">{block.txHashes.length} tx</span>
+                </>
+              ) : <span className="history-hash mono">{shortAddress(hash)}</span>}
+            </button>
+          );
+        })}
+      </HistoryRows>
     </>
   );
 }

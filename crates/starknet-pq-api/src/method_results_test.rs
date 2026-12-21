@@ -99,6 +99,13 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
 fn forks_include_parent_links_and_snapshot_head() {
     let forks = Forks {
         head: head(2),
+        current: vec![ForkBlock {
+            height: Height(2),
+            hash: BlockHash::from([0xaa; 32]),
+            parent_hash: BlockHash::from([2; 32]),
+        }],
+        older_height: Some(Height(1)),
+        newer_height: None,
         blocks: vec![ForkBlock {
             height: Height(2),
             hash: BlockHash::from([1; 32]),
@@ -110,6 +117,8 @@ fn forks_include_parent_links_and_snapshot_head() {
         json!(ForksResult::from(forks)),
         json!({
             "head":{"height":"2","hash":hex_of(0xaa)},
+            "current":[{"height":"2","hash":hex_of(0xaa),"parent_hash":hex_of(2)}],
+            "older_height":"1", "newer_height":null,
             "blocks":[{"height":"2","hash":hex_of(1),"parent_hash":hex_of(2)}],
             "truncated":false
         })

@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde::de::{Deserializer, Error as _};
 use starknet_pq_ledger_core::HEX_PREFIX;
 use starknet_pq_net::service::BlockSelector;
+use starknet_pq_p2p::chain::ForkRange;
 use starknet_pq_p2p::units::Height;
 
 use crate::decimal_u64::u64_from_decimal;
@@ -67,6 +68,45 @@ impl<'de> Deserialize<'de> for BlockId {
         u64_from_decimal(&text)
             .map(|height| Self(BlockSelector::Height(Height(height))))
             .ok_or_else(|| D::Error::custom(NOT_A_BLOCK_ID))
+    }
+}
+
+/// Both bounds are required together. Empty parameters request the live window.
+pub struct ForkParams {
+    pub range: Option<ForkRange>,
+}
+
+impl<'de> Deserialize<'de> for ForkParams {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(
+            untagged,
+            deny_unknown_fields,
+            expecting = "expected no parameters or only from_height and to_height as decimal strings"
+        )]
+        enum Bounds {
+            Latest {},
+            Range {
+                from_height: String,
+                to_height: String,
+            },
+        }
+
+        let Some(Bounds::Range {
+            from_height,
+            to_height,
+        }) = Option::<Bounds>::deserialize(deserializer)?
+        else {
+            return Ok(Self { range: None });
+        };
+        let height = |text: &str| {
+            u64_from_decimal(text)
+                .map(Height)
+                .ok_or_else(|| D::Error::custom("expected a canonical decimal height"))
+        };
+        let range = ForkRange::new(height(&from_height)?, height(&to_height)?)
+            .ok_or_else(|| D::Error::custom("expected 1 to 256 heights in ascending order"))?;
+        Ok(Self { range: Some(range) })
     }
 }
 

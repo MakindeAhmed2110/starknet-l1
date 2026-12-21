@@ -236,7 +236,7 @@ fn forks_follow_height_window_and_switches_including_taller_branches() {
     let genesis = index.genesis_hash();
     let side = extend(&mut index, genesis, 22, 100, 1, false);
     let old_head = index.head();
-    let forks = index.forks();
+    let forks = index.forks(None);
     assert_eq!(forks.head, old_head);
     assert_eq!(forks.blocks.len(), 21);
     assert_eq!(
@@ -257,7 +257,7 @@ fn forks_follow_height_window_and_switches_including_taller_branches() {
     for hash in path.connect {
         index.connect(hash);
     }
-    let forks = index.forks();
+    let forks = index.forks(None);
     assert_eq!(forks.head.hash, side[21]);
     let expected: Vec<_> = path.disconnect.into_iter().rev().skip(2).collect();
     assert_eq!(
@@ -271,6 +271,53 @@ fn forks_follow_height_window_and_switches_including_taller_branches() {
 }
 
 #[test]
+fn fork_ranges_are_inclusive_and_seek_across_empty_heights() {
+    let mut index = chain_of(30);
+    let genesis = index.genesis_hash();
+    let first = extend(&mut index, genesis, 2, 100, 1, false);
+    let parent = index.main_chain_at(Height(27)).unwrap();
+    let last = extend(&mut index, parent, 4, 200, 1, false);
+    let page = |start, end| index.forks(Some(ForkRange::new(Height(start), Height(end)).unwrap()));
+    let gap = page(3, 27);
+    assert_eq!(gap.blocks, vec![]);
+    assert_eq!(gap.current.len(), 25);
+    assert_eq!(
+        gap.current[0].parent_hash,
+        index.main_chain_at(Height(2)).unwrap()
+    );
+    assert_eq!(gap.current[24].hash, parent);
+    assert_eq!(gap.older_height, Some(Height(2)));
+    assert_eq!(gap.newer_height, Some(Height(28)));
+    let both = page(2, 28);
+    assert_eq!(
+        both.blocks
+            .iter()
+            .map(|block| block.hash)
+            .collect::<Vec<_>>(),
+        [first[1], last[0]]
+    );
+    assert_eq!(both.older_height, Some(Height(1)));
+    assert_eq!(both.newer_height, Some(Height(29)));
+    let above = page(31, 31);
+    assert_eq!(above.current, vec![]);
+    assert_eq!(above.blocks[0].hash, last[3]);
+    assert_eq!(above.newer_height, None);
+    let max = page(u64::MAX, u64::MAX);
+    assert_eq!(max.older_height, Some(Height(31)));
+    assert_eq!(max.current, vec![]);
+    assert_eq!(max.blocks, vec![]);
+    assert_eq!(index.forks(None).older_height, Some(Height(2)));
+    assert_eq!(index.forks(None).newer_height, None);
+    index.mark_invalid(last[0]);
+    assert_eq!(
+        index
+            .forks(ForkRange::new(Height(3), Height(27)))
+            .newer_height,
+        None
+    );
+}
+
+#[test]
 fn forks_cap_is_exact_and_equal_heights_are_sorted_by_hash() {
     let mut index = chain_of(1);
     let genesis = index.genesis_hash();
@@ -278,7 +325,7 @@ fn forks_cap_is_exact_and_equal_heights_are_sorted_by_hash() {
     for nonce in 100..=164 {
         siblings.extend(extend(&mut index, genesis, 1, nonce, 1, false));
         siblings.sort();
-        let forks = index.forks();
+        let forks = index.forks(None);
         assert_eq!(forks.truncated, siblings.len() > 64);
         assert_eq!(
             forks
@@ -331,9 +378,9 @@ fn from_storage_rebuilds_blocks_and_main_chain() {
     assert_eq!(rebuilt.head(), index.head());
     assert_eq!(rebuilt.main_chain, index.main_chain);
     assert_eq!(rebuilt.blocks, index.blocks);
-    assert_eq!(rebuilt.forks(), index.forks());
+    assert_eq!(rebuilt.forks(None), index.forks(None));
     assert_eq!(
-        rebuilt.forks().blocks,
+        rebuilt.forks(None).blocks,
         vec![ForkBlock {
             height: Height(2),
             hash: side_hash,

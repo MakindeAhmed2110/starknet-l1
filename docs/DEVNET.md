@@ -222,17 +222,27 @@ the head is another block. `spq_getNetwork` and `spq_getBlock` name no head and 
 |---|---|---|
 | `spq_getNetwork` | none | `api_version`, `network_id`, `genesis_hash`, `schemes`, `tx_versions`, `block_interval_seconds`, `max_future_timestamp_seconds`, `funded_accounts`, `node_commit` and `delay_params` |
 | `spq_getHead` | none | `hash`, `height`, `timestamp`, `next_base_price` |
-| `spq_getForks` | none | `head` (hash and height), `blocks` (each with `height`, `hash`, `parent_hash`) and `truncated` |
+| `spq_getForks` | optional pair `from_height`, `to_height` | `head`, `current`, `blocks`, `older_height`, `newer_height`, `truncated` |
 | `spq_getAccount` | `address`, optional `at` | `head`, `address`, `exists`, `balance`, `nonce`, `policy_state` and `alert` |
 | `spq_submitTransaction` | `transaction`: the canonical encoding, as hex | `hash`, and `status`: `pool` or `included` |
 | `spq_getTransactionStatus` | `hash`, `at` | `head` and `inclusion`. A transaction outside the current chain returns `inclusion: null` and no other fields besides `head`. An inclusion gives `hash`, `height`, zero-based `position` and `depth`. The separate `delayed` field is null unless this transaction requested a delayed transfer. Otherwise it gives `release_at`, `outcome`, `reason` and `release_block` as described below. |
 | `spq_getBlock` | `block_id`, a string (hash, height in decimal or `"latest"`), optional `bodies`, `releases` and `raw` flags | `hash`, `height`, `parent_hash`, `timestamp`, `gas_used`, `base_price`, `reward_address`, `difficulty_target` (compact target as eight hex digits prefixed with `0x`), `tx_list_commitment`, `release_commitment` and `tx_entries`. An unknown block returns `null`. |
 
-**Forks.** At one head the node lists stored blocks outside its current chain, excluding
-known-invalid blocks. They may still await state validation. Heights start at the greater of
-zero and the head height minus 19 and include taller competing branches. The node returns
-the first 64 blocks in ascending height then hash order and sets `truncated` if more qualify.
-Match the head hash before combining with current blocks. The set can change even at the
+**Forks.** Supply both heights as decimal strings for an inclusive range of 1 to 256
+heights, for example `{"from_height":"200","to_height":"300"}`. A missing bound, reversed
+range or larger request returns `-32602` (`Invalid params`) with the reason in `error.data`.
+Omit both for the latest 20 heights (or back to genesis), including taller competing
+branches. An explicit range applies to both chains and may extend above the head.
+
+One read returns the head hash and height, the current chain in ascending height order
+(`current`) and up to 64 stored competing blocks in ascending height then hash order
+(`blocks`). Both lists contain only `height`, `hash` and `parent_hash`. Known-invalid
+blocks are excluded. Competing blocks may still await state validation. `truncated` is
+true if more competing blocks matched. The nearest heights with competing blocks below
+and above the requested interval are `older_height` and `newer_height`, each null if
+there is none. These refer to the whole interval even when the result is truncated.
+
+Match the head hash before combining reads. The competing blocks can change even at the
 same head. Use `spq_getBlock` by hash for details. This snapshot covers only this node's
 view and cannot establish which branch was previously current.
 

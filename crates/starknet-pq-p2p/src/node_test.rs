@@ -5164,7 +5164,7 @@ fn a_fork_that_fails_state_validation_is_abandoned_for_the_old_chain() {
     assert!(node.chain().is_invalid(side_b.hash()));
     assert!(node.chain().is_invalid(side_c.hash()));
     assert!(!node.chain().is_invalid(side_a.hash()));
-    let forks = node.chain().forks();
+    let forks = node.chain().forks(None);
     assert_eq!(forks.head.hash, block_b.hash());
     assert_eq!(forks.blocks.len(), 1);
     assert_eq!(forks.blocks[0].hash, side_a.hash());

@@ -44,7 +44,10 @@ impl From<ChainHead> for HeadRef {
 #[derive(Clone, Serialize)]
 pub struct ForksResult {
     head: HeadRef,
+    current: Vec<ForkBlockResult>,
     blocks: Vec<ForkBlockResult>,
+    older_height: Option<Height>,
+    newer_height: Option<Height>,
     truncated: bool,
 }
 
@@ -52,25 +55,18 @@ impl From<Forks> for ForksResult {
     fn from(forks: Forks) -> Self {
         let Forks {
             head,
+            current,
             blocks,
+            older_height,
+            newer_height,
             truncated,
         } = forks;
         Self {
             head: head.into(),
-            blocks: blocks
-                .into_iter()
-                .map(
-                    |ForkBlock {
-                         height,
-                         hash,
-                         parent_hash,
-                     }| ForkBlockResult {
-                        height,
-                        hash,
-                        parent_hash,
-                    },
-                )
-                .collect(),
+            current: current.into_iter().map(ForkBlockResult::from).collect(),
+            blocks: blocks.into_iter().map(ForkBlockResult::from).collect(),
+            older_height,
+            newer_height,
             truncated,
         }
     }
@@ -81,6 +77,21 @@ struct ForkBlockResult {
     height: Height,
     hash: BlockHash,
     parent_hash: BlockHash,
+}
+
+impl From<ForkBlock> for ForkBlockResult {
+    fn from(block: ForkBlock) -> Self {
+        let ForkBlock {
+            height,
+            hash,
+            parent_hash,
+        } = block;
+        Self {
+            height,
+            hash,
+            parent_hash,
+        }
+    }
 }
 
 /// The result of `spq_getHead`.

@@ -4,9 +4,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
+use std::ops::Bound::{Excluded, Unbounded};
 
 use crate::block::BlockHeader;
-use crate::hash::BlockHash;
+use crate::hash::{BlockHash, DIGEST_BYTES};
 use crate::storage::{BlockStatus, ChainHead, Storage, StoredHeader};
 use crate::units::Height;
 
@@ -56,7 +57,24 @@ const FORK_WINDOW: u64 = 20;
 /// Maximum number of side blocks returned in a single snapshot.
 const MAX_FORK_BLOCKS: usize = 64;
 
-/// The parent link of a stored block outside the current chain.
+/// Maximum number of consecutive heights in an explicit query.
+const MAX_FORK_HEIGHTS: u64 = 256;
+
+/// Inclusive bounds for a single read of the explorer index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForkRange {
+    first: Height,
+    last: Height,
+}
+
+impl ForkRange {
+    /// Returns `None` for reversed bounds or more than 256 heights.
+    pub fn new(first: Height, last: Height) -> Option<Self> {
+        (first <= last && last - first < MAX_FORK_HEIGHTS).then_some(Self { first, last })
+    }
+}
+
+/// A stored block and the parent link that identifies its branch.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ForkBlock {
     pub height: Height,
@@ -64,11 +82,15 @@ pub struct ForkBlock {
     pub parent_hash: BlockHash,
 }
 
-/// Recent competing blocks at one head. Their state may still be unchecked.
+/// The current chain and its competitors at one head. Side blocks may still await state validation.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Forks {
     pub head: ChainHead,
+    pub current: Vec<ForkBlock>,
     pub blocks: Vec<ForkBlock>,
+    /// Nearest heights with competing blocks strictly outside the requested interval.
+    pub older_height: Option<Height>,
+    pub newer_height: Option<Height>,
     pub truncated: bool,
 }
 
@@ -223,27 +245,57 @@ impl ChainIndex {
         }
     }
 
-    /// Side blocks by height then hash, including taller branches with less work.
-    pub fn forks(&self) -> Forks {
-        // At genesis there are fewer than FORK_WINDOW heights.
-        let first = self
-            .head
-            .height
-            .minus(FORK_WINDOW - 1)
-            .unwrap_or(Height::GENESIS);
-        let mut entries = self.side_blocks.range((first, BlockHash::default())..);
+    /// With no range, return the most recent 20 heights including taller competing
+    /// branches. Explicit ranges restrict both chains, even above the current head.
+    pub fn forks(&self, range: Option<ForkRange>) -> Forks {
+        let (first, last) = match range {
+            Some(range) => (range.first, range.last),
+            None => (
+                self.head
+                    .height
+                    .minus(FORK_WINDOW - 1)
+                    .unwrap_or(Height::GENESIS),
+                Height(u64::MAX),
+            ),
+        };
+        let start = (first, BlockHash::default());
+        let end = (last, BlockHash::from([u8::MAX; DIGEST_BYTES]));
+        let mut entries = self.side_blocks.range(start..=end);
+        let block = |hash| {
+            let header = &self.blocks[&hash].header;
+            ForkBlock {
+                height: header.height,
+                hash,
+                parent_hash: header.parent_hash,
+            }
+        };
+        let current = (first.0..=last.min(self.head.height).0)
+            .map(|height| {
+                block(
+                    self.main_chain_at(Height(height))
+                        .expect("each current height is indexed"),
+                )
+            })
+            .collect();
         let blocks = entries
             .by_ref()
             .take(MAX_FORK_BLOCKS)
-            .map(|&(height, hash)| ForkBlock {
-                height,
-                hash,
-                parent_hash: self.blocks[&hash].header.parent_hash,
-            })
+            .map(|&(_, hash)| block(hash))
             .collect();
         Forks {
             head: self.head,
+            current,
             blocks,
+            older_height: self
+                .side_blocks
+                .range(..start)
+                .next_back()
+                .map(|entry| entry.0),
+            newer_height: self
+                .side_blocks
+                .range((Excluded(end), Unbounded))
+                .next()
+                .map(|entry| entry.0),
             truncated: entries.next().is_some(),
         }
     }

@@ -463,3 +463,43 @@ describe("Explorer search", () => {
     expect(screen.queryByText("Current policy")).toBeNull();
   });
 });
+
+it("scrolls past the live window with bounded ranges, selects an older block and returns to latest", async () => {
+  const blocks = Array.from({ length: 106 }, (_, height) => ({
+    ...oldHeadBlock, height, hash: "block-" + height, parentHash: "block-" + (height - 1),
+  }));
+  const latest = { ...head, hash: "block-105", height: 105 };
+  const recent = blocks.slice(-20);
+  const forks = vi.fn(async ({ fromHeight, toHeight }: { fromHeight: number; toHeight: number }) => ({
+    current: blocks.slice(fromHeight, toHeight + 1), blocks: [], head: latest, truncated: false,
+    olderHeight: null, newerHeight: null,
+  }));
+  const onSelect = vi.fn();
+  render(<ChainPanel
+    {...controls} api={{ ...controls.api, forks }} head={latest} now={1_000_000} window={recent}
+    summary={summarize(recent, undefined)} held={new Map(recent.map(block => [block.height, block]))}
+    targetSecs={10} blockGasLimit={undefined} selectedHeight={undefined} onSelect={onSelect}
+    me={undefined} myHashes={new Set()}
+  />);
+  expect(forks).not.toHaveBeenCalled();
+  const list = screen.getByRole("region", { name: "Block history" });
+  Object.defineProperties(list, { clientHeight: { value: 400 }, scrollHeight: { value: 900 } });
+  fireEvent.scroll(list, { target: { scrollTop: 498 } });
+  await screen.findByText("#66");
+  expect(forks).toHaveBeenCalledWith({ fromHeight: 66, toHeight: 105 });
+  fireEvent.click(screen.getByText("#66"));
+  expect(onSelect).toHaveBeenCalledWith(66);
+  for (const height of [46, 26, 6, 0]) {
+    fireEvent.click(screen.getByText("Older blocks"));
+    await screen.findByText("#" + height);
+  }
+  expect(list.querySelectorAll("[data-height]")).toHaveLength(80);
+  expect(screen.queryByText("Older blocks")).toBeNull();
+  fireEvent.scroll(list, { target: { scrollTop: 0 } });
+  await screen.findByText("#99");
+  expect(forks).toHaveBeenLastCalledWith({ fromHeight: 20, toHeight: 99 });
+  fireEvent.click(screen.getByRole("button", { name: "Show latest blocks" }));
+  expect(onSelect).toHaveBeenLastCalledWith(undefined);
+  expect(list.querySelectorAll("[data-height]")).toHaveLength(20);
+  expect(screen.getByText("#105")).toBeDefined();
+});

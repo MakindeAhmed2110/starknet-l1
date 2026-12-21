@@ -21,7 +21,7 @@ use tracing::debug;
 
 use crate::api_error::{ApiError, Role};
 use crate::hex_param::{DigestParam, from_hex};
-use crate::method_params::{AccountParams, BlockParams, StatusParams, SubmitParams};
+use crate::method_params::{AccountParams, BlockParams, ForkParams, StatusParams, SubmitParams};
 use crate::method_results::{
     AccountResult, BlockResult, ForksResult, HeadResult, StatusName, SubmitResult, TxStatusResult,
 };
@@ -31,7 +31,7 @@ use crate::network_info::NetworkInfo;
 const GET_NETWORK: &str = "spq_getNetwork";
 /// The head and the next block's base price.
 const GET_HEAD: &str = "spq_getHead";
-/// Recent competing blocks at one head.
+/// The current chain and competing blocks at one head.
 const GET_FORKS: &str = "spq_getForks";
 /// An account's record and policy state at one head.
 const GET_ACCOUNT: &str = "spq_getAccount";
@@ -79,8 +79,9 @@ pub fn rpc_module(
     )?;
     module.register_async_method(
         GET_FORKS,
-        |_params: Params<'static>, context, _| async move {
-            let forks = context.node.forks().await.map_err(ApiError::from)?;
+        |params: Params<'static>, context, _| async move {
+            let range = params.parse::<ForkParams>()?.range;
+            let forks = context.node.forks(range).await.map_err(ApiError::from)?;
             Ok::<_, ErrorObjectOwned>(ForksResult::from(forks))
         },
     )?;

@@ -21,7 +21,12 @@ browser's storage, and must never touch anything of value.
   transaction has no known inclusion yet. For a delayed transfer, the countdown
   starts once the node reports its earliest release. The progress bar measures
   time from the inclusion block when the wallet has that exact block available.
-- **Block explorer.** Choose **Block** to browse the last 20 blocks. Search by height
+- **Block explorer.** Choose **Block** and scroll **Recent blocks** to load earlier
+  heights. **List** shows hashes for older blocks without cached transaction data.
+  **Forks** draws the current chain and any competing blocks known to this node.
+  Use the arrows to jump between forks and **Latest** to return to the head.
+  A partial view means the node found more than 64 competing blocks in the range.
+  Search by height
   (`42` or `#42`), a full `0x` block hash or `latest`. **Network stats** shows pace,
   throughput and fill. Open **Block details** for gas, timing and identifiers. Transactions
   appear five at a time, yours first. Expand a transaction for recipients, fees and metadata.

@@ -13,15 +13,22 @@ const d = { height: 13, hash: hash(14), parentHash: c.hash };
 describe("fork snapshots", () => {
   const head = { height: "11", hash: hash(15) };
   const block = { height: "11", hash: a.hash, parent_hash: parent.hash };
-  const snapshot = { head, blocks: [block], truncated: false };
+  const current = { ...block, hash: head.hash };
+  const snapshot = { head, current: [current], blocks: [block], truncated: false, older_height: "4", newer_height: null };
+  const range = { fromHeight: 11, toHeight: 11 };
 
   it("reads decimal heights and parent links and enforces the response limit", () => {
-    expect(parseForks(snapshot)).toEqual({ head: { ...head, height: 11 }, blocks: [a], truncated: false });
-    expect(parseForks({ ...snapshot, blocks: Array(64).fill(block) }).blocks).toHaveLength(64);
+    expect(parseForks(snapshot, range)).toEqual({
+      head: { ...head, height: 11 }, current: [{ ...a, hash: head.hash }], blocks: [a], truncated: false,
+      olderHeight: 4, newerHeight: null,
+    });
+    expect(parseForks({ ...snapshot, blocks: Array(64).fill(block) }, range).blocks).toHaveLength(64);
     for (const invalid of [
+      { current: [] }, { current: [block] }, { current: Array(257).fill(current) },
+      { older_height: "11" }, { newer_height: "11" }, { blocks: [{ ...block, height: "12" }] },
       { blocks: Array(65).fill(block) }, { truncated: 1 }, { head: { ...head, hash: "0x00" } },
       { blocks: [{ ...block, height: "-1" }] }, { blocks: [{ ...block, parent_hash: undefined }] },
-    ]) expect(() => parseForks({ ...snapshot, ...invalid })).toThrow(NodeApiError);
+    ]) expect(() => parseForks({ ...snapshot, ...invalid }, range)).toThrow(NodeApiError);
   });
 
   it("keeps taller branches and shares nested parents without attaching by height", () => {

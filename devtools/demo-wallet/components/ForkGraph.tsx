@@ -1,114 +1,70 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { CHAIN_WINDOW, POLL_MS } from "@/lib/chain";
-import { forkPaths } from "@/lib/forks";
-import type { ForkBlock, Forks, Head, NodeApi } from "@/lib/nodeApi";
+import { useLayoutEffect, useRef, useState } from "react";
+import type { ForkBlock, Head } from "@/lib/nodeApi";
 import { ExplorerLink } from "./ExplorerLink";
+import { HistoryRows } from "./HistoryRows";
 import { MiniButton } from "./Icons";
+import type { BlockHistory } from "./useBlockHistory";
 
 interface Props {
-  api: Pick<NodeApi, "forks">;
+  history: BlockHistory;
   head: Head | undefined;
-  current: ForkBlock[];
   selected: string | undefined;
 }
 
-export function ForkGraph({ api, head, current, selected }: Props) {
-  const [snapshot, setSnapshot] = useState<Forks | null>();
-  const [branch, setBranch] = useState<{ end: string; selected?: string }>();
-  const headHash = head?.hash;
+export function ForkGraph({ history, head, selected }: Props) {
+  const { snapshot, current, scroller } = history;
+  const [branch, setBranch] = useState<{ end: string | number; selected?: string }>();
+  const initial = useRef(true);
+  const target = useRef<string | undefined>(undefined);
+  const paths = history.paths;
+  const selectedSide = snapshot?.blocks.find(block => block.hash === selected)?.hash;
+  const preferred = branch && (!selectedSide || branch.selected === selectedSide) ? branch.end : selectedSide;
+  const index = Math.max(0, paths.findIndex(path => path.some(block =>
+    typeof preferred === "number" ? block.height === preferred : block.hash === preferred)));
+  const active = paths[index];
 
-  // Side blocks may arrive or fail validation while the current head stays put.
-  useEffect(() => {
-    setSnapshot(undefined);
-    if (!headHash) return;
-    let live = true;
-    let reading = false;
-    async function refresh() {
-      if (reading || document.hidden) return;
-      reading = true;
-      try {
-        const result = await api.forks();
-        if (live) setSnapshot(result);
-      } catch {
-        if (live) setSnapshot(null);
-      } finally {
-        reading = false;
-      }
-    }
-    void refresh();
-    const timer = setInterval(refresh, POLL_MS);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      live = false;
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [api, headHash]);
-
-  const notice = (text: string) => <p role="status" className="hint fork-notice">{text}</p>;
-  if (snapshot === null) return notice("Forks unavailable");
-  const oldest = current[0];
-  if (!snapshot || !head || !oldest || current.at(-1)?.hash !== head.hash ||
-      current.length !== Math.min(head.height + 1, CHAIN_WINDOW) ||
-      snapshot.head.hash !== head.hash || snapshot.head.height !== head.height) {
-    return notice("Updating…");
-  }
-  let paths: ForkBlock[][];
-  try {
-    paths = forkPaths(snapshot.blocks, current);
-  } catch {
-    return notice("Forks unavailable");
-  }
-  if (!paths.length) return notice("No competing blocks in this view");
-  // Stay on the chosen branch as more blocks extend it.
-  const selectedSide = snapshot.blocks.find(block => block.hash === selected)?.hash;
-  const preferred = branch && branch.selected === selectedSide ? branch.end : selectedSide;
-  const index = Math.max(0, paths.findIndex(path => path.some(block => block.hash === preferred)));
-  const choose = (at: number) => setBranch({ end: paths[at]![0]!.hash, selected: selectedSide });
-  return (
-    <div className="fork-graph">
-      {paths.length > 1 && (
-        <div className="fork-picker">
-          <MiniButton name="left" label="Previous branch" disabled={index === 0} onClick={() => choose(index - 1)} />
-          <span className="hint" aria-live="polite">Branch {index + 1} of {paths.length}</span>
-          <MiniButton name="right" label="Next branch" disabled={index === paths.length - 1} onClick={() => choose(index + 1)} />
-        </div>
-      )}
-      {snapshot.truncated && notice("Partial view")}
-      <div className="fork-row fork-labels"><span>Height</span><span>Current</span><span>Other branch</span></div>
-      <ForkRows path={paths[index]!} current={current} selected={selected} />
-    </div>
-  );
-}
-
-function ForkRows({ path, current, selected }: Pick<Props, "current" | "selected"> & { path: ForkBlock[] }) {
-  const scroller = useRef<HTMLDivElement>(null);
-  const head = current.at(-1)!;
-  const oldest = current[0]!;
-  const end = path[0]!;
-  // A short fork can be many rows below the head. Reveal it on first display
-  // or branch change without resetting manual scroll on every refresh.
+  // Reveal the first fork when opening the graph, then respect manual scrolling.
   useLayoutEffect(() => {
+    if (!snapshot || history.loading) return;
     const list = scroller.current;
-    const focus = list?.querySelector<HTMLElement>(".fork-node.other.selected") ??
-      list?.querySelector<HTMLElement>(".fork-node.other");
-    if (list && focus) {
-      const offset = focus.getBoundingClientRect().top - list.getBoundingClientRect().top;
-      list.scrollTop += offset - list.clientHeight / 3;
+    if (!list) return;
+    const hash = target.current ?? (initial.current && !history.range ? active?.[0]?.hash : undefined);
+    initial.current = false;
+    target.current = undefined;
+    if (!hash) return;
+    const row = Array.from(list.querySelectorAll<HTMLElement>(".fork-node.other")).find(node => node.title === hash);
+    if (row) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - list.clientHeight / 3;
+  }, [snapshot, history.loading, history.range, active, scroller]);
+
+  function choose(at: number, outside: number | null | undefined) {
+    const end = paths[at]?.[0];
+    if (end) {
+      target.current = end.hash;
+      setBranch({ end: end.hash, selected });
+    } else if (outside != null) {
+      setBranch({ end: outside, selected });
+      history.jump(outside);
     }
-  }, [end.hash, selected]);
+  }
 
-  const first = path.at(-1)!;
-  const shared = current.find(block => block.hash === first.parentHash) ??
-    (oldest.parentHash === first.parentHash ? { height: oldest.height - 1, hash: first.parentHash } : undefined);
-  const side = new Map(path.map(block => [block.height, block]));
+  const older = snapshot?.olderHeight;
+  const newer = snapshot?.newerHeight;
+  // Show independent forks together. When branches overlap, the picker decides
+  // which path occupies the second lane.
+  const side = new Map<number, ForkBlock>();
+  for (const path of active ? [active, ...paths] : paths) {
+    if (!path.some(block => side.has(block.height))) {
+      for (const block of path) side.set(block.height, block);
+    }
+  }
   const main = new Map(current.map(block => [block.height, block.hash]));
-  if (shared) main.set(shared.height, shared.hash);
-  const heights = [...new Set([...main.keys(), ...side.keys()])]
-    .filter(height => !shared || height >= shared.height).sort((a, b) => b - a);
-
+  const first = current[0];
+  if (first && first.height > 0 && side.get(first.height)?.parentHash === first.parentHash) {
+    main.set(first.height - 1, first.parentHash);
+  }
+  const heights = [...new Set([...main.keys(), ...side.keys()])].sort((a, b) => b - a);
   function node(hash: string | undefined, other = false) {
     if (!hash) return <span />;
     return (
@@ -121,22 +77,41 @@ function ForkRows({ path, current, selected }: Pick<Props, "current" | "selected
   }
 
   return (
-    <div className="fork-scroll" ref={scroller}>
-      {heights.map(height => {
-        const joined = height === shared?.height;
-        return (
-          <div className="fork-row" key={height}>
-            <div className="num">#{height}{height === head.height && <small>Head</small>}</div>
-            <div className="fork-lanes">
-              {main.has(height + 1) && main.has(height) && <i className="fork-line" />}
-              {side.has(height + 1) && <i className={"fork-line other" + (joined ? " join" : "")} />}
-              {node(main.get(height))}
-              {joined ? <span className="hint">Shared parent</span> : node(side.get(height)?.hash, true)}
+    <div className="fork-graph">
+      {snapshot && !history.failed && (
+        <div className="fork-picker">
+          <MiniButton name="left" label="Previous fork" disabled={history.loading || (index + 1 >= paths.length && older == null)}
+            onClick={() => choose(index + 1, older)} />
+          <span className="hint" aria-live="polite">
+            {history.loading ? "Updating…" : paths.length ? `Branch ${index + 1} of ${paths.length}` : "No forks in view"}
+          </span>
+          <MiniButton name="right" label="Next fork" disabled={history.loading || (index === 0 && newer == null)}
+            onClick={() => choose(index - 1, newer)} />
+        </div>
+      )}
+      {snapshot?.truncated && <p className="hint fork-notice" role="status">Partial view</p>}
+      <div className="fork-row fork-labels"><span>Height</span><span>Current</span><span>Other branch</span></div>
+      <HistoryRows history={history} forks>
+        {heights.map(height => {
+          const child = side.get(height + 1);
+          const joined = child && child.parentHash === main.get(height);
+          const linked = child && child.parentHash === side.get(height)?.hash;
+          const other = side.get(height);
+          return (
+            <div className="fork-row" key={height} data-height={height}>
+              <div className="num">#{height}{height === head?.height && main.get(height) === head.hash && <small>Head</small>}</div>
+              <div className="fork-lanes">
+                {main.has(height + 1) && main.has(height) && <i className="fork-line" />}
+                {(linked || joined) && <i className={"fork-line other" + (joined ? " join" : "")} />}
+                {node(main.get(height))}
+                {joined && !other ? <span className="hint">Shared parent</span> : node(other?.hash, true)}
+              </div>
             </div>
-          </div>
-        );
-      })}
-      {!shared && <p className="hint fork-notice">Starts before this view</p>}
+          );
+        })}
+        {first && side.has(first.height) && !main.has(first.height - 1) &&
+          <p className="hint fork-notice">Starts before this view</p>}
+      </HistoryRows>
     </div>
   );
 }

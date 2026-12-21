@@ -351,7 +351,19 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     let genesis_head = json!({"hash": genesis_hash, "height": "0"});
     assert_eq!(
         result(api, "spq_getForks", json!({})).await,
-        json!({"head": genesis_head, "blocks": [], "truncated": false})
+        json!({"head": genesis_head, "blocks": [], "truncated": false,
+            "current":[{"hash":genesis_hash, "height":"0", "parent_hash":format!("0x{:064x}", 0)}],
+            "older_height":null, "newer_height":null})
+    );
+    assert_eq!(
+        result(
+            api,
+            "spq_getForks",
+            json!({"from_height":"1","to_height":"256"})
+        )
+        .await,
+        json!({"head": genesis_head, "blocks": [], "current":[], "truncated": false,
+            "older_height":null, "newer_height":null})
     );
     let before = result(api, "spq_getAccount", json!({"address": payer})).await;
     assert_eq!(
@@ -865,6 +877,11 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         ),
         ("spq_getAccount", json!({})),
         ("spq_getTransactionStatus", json!({"hash": 7})),
+        ("spq_getForks", json!({"from_height":"0"})),
+        ("spq_getForks", json!({"to_height":"9"})),
+        ("spq_getForks", json!({"from_height":1,"to_height":"2"})),
+        ("spq_getForks", json!({"from_height":null,"to_height":null})),
+        ("spq_getForks", json!({"height":"3"})),
         ("spq_getBlock", json!({"block_id": "newest"})),
         ("spq_getBlock", json!({"block_id": -1})),
         ("spq_submitTransaction", json!({"transaction": "0xabc"})),
@@ -872,10 +889,34 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     ] {
         let (code, message, data) = error(api, method, params.clone()).await;
         assert_eq!(code, -32602, "{method} {params}");
+        if method == "spq_getForks" {
+            assert_eq!(
+                data,
+                json!(
+                    "expected no parameters or only from_height and to_height as decimal strings"
+                )
+            );
+        }
         if method == "spq_submitTransaction" {
             assert_eq!(message, "Invalid params");
             assert_eq!(data, Value::Null);
         }
+    }
+    for (first, last, reason) in [
+        ("0", "256", "expected 1 to 256 heights in ascending order"),
+        ("2", "1", "expected 1 to 256 heights in ascending order"),
+        ("01", "2", "expected a canonical decimal height"),
+        (
+            "0",
+            "18446744073709551616",
+            "expected a canonical decimal height",
+        ),
+    ] {
+        let params = json!({"from_height": first, "to_height": last});
+        assert_eq!(
+            error(api, "spq_getForks", params).await,
+            (-32602, "Invalid params".to_string(), json!(reason))
+        );
     }
     assert_eq!(error(api, "spq_getBalance", json!({})).await.0, -32601);
     let unparsable = http(api, "POST", "/v0", &[], Some("{not json")).await;

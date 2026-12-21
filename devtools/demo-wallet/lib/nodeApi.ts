@@ -9,6 +9,7 @@
  * names, and a logical key as its slots.
  */
 
+import { CHAIN_WINDOW } from "./chain";
 import { networkSchemes, schemeTag } from "./networkSchemes.mjs";
 import type { PolicyView, KeySlot, Triplet } from "./signer/protocol";
 
@@ -62,7 +63,15 @@ export interface Head {
 
 export type ForkBlock = Pick<BlockInfo, "hash" | "height" | "parentHash">;
 
+export interface ForkRange {
+  fromHeight: number;
+  toHeight: number;
+}
+
 export interface Forks {
+  current: ForkBlock[];
+  olderHeight: number | null;
+  newerHeight: number | null;
   head: Pick<Head, "hash" | "height">;
   blocks: ForkBlock[];
   truncated: boolean;
@@ -421,8 +430,9 @@ export class NodeApi {
     return parseSubmit(outcome.result);
   }
 
-  async forks(): Promise<Forks> {
-    return parseForks(await this.call("spq_getForks", undefined));
+  async forks(range?: ForkRange): Promise<Forks> {
+    const params = range && { from_height: String(range.fromHeight), to_height: String(range.toHeight) };
+    return parseForks(await this.call("spq_getForks", params), range);
   }
 
   /** Exact lookup, kept separate from the current chain since a hash can name another branch. */
@@ -887,8 +897,9 @@ function parseDelayParams(value: unknown): DelayParams {
 }
 
 const MAX_FORK_BLOCKS = 64;
+const MAX_FORK_HEIGHTS = 256;
 
-export function parseForks(value: unknown): Forks {
+export function parseForks(value: unknown, range?: ForkRange): Forks {
   const record = asRecord(value, "forks");
   const head = asRecord(record.head, "forks head");
   function hash(value: unknown): string {
@@ -897,19 +908,33 @@ export function parseForks(value: unknown): Forks {
     return text;
   }
   if (typeof record.truncated !== "boolean") throw new NodeApiError(-32603, "Missing truncation flag.", value);
-  const blocks = cappedList(record.blocks, "competing blocks", MAX_FORK_BLOCKS, (entry) => {
-    const block = asRecord(entry, "competing block");
+  function readBlock(entry: unknown): ForkBlock {
+    const block = asRecord(entry, "block");
     return {
       height: asDecimalNumber(block.height, "block height"),
       hash: hash(block.hash),
       parentHash: hash(field(block, "parentHash")),
     };
-  });
-  return {
-    head: { height: asDecimalNumber(head.height, "head height"), hash: hash(head.hash) },
-    blocks,
-    truncated: record.truncated,
-  };
+  }
+  const height = asDecimalNumber(head.height, "head height");
+  const headHash = hash(head.hash);
+  const first = range?.fromHeight ?? Math.max(0, height - CHAIN_WINDOW + 1);
+  const last = range?.toHeight ?? Number.MAX_SAFE_INTEGER;
+  const current = cappedList(record.current, "current blocks", MAX_FORK_HEIGHTS, readBlock);
+  const blocks = cappedList(record.blocks, "competing blocks", MAX_FORK_BLOCKS, readBlock);
+  const neighbor = (value: unknown) => value === null ? null : asDecimalNumber(value, "neighboring fork height");
+  const olderHeight = neighbor(field(record, "olderHeight"));
+  const newerHeight = neighbor(field(record, "newerHeight"));
+  if (current.length !== Math.max(0, Math.min(last, height) - first + 1) ||
+      current.some((block, i) => block.height !== first + i ||
+        (i > 0 && block.parentHash !== current[i - 1]!.hash) ||
+        (block.height === height && block.hash !== headHash)) ||
+      new Set(current.map(block => block.hash)).size !== current.length ||
+      blocks.some(block => block.height < first || block.height > last) ||
+      (olderHeight !== null && olderHeight >= first) || (newerHeight !== null && newerHeight <= last)) {
+    throw new NodeApiError(-32603, "Inconsistent fork range.", value);
+  }
+  return { head: { height, hash: headHash }, current, blocks, olderHeight, newerHeight, truncated: record.truncated };
 }
 
 export function parseHead(value: unknown): Head {
