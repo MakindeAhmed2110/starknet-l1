@@ -4798,6 +4798,8 @@ fn an_announced_block_with_an_unknown_parent_starts_a_header_request() {
 #[test]
 fn a_peer_that_never_answers_a_header_request_is_dropped_and_mining_resumes() {
     let mut node = node_with(with_producer(funded(&[(1, FUNDS)])));
+    // A pool calls: the node builds templates until no call comes for a while.
+    node.request_template(NOW);
     let timeout = node.config().request_timeout_secs;
     node.tick(NOW);
     node.drain_actions();
@@ -4831,6 +4833,8 @@ fn a_peer_that_never_answers_a_header_request_is_dropped_and_mining_resumes() {
 #[test]
 fn a_silent_peer_after_a_block_with_an_unknown_parent_is_dropped_and_mining_resumes() {
     let mut node = node_with(with_producer(funded(&[(1, FUNDS)])));
+    // A pool calls: the node builds templates until no call comes for a while.
+    node.request_template(NOW);
     let timeout = node.config().request_timeout_secs;
     let peer = pool_peer(&mut node, 1);
     node.tick(NOW);
@@ -4864,6 +4868,8 @@ fn a_silent_peer_after_a_block_with_an_unknown_parent_is_dropped_and_mining_resu
 #[test]
 fn a_peer_that_answers_headers_but_never_the_hash_lists_is_dropped() {
     let mut node = node_with(with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])));
+    // A pool calls: the node builds templates until no call comes for a while.
+    node.request_template(NOW);
     let timeout = node.config().request_timeout_secs;
     let genesis = node.head().hash;
     let (blocks, _, _) = three_blocks(genesis);
@@ -4970,6 +4976,8 @@ fn a_pending_block_is_forgotten_and_its_held_transactions_released() {
 #[test]
 fn a_header_sync_paused_behind_blocks_the_peer_announced_resumes_and_then_times_out() {
     let mut node = node_with(with_producer(funded(&[(1, FUNDS)])));
+    // A pool calls: the node builds templates until no call comes for a while.
+    node.request_template(NOW);
     let config = node.config().clone();
     node.tick(NOW);
     node.drain_actions();
@@ -5600,6 +5608,8 @@ pub(super) fn tx_hashes_reply(blocks: &[RelayedBlock]) -> Message {
 #[test]
 fn a_new_node_syncs_headers_then_hash_lists_then_transactions() {
     let mut node = node_with(with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])));
+    // A pool calls: the node builds templates until no call comes for a while.
+    node.request_template(NOW);
     let bystander = pool_peer(&mut node, 2);
     let genesis = node.head().hash;
     let (blocks, first_tx, third_tx) = three_blocks(genesis);
@@ -6667,16 +6677,20 @@ fn a_header_sync_whose_blocks_age_out_ends_and_the_node_mines_again() {
 
     // The transactions never come and the blocks are forgotten by age, as an announced block
     // would be. Nothing of the sync is left: it ends, with no disconnect and no new request,
-    // and the producer builds on its head again.
+    // and the node builds on its head again for the next mining call.
     let forgotten_at = NOW + config.pending_forget_intervals * config.block_interval_secs + 1;
     node.tick(forgotten_at);
     let actions = node.drain_actions();
     assert!(node.pending().is_empty());
     assert_eq!(disconnects(&actions), vec![]);
     assert!(node.is_synced());
+    let head = node.head().hash;
     assert_eq!(
-        node.template().unwrap().header.parent_hash,
-        node.head().hash
+        node.request_template(forgotten_at)
+            .unwrap()
+            .header
+            .parent_hash,
+        head
     );
     assert!(
         !messages_to(&actions, source)
@@ -8247,6 +8261,8 @@ fn a_winning_candidate_restores_its_signers_after_a_different_copy_is_resubmitte
         SubmitOutcome::Pool
     );
     let later = NOW + 2 + node.config().pool_tx_ttl_secs;
+    // The pool keeps calling, so the node keeps its candidates on the same head.
+    node.request_template(later - 1);
     node.tick(later);
     assert_eq!(
         node.submit_transaction(other.clone(), later),
@@ -8307,10 +8323,82 @@ fn candidates_and_proofs_are_refused_from_the_moment_a_sync_starts() {
     assert_eq!(node.storage().aux_pow(candidate.block_hash), None);
 }
 
-/// A producing node with accounts 1, 2 and 3 funded, and its first template taken.
+/// How long after its last mining call a node of [`config`] stops producing.
+fn idle_production_secs(node: &TestNode) -> u64 {
+    IDLE_PRODUCTION_INTERVALS * node.config().block_interval_secs
+}
+
+#[test]
+fn a_node_nobody_calls_builds_no_template_and_the_first_call_gets_one() {
+    let mut node = node_with(with_producer(funded(&[(1, FUNDS)])));
+    let peer = pool_peer(&mut node, 1);
+    node.tick(NOW);
+    assert!(node.template().is_none());
+    // A new head is no reason to build either.
+    let block = block_on(node.head().hash, &[], 1);
+    let head = announce_as_head(&mut node, peer, block);
+    node.tick(NOW + 1);
+    assert!(node.template().is_none());
+
+    // The first call is answered at once, on the head.
+    let now = NOW + 2;
+    let template = node.request_template(now).unwrap().clone();
+    assert_eq!(template.header.parent_hash, head);
+    assert_eq!(node.template(), Some(&template));
+    // And so is the first candidate a pool asks for.
+    let mut fresh = node_with(with_producer(funded(&[(1, FUNDS)])));
+    let candidate = fresh.candidate_for(address(50), NOW).unwrap();
+    assert_eq!(candidate.header.parent_hash, fresh.head().hash);
+}
+
+#[test]
+fn production_stops_at_the_idle_bound_after_the_last_call_and_starts_on_the_next() {
+    let mut node = node_with(with_producer(funded(&[(1, FUNDS)])));
+    let peer = pool_peer(&mut node, 1);
+    let idle_secs = idle_production_secs(&node);
+    let candidate = node.candidate_for(address(50), NOW).unwrap();
+
+    // Within the bound the node goes on producing: a new head gets a template of its own.
+    node.tick(NOW + idle_secs - 1);
+    let block = block_on(node.head().hash, &[], 1);
+    let head = announce_as_head(&mut node, peer, block);
+    assert_eq!(node.template().unwrap().header.parent_hash, head);
+
+    // At the bound it stops: no template, no candidate, and a new head builds nothing.
+    node.tick(NOW + idle_secs);
+    assert!(node.template().is_none());
+    assert!(node.address_candidate(candidate.block_hash).is_none());
+    let block = block_on(head, &[], 2);
+    let head = announce_as_head(&mut node, peer, block);
+    assert!(node.template().is_none());
+
+    // The next call starts it again, on the head.
+    let later = NOW + idle_secs + 1;
+    let candidate = node.candidate_for(address(50), later).unwrap();
+    assert_eq!(candidate.header.parent_hash, head);
+    assert!(node.template().is_some());
+}
+
+#[test]
+fn a_proof_handed_in_is_a_mining_call_even_when_refused() {
+    let mut node = node_with(with_producer(funded(&[(1, FUNDS)])));
+    let idle_secs = idle_production_secs(&node);
+    let candidate = node.candidate_for(address(50), NOW).unwrap();
+    let handed_in_at = NOW + idle_secs - 1;
+    assert!(matches!(
+        node.aux_proof_submitted(candidate.block_hash, &[0; 3], handed_in_at),
+        Err(AuxProofRefusal::Undecodable(_))
+    ));
+    node.tick(NOW + idle_secs);
+    assert!(node.template().is_some());
+    node.tick(handed_in_at + idle_secs);
+    assert!(node.template().is_none());
+}
+
+/// A node a pool has called at [`NOW`], which therefore builds templates.
 fn producing_node() -> TestNode {
     let mut node = node_with(with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])));
-    node.tick(NOW);
+    node.request_template(NOW);
     node.drain_actions();
     node
 }
@@ -8685,6 +8773,8 @@ fn admission_keeps_the_transaction_until_the_producer_checks_releases() {
     let (mut node, _, first, due_time) = node_with_a_waiting_transfer();
     let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
     let hash = second.tx_hash(TEST_NETWORK);
+    // The pool keeps calling, so the node is still producing when the release is due.
+    node.request_template(due_time - 1);
 
     assert_eq!(
         node.submit_transaction(second, due_time),

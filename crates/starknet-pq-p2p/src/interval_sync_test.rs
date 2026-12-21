@@ -1390,9 +1390,10 @@ fn the_verdict_of_an_interval_whose_peer_left_commits_it_if_it_verifies_and_disc
         assert!(syncer.is_synced());
         let head = if verifies { hashes[3] } else { hashes[0] };
         assert_eq!(syncer.head().hash, head, "verifies: {verifies}");
+        // A mining call is answered on the head the verdict left.
         assert_eq!(
             syncer
-                .template()
+                .request_template(NOW)
                 .map(|template| template.header.parent_hash),
             Some(head)
         );

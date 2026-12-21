@@ -477,15 +477,25 @@ struct Offer {
     seen: u64,
 }
 
+/// How many block intervals a node goes on producing after its last mining call (design §6.5):
+/// then it builds no more templates until a pool calls again, as Bitcoin Core builds one only
+/// for a caller.
+pub const IDLE_PRODUCTION_INTERVALS: u64 = 10;
+
+/// The production of a node a pool has called within [`IDLE_PRODUCTION_INTERVALS`] block
+/// intervals ([`Node::request_template`]); a node nobody calls has none.
 #[derive(Debug)]
 struct ProducerState {
+    /// Unix time in seconds of the last mining call: a template or candidate asked for, or a
+    /// proof of work handed in.
+    last_mining_call: u64,
     template: Option<Template>,
     /// Shared contents of the last template, retained during pauses.
     last_shared: Option<Arc<SharedTemplate>>,
-    /// The last block worked out for a template, kept across a stop of block production: the
-    /// same head, the same selection and the same timestamp need
-    /// the same block, and it is not executed again (`ACCOUNT_TX_DESIGN.md`, 4.5). None of
-    /// the state is kept.
+    /// The last block worked out for a template, kept across a pause of block production (a
+    /// sync): the same head, the same selection and the same timestamp need the same block,
+    /// and it is not executed again (`ACCOUNT_TX_DESIGN.md`, 4.5). None of the state is kept.
+    /// Dropped with the rest when production stops for want of mining calls.
     built_block: Option<BuiltBlock>,
     /// Time of the last refresh in Unix seconds.
     last_rebuild: u64,
@@ -671,14 +681,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 chain
             }
         };
-        let producer = config.producer.map(|producer_config| ProducerState {
-            template: None,
-            last_shared: None,
-            built_block: None,
-            last_rebuild: 0,
-            candidates: CandidateBook::new(producer_config.candidate_cap),
-            candidate_txs: HashMap::new(),
-        });
         // A ban that ended while the node was down is deleted here, as `tick` deletes one that
         // ends while it runs: the table holds only the bans in force.
         let (bans, ended_bans): (HashMap<IpAddr, u64>, HashMap<IpAddr, u64>) = storage
@@ -715,7 +717,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             returning: Vec::new(),
             touched: BTreeSet::new(),
             undone_since_head_change: false,
-            producer,
+            producer: None,
             head_is_best_stored_block: false,
             metrics: NodeMetrics::default(),
             actions: Vec::new(),
@@ -987,9 +989,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.forget_past_held_cap(now);
     }
 
-    /// Runs timeouts, pool expiry, the end of bans and sync maintenance.
+    /// Runs timeouts, pool expiry, the end of bans, sync maintenance and the stop of
+    /// production nobody asks for.
     pub fn tick(&mut self, now: u64) {
         self.forget_ended_bans(now);
+        self.stop_idle_production(now);
 
         // A peer that owes a sync reply keeps the node from producing blocks (design §3.7), so it is
         // given up on, in the order of the peer IDs.

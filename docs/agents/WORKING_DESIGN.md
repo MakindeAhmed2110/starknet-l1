@@ -2302,13 +2302,26 @@ After a reorg the node rechecks spends against the new balances and drops any it
 ### 6.5 When the template is rebuilt, and who mines it
 
 A producer builds templates. A miner requests a **block candidate** with `createauxblock`
-(6.8), naming the reward address. The candidate keeps the exact timestamp used to
+(6.8), naming the reward address.
+
+**Production starts on a mining call (a departure from the implementation design).** A node
+configured to produce builds nothing until a pool calls it: the first template or candidate
+request starts production and, when the node is synced, is answered with a template built for
+it (a node that is syncing answers with none until it is caught up, as before). Production goes on
+while calls come, and stops once none came, and no proof was handed in, for
+`IDLE_PRODUCTION_INTERVALS` (10) block intervals: the node drops its template and its
+candidates, and the next call starts it again. The implementation design has a producer build
+from startup. Bitcoin Core and Dogecoin Core build a block only for a caller of
+`getblocktemplate` or `createauxblock`, and so does this node, so that one nobody mines on spends
+no execution on templates. The candidate keeps the exact timestamp used to
 simulate its template, including the release phase. A refresh can change the template
 while a miner continues working on an earlier candidate.
 
 | Event | Producer action |
 |---|---|
-| New head, including a fork switch (E6) | Rebuild immediately on the final head when synced. |
+| First mining call, or the first after production stopped | Start producing: when synced, build at once and answer with that template. |
+| No mining call for `IDLE_PRODUCTION_INTERVALS` block intervals | Stop producing: drop the template and the candidates. |
+| New head, including a fork switch (E6) | Rebuild immediately on the final head when synced and producing. |
 | Sync starts or ends (3.7) | Withdraw the template during sync and rebuild when caught up. |
 | Template or candidate request | Refresh before answering if the rebuild interval has elapsed or a transaction in the template has left the pool. |
 | Admission or an idle clock tick | No template refresh. |

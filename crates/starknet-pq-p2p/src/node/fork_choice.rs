@@ -116,7 +116,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 self.send(peer, Message::BlockAnnounce(block.clone()));
             }
         }
-        // Startup publishes the final head and builds its template once, even without a move.
+        // Startup publishes the final head even without a move. It builds no template: a node
+        // starts producing at its first mining call.
         self.head_changed(new_head || stored_block.is_none(), now);
     }
 

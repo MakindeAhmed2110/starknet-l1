@@ -527,6 +527,7 @@ mining RPC" above:
 | `new head height=H … added=N producer=…` | the chain grew by `N` blocks (more than 1 after a sync); `producer=own` for its own block |
 | `reorg … dropped=D added=N` | `D` blocks left the chain for a branch with more work |
 | `block production paused: no template` / `block production resumed` | the producer has no template to serve (for example, during sync), then has one again |
+| `block production started: a mining call came` / `block production stopped: no mining call` | a pool called a node that was not producing, which builds templates from then on; no call came for 10 block intervals, and the node builds none until the next |
 | `peer connected` / `peer disconnected … peers=N` | a connection opened or closed, with the count after it |
 | `configured peer unreachable … attempts=N` (warning) | a `--peer` address refuses connections; it is dialed again every 5 s |
 | `no peer: payments paused` (warning) / `connected: payments running` | the transaction simulator lost or regained its producers |

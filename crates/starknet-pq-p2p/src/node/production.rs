@@ -3,10 +3,11 @@
 //! proof of work comes for one.
 
 use starknet_pq_ledger_core::{GasPrice, priority_fee_per_gas};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, info};
 
-use crate::candidate_book::Candidate;
+use crate::candidate_book::{Candidate, CandidateBook};
 use crate::executor::SignedBody;
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::merkle::tx_list_root;
@@ -20,18 +21,38 @@ use starknet_pq_pow::aux_pow::{AuxPow, AuxPowError};
 use starknet_pq_pow::submitted_aux_pow::{SubmittedAuxPowError, read_submitted_aux_pow};
 
 use crate::node::{
-    AddressCandidate, AuxProofRefusal, CandidateRefusal, Node, NotStored, ProducerState, Relay,
+    AddressCandidate, AuxProofRefusal, CandidateRefusal, IDLE_PRODUCTION_INTERVALS, Node,
+    NotStored, ProducerState, Relay,
 };
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Requests a mining template at Unix time `now`. A missing pool transaction
     /// makes the current template unusable even within the refresh interval (§6.5).
+    ///
+    /// This is a mining call: a node that produces nothing starts producing here, with a
+    /// template built for this call when it is synced (none until then), and goes on until no
+    /// call came for
+    /// [`IDLE_PRODUCTION_INTERVALS`] block intervals ([`Node::tick`]).
     pub fn request_template(&mut self, now: u64) -> Option<&Template> {
         let config = self.config.producer?;
-        let producer = self.producer.as_ref()?;
+        let producer = self.producer.get_or_insert_with(|| {
+            info!(target: "producer::chain", "block production started: a mining call came");
+            ProducerState {
+                last_mining_call: now,
+                template: None,
+                last_shared: None,
+                built_block: None,
+                // Built at once: no refresh interval has run.
+                last_rebuild: 0,
+                candidates: CandidateBook::new(config.candidate_cap),
+                candidate_txs: HashMap::new(),
+            }
+        });
+        producer.last_mining_call = now;
         if !self.is_synced() {
             return None;
         }
+        let producer = self.producer.as_ref().expect("inserted above");
         if now.saturating_sub(producer.last_rebuild) >= config.rebuild_interval_secs
             || producer
                 .shared_template()
@@ -115,13 +136,17 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// # Errors
     ///
     /// An [`AuxProofRefusal`]; the node is then as it was, but for
-    /// [`AuxProofRefusal::NotConnected`], where the block is stored and is not the head.
+    /// [`AuxProofRefusal::NotConnected`], where the block is stored and is not the head, and
+    /// for the time of its last mining call: a refused proof is a mining call too.
     pub fn aux_proof_submitted(
         &mut self,
         block_hash: BlockHash,
         aux_pow_bytes: &[u8],
         now: u64,
     ) -> Result<BlockHash, AuxProofRefusal> {
+        if let Some(producer) = self.producer.as_mut() {
+            producer.last_mining_call = now;
+        }
         if !self.is_synced() {
             return Err(AuxProofRefusal::Syncing);
         }
@@ -303,6 +328,26 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             content,
         };
         Some((built, failed))
+    }
+
+    /// Stops the production of a node no mining call came to for
+    /// [`IDLE_PRODUCTION_INTERVALS`] block intervals before `now`: its template and candidates
+    /// are dropped, and it builds none until the next call ([`Node::request_template`]).
+    pub(super) fn stop_idle_production(&mut self, now: u64) {
+        // A local timer, which decides no block and no state: a product past `u64::MAX`
+        // waits forever, and a clock that went back counts as no time passed.
+        let idle_secs = IDLE_PRODUCTION_INTERVALS.saturating_mul(self.config.block_interval_secs);
+        if self
+            .producer
+            .as_ref()
+            .is_some_and(|producer| now.saturating_sub(producer.last_mining_call) >= idle_secs)
+        {
+            self.producer = None;
+            info!(
+                target: "producer::chain",
+                idle_secs, "block production stopped: no mining call"
+            );
+        }
     }
 
     /// Refreshes the template or pauses production. Head and sync changes reset the
