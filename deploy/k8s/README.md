@@ -540,7 +540,7 @@ under the same tag, passes that check but nothing extends it: the prover retries
 it without end, and a node with the new keys refuses it. Deploy such an image with "Start over"
 too.
 
-**Replacing signatures.** With `REPLACE_SIGNATURES` true in `config.yaml`, every producer but
+**Replacing signatures.** Unless `REPLACE_SIGNATURES` is `"false"` in `config.yaml`, every producer but
 `producer-0`, the transaction simulator and the syncer drop the signature of each
 transaction their proven chain covers, and keep its record (`docs/DEVNET.md`). `producer-0` keeps
 them for a node that syncs by signatures, and the prover's node keeps them to prove from. A change

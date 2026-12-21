@@ -12,7 +12,6 @@ images:
 network:
   producers: 3
   proofs: standard
-  replaceSignatures: true
 
 # The producers of the other two clusters.
 peers:

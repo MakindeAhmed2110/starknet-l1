@@ -34,8 +34,9 @@ network:
   producers: 3
   # standard, insecure-test or none. Every node and the prover must agree.
   proofs: standard
-  # Nodes but producer 1 drop the signatures a verified proof covers.
-  replaceSignatures: true
+  # Nodes but producer 1 drop the signatures a verified proof covers, as a node does by
+  # default; false keeps them on every node.
+  # replaceSignatures: false
   statusSecs: 30
 
 # The ports every pod listens on. Identical in every cluster. The nodes listen for peers, and

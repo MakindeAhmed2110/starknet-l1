@@ -497,7 +497,6 @@ fn test_the_network_configuration_sets_twenty_seconds_per_block_without_the_simu
             "METRICS_PORT",
             "API_PORT",
             "PROOFS",
-            "REPLACE_SIGNATURES",
             "PROVER_WORKERS_PORT",
         ]
     );
