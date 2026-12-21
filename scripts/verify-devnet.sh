@@ -173,8 +173,8 @@ chain_grows() {
 
 # The miner on the mining calls, by the last status line it printed:
 # `miner: hashes H | proofs accepted A refused R failed F | polls failed P`. Every block
-# needed one of its proofs, and none was refused; the blocks pay the first producer's reward
-# address, which the miner named, so that producer counts them as its own.
+# needed one of its proofs, and none was refused; the miner hands them in to the first producer,
+# which counts the blocks it stored from them as its own.
 miner_proofs_accepted() {
     local status accepted refused own_blocks
     status=$(grep '^miner: hashes ' "$log_dir/miner.log" | tail -n 1 || true)

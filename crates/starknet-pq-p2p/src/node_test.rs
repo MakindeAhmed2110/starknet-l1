@@ -8379,6 +8379,29 @@ fn production_stops_at_the_idle_bound_after_the_last_call_and_starts_on_the_next
 }
 
 #[test]
+fn a_block_stored_from_a_proof_handed_in_is_the_node_s_own() {
+    let mut node = node_with(with_producer(funded(&[(1, FUNDS)])));
+    let candidate = node.candidate_for(address(50), NOW).unwrap();
+    assert!(!node.is_own_block(candidate.block_hash));
+    // A refused proof makes nothing its own.
+    assert!(
+        node.aux_proof_submitted(candidate.block_hash, &[0; 3], NOW)
+            .is_err()
+    );
+    assert!(!node.is_own_block(candidate.block_hash));
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), NOW + 1),
+        Ok(candidate.block_hash)
+    );
+    assert!(node.is_own_block(candidate.block_hash));
+    // A block from a peer is not.
+    let peer = pool_peer(&mut node, 1);
+    let block = block_on(node.head().hash, &[], 1);
+    let peer_block = announce_as_head(&mut node, peer, block);
+    assert!(!node.is_own_block(peer_block));
+}
+
+#[test]
 fn a_proof_handed_in_is_a_mining_call_even_when_refused() {
     let mut node = node_with(with_producer(funded(&[(1, FUNDS)])));
     let idle_secs = idle_production_secs(&node);

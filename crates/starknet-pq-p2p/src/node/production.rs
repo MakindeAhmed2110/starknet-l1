@@ -171,11 +171,21 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         aux_pow
             .check(&block_hash, chain_id, template.header.difficulty_target)
             .map_err(AuxProofRefusal::ProofFails)?;
-        self.store_own_block(template, aux_pow, now)
+        let stored = self
+            .store_own_block(template, aux_pow, now)
             .map_err(|not_stored| match not_stored {
                 NotStored::TransactionGone => AuxProofRefusal::TransactionGone,
                 NotStored::NotConnected => AuxProofRefusal::NotConnected,
-            })
+            })?;
+        self.own_blocks.insert(stored);
+        Ok(stored)
+    }
+
+    /// Whether this node stored `block_hash` from a proof handed in to it
+    /// ([`Node::aux_proof_submitted`]) since it started, among the last
+    /// [`OWN_BLOCKS_REMEMBERED`](crate::node::OWN_BLOCKS_REMEMBERED) such blocks. For figures and logs alone: no rule reads it.
+    pub fn is_own_block(&self, block_hash: BlockHash) -> bool {
+        self.own_blocks.contains(&block_hash)
     }
 
     /// Stores the block of `template`, a candidate on the current head, with `aux_pow`, which the

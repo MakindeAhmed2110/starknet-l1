@@ -83,8 +83,9 @@ impl Headers {
         }
     }
 
-    async fn lookup(&self, hash: BlockHash) -> Option<StoredHeader> {
-        self.0.get(&hash).copied()
+    /// The header of `hash`, which no block in these tests is the node's own.
+    async fn lookup(&self, hash: BlockHash) -> Option<(StoredHeader, bool)> {
+        self.0.get(&hash).map(|stored| (*stored, false))
     }
 
     /// The blocks from genesis to `hash`, as the watch keeps them.
@@ -98,6 +99,7 @@ impl Headers {
                 reward_address: stored.header.reward_address,
                 gas_used: stored.header.gas_used,
                 timestamp: stored.header.timestamp,
+                own: false,
             });
             if stored.height == Height::GENESIS {
                 break;
@@ -250,6 +252,7 @@ async fn a_watch_started_on_a_stored_chain_reports_it_and_continues_from_its_hea
             reward_address: header.reward_address,
             gas_used: header.gas_used,
             timestamp: header.timestamp,
+            own: false,
         }
     };
     let mut watch = ChainWatch::from_main_chain([genesis.hash(), a1, a2].into_iter().map(block));
@@ -340,6 +343,7 @@ fn a_watch_started_on_a_stored_chain_has_measured_no_interval() {
         reward_address: Address::default(),
         gas_used: GasAmount(0),
         timestamp,
+        own: false,
     };
     let watch = ChainWatch::from_main_chain([block(1), block(11), block(21)]);
     assert_eq!(watch.block_intervals().count(), 0);
@@ -471,4 +475,39 @@ proptest! {
             prop_assert_eq!(&started.num_blocks_by, &watch.num_blocks_by);
         }
     }
+}
+
+#[tokio::test]
+async fn own_blocks_are_counted_while_on_the_main_chain() {
+    let (mut headers, genesis) = Headers::genesis();
+    // Blocks a1 and a2 came through this node's own `submitauxblock`; b2 and b3 from a peer.
+    let a1 = headers.add(genesis.hash(), 1, 0);
+    let a2 = headers.add(a1, 1, 0);
+    let b2 = headers.add(a1, 2, 0);
+    let b3 = headers.add(b2, 2, 0);
+    let own: HashSet<BlockHash> = [a1, a2].into_iter().collect();
+    let lookup = |hash: BlockHash| {
+        let stored = headers.0.get(&hash).copied();
+        let is_own = own.contains(&hash);
+        async move { stored.map(|stored| (stored, is_own)) }
+    };
+    let mut watch = ChainWatch::new(&genesis);
+    assert_eq!(watch.own_blocks(), 0);
+    watch.head_changed(headers.head(a2), lookup).await.unwrap();
+    assert_eq!(watch.own_blocks(), 2);
+    assert!(watch.head().own);
+    // The reorg drops a2 and keeps a1: one own block is left.
+    watch.head_changed(headers.head(b3), lookup).await.unwrap();
+    assert_eq!(watch.own_blocks(), 1);
+    assert!(!watch.head().own);
+    // And back.
+    let a3 = headers.add(a2, 1, 0);
+    let a4 = headers.add(a3, 1, 0);
+    let lookup = |hash: BlockHash| {
+        let stored = headers.0.get(&hash).copied();
+        let is_own = own.contains(&hash);
+        async move { stored.map(|stored| (stored, is_own)) }
+    };
+    watch.head_changed(headers.head(a4), lookup).await.unwrap();
+    assert_eq!(watch.own_blocks(), 2);
 }

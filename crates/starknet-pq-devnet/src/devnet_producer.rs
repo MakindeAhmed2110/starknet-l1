@@ -36,7 +36,7 @@ use tracing::{info, warn};
 
 use crate::chain_params::{
     CHAIN_ID, ChainParams, FundedAccounts, MAX_FUTURE_TIMESTAMP_SECS, PROTOCOL_VERSION,
-    network_params, reward_address,
+    network_params,
 };
 use crate::difficulty_adjustment::DifficultyAdjustment;
 use crate::metrics_endpoint::{
@@ -228,7 +228,6 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
         listen: config.listen,
         peers: config.peers.clone(),
         peer_names: config.peer_names.clone(),
-        reward_address: config.producer_id.map(reward_address),
     };
     let verifier = config
         .proof_format

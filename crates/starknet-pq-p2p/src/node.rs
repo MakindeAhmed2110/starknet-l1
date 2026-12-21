@@ -477,6 +477,11 @@ struct Offer {
     seen: u64,
 }
 
+/// How many of the blocks it stored from proofs handed in to it a node remembers as its own
+/// ([`Node::is_own_block`]). A local bound on a figure: past it the oldest is forgotten, and a
+/// reorg back to it counts it as another node's.
+pub const OWN_BLOCKS_REMEMBERED: usize = 1_024;
+
 /// How many block intervals a node goes on producing after its last mining call (design §6.5):
 /// then it builds no more templates until a pool calls again, as Bitcoin Core builds one only
 /// for a caller.
@@ -566,6 +571,9 @@ pub struct Node<S, R> {
     /// may have risen, so the whole pool is checked again (design §5.3 E6).
     undone_since_head_change: bool,
     producer: Option<ProducerState>,
+    /// The blocks this node stored from proofs handed in to it since it started, the last
+    /// [`OWN_BLOCKS_REMEMBERED`] of them.
+    own_blocks: RecentSet<BlockHash>,
     /// Startup fork choice sets this before `Node::new` returns. Each subsequent fork
     /// choice preserves the best stored head invariant (design §4.5 step 10).
     head_is_best_stored_block: bool,
@@ -715,6 +723,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             touched: BTreeSet::new(),
             undone_since_head_change: false,
             producer: None,
+            own_blocks: RecentSet::new(OWN_BLOCKS_REMEMBERED),
             head_is_best_stored_block: false,
             metrics: NodeMetrics::default(),
             actions: Vec::new(),

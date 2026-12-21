@@ -69,8 +69,9 @@ producer with a data directory or a mining flag serves the two calls (below).
 on a port of its own (`BASE_PORT+40+i`) and writes its cookie to
 `devnet-logs/producer-<i>.cookie`, and miner `i` of `MINERS` (default: as many as producers) is
 given the port and the cookie of producer `i` modulo the number of producers, hashes on
-`MINER_THREADS` threads (default 1) and is paid at that producer's reward address, so that the
-producer's status line and metrics count the blocks as its own. A producer nobody
+`MINER_THREADS` threads (default 1) and is paid at that producer's reward address. The producer
+a miner hands its proofs in to counts the blocks it stores from them as its own, in its status
+line and metrics. A producer nobody
 mines on makes no block of its own and follows the others. A proof for a block another miner's
 block came before is counted under `failed`. `scripts/verify-devnet.sh` is the
 smoke test on the same setup, with one such miner on the first producer. On Kubernetes the
@@ -556,7 +557,7 @@ The others are gauges.
 | `spq_difficulty_hashes`, `spq_block_interval_target_seconds` | expected hashes per block at the head's target; the network's block interval, which the difficulty adjustment holds and the timeouts are multiples of |
 | `spq_chain_height`, `spq_chain_head_hash_prefix` | the head: its height, and the first six bytes of its hash as a number, equal on processes with the same head |
 | `spq_chain_head_timestamp_seconds`, `spq_chain_head_base_price`, `spq_chain_head_gas_used` | the head's header |
-| `spq_chain_gas`, `spq_chain_blocks_with_txs`, `spq_chain_own_blocks` | the main chain above genesis: its gas, its blocks with transactions, its blocks that pay this producer's reward address (those a miner mined for another address are not among them) |
+| `spq_chain_gas`, `spq_chain_blocks_with_txs`, `spq_chain_own_blocks` | the main chain above genesis: its gas, its blocks with transactions, its blocks this node stored from proofs a miner handed in to it with `submitauxblock` since it started, whatever address they pay (those from before a restart are not among them) |
 | `spq_chain_reorgs_total`, `spq_chain_blocks_dropped_total`, `spq_chain_reorg_max_depth` | reorgs, the blocks they took out of the chain, and the deepest one |
 | `spq_proven_height` | the height of the last block of the node's proven chain (design section 8.4), 0 while it has none: a chain proof the node verified attests which keys signed the transactions of the blocks up to it, and nothing of their headers, state or execution |
 | `spq_peers` | connected peers |

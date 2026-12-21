@@ -682,9 +682,10 @@ To change what runs:
 - `miner-<i>` calls producer `i` modulo `PRODUCERS`, and `replicas` in `miner.yaml` is one per
   producer as shipped. Raise it for more miners; with fewer, a producer nobody calls makes no
   block of its own.
-- A miner's blocks pay the reward address of the producer it mines on, which that producer
-  counts as its own blocks. Set `REWARD_ADDRESS` in `miner.yaml` to pay another address; the
-  producers then count no block as theirs, and the dashboard's shares per producer are empty.
+- A miner's blocks pay the reward address of the producer it mines on. That producer counts
+  as its own the blocks it stored from proofs handed in to it, whatever they pay, so setting
+  `REWARD_ADDRESS` in `miner.yaml` to pay another address leaves the dashboard's shares as
+  they are. A producer forgets its own blocks when it restarts.
 - To change the password, delete the Secret, make it again and restart the producers and the
   miners.
 

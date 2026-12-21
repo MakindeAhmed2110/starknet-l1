@@ -336,6 +336,7 @@ enum Command {
     SyncState(oneshot::Sender<SyncState>),
     Template(oneshot::Sender<Option<Arc<SharedTemplate>>>),
     Header(BlockHash, oneshot::Sender<Option<StoredHeader>>),
+    IsOwnBlock(BlockHash, oneshot::Sender<bool>),
     PoolSize(oneshot::Sender<usize>),
     MainChainAt(Height, oneshot::Sender<Option<BlockHash>>),
     BlockTransactions(BlockHash, oneshot::Sender<Option<Vec<Transaction>>>),
@@ -601,6 +602,13 @@ impl NodeHandle {
         block_hash: BlockHash,
     ) -> Result<Option<StoredHeader>, ServiceStopped> {
         self.ask(|reply| Command::Header(block_hash, reply)).await
+    }
+
+    /// Whether the node stored `block_hash` from a proof handed in to it since it started
+    /// ([`Node::is_own_block`]).
+    pub async fn is_own_block(&self, block_hash: BlockHash) -> Result<bool, ServiceStopped> {
+        self.ask(|reply| Command::IsOwnBlock(block_hash, reply))
+            .await
     }
 
     /// Transactions in the pool: valid on the head's state, one per sender.
@@ -1192,6 +1200,9 @@ where
             }
             Command::Header(block_hash, reply) => {
                 let _ = reply.send(self.node.chain().get(block_hash).copied());
+            }
+            Command::IsOwnBlock(block_hash, reply) => {
+                let _ = reply.send(self.node.is_own_block(block_hash));
             }
             Command::PoolSize(reply) => {
                 let _ = reply.send(self.node.pool().len());

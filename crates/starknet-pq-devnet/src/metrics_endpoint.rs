@@ -418,7 +418,7 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
     );
     out.gauge(
         "spq_chain_own_blocks",
-        "Main-chain blocks this producer mined.",
+        "Main-chain blocks this node stored from proofs handed in to it since it started.",
         status.own_in_chain,
     );
     out.counter(

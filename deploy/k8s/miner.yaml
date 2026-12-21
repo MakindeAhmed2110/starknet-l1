@@ -54,8 +54,9 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
-            # Unset, a miner's blocks pay the reward address of the producer it mines on,
-            # which that producer counts as its own blocks (`spq_chain_own_blocks`). To pay
+            # Unset, a miner's blocks pay the reward address of the producer it mines on. That
+            # producer counts them as its own blocks (`spq_chain_own_blocks`) whatever they
+            # pay, since their proofs were handed in to it. To pay
             # another address, 64 hex digits, for every miner:
             # - name: REWARD_ADDRESS
             #   value: "…"

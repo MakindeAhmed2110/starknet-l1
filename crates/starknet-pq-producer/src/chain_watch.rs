@@ -21,6 +21,9 @@ pub struct ChainBlock {
     pub gas_used: GasAmount,
     /// The header's timestamp, in seconds since the Unix epoch.
     pub timestamp: u64,
+    /// Whether this node stored the block from a proof handed in to it (`submitauxblock`):
+    /// one of its own blocks.
+    pub own: bool,
 }
 
 /// The buckets of [`ChainWatch::block_intervals`], in milliseconds: 1 second to 10 minutes.
@@ -74,6 +77,7 @@ pub struct ChainWatch {
     /// block that joins or leaves, so that reading one does not walk the chain.
     gas_used: u128,
     num_blocks_with_txs: u64,
+    num_own_blocks: u64,
     /// Blocks per reward address. An address with no block on the chain has no entry.
     num_blocks_by: HashMap<Address, u64>,
     num_reorgs: u64,
@@ -89,6 +93,7 @@ impl ChainWatch {
             reward_address: genesis.reward_address,
             gas_used: genesis.gas_used,
             timestamp: genesis.timestamp,
+            own: false,
         })
     }
 
@@ -113,6 +118,7 @@ impl ChainWatch {
             main_chain: vec![genesis],
             gas_used: 0,
             num_blocks_with_txs: 0,
+            num_own_blocks: 0,
             num_blocks_by: HashMap::new(),
             num_reorgs: 0,
             max_reorg_depth: 0,
@@ -122,7 +128,8 @@ impl ChainWatch {
     }
 
     /// Walks from `head` back to the first block already on the watched chain, through
-    /// `header` (the producer's validated headers), and replaces everything above it.
+    /// `header` (the producer's validated headers, each with whether it is one of the node's
+    /// own blocks), and replaces everything above it.
     /// `head.height` is the height of `head.hash`, as in the producer's own head record. The work
     /// is in proportion to the blocks that leave and join, not to the length of the chain.
     ///
@@ -135,7 +142,7 @@ impl ChainWatch {
         header: impl Fn(BlockHash) -> Fut,
     ) -> Result<HeadSwitch, ChainWatchError>
     where
-        Fut: Future<Output = Option<StoredHeader>>,
+        Fut: Future<Output = Option<(StoredHeader, bool)>>,
     {
         let mut new_blocks = Vec::new();
         let mut current = head.hash;
@@ -144,7 +151,7 @@ impl ChainWatch {
             if let Some(height) = self.index_at(current, current_height) {
                 break height;
             }
-            let Some(stored) = header(current).await else {
+            let Some((stored, own)) = header(current).await else {
                 return Err(ChainWatchError::MissingHeader(current));
             };
             if stored.height == Height::GENESIS {
@@ -155,6 +162,7 @@ impl ChainWatch {
                 reward_address: stored.header.reward_address,
                 gas_used: stored.header.gas_used,
                 timestamp: stored.header.timestamp,
+                own,
             });
             current = stored.header.parent_hash;
             current_height = stored
@@ -219,6 +227,9 @@ impl ChainWatch {
         if block.gas_used > GasAmount(0) {
             self.num_blocks_with_txs += 1;
         }
+        if block.own {
+            self.num_own_blocks += 1;
+        }
         *self.num_blocks_by.entry(block.reward_address).or_insert(0) += 1;
         self.main_chain.push(block);
     }
@@ -228,6 +239,9 @@ impl ChainWatch {
         self.gas_used -= u128::from(block.gas_used.0);
         if block.gas_used > GasAmount(0) {
             self.num_blocks_with_txs -= 1;
+        }
+        if block.own {
+            self.num_own_blocks -= 1;
         }
         if let Entry::Occupied(mut num_blocks) = self.num_blocks_by.entry(block.reward_address) {
             *num_blocks.get_mut() -= 1;
@@ -261,6 +275,17 @@ impl ChainWatch {
             "the count kept per reward address is the count on the chain",
         );
         num_blocks
+    }
+
+    /// Main-chain blocks this node stored from proofs handed in to it, as far as it remembers
+    /// (`Node::is_own_block`): none of those from before it started.
+    pub fn own_blocks(&self) -> u64 {
+        debug_assert_eq!(
+            self.num_own_blocks,
+            self.count(|block| block.own),
+            "the count kept of own blocks is the count on the chain",
+        );
+        self.num_own_blocks
     }
 
     /// Main-chain blocks with at least one transaction.

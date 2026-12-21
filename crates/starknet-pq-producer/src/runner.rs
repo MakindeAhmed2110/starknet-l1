@@ -35,10 +35,6 @@ pub struct RunConfig {
     /// Peers to dial by `host:port` name. A name is resolved again every few seconds, so a peer
     /// whose address changes (a restarted pod) is found again.
     pub peer_names: Vec<String>,
-    /// The address the blocks this node counts as its own pay, for its figures and logs alone
-    /// (`own_in_chain`); `None` counts none. The node makes candidates for whatever address a
-    /// mining call names.
-    pub reward_address: Option<Address>,
 }
 
 /// How often a peer's name is resolved again.
@@ -49,7 +45,6 @@ const RESOLVE_WARN_EVERY: u32 = 12;
 /// A launched producer and the tasks around it.
 pub struct RunningProducer {
     pub handle: NodeHandle,
-    reward_address: Option<Address>,
     chain_watch: Arc<Mutex<ChainWatch>>,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -72,9 +67,7 @@ impl RunningProducer {
             head: head.hash,
             num_peers,
             pool_size,
-            own_in_chain: self
-                .reward_address
-                .map_or(0, |address| chain_watch.blocks_by(address)),
+            own_in_chain: chain_watch.own_blocks(),
             num_reorgs: chain_watch.num_reorgs(),
             max_reorg_depth: chain_watch.max_reorg_depth(),
             blocks_with_txs: chain_watch.blocks_with_txs(),
@@ -112,7 +105,7 @@ pub struct Status {
     pub num_peers: usize,
     /// Transactions in the pool, waiting for a block.
     pub pool_size: usize,
-    /// Own blocks on the main chain.
+    /// Main-chain blocks this node stored from proofs handed in to it since it started.
     pub own_in_chain: u64,
     pub num_reorgs: u64,
     pub max_reorg_depth: u64,
@@ -214,7 +207,6 @@ where
     S: Storage + Send + 'static,
     R: ConsensusRules + Clone + Send + 'static,
 {
-    let reward_address = run.reward_address;
     let produces = config.producer.is_some();
     let network = config.network;
     let mut node = Node::new(config, storage, rules, now_secs())
@@ -240,6 +232,8 @@ where
             reward_address: header.reward_address,
             gas_used: header.gas_used,
             timestamp: header.timestamp,
+            // A node remembers its own blocks only from when it started.
+            own: false,
         }
     });
     let chain_watch = Arc::new(Mutex::new(ChainWatch::from_main_chain(stored_chain)));
@@ -250,7 +244,7 @@ where
     }
     let mut tasks = vec![
         service_task,
-        spawn_event_log(handle.clone(), Arc::clone(&chain_watch), reward_address),
+        spawn_event_log(handle.clone(), Arc::clone(&chain_watch)),
     ];
     if !run.peer_names.is_empty() {
         tasks.push(spawn_peer_resolver(handle.clone(), run));
@@ -279,7 +273,6 @@ where
     }
     Ok(RunningProducer {
         handle,
-        reward_address,
         chain_watch,
         tasks,
     })
@@ -385,11 +378,7 @@ fn short_address(address: Address) -> String {
 /// One line per head the producer settles on: a burst of head changes (a sync, a reorg of
 /// several blocks) is waited out and logged as one line that counts the blocks. The head the
 /// producer started at is in the start line and not logged again: the watch is already on it.
-fn spawn_event_log(
-    handle: NodeHandle,
-    chain_watch: Arc<Mutex<ChainWatch>>,
-    reward_address: Option<Address>,
-) -> JoinHandle<()> {
+fn spawn_event_log(handle: NodeHandle, chain_watch: Arc<Mutex<ChainWatch>>) -> JoinHandle<()> {
     let mut events = handle.subscribe();
     tokio::spawn(async move {
         // An event taken out of the channel while skipping through a burst of head changes.
@@ -415,7 +404,7 @@ fn spawn_event_log(
                             Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                         }
                     }
-                    log_head(&handle, &chain_watch, reward_address, head).await;
+                    log_head(&handle, &chain_watch, head).await;
                 }
                 Ok(NodeEvent::PeerConnected {
                     peer,
@@ -443,18 +432,16 @@ fn spawn_event_log(
     clippy::await_holding_invalid_type,
     reason = "a head move reads headers between its steps, and two moves must not interleave"
 )]
-async fn log_head(
-    handle: &NodeHandle,
-    chain_watch: &Mutex<ChainWatch>,
-    reward_address: Option<Address>,
-    head: ChainHead,
-) {
+async fn log_head(handle: &NodeHandle, chain_watch: &Mutex<ChainWatch>, head: ChainHead) {
+    let mut chain_watch = chain_watch.lock().await;
     let switch = chain_watch
-        .lock()
-        .await
         .head_changed(head, |block_hash| {
             let handle = handle.clone();
-            async move { handle.header(block_hash).await.unwrap_or(None) }
+            async move {
+                let stored = handle.header(block_hash).await.ok()??;
+                let own = handle.is_own_block(block_hash).await.ok()?;
+                Some((stored, own))
+            }
         })
         .await;
     let switch = match switch {
@@ -467,10 +454,12 @@ async fn log_head(
     if switch.added == 0 && switch.dropped == 0 {
         return;
     }
-    let producer = match handle.header(head.hash).await.unwrap_or(None) {
-        Some(stored) if Some(stored.header.reward_address) == reward_address => "own".to_string(),
-        Some(stored) => short_address(stored.header.reward_address),
-        None => "unknown".to_string(),
+    let new_head = chain_watch.head();
+    drop(chain_watch);
+    let producer = if new_head.own {
+        "own".to_string()
+    } else {
+        short_address(new_head.reward_address)
     };
     let (height, head, added) = (switch.height.0, short(head.hash), switch.added);
     if switch.dropped > 0 {
