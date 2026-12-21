@@ -82,15 +82,16 @@ producer's pod runs a miner beside it, on its cookie ([`deploy/k8s`](../deploy/k
 
 ## Replacing signatures with proofs
 
-With `--replace-signatures` a node with a proof verifier drops the 7.9 KB signature of each
-transaction its proven chain covers and keeps the body and a record of a byte or two (design
-section 8.7). It does so a range at a time, about 8,000 transactions a second, also for the blocks proven before
-the flag was set, so it can be turned on by restarting a node with it. The newest blocks, which no
+A node with a proof verifier drops the 7.9 KB signature of each transaction its proven chain
+covers and keeps the body and a record of a byte or two (design section 8.7), unless it is given
+`--keep-signatures`, as a node that others sync by signatures from is. It does so a range at a
+time, about 8,000 transactions a second, also for the blocks proven while it kept them, so a node
+restarted without the flag drops them. The prover's node keeps every signature, to prove from. The newest blocks, which no
 proof covers yet, keep their signatures.
 
 Such a node cannot serve the signatures it dropped, so a node that syncs by signatures
-needs a peer that kept them: leave the flag off on at least one producer. `spq-prover prove`
-refuses it. The database file does not shrink; later rows reuse the space.
+needs a peer that kept them: give `--keep-signatures` to at least one producer. `spq-prover
+prove` keeps them whatever its flags say. The database file does not shrink; later rows reuse the space.
 
 ## Keeping only the last checkpoints
 

@@ -34,7 +34,7 @@ usage: spq-tx-simulator [--listen ADDR] [--peer ADDR]... [--txs-per-block N]
                         [--fixed-difficulty] [--min-price N] [--max-price N] [--scheme NAME[,NAME]]
                         [--network N] [--metrics-listen ADDR] [--api-listen ADDR]
                         [--status-secs N] [--run-secs N] [--verbose]
-                        [--insecure-test-proofs | --no-proofs] [--replace-signatures]
+                        [--insecure-test-proofs | --no-proofs] [--keep-signatures]
                         [--keep-checkpoints N|all]
 
 `spq-tx-simulator` runs the transaction simulator of a Starknet L1 development network: a node

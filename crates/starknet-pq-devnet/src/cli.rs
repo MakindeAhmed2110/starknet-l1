@@ -107,10 +107,10 @@ macro_rules! run_and_proof_flags {
   --no-proofs           give the node no proof verifier: it accepts no proof and asks its
                         peers for none. By default a node verifies proofs of the standard
                         format and asks its peers for proven ranges (design section 8)
-  --replace-signatures  drop the signatures of the transactions a verified chain proof
-                        covers, about 7.9 KB each, and keep their records (design section
-                        8.7). The node then cannot serve them to a node that syncs by
-                        signatures. Not with --no-proofs
+  --keep-signatures     keep the signatures of the transactions a verified chain proof
+                        covers, for a node that syncs by signatures. By default a node drops
+                        them, about 7.9 KB each, and keeps their records (design section
+                        8.7); a node with --no-proofs has no proof to drop them for
   --keep-checkpoints N|all
                         keep the proofs of the last N checkpoints only, 2 to 1000000, about
                         1.2 MB each: each time the node makes one more, its oldest go (design
@@ -143,7 +143,7 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--data-dir DIR]
                       [--mining-auth ENTRY]... [--mining-cookie-file PATH] [--mining-no-auth]
                       [--mining-target-name NAME]
                       [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
-                      [--replace-signatures] [--keep-checkpoints N|all]
+                      [--keep-signatures] [--keep-checkpoints N|all]
 
 `run` runs one node of a Starknet L1 development network: the real producer (relay, sync,
 templates, signature verification, execution) with the devnet's parameters. Every node
@@ -229,9 +229,6 @@ pub enum CliError {
     UnknownScheme(String),
     /// The value of `--scheme` names this scheme more than once.
     RepeatedScheme(SignatureScheme),
-    /// `--replace-signatures` with `--no-proofs`: the node would verify no proof to replace a
-    /// signature by.
-    ReplaceSignaturesWithoutProofs,
     /// `--keep-checkpoints` with `--no-proofs`: the node would verify no proof, and so keep
     /// no checkpoint.
     KeepCheckpointsWithoutProofs,
@@ -289,10 +286,6 @@ impl fmt::Display for CliError {
             Self::RepeatedScheme(scheme) => {
                 write!(formatter, "`--scheme` names {scheme} more than once")
             }
-            Self::ReplaceSignaturesWithoutProofs => write!(
-                formatter,
-                "`--replace-signatures` needs a proof verifier, and `--no-proofs` gives none"
-            ),
             Self::KeepCheckpointsWithoutProofs => write!(
                 formatter,
                 "`--keep-checkpoints` needs a proof verifier, and `--no-proofs` gives none"
@@ -346,7 +339,7 @@ pub fn default_config() -> DevnetConfig {
         run_for: None,
         verbose: false,
         proof_format: Some(ProofFormat::Standard),
-        replace_proven_signatures: false,
+        replace_proven_signatures: true,
         checkpoint_cap: Some(DEFAULT_CHECKPOINT_CAP),
     }
 }
@@ -433,8 +426,8 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
             config.proof_format = None;
             continue;
         }
-        if flag == "--replace-signatures" {
-            config.replace_proven_signatures = true;
+        if flag == "--keep-signatures" {
+            config.replace_proven_signatures = false;
             continue;
         }
         if producer && flag == "--mining-no-auth" {
@@ -543,10 +536,9 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
             .map_err(CliError::Mining)?;
     }
     // After every flag: `--no-proofs` may follow on the command line.
-    if config.replace_proven_signatures && config.proof_format.is_none() {
-        return Err(CliError::ReplaceSignaturesWithoutProofs);
-    }
     if config.proof_format.is_none() {
+        // A node with no verifier holds no proof to drop a signature for.
+        config.replace_proven_signatures = false;
         if is_checkpoint_cap_given {
             return Err(CliError::KeepCheckpointsWithoutProofs);
         }

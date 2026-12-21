@@ -61,9 +61,10 @@
 #                     machines) or none (a node that verifies no proof and asks for none; not
 #                     for the prover or its workers). Every node of a network must agree
 #   REPLACE_SIGNATURES
-#                     (producer, tx-simulator, sync) true: the node drops the signatures its
-#                     proven chain covers (`--replace-signatures`; default false). Producer 1
-#                     keeps them, for a node that syncs by signatures. Ignored with
+#                     (producer, tx-simulator, sync) true (default): the node drops the
+#                     signatures its proven chain covers; false: it keeps them
+#                     (`--keep-signatures`). Producer 1 keeps them, for a node that syncs by
+#                     signatures. Ignored with
 #                     PROOFS=none, where no node holds a proof to replace them by
 #   PROVER_WORKERS_PORT
 #                     (prover, prover-worker) the prover's port that its proving workers
@@ -184,10 +185,10 @@ proof_format() {
     esac
 }
 
-# Whether a node drops the signatures its proven chain covers. Not the prover's, which takes
-# no such flag. With PROOFS=none no node holds a proof, so there is nothing to
-# replace, and the node would refuse the flag.
-replace=${REPLACE_SIGNATURES:-false}
+# Whether a node drops the signatures its proven chain covers, as a node does by default. Not
+# the prover's, which keeps them all. With PROOFS=none no node holds a proof, so there is
+# nothing to replace: the node keeps them without a flag, and is given none.
+replace=${REPLACE_SIGNATURES:-true}
 case "$replace" in
 true | false) ;;
 *)
@@ -196,9 +197,10 @@ true | false) ;;
     ;;
 esac
 replace_signatures() {
-    if [ "$replace" = true ] && [ "$proofs" != none ]; then
-        args+=(--replace-signatures)
-    fi
+    [ "$replace" = true ] || keep_signatures
+}
+keep_signatures() {
+    [ "$proofs" = none ] || args+=(--keep-signatures)
 }
 
 # The prover and its workers make proofs, so they need a format.
@@ -220,6 +222,8 @@ producer)
     # proven blocks by their signatures finds them there.
     if [ "$number" -gt 1 ]; then
         replace_signatures
+    else
+        keep_signatures
     fi
     # The API for wallets and explorers. The mining calls are served on 127.0.0.1:9550 by
     # default, behind the cookie in the data directory, for the miner in the pod.

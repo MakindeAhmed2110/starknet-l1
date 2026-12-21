@@ -622,12 +622,12 @@ fn every_node_takes_the_network_s_proof_format() {
     );
 }
 
-/// `REPLACE_SIGNATURES` drops the signatures the proven chain covers on every node that may,
-/// but producer 0, which keeps them for a node that syncs by signatures. The miner and the
-/// prover take no such flag.
+/// A node drops the signatures the proven chain covers unless `REPLACE_SIGNATURES` is false,
+/// but producer 0 keeps them, for a node that syncs by signatures. The miner and the prover
+/// take no such flag.
 #[test]
-fn every_node_but_producer_0_replaces_signatures_when_set() {
-    for (setting, replaces) in [(None, false), (Some("false"), false), (Some("true"), true)] {
+fn every_node_but_producer_0_drops_signatures_unless_told_to_keep_them() {
+    for (setting, replaces) in [(None, true), (Some("false"), false), (Some("true"), true)] {
         let with = |env: &[(&'static str, &'static str)]| {
             let mut env = env.to_vec();
             env.extend(setting.map(|setting| ("REPLACE_SIGNATURES", setting)));
@@ -653,7 +653,7 @@ fn every_node_but_producer_0_replaces_signatures_when_set() {
         ] {
             let words = command_line(&with(no_such_flag)).unwrap();
             assert!(
-                !words.iter().any(|word| word == "--replace-signatures"),
+                !words.iter().any(|word| word == "--keep-signatures"),
                 "{words:?}"
             );
         }

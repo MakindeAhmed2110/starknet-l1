@@ -101,6 +101,8 @@ fn default_prove_config() -> ProveConfig {
     devnet.relay_txs = false;
     devnet.produce_blocks = false;
     devnet.listen = "127.0.0.1:0".parse().unwrap();
+    // Nor drops a signature: it proves from them.
+    devnet.replace_proven_signatures = false;
     assert_eq!(devnet.proof_format, Some(ProofFormat::Standard));
     ProveConfig {
         format: ProofFormat::Standard,
@@ -241,13 +243,6 @@ fn test_a_prover_does_not_mine_and_needs_the_scheme_the_proofs_cover() {
     assert_eq!(
         parse(&[&["prove"][..], &listen, &["--no-proofs"]].concat()),
         Err(ProverCliError::NotForProve("--no-proofs".to_string()))
-    );
-    // Nor is the one that drops signatures a proof covers: the prover proves from them.
-    assert_eq!(
-        parse(&[&["prove"][..], &listen, &["--replace-signatures"]].concat()),
-        Err(ProverCliError::NotForProve(
-            "--replace-signatures".to_string()
-        ))
     );
     // The one that drops old checkpoints is: a prover resumes from its node's last
     // checkpoint, which a cap never takes.

@@ -39,10 +39,10 @@ fn run_without_flags_is_a_node_that_produces_blocks() {
     assert_eq!(config.run_for, None);
     assert_eq!(config.metrics_listen, None);
     assert!(!config.verbose);
-    // A node verifies proofs of the standard format unless told otherwise, and keeps the
-    // signatures they cover and its last five checkpoints.
+    // A node verifies proofs of the standard format unless told otherwise, drops the
+    // signatures they cover and keeps its last five checkpoints.
     assert_eq!(config.proof_format, Some(ProofFormat::Standard));
-    assert!(!config.replace_proven_signatures);
+    assert!(config.replace_proven_signatures);
     assert_eq!(config.checkpoint_cap.map(CheckpointCap::get), Some(5));
 }
 
@@ -63,26 +63,23 @@ fn a_node_takes_another_proof_format_or_none() {
 }
 
 #[test]
-fn a_node_with_a_verifier_may_replace_the_signatures_its_proofs_cover() {
+fn a_node_with_a_verifier_replaces_the_signatures_its_proofs_cover_unless_told_to_keep_them() {
     let replaces = |args: &[&str]| match parse(args) {
         Ok(Command::Run(config)) => config.replace_proven_signatures,
         other => panic!("a config, got {other:?}"),
     };
     for process in ["run", "non-producer"] {
-        assert!(!replaces(&[process]));
-        assert!(replaces(&[process, "--replace-signatures"]));
-        assert!(replaces(&[
-            process,
-            "--insecure-test-proofs",
-            "--replace-signatures"
-        ]));
-        // With no verifier there is no proof to replace a signature by, in either order.
-        for args in [
-            [process, "--replace-signatures", "--no-proofs"],
-            [process, "--no-proofs", "--replace-signatures"],
-        ] {
-            assert_eq!(parse(&args), Err(CliError::ReplaceSignaturesWithoutProofs));
-        }
+        assert!(replaces(&[process]));
+        assert!(!replaces(&[process, "--keep-signatures"]));
+        // A node with no verifier keeps them with no flag, and may say so.
+        assert!(!replaces(&[process, "--no-proofs"]));
+        assert!(!replaces(&[process, "--no-proofs", "--keep-signatures"]));
+        assert!(replaces(&[process, "--insecure-test-proofs"]));
+        // The flag that dropped them is gone: dropping them is the default.
+        assert_eq!(
+            parse(&[process, "--replace-signatures"]),
+            Err(CliError::UnknownFlag("--replace-signatures".to_string()))
+        );
     }
 }
 
@@ -171,7 +168,7 @@ fn every_flag_applies() {
         "--fixed-difficulty",
         "--verbose",
         "--insecure-test-proofs",
-        "--replace-signatures",
+        "--keep-signatures",
         "--keep-checkpoints",
         "7",
     ]);
@@ -207,7 +204,7 @@ fn every_flag_applies() {
             run_for: Some(Duration::from_secs(60)),
             verbose: true,
             proof_format: Some(ProofFormat::InsecureTest),
-            replace_proven_signatures: true,
+            replace_proven_signatures: false,
             checkpoint_cap: Some(CheckpointCap::new(7).unwrap()),
         })))
     );

@@ -544,7 +544,7 @@ too.
 `producer-0`, the transaction simulator and the syncer drop the signature of each
 transaction their proven chain covers, and keep its record (`docs/DEVNET.md`). `producer-0` keeps
 them for a node that syncs by signatures, and the prover's node keeps them to prove from. A change
-needs an image with `--replace-signatures` and a restart of those pods, not "Start over": a node
+needs a restart of those pods (`--keep-signatures` when false), not "Start over": a node
 goes through the blocks proven before as well, about 8,000 transactions a second. The volumes' files
 do not shrink; later rows reuse the space.
 

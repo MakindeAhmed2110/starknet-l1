@@ -3147,7 +3147,8 @@ holds the proof the prover last read from its node, and those it made since.
 - It cannot serve signatures it never held or has replaced. Uncovered transactions and the newest blocks need a
   peer that kept them.
 
-**Replacing signatures** (`NodeConfig::replace_proven_signatures`, `spq-devnet --replace-signatures`). A node
+**Replacing signatures** (`NodeConfig::replace_proven_signatures`; the devnet node does by default, and
+keeps them with `spq-devnet --keep-signatures`). A node
 that verified blocks by their signatures may, once its proven chain covers them (8.4, 8.5), hold each covered
 transaction as its body alone, marked with the block its range starts after, as if it had synced it from
 proofs.
@@ -3162,9 +3163,9 @@ proofs.
   the keys its record covers, whatever copy the row held: the `tx_hash` covers the network ID and body, so the row may
   have held a copy signed by other keys of the account.
 - Replacing is each node's choice, not a rule of the network: its blocks and state are the same either way.
-  It is off unless set. A prover's node never replaces: after a reorg its prover proves the ranges since a
-  checkpoint again, from the signatures of blocks still on the chain (8.6), so `spq-prover prove` refuses
-  the flag.
+  It is on unless the node is told to keep them. A prover's node never replaces: after a reorg its prover
+  proves the ranges since a checkpoint again, from the signatures of blocks still on the chain (8.6), so
+  `spq-prover prove` keeps them whatever its flags say.
 - A transaction the proof does not cover, and every one past the proven chain's end, keeps its signature.
 - Ranges close `RANGE_DEPTH` blocks deep, so only a deeper reorg reverts a transaction whose signature was
   replaced. The node does not return it to its pool (a row of a body alone is never pooled); a peer that kept

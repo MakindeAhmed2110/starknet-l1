@@ -26,7 +26,7 @@ pub const USAGE: &str = "\
 usage: spq-prover prove --workers-listen ADDR [--range-signatures N] [--range-blocks K]
                         [--range-depth D] [--ranges-in-flight M] [--reorg-depth R]
                         [--insecure-test-proofs]
-                        [spq-devnet run flags, without --no-proofs and --replace-signatures]
+                        [spq-devnet run flags, without --no-proofs]
        spq-prover work --prover HOST:PORT [--insecure-test-proofs]
 
 `prove` runs a prover of a Starknet L1 development network (design section 8.9): a node that
@@ -61,8 +61,8 @@ The connection is not authenticated or encrypted; the prover's node verifies eve
                          agree
 
 The other flags of `prove` are those of `spq-devnet run`, but `--no-proofs`, since a prover's
-node verifies what its prover gives it, and `--replace-signatures`, since it keeps every
-signature its prover proves from. Its node keeps the proofs of its last 5 checkpoints, or as
+node verifies what its prover gives it. Its node keeps every signature its prover proves
+from, where another node drops those a proof covers. Its node keeps the proofs of its last 5 checkpoints, or as
 many as `--keep-checkpoints` says: the prover goes on from the last one, and after a reorg
 below all it keeps it proves the chain again from genesis. See `spq-devnet --help`. A prover's
 node serves the mining calls only when a mining flag is given, not by default with a data
@@ -136,9 +136,8 @@ impl From<CliError> for ProverCliError {
 /// The command is missing or unknown; for `work`, the first argument that is not UTF-8, is
 /// not one of its flags or lacks its value, or `--prover` is not given; for `prove`, a flag
 /// without its value or with one out of range, a flag the devnet node refuses, the devnet
-/// node's `--no-proofs` and `--replace-signatures`, which a prover's node does not take,
-/// `--workers-listen` not given, or a network that does not accept the scheme the proofs
-/// cover.
+/// node's `--no-proofs`, which a prover's node does not take, `--workers-listen` not given, or
+/// a network that does not accept the scheme the proofs cover.
 pub fn parse_args(
     args: impl IntoIterator<Item = OsString>,
 ) -> Result<ProverCommand, ProverCliError> {
@@ -175,9 +174,8 @@ fn parse_prove_args(
         let flag = arg.to_str().unwrap_or_default().to_string();
         match flag.as_str() {
             "--insecure-test-proofs" => format = ProofFormat::InsecureTest,
-            // A prover's node verifies what its prover gives it, and keeps every signature:
-            // after a reorg its prover proves the ranges since a checkpoint again.
-            "--no-proofs" | "--replace-signatures" => {
+            // A prover's node verifies what its prover gives it.
+            "--no-proofs" => {
                 return Err(ProverCliError::NotForProve(flag));
             }
             "--workers-listen" | "--range-signatures" | "--range-blocks" | "--range-depth"
@@ -243,6 +241,10 @@ fn parse_prove_args(
     }
     // A prover keeps no pool: it proves blocks, not the transactions waiting for one.
     devnet.relay_txs = false;
+    // Nor does it drop a signature, which a node does by default: after a reorg its prover
+    // proves the ranges since a checkpoint again, from their signatures. With no finality, any
+    // block may be reorged out; once blocks become final, those below it could go.
+    devnet.replace_proven_signatures = false;
     // Its node verifies what it proves, in its format.
     devnet.proof_format = Some(format);
     Ok(ProverCommand::Prove(Box::new(ProveConfig {
