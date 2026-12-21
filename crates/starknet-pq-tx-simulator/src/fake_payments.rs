@@ -1,7 +1,7 @@
 //! Fabricated payments for a development network's transaction simulator: small amounts
 //! between this instance's funded workers, and for the
 //! accounts whose transfers wait long, policy changes that cancel their payments and overdrafts
-//! that can fail at release, and for the account with recovery on, one recovery by its
+//! that fail at release, and for the account with recovery on, one recovery by its
 //! guardian. They exercise relay, signature verification, the pool, templates, the executor
 //! and its release phase.
 //! The `MAX_PAYMENT_*` bounds and [`OVERDRAWN_AMOUNT`] shape the fabricated payments; they are
@@ -18,10 +18,11 @@ use starknet_pq_p2p::transaction::{
     Action, Amount, Nonce, Transfer, Transfers, TxBody, action_least_gas,
 };
 
-use crate::wallet::{Order, Payment};
+use crate::wallet::{OVERDRAFT_AMOUNT, Order, Payment};
 use crate::wallet_loop::OrderSource;
 use starknet_pq_devnet::chain_params::{
-    MAX_POLICY_CHANGE_TIP, RECOVERED_ACCOUNT_INDEX, WORKER_BALANCE, account_index, has_long_delay,
+    BLOCK_REWARD, FUNDED_BALANCE, MAX_POLICY_CHANGE_TIP, NUM_FUNDED_ACCOUNTS,
+    RECOVERED_ACCOUNT_INDEX, WORKER_BALANCE, account_index, has_long_delay,
 };
 
 /// Amounts are drawn from `1..=MAX_PAYMENT_AMOUNT`.
@@ -31,10 +32,16 @@ const MAX_PAYMENT_PRIORITY: GasPrice = GasPrice(20);
 // A change, a recovery included, takes the priority of the payment it stands in place of, so
 // the cap of a change holds every priority drawn.
 const _: () = assert!(MAX_PAYMENT_PRIORITY.0 <= MAX_POLICY_CHANGE_TIP.0);
-/// A millionth of a funded balance. At the default price this far exceeds the fees on a
-/// payment, so paying it leaves the following overdraft short unless another payment
-/// covers the difference. At higher prices the unused fee budget can cover it too.
+/// The payment a release phase pays before it drops the overdraft that follows it: a
+/// millionth of a worker's balance.
 pub const OVERDRAWN_AMOUNT: Amount = Amount(1_000_000_000);
+// No devnet account covers an overdraft at its release, whatever it receives while the
+// overdraft waits: genesis funds the funded accounts, and every block of a height a header
+// can name mints at most its reward. Fees move existing funds and mint nothing.
+const _: () = assert!(
+    FUNDED_BALANCE.0 * (NUM_FUNDED_ACCOUNTS as u128) + BLOCK_REWARD.0 * (u64::MAX as u128)
+        < OVERDRAFT_AMOUNT.0
+);
 /// The least time between two payments of the transaction simulator: 6000 a minute.
 pub const MIN_PAYMENT_INTERVAL: Duration = Duration::from_millis(10);
 /// The nonce of the one recovery of [`RECOVERED_ACCOUNT_INDEX`] ([`Order::Recover`]): the one
@@ -152,10 +159,9 @@ impl FakePayments {
     /// 2. a policy change that changes nothing, which cancels that payment while it waits
     ///    ([`Order::Cancel`]);
     /// 3. the payment, of [`OVERDRAWN_AMOUNT`];
-    /// 4. an overdraft ([`Order::Overdraw`]), which spends that payment's amount while it
-    ///    waits: a release phase pays that payment, then drops the overdraft for insufficient
-    ///    funds, unless incoming payments or unused fee budget cover it as well.
-    ///    The overdraft uses the payment's ordinary funded recipient.
+    /// 4. an overdraft ([`Order::Overdraw`]) of [`OVERDRAFT_AMOUNT`], more than the network
+    ///    holds: a release phase pays that payment, then always drops the overdraft for
+    ///    insufficient funds. The overdraft uses the payment's ordinary funded recipient.
     ///
     /// A recovery, a change and an overdraft take the price and the priority of the payment at
     /// their nonce.

@@ -317,10 +317,10 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
 }
 
 #[test]
-fn test_the_overdrawn_amount_exceeds_fees_at_the_default_price() {
-    // The most an overdraft of account 3 costs in fees, at the highest price a fabricated
-    // payment names, is its balance less its amount: its gas is that of any transfer of the
-    // account, with its guardian's signature and a recipient the wallet budgets as new.
+fn test_a_worker_s_overdraft_promises_the_overdraft_amount() {
+    // Account 3, whose transfers wait long, overdraws at the highest price a fabricated payment
+    // names: the overdraft promises more than the network holds, and a worker's balance covers
+    // its fee.
     let accounts = accounts();
     let mut wallet = Wallet::new(
         wallet_accounts_from(&accounts, 0),
@@ -355,13 +355,15 @@ fn test_the_overdrawn_amount_exceeds_fees_at_the_default_price() {
             1_000,
         )
         .unwrap();
-    let Action::Transfer { transfers, .. } = &overdraft.body.action else {
-        panic!("an overdraft is a transfer");
-    };
-    let most_fees = *WORKER_BALANCE - *transfers.as_slice()[0].amount;
-    assert_eq!(most_fees % highest_price, 0);
-    assert!(
-        *OVERDRAWN_AMOUNT >= 100 * most_fees,
-        "{OVERDRAWN_AMOUNT} against fees of at most {most_fees}"
+    assert_eq!(
+        overdraft.body.action,
+        Action::Transfer {
+            triplet_index: TripletIndex::new(0).unwrap(),
+            transfers: Transfers::new(vec![Transfer {
+                recipient: accounts.address(0),
+                amount: OVERDRAFT_AMOUNT,
+            }])
+            .unwrap(),
+        }
     );
 }

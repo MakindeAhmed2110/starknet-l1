@@ -73,9 +73,10 @@ pub enum Order {
         price: GasPrice,
         priority: GasPrice,
     },
-    /// Promise the recipient the sender's balance less the maximum fee, even when some
-    /// funds are already promised to delayed payments. Inclusion requires only the fee.
-    /// The release fails if earlier payments leave too little for this one.
+    /// Promise the recipient [`OVERDRAFT_AMOUNT`], more than any account holds, from an
+    /// account whose transfers wait: its block charges only the fee, and its release always
+    /// fails, whatever the account receives while it waits. The node refuses one from an
+    /// account whose transfers do not wait, since an immediate transfer must cover its amounts.
     Overdraw {
         recipient: Address,
         price: GasPrice,
@@ -88,6 +89,11 @@ pub enum Order {
         priority: GasPrice,
     },
 }
+
+/// The amount of every overdraft ([`Order::Overdraw`]): half the largest `u128`, above any
+/// balance a network of 128-bit amounts holds in practice, so that no release covers it.
+/// Half leaves room to add the account's other promised amounts to it.
+pub const OVERDRAFT_AMOUNT: Amount = Amount(u128::MAX / 2);
 
 impl From<Payment> for Order {
     fn from(payment: Payment) -> Self {
@@ -106,7 +112,9 @@ pub enum OrderError {
     /// the node refuses the account's transfers until it is.
     ChangePending,
     /// The balance does not cover the most the transaction can cost on top of the amounts of
-    /// the account's delayed transfers that await their release.
+    /// the account's delayed transfers that await their release. For an overdraft
+    /// ([`Order::Overdraw`]), the balance does not cover its most fees, whatever the account
+    /// promised.
     InsufficientFunds,
     /// The body breaks a rule of [`TxBody::check`]: its priority is above its price, or
     /// its transfer list breaks a payment rule.
@@ -225,7 +233,7 @@ pub struct WalletConfig {
     /// Sent transactions are remembered this many nonces back, so that a reorg that takes one
     /// out of the chain finds it again instead of a new one being signed for the same nonce.
     /// A delayed transfer is remembered further back for as long as it awaits its release:
-    /// its amounts are still in its account's balance, and no other payment may spend them.
+    /// its amounts are promised, and no other payment may spend them.
     /// Once it ended, it is remembered this many nonces past its account's nonce when the
     /// wallet saw it end.
     pub keep_nonces: u64,
@@ -259,7 +267,7 @@ struct Sent {
 
 impl Sent {
     /// Whether it is a delayed transfer the chain includes that no release phase has released
-    /// or dropped: its amounts are in its account's balance, promised to it.
+    /// or dropped: its amounts are promised to its recipients.
     fn awaits_release(&self) -> bool {
         self.confirmed
             && match self.delayed_state {
@@ -786,8 +794,7 @@ impl Wallet {
     }
 
     /// The sum of the amounts of account `account`'s delayed transfers that await their
-    /// release: still in its balance, and promised to them. `None` if it does not fit a
-    /// `u128`.
+    /// release, which no other order may spend. `None` if it does not fit a `u128`.
     fn promised(&self, account: usize) -> Option<Amount> {
         self.accounts[account]
             .sent
@@ -797,9 +804,9 @@ impl Wallet {
     }
 
     /// Whether the amounts promised to account `account`'s delayed transfers are above its
-    /// balance, or above any `u128`: an overdraft ([`Order::Overdraw`]) spent them, and the
-    /// account has not received enough since to cover them. No order of the account's is
-    /// covered until they end or its balance covers them again.
+    /// balance, or above any `u128`: an overdraft ([`Order::Overdraw`]) promises more than the
+    /// account holds. No order of the account's is covered until they end or its balance
+    /// covers them.
     fn overdrawn(&self, account: usize) -> bool {
         self.promised(account)
             .is_none_or(|promised| promised > self.accounts[account].record.balance)
@@ -975,7 +982,7 @@ impl Wallet {
         {
             return Err(OrderError::SetupRequired);
         }
-        let mut overdraft_recipient = None;
+        let mut is_overdraft = false;
         let active = entry.policy_in_force();
         let first = TripletIndex::new(0).expect("first row");
         let (action, amounts, price, priority, metadata) = match order {
@@ -1031,13 +1038,13 @@ impl Wallet {
                 price,
                 priority,
             } => {
-                overdraft_recipient = Some(recipient);
+                is_overdraft = true;
                 (
                     Action::Transfer {
                         triplet_index: first,
-                        transfers: one_transfer(recipient, Amount(1)),
+                        transfers: one_transfer(recipient, OVERDRAFT_AMOUNT),
                     },
-                    Amount(1),
+                    OVERDRAFT_AMOUNT,
                     price,
                     priority,
                     None,
@@ -1101,7 +1108,7 @@ impl Wallet {
             guardian.as_ref().map(|key| key.public_key().clone()),
         );
         let num_signatures = num_required_signatures(&keys);
-        let mut body = TxBody {
+        let body = TxBody {
             version: TransactionVersion::V1,
             sender: entry.address,
             nonce,
@@ -1117,31 +1124,18 @@ impl Wallet {
             check_recipients(entry.address, transfers).map_err(OrderError::InvalidBody)?;
         }
         let max_gas = action_max_gas(&body, num_signatures);
-        let (amounts, promised) = if let Some(recipient) = overdraft_recipient {
-            // The body's encoding is fixed-width, so its gas does not depend on the amount:
-            // the stand-in's most is the transfer's. The overdraft is meant to spend the
-            // amounts promised to the account's waiting transfers.
-            let most_fees = max_fee(max_gas, price).ok_or(OrderError::InsufficientFunds)?;
-            let amount = entry
-                .record
-                .balance
-                .checked_sub(most_fees)
-                .filter(|amount| *amount > Amount(0))
-                .ok_or(OrderError::InsufficientFunds)?;
-            body.action = Action::Transfer {
-                triplet_index: first,
-                transfers: one_transfer(recipient, amount),
-            };
-            (amount, Some(Amount(0)))
+        let needed = if is_overdraft {
+            // Its block charges only its fee, and its release is meant to fail: budget the fee
+            // alone, whatever the account promised before.
+            max_fee(max_gas, price)
         } else {
-            // The amounts of the account's delayed transfers that await their release are
-            // still in its balance: they are promised, and the order may not spend them.
-            (amounts, self.promised(account))
+            // Inclusion charges a delayed payment only its fee. Budget for release as well:
+            // the order may not spend the amounts the account's delayed transfers that await
+            // their release promise.
+            action_max_cost(&body, max_gas)
+                .zip(self.promised(account))
+                .and_then(|(max_cost, promised)| max_cost.checked_add(promised))
         };
-        // Inclusion charges a delayed payment only its fee. Budget for release as well.
-        let needed = action_max_cost(&body, max_gas)
-            .zip(promised)
-            .and_then(|(max_cost, promised)| max_cost.checked_add(promised));
         match needed {
             Some(needed) if needed <= entry.record.balance => {}
             _ => return Err(OrderError::InsufficientFunds),

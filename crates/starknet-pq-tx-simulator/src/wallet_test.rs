@@ -1348,41 +1348,33 @@ fn test_a_reorg_back_to_a_pending_change_holds_its_account_again() {
 }
 
 #[test]
-fn test_an_overdraft_sends_the_recipient_the_balance_less_maximum_fees() {
+fn test_an_overdraft_promises_more_than_any_account_holds_and_budgets_its_fee_alone() {
     // Account 0's transfer of 100 at nonce 0 awaits its release; a payment may not spend its
-    // 100, and an overdraft does.
-    let (wallet, _) = wallet_with_a_delayed_transfer();
-    let balance = FUNDS - 300;
+    // 100, and an overdraft promises far more than the balance.
+    let (mut wallet, _) = wallet_with_a_delayed_transfer();
     let unsigned = wallet.prepare(0, OVERDRAW).unwrap();
-    let most_fees = most_fees(&unsigned.body);
     assert_eq!(
         unsigned.body.action,
         Action::Transfer {
             triplet_index: first(),
-            transfers: one_transfer([9; 32].into(), Amount(balance - most_fees))
+            transfers: one_transfer([9; 32].into(), OVERDRAFT_AMOUNT)
         }
     );
-    assert_eq!(unsigned.amounts, Amount(balance - most_fees));
+    assert_eq!(unsigned.amounts, OVERDRAFT_AMOUNT);
     assert_eq!(
         (unsigned.body.price, unsigned.body.priority),
         (GasPrice(3), GasPrice(1))
     );
-    let max_gas = action_max_gas(&unsigned.body, signatures(false));
-    assert_eq!(
-        action_max_cost(&unsigned.body, max_gas),
-        Some(Amount(balance))
-    );
-    assert_eq!(
-        wallet.prepare(0, payment(balance - most_fees)).err(),
-        Some(OrderError::InsufficientFunds)
-    );
 
-    // The least balance it is sent from covers its most fees and an amount of 1.
-    let (mut wallet, _) = wallet_with_a_delayed_transfer();
-    wallet.observe(0, record(most_fees + 1, 1), 1_002);
-    let unsigned = wallet.prepare(0, OVERDRAW).unwrap();
-    assert_eq!(unsigned.amounts, Amount(1));
+    // A block charges a delayed transfer only its fee: the least balance it is sent from is
+    // its most fees, whatever the account promised before.
+    let most_fees = most_fees(&unsigned.body);
     wallet.observe(0, record(most_fees, 1), 1_002);
+    assert_eq!(
+        wallet.prepare(0, OVERDRAW).unwrap().amounts,
+        OVERDRAFT_AMOUNT
+    );
+    wallet.observe(0, record(most_fees - 1, 1), 1_002);
     assert_eq!(
         wallet.prepare(0, OVERDRAW).err(),
         Some(OrderError::InsufficientFunds)
@@ -1395,13 +1387,8 @@ fn test_an_overdrawn_account_pays_again_once_its_promised_amounts_are_within_its
     // nonce 1: together they promise more than the balance.
     let (mut wallet, _) = wallet_with_a_delayed_transfer();
     let overdraft = wallet.send(0, OVERDRAW, 1_002).unwrap();
-    let Action::Transfer { transfers, .. } = &body_of(&overdraft).action else {
-        panic!("an overdraft is a transfer");
-    };
-    let overdrawn_amount = *transfers.as_slice()[0].amount;
     // Its block charged it its most fees.
     let most_fees = most_fees(body_of(&overdraft));
-    assert_eq!(overdrawn_amount, FUNDS - 300 - most_fees);
     wallet.observe(0, record(FUNDS - 300 - most_fees, 2), 1_003);
     assert_eq!(ends(&wallet), (2, 0, 0));
     assert!(!wallet.may_send(0));
@@ -1410,19 +1397,50 @@ fn test_an_overdrawn_account_pays_again_once_its_promised_amounts_are_within_its
         Some(OrderError::InsufficientFunds)
     );
 
-    // The transfer of 100 is released: the overdraft alone is above the balance.
+    // The transfer of 100 is released, and the account receives more than the network holds
+    // while its overdraft waits: the overdraft is still above the balance.
     wallet.observe_release(0, Nonce(0), released());
-    wallet.observe(0, record(overdrawn_amount - 1, 2), 1_004);
+    wallet.observe(0, record(*OVERDRAFT_AMOUNT - 1, 2), 1_004);
     assert!(!wallet.may_send(0));
     // Promised amounts that equal the balance are within it.
-    wallet.observe(0, record(overdrawn_amount, 2), 1_004);
+    wallet.observe(0, record(*OVERDRAFT_AMOUNT, 2), 1_004);
     assert!(wallet.may_send(0));
 
     // The overdraft is dropped: nothing is promised.
-    wallet.observe(0, record(overdrawn_amount - 1, 2), 1_005);
+    wallet.observe(0, record(*OVERDRAFT_AMOUNT - 1, 2), 1_005);
     wallet.observe_release(0, Nonce(1), dropped(DropReason::InsufficientFunds));
     assert_eq!(ends(&wallet), (0, 1, 1));
     assert!(wallet.may_send(0));
+}
+
+#[test]
+fn test_the_node_takes_an_overdraft_from_an_account_whose_transfers_wait_for_its_fee_alone() {
+    // A delayed transfer's block charges only its fee: the node takes an overdraft far above
+    // the balance. It refuses one from an account whose transfers do not wait, since an
+    // immediate transfer must cover its amounts.
+    let mut wallet = configured_wallet(vec![delayed_account(1), account(2)], CONFIG);
+    let mut storage = MemoryStorage::new();
+    for index in 0..2 {
+        wallet.observe(index, record(FUNDS, 1), 1_000);
+    }
+    storage.write(account_rows(
+        wallet.address(0),
+        1,
+        installed(delayed_policy()),
+    ));
+    let waiting_overdraft = signed(&wallet, 0, OVERDRAW);
+    assert_eq!(node_check(&storage, 1_000, &waiting_overdraft), Ok(()));
+
+    storage.write(account_rows(
+        wallet.address(1),
+        1,
+        installed(single_policy(2)),
+    ));
+    let immediate_overdraft = signed(&wallet, 1, OVERDRAW);
+    assert_eq!(
+        node_check(&storage, 1_000, &immediate_overdraft),
+        Err(TxFailure::Balance)
+    );
 }
 
 // Recovery.
