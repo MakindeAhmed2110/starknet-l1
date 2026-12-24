@@ -1,82 +1,84 @@
-# 11 — Migration path (AMM → CLOB)
+# 11 — Migration path (current rails → native PQ)
 
 ## Principle
 
-**Rewire matching. Do not rewrite the spine.**
+**Change who signs custody. Do not rewrite the trading spine.**
 
-Spine = accounts, vault, risk, oracle marks, fill schema, settlement, liquidations.
+The trading spine is already the destination model: off-chain CLOB, session keys for orders, one fill schema, one vault, confirmed marks, STARK batches. Track A (current Starknet rails) and Track B (Starknet L1) share that spine. Migration moves deposits, withdrawals, and forced exits onto L1 hash-based authorization.
+
+This is not a matcher rewrite. The AMM path is retired ([06](./06-amm-pool.md)).
 
 ## Timeline (logical)
 
 ```text
-Phase A                 Phase B                  Phase C
-peer-to-pool AMM        hybrid router            onchain CLOB
-───────────────►        ───────────────►         ───────────────►
-pool is truth           book preferred           book is truth
-oracle prices fills     oracle bands fills       oracle for mark/liq
-LP inventory            LP as backstop           makers + insurance
+P0 live product          P1 PQ testnet           P2 native settlement
+current rails            same book, L1 accounts  proven batches + PQ exits
+───────────────►         ───────────────►        ───────────────►
+session keys trade       grants from L1 account  withdrawals need L1 auth
+vault on current rails   vault + L1 binding      forced exit from last root
+oracle checks already    same mark rules         committed marks in proof
 ```
+
+Phase labels P0–P4 live in [`../ARCHITECTURE.md`](../ARCHITECTURE.md). This chapter is the rewiring order.
 
 ## Step-by-step
 
-### 1. Freeze the fill contract
+### 1. Freeze the fill and position contract
 
-Ship `Fill { ..., source }` and make vault/risk/positions consume **only** that. AMM already emits it.
+Ship one `Fill` and one net position per `(account, market)` ([08](./08-orders-positions.md)). Vault, risk, and settlement consume only that. No `source: pool`.
 
-### 2. Add book as a second producer
+### 2. Keep matching off-chain
 
-Introduce order store + matcher (offchain first is fine). Hybrid router:
+The book stays off L1 on both tracks. Price-time rules in [07](./07-clob-matching.md) do not change when custody moves.
 
-```text
-try book → else pool → emit Fill
-```
+### 3. Bind sessions to the funds account
 
-No new position type.
+On current rails the funds wallet grants sessions. On the native path the L1 account grants them. A session still cannot withdraw ([02](./02-accounts-auth.md)).
 
-### 3. Lock margin for resting orders
+### 4. Prove batches before calling equity settled
 
-Risk gains order locks. Vault already has `locked`; use it.
+A match is not withdrawable until its batch proof is accepted ([10](./10-settlement-pq.md)). Track A may record the accepted root in a settlement contract or verified service. Track B checks the proof and moves the resulting custody on L1.
 
-### 4. Move liqs to book-first
+### 5. Move custody signatures
 
-LiquidationHandler prefers book liquidity; pool is backstop. Same handler interface.
+Deposit, withdrawal, forced exit, and exit-address changes wait for funds-account authorization. On the native path that is hash-based L1 authorization. Session traffic stays off L1.
 
-### 5. Thin the pool
+### 6. Keep marks and liquidations on the confirmed mark
 
-- widen pool spreads
-- lower pool max size
-- migrate LP capital to maker incentives / insurance
+Pragma remains the crypto feed on current Starknet until a PQ-path source exists. Consumer checks, confirmation, and session rules for stocks/TradFi do not wait for L1 ([04](./04-oracle-marks.md), [14](./14-stocks-tradfi-sessions.md)).
 
-### 6. Make book authoritative onchain
+### 7. Reissue grants, do not import current-rail custody
 
-- order store + match rules in verified execution (L2 contract and/or proven batch)
-- operator no longer sole book of record
-- settle balances / checkpoints to Starknet L1 ([10](./10-settlement-pq.md))
-
-### 7. Retire pool per market
-
-Market flag: `execution = clob_only`. Pool module stays in repo for bootstrap markets / TradFi cold start if needed.
+Trading account ids stay stable. Session grants are reissued under the L1 account. An old current-rail grant does not become L1 custody authority.
 
 ## Per-component checklist
 
-| Component | A | B | C |
-| --- | --- | --- | --- |
-| Accounts | live | same | + PQ settle auth |
-| Vault | live | order locks | same |
-| Oracle | prices fills | bands | mark/liq only |
-| Risk | IM on fill | + resting | same |
-| AMM | primary | backstop | optional/off |
-| CLOB | — | secondary | primary |
-| Funding/liq | pool exec | hybrid | book + backstop |
-| Settlement | Track A | A→B | Track B / proofs |
+| Component | Current rails | Native PQ path |
+| --- | --- | --- |
+| Matching | Off-chain CLOB | Same CLOB and fill schema |
+| Accounts | Funds wallet grants sessions | L1 account grants sessions |
+| Orders | Session signatures | Same session signatures |
+| Vault | Settled vs live buckets | Same buckets, L1 custody |
+| Oracle | Pragma + consumer checks; session feeds for stocks/TradFi | Same checks, committed into batches |
+| Settlement | Accepted root, current vault | Proof, then L1 balances and exits |
+| Withdraw / forced exit | Funds wallet | L1 hash-based authorization |
 
 ## Failure modes to avoid
 
-1. Two equity ledgers (one for AMM, one for CLOB)
-2. Liquidations that only work against the pool after CLOB cutover
-3. Marks taken from last trade with no oracle band
-4. PQ settlement bolted on as a third wallet system
+1. Two equity ledgers, one for “live trading” and one for L1
+2. Treating a session key as custody because L1 is slow
+3. Asking L1 to verify a hash-based signature on every order
+4. Marks taken from last trade with no oracle band
+5. Paying forced exit from the live matcher instead of the last accepted root
+6. Reintroducing a pool to “help” markets that have no makers
 
 ## Done when
 
-A market can run **clob_only**, settle withdrawals under Starknet L1 PQ auth, and liquidate using book (+ insurance) without calling the AMM engine.
+A market matches on the CLOB, settles in accepted STARK batches, and lets a user deposit, withdraw, and force-exit under Starknet L1 PQ authorization, without a second trading ledger and without an AMM.
+
+## Related
+
+- Settlement: [10](./10-settlement-pq.md)
+- Accounts: [02](./02-accounts-auth.md)
+- Market models: [01](./01-market-models.md)
+- Parent phases: [`../ARCHITECTURE.md`](../ARCHITECTURE.md)

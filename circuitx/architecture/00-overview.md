@@ -4,7 +4,9 @@
 
 A perpetual venue for **crypto, stocks, and TradFi** whose settlement converges on **Starknet L1** post-quantum authorization (hash-based signatures, STARK-aligned proofs).
 
-Matching runs off-chain. Settlement does not trust the matcher: a batch becomes final only after its STARK proof is accepted. Custody exits use Starknet L1 post-quantum authorization.
+Matching runs off-chain on a CLOB. Settlement does not trust the matcher: a batch becomes final only after its STARK proof is accepted. Custody exits use Starknet L1 post-quantum authorization.
+
+Crypto markets trade continuously. Stock and TradFi markets follow a session calendar ([14](./14-stocks-tradfi-sessions.md)).
 
 ## Component map
 
@@ -24,13 +26,8 @@ Matching runs off-chain. Settlement does not trust the matcher: a batch becomes 
         ▼                       ▼                       ▼
 ┌───────────────┐     ┌─────────────────┐     ┌─────────────────┐
 │ Risk engine   │     │ Matching layer  │     │ Market data     │
-│ IM / MM / OI  │◄───►│ (swappable)     │◄───►│ index / book    │
+│ IM / MM / OI  │◄───►│ Off-chain CLOB  │◄───►│ index / book    │
 └───────┬───────┘     └────────┬────────┘     └────────┬────────┘
-        │                      │                       │
-        │              ┌───────┴────────┐              │
-        │              │ Off-chain CLOB │              │
-        │              │ price-time book│              │
-        │              └───────┬────────┘              │
         │                      │                       │
         └──────────┬───────────┴───────────┬───────────┘
                    ▼                       ▼
@@ -52,16 +49,19 @@ Matching runs off-chain. Settlement does not trust the matcher: a batch becomes 
            └──────────────┘──► Starknet L1 PQ authorization
 ```
 
-## Stable spine vs swappable matching
+## Stable spine vs host of matching
 
-| Stable (do not rewrite) | Swappable (evolve A → C) |
+| Stable (do not rewrite) | What may change without a rewrite |
 | --- | --- |
-| Accounts / auth binding | AMM quote engine |
-| Collateral vault & equity ledger | CLOB order book + matcher |
-| Risk (IM/MM, OI) | Hybrid router (pool vs book) |
-| Oracle / mark pipeline | Fill source attribution |
-| Funding & liquidation rules (params may change) | Who provides liquidity |
-| Settlement batches, STARK proofs, PQ exits | Matcher latency. The book stays off L1 |
+| Accounts / auth binding | Matcher host and latency. The book stays off L1 |
+| Collateral vault & equity ledger | Who operates the matcher |
+| Risk (IM/MM, OI) | Market listing set |
+| Oracle / mark pipeline | Feed vendor, if the consumer checks stay |
+| Session calendars for stocks and TradFi | Holiday calendars per instrument |
+| Funding & liquidation rules (params may change) | Fee tiers. Priority does not |
+| Settlement batches, STARK proofs, PQ exits | Current-rail vault host vs L1 vault |
+
+There is one matching model. It is not swappable for a pool.
 
 ## Trust sketch
 
@@ -82,3 +82,11 @@ Trader ──signs──► Gateway / intents
 ```
 
 Operator / matcher can be wrong on **speed**. It must not be able to **silently drain** the vault without valid user or protocol auth.
+
+## Related
+
+- Market models: [01](./01-market-models.md)
+- Matching: [07](./07-clob-matching.md)
+- Sessions: [14](./14-stocks-tradfi-sessions.md)
+- Settlement: [10](./10-settlement-pq.md)
+- Parent summary: [`../ARCHITECTURE.md`](../ARCHITECTURE.md)

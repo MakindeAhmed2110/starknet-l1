@@ -118,7 +118,7 @@ Pragma recommends backtesting on its history, a secondary source, circuit breake
 - **FIXEDRESERVED/USD** is a fixed 1 dollar rate. It is not a market price and is not a collateral oracle.
 - High-risk memecoin-style pairs, including those quoted in USDPLUS, are not liquidation feeds.
 
-Assets page coverage is crypto. Stocks and TradFi markets do not get a Pragma pair unless Pragma lists that instrument. Until then they use their own session feed, with the same validation shape.
+Assets page coverage is crypto. Stocks and TradFi markets do not get a Pragma pair unless Pragma lists that instrument. Until then they use their own session feed, with the same validation shape. Session clocks and gaps are in [14](./14-stocks-tradfi-sessions.md).
 
 ## TWAP
 

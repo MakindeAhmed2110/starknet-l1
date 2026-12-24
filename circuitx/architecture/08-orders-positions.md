@@ -6,7 +6,7 @@ Canonical objects every fill writes into. Matching ([07](./07-clob-matching.md))
 
 There is one fill schema and one position schema. Maker fills, taker fills, and liquidation fills all update positions through the same netting rules below. Nothing special-cases where liquidity came from.
 
-**Law:** the position store only changes from a `Fill` (plus explicit funding events from [09](./09-funding-liquidations.md), which move cash but never size). It does not read matcher internals, pool state, or operator logs.
+**Law:** the position store only changes from a `Fill` (plus explicit funding events from [09](./09-funding-liquidations.md), which move cash but never size). It does not read matcher internals or operator logs.
 
 ---
 

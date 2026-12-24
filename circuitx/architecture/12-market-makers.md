@@ -6,7 +6,7 @@ On the CLOB, liquidity is **other accounts**, not a shared pool. Market makers a
 
 They use the same vault, risk, and order path as any trader. They do not get a private matcher, a better fill price rule, or the right to settle off-ledger.
 
-Phase A liquidity is the pool. Phase B mixes makers and the pool. Phase C expects makers (plus insurance) to carry the book. See [01](./01-market-models.md) and [07](./07-clob-matching.md).
+Makers, plus insurance, carry the book. See [01](./01-market-models.md) and [07](./07-clob-matching.md).
 
 ## Who can make
 
@@ -105,7 +105,7 @@ The bot is not protocol state. The expected loop:
 | Designated maker meeting quote rules | Better maker rate / rebate tier |
 | Rebate funding | From taker fees, not from unbacked vault credit |
 
-Optional quoting program (Phase C, per market):
+Optional quoting program (per market):
 
 ```text
 qualify if, over a window:
@@ -128,7 +128,7 @@ Makers lose when informed flow hits stale quotes. Protocol tools that limit that
 - Dead-man cancel so a crashed bot does not leave quotes up
 - Post-only so a refresh does not accidentally take
 
-Makers still bear inventory and gap risk. That is the job. The pool in Phase A warehouses that risk instead; Phase C moves it onto maker accounts.
+Makers still bear inventory and gap risk. That is the job. The protocol does not warehouse it in a pool. Stock and TradFi gaps are larger; makers quote during the session, and rests cancel at close by default ([14](./14-stocks-tradfi-sessions.md)).
 
 ## Interaction with takers
 
@@ -153,20 +153,6 @@ liquidated account’s close
 Makers are not forced to quote during a liquidation. If they pull quotes, the book thins and the backstop matters more. Designated-maker programs may require quotes to stay up through normal volatility; they still cannot be filled without margin.
 
 Liquidation fills pay the liquidation fee path. A maker filled by a liquidation is still a maker on that print unless the backstop is the counterparty under auction rules.
-
-## Interaction with the pool (Phase B)
-
-While hybrid routing is on:
-
-```text
-taker order
-  → fill against maker quotes inside the band, if price and size are there
-  → remainder may fill against the pool
-```
-
-Makers compete with the pool quote. If the pool is tighter than the book, hybrid policy must say which wins. Default: **best executable price for the taker**, book preferred on a tie, pool only for remainder or when the book is empty inside the band.
-
-As a market graduates, pool spreads widen so makers are the better quote. See [11](./11-migration-path.md).
 
 ## Market maker account controls
 
@@ -194,13 +180,13 @@ The venue does not guarantee a two-sided book. It guarantees that whatever rests
 
 ## Bootstrap
 
-New markets, especially stocks and TradFi, may have no makers on day one. Those markets stay on peer-to-pool AMM until maker depth exists, or run hybrid with the pool as backstop.
+New markets, especially stocks and TradFi, may have no makers on day one. Those markets stay unlisted, halted, or reduce-only until maker depth exists. They do not open against a pool.
 
-A market switches to `clob_only` only when:
+A market lists for ordinary size only when:
 
-- maker depth has been present through a defined window, or the operator accepts a thinner book
+- maker depth has been present through a defined window, or the operator accepts a thinner book with hard OI caps
 - liquidations have a tested book + backstop path
-- the pool is no longer required for ordinary size
+- session markets have a published calendar and overnight margin ([14](./14-stocks-tradfi-sessions.md))
 
 ## Invariants
 
@@ -216,4 +202,5 @@ A market switches to `clob_only` only when:
 - Matching rules: [07 — CLOB matching](./07-clob-matching.md)
 - Margin: [05](./05-risk-margin.md)
 - Liquidations: [09](./09-funding-liquidations.md)
-- Hybrid routing: [01](./01-market-models.md)
+- Market models: [01](./01-market-models.md)
+- Sessions: [14](./14-stocks-tradfi-sessions.md)

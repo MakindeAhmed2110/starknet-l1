@@ -31,6 +31,8 @@ If the book is one-sided or empty for a sample, that sample uses `mark - index` 
 
 If the mark is invalid for the interval, funding does not post for that interval. It does not invent a rate from a stale price.
 
+On stock and TradFi markets, samples run only while the session is open and the mark is valid. A closed, pre-open, or halted interval posts no funding. See [14](./14-stocks-tradfi-sessions.md).
+
 ### Payment
 
 ```text

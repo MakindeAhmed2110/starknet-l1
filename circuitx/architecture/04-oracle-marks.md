@@ -92,7 +92,7 @@ Suggested starting ages, to be set per market after backtesting:
 | --- | --- |
 | BTC, ETH, STRK | Short. A liquidation mark older than the market’s heartbeat is stale |
 | Wider crypto | Longer than majors, still far below one hour |
-| Stocks / TradFi | Tied to the session. A Friday close is not fresh on Saturday for new risk |
+| Stocks / TradFi | Tied to the session ([14](./14-stocks-tradfi-sessions.md)). A Friday close is not fresh on Saturday for new risk |
 
 ## From index to mark
 
@@ -153,10 +153,10 @@ Collateral rules live with margin in [05](./05-risk-margin.md). The oracle’s j
 
 ## Stocks and TradFi
 
-These markets need session awareness.
+These markets need session awareness. The full clock, close, gap, halt, and corporate-action rules are in [14](./14-stocks-tradfi-sessions.md).
 
 - During the session, use the named feed with the same zero, freshness, and jump checks.
-- Outside the session, do not invent a crypto-style continuous print. Hold the last session mark for existing positions only if the market config says so, and do not open new risk on a closed session unless the product explicitly supports it.
+- Outside the session, do not invent a crypto-style continuous print. Hold the last confirmed close mark for display of existing positions. That held mark is not a liquidation mark. Do not open new risk on a closed session.
 - A gap at the open is a real move. Confirm it across the open window before liquidating, and use a wider band than crypto majors. Do not treat the gap as a wick by default, and do not liquidate on the first print of the open.
 
 ## Monitoring

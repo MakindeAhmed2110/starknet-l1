@@ -1,22 +1,22 @@
-# 07 — CLOB matching (Phase C target)
+# 07 — CLOB matching
 
 ## Role
 
-A **central limit order book** is the Phase C execution venue. Makers rest bids and asks. Takers cross them. The matcher applies **price-time priority** and emits `Fill` events. Vault, risk, positions, and settlement consume those fills the same way they consume pool fills.
+A **central limit order book** is the execution venue. Makers rest bids and asks. Takers cross them. The matcher applies **price-time priority** and emits `Fill` events. Vault, risk, positions, and settlement consume those fills.
 
 Price discovery lives in the book. Liquidation marks, funding, and PnL still come from the oracle. Settlement still ends on Starknet L1 under post-quantum authorization.
 
-## What “fully onchain” means here
+## What matching authority means
 
-Matching **authority** is onchain:
+Matching **authority** is proven, even though the book is off-chain:
 
 - Resting orders and their status are protocol state, not an operator spreadsheet.
 - A match is valid only if it obeys price-time, tick, lot, band, and margin rules.
 - Balances after a match are vault / position state that settlement can prove.
 
-It does **not** require every price level to occupy a Starknet L1 storage slot. L1 is a lean settlement layer. The dense book can live on L2 (or another verified execution path) with checkpoints and optional STARK proofs of matching posted toward L1. The logical rules below stay the same either way.
+It does **not** require every price level to occupy a Starknet L1 storage slot. L1 is a lean settlement layer. The dense book stays off L1. The logical rules below stay the same whoever hosts the matcher.
 
-The starting design keeps the book off-chain for speed. The operator book is not balance authority. A fill becomes settled only when its batch proof is accepted. See [10](./10-settlement-pq.md).
+The operator book is not balance authority. A fill becomes settled only when its batch proof is accepted. See [10](./10-settlement-pq.md).
 
 ## Actors
 
@@ -272,7 +272,7 @@ Every book mutation takes the next `seq` for that market: accept, fill slice, ca
 
 Indexers, proofs, and replay use `seq` order. Two matches on the same market are not concurrent in the logical book. Parallelism across markets is fine.
 
-Phase B offchain books must assign `seq` the same way so a later onchain book can replay or replace them without a new fill schema.
+The off-chain book assigns `seq` the same way a later verified host would, so replay and proofs do not need a new fill schema.
 
 ## Liquidations on the book
 
@@ -290,7 +290,7 @@ When risk marks an account liquidatable:
 
 Liquidation orders do not rest. They take liquidity. Makers are the usual counterparties. See [09](./09-funding-liquidations.md) and [12](./12-market-makers.md).
 
-In Phase C the pool is not the default absorber. Insurance and a backstop account cover what the book cannot.
+Insurance and a backstop account cover what the book cannot. There is no pool absorber.
 
 ## Triggers and keepers
 
@@ -342,10 +342,9 @@ A halted market still lets users cancel. It does not let them open risk.
 
 | Path | Book | Matching | L1 |
 | --- | --- | --- | --- |
-| Phase B | Often offchain | Operator matcher, same rules | Batched settlement |
-| Phase C, dense | Onchain on L2 / verified executor | Protocol matcher | Balances, roots, withdrawals under PQ auth |
-| Phase C, thin | Sparse book acceptable closer to L1 | Same rules | Checkpoints |
+| Starting design | Off-chain | Operator matcher, published rules | Batched settlement toward L1 |
 | Proven batch | Orders in, fills out | STARK proof that fills followed this spec | Proof / root toward L1 |
+| Native PQ path | Same book | Same proof | Custody, deposits, withdrawals under PQ auth |
 
 Whatever the host, a fill that could not have been produced by this spec is invalid.
 
@@ -368,4 +367,5 @@ Whatever the host, a fill that could not have been produced by this spec is inva
 - Orders and the shared fill schema: [08](./08-orders-positions.md)
 - Margin locks: [05](./05-risk-margin.md), [03](./03-collateral-vault.md)
 - Marks and bands: [04](./04-oracle-marks.md)
-- Migration from pool to book: [11](./11-migration-path.md)
+- Current rails to native PQ custody: [11](./11-migration-path.md)
+- Stock and TradFi session clocks: [14](./14-stocks-tradfi-sessions.md)

@@ -1,4 +1,4 @@
-# 01 — Market models: AMM → hybrid → CLOB
+# 01 — Market models
 
 ## The problem
 
@@ -8,114 +8,83 @@ Perps need three things that fight each other early on:
 2. **Fair marks** so PnL and liquidations are not fiction
 3. **Transparent price discovery** once volume exists
 
-CircuitX solves that as a sequence, not a single day-one CLOB fantasy.
+CircuitX does not solve that with a pool. The starting venue is an **off-chain central limit order book**, with matching authority proven in STARK batches and custody on Starknet L1. See [07](./07-clob-matching.md) and [10](./10-settlement-pq.md).
 
-## Phase A — Peer-to-pool, oracle-based AMM
+## Starting model: off-chain CLOB
 
-Trader does not need a counterparty on the other side of the book. They trade **against a pool**.
-
-```text
-                    mark / index (oracle)
-                           │
-                           ▼
-Trader ──order──► AMM engine ──fills──► Pool inventory / skew
-                           │
-                           ▼
-                    Position + vault margin
-```
-
-**How price is formed**
-
-- External **index / mark** from oracle adapter
-- Pool quote = mark ± spread ± skew (inventory / OI imbalance)
-- Size impact grows with trade size vs pool depth / OI caps
-
-**Peer-to-pool means**
-
-- Liquidity is shared inventory (protocol / LP capital), not a named maker
-- Asymmetric flow moves pool skew and funding pressure
-- Oracle is the spine of “fair” price; the AMM is the execution surface
-
-**Why start here**
-
-- Markets (crypto / stocks / TradFi) can list without waiting for market makers
-- UX is simple: market / size / leverage
-- Same vault + risk can later feed a CLOB
-
-**Risks we accept (and bound)**
-
-- Oracle latency / manipulation → freshness + deviation guards ([04](./04-oracle-marks.md))
-- Adverse selection against the pool → skew, fees, OI caps, LP buffers
-- Weaker discovery than a real book → temporary by design
-
-## Phase B — Hybrid
-
-Resting limit liquidity where it exists; pool fills the rest.
+Makers rest bids and asks. Takers cross them. The matcher applies price-time priority and emits `Fill` events. Vault, risk, and positions consume only those fills ([08](./08-orders-positions.md)).
 
 ```text
-Trader order
-    │
-    ▼
-┌───────────────┐     better price / size?
-│ Hybrid router │──────────────────────────┐
-└───────┬───────┘                          │
-        │ yes                              │ no / remainder
-        ▼                                  ▼
-   CLOB book fill                    AMM pool fill
-        │                                  │
-        └──────────────┬───────────────────┘
-                       ▼
-                 unified position + vault
-```
-
-Rules of thumb:
-
-- Prefer book prices inside the oracle band
-- Reject / clamp fills outside mark deviation
-- Attribute each fill: `source = book | pool | mixed`
-- One margin model for the whole position
-
-## Phase C — Fully onchain CLOB
-
-Price discovery lives in a **central limit order book** whose resting orders and matches are enforced onchain (under PQ settlement).
-
-```text
-Maker posts bid/ask ──► onchain book
-Taker crosses ────────► onchain matcher
+Maker posts bid/ask ──► off-chain book
+Taker crosses ────────► matcher (price-time)
                       │
                       ▼
               fill events → positions → vault
                       │
                       ▼
+              STARK batch → accepted root
+                      │
+                      ▼
               marks still from oracle (PnL / liq / funding)
 ```
 
-Important split:
-
 | Concern | Who decides |
 | --- | --- |
-| Trade price | Book (bids/asks, priority) |
-| Mark / liq / funding | Oracle + risk (not last trade alone) |
-| Settlement of balances | Vault + Starknet L1 |
+| Trade price | Book. Fill prints at the resting order’s price |
+| Mark / liq / funding | Oracle + risk. Last trade is display only |
+| Settlement of balances | Proven batch, then Starknet L1 custody |
+| Who provides liquidity | Other accounts, especially market makers ([12](./12-market-makers.md)) |
 
-A CLOB does **not** replace the oracle. It replaces the AMM as the primary **execution** venue.
+A CLOB does **not** replace the oracle. It replaces a dealer or pool as the execution venue.
 
-Match rules, price-time priority, and the fill loop are in [07 — CLOB matching](./07-clob-matching.md). Who supplies the resting size, and how they are margined and paid, is in [12 — Market makers](./12-market-makers.md).
+## What “fully onchain” means here
 
-## Comparison
+L1 is a lean hold-and-move-assets layer. Order traffic stays off L1.
 
-| | Phase A AMM | Phase B hybrid | Phase C CLOB |
+- Matching **authority** is proven: a fill that could not have been produced by the published rules is invalid.
+- The dense book is not stored in L1 slots.
+- Balances after a match become settled only when the batch proof is accepted.
+- Deposits, withdrawals, and forced exits use account authorization, not a session key.
+
+This is the same shape as a Lighter-style exchange, anchored to Starknet L1 instead of Ethereum. Hash-based signatures are large, so the account signs grants and custody on L1, and thousands of matches compress into one proven batch.
+
+## Asset classes
+
+The product surface is crypto, stocks, and TradFi. They share one book schema, one vault, and one settlement path. They do **not** share one clock.
+
+| Class | Clock | Feed | Notes |
 | --- | --- | --- | --- |
-| Counterparty | Pool | Book then pool | Other traders / makers |
-| Price source for fill | Oracle + skew | Book + oracle band | Book |
-| Liquidity day one | Protocol / LP | Mix | Maker network |
-| Onchain depth | Low (state: pool params) | Medium | High (full book) |
-| Best for | Bootstrap | Transition | Mature markets |
+| **Crypto** | Continuous | Pragma median, with CircuitX checks ([13](./13-pragma-feeds.md)) | 24/7 marks, funding, and liquidations |
+| **Stocks** | Exchange session | Named session feed. Pragma’s listed set is crypto | Open, halt, close, overnight gap. See [14](./14-stocks-tradfi-sessions.md) |
+| **TradFi** (indices, FX, commodities, rates, as listed) | The instrument’s own session calendar | Named session feed for that instrument | Same session rules as stocks, with that market’s calendar |
+
+A Friday close is not a Saturday print. Session markets do not invent a crypto-style continuous mark while the underlying is closed.
+
+## Liquidity without makers
+
+A market with no makers has an empty book. That is not a reason to fall back to a pool.
+
+| State | What the venue does |
+| --- | --- |
+| No makers, no depth | Do not list, or list reduce-only / halt new risk |
+| Thin book inside the band | Market orders partial-fill or cancel. Limits may rest |
+| Liquidation the book cannot absorb | Remainder goes to insurance backstop ([09](./09-funding-liquidations.md)) |
+| Designated makers arrive | Ordinary matching. Fee tiers do not change priority |
+
+Bootstrap is maker depth, OI caps, and a tested backstop. It is not a peer-to-pool AMM.
 
 ## Non-goals
 
-- Day-one fully onchain CLOB for every TradFi market
+- A shared protocol pool as the day-one counterparty
+- Hybrid routing that fills the remainder against a pool
 - Letting last-trade print become the liquidation mark
-- Separate vaults per matching mode
+- Separate vaults per asset class
+- Treating a closed stock session as a live crypto market
 
-See [11 — Migration](./11-migration-path.md) for the rewiring sequence.
+## Related
+
+- Matching: [07](./07-clob-matching.md)
+- Market makers: [12](./12-market-makers.md)
+- Sessions: [14](./14-stocks-tradfi-sessions.md)
+- Current-rails to native PQ path: [11](./11-migration-path.md)
+- Retired AMM chapter: [06](./06-amm-pool.md)

@@ -141,13 +141,11 @@ If a mark move makes free equity insufficient for resting orders, cancel rests t
 
 Funding changes equity. A funding debit can bring an account closer to maintenance margin. It uses the same confirmed mark and index as the rest of risk. Funding is not applied from a mark that failed validation. See [09](./09-funding-liquidations.md).
 
-## Phase differences
+## CLOB locks
 
-| | Pool path, if used | CLOB |
-| --- | --- | --- |
-| Pre-trade lock | Margin for the fill | Margin for the resting order and the fill. Makers lock worst-case size on both sides |
-| Inventory risk | Pool health checks | Maker risk is per account |
-| Impact | Size versus pool depth | Size versus book depth. Slippage is the book, not the mark |
+Risk locks margin for the resting order and the fill. Makers lock worst-case size on both sides. Slippage is book depth, not the mark.
+
+Stock and TradFi positions use overnight margin after the session close. That can block new risk. It does not liquidate on the held close mark. See [14](./14-stocks-tradfi-sessions.md).
 
 ## API surface
 
@@ -172,3 +170,4 @@ Risk uses fill metadata (`source`, `price`, `size`) and the confirmed mark. It d
 5. A breach that recovers inside the confirmation window does not liquidate.
 6. Resting-order locks cannot be withdrawn.
 7. Higher feed risk cannot use the major-pair leverage cap.
+8. A closed stock or TradFi session does not liquidate on the held close mark.
