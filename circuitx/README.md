@@ -11,7 +11,7 @@ The first native **post-quantum perpetual DEX** on Starknet — crypto, stocks, 
 | Product / PQ codebase | [github.com/MakindeAhmed2110/circuitx-pq](https://github.com/MakindeAhmed2110/circuitx-pq) |
 | Base layer we track | this repo — [Starknet L1](https://github.com/starkware-libs/starknet-l1) |
 | Architecture summary | [ARCHITECTURE.md](./ARCHITECTURE.md) |
-| Component plans | [architecture/](./architecture/) (CLOB matching, oracles, STARK settlement) |
+| Component plans | [architecture/](./architecture/) (CLOB matching, oracles, STARK settlement, batch proof) |
 
 ## Why we build here
 

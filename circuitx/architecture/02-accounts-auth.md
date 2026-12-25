@@ -204,7 +204,7 @@ For each order, cancel, and amend in a batch, the proof shows:
 - the grant was unexpired and unrevoked at accept time
 - the action was inside the grant
 
-For each withdrawal and forced exit, the proof shows account authorization, not a session signature. See [10](./10-settlement-pq.md).
+For each withdrawal and forced exit, the proof shows account authorization, not a session signature. See [10](./10-settlement-pq.md) and [15](./15-batch-proof.md).
 
 ## Secrets
 

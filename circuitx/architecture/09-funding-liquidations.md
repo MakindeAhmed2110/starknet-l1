@@ -158,7 +158,7 @@ Rules:
 
 ## Settlement and replay
 
-Every funding event, liquidation fill, penalty, and insurance delta settles in the batch ([10](./10-settlement-pq.md)).
+Every funding event, liquidation fill, penalty, and insurance delta settles in the batch ([10](./10-settlement-pq.md)). The checks the proof runs on those events are in [15](./15-batch-proof.md).
 
 The STARK proof checks:
 

@@ -218,7 +218,7 @@ batch also commits:
   corporate_action[]     // split, dividend, delist settle
 ```
 
-The proof uses the committed session state. It does not reread a later clock. A liquidation during the opening window is valid only if the proof shows gap confirmation completed on the committed marks.
+The proof uses the committed session state. It does not reread a later clock. A liquidation during the opening window is valid only if the proof shows gap confirmation completed on the committed marks. See [15](./15-batch-proof.md).
 
 Forced exit still values settled positions at the last committed valid mark. For a market that closed cleanly, that is the committed close mark, not an operator weekend quote.
 
