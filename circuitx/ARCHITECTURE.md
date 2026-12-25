@@ -11,7 +11,7 @@
 | Thesis | [README.md](./README.md) |
 | Component plans | [architecture/](./architecture/) — off-chain CLOB matching, STARK settlement, PQ exits |
 
-The folder [`architecture/`](./architecture/) is the detailed component plan (accounts, vault, oracle, risk, CLOB matching, market makers, stocks and TradFi sessions, settlement, migration). This file stays the short system summary.
+The folder [`architecture/`](./architecture/) is the detailed component plan (accounts, vault, oracle, risk, CLOB matching, market makers, stocks and TradFi sessions, settlement, batch proof, migration). This file stays the short system summary.
 
 ---
 
@@ -375,7 +375,7 @@ As implementation lands, keep this file honest: if code diverges, update the dia
 Record resolutions here when made; do not leave silent forks.
 
 1. **Collateral on Track B** — bridged USDC representation vs PQ-native stable.
-2. **Matching locus** — off-chain CLOB matching, with on-chain ZK-STARK settlement. See [architecture/07-clob-matching.md](./architecture/07-clob-matching.md) and [architecture/10-settlement-pq.md](./architecture/10-settlement-pq.md).
+2. **Matching locus** — off-chain CLOB matching, with on-chain ZK-STARK settlement. See [architecture/07-clob-matching.md](./architecture/07-clob-matching.md), [architecture/10-settlement-pq.md](./architecture/10-settlement-pq.md), and [architecture/15-batch-proof.md](./architecture/15-batch-proof.md).
 3. **Commitment hash** — which STARK-friendly hash and encoding endianness.
 4. **Privacy timing** — P3 before or after native settlement volume.
 5. **Oracle set** — Pragma spot median for listed crypto, with consumer checks, confirmation, and TWAP as a lagging bound. Stocks and TradFi use their own session feeds. See [architecture/13-pragma-feeds.md](./architecture/13-pragma-feeds.md) and [architecture/14-stocks-tradfi-sessions.md](./architecture/14-stocks-tradfi-sessions.md).

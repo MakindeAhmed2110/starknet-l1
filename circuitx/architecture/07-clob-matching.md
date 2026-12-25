@@ -369,3 +369,4 @@ Whatever the host, a fill that could not have been produced by this spec is inva
 - Marks and bands: [04](./04-oracle-marks.md)
 - Current rails to native PQ custody: [11](./11-migration-path.md)
 - Stock and TradFi session clocks: [14](./14-stocks-tradfi-sessions.md)
+- Batch proof of matching: [15](./15-batch-proof.md)

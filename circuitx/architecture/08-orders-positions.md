@@ -287,4 +287,4 @@ commitment = H(
 - Vault postings for rest/fill/cancel: [03 — Collateral & vault](./03-collateral-vault.md)
 - Funding settlement and liquidation fills: [09 — Funding & liquidations](./09-funding-liquidations.md)
 - Session authorization and idempotency: [02 — Accounts & auth](./02-accounts-auth.md)
-- Batch proof of position transitions: [10 — Settlement & PQ L1](./10-settlement-pq.md)
+- Batch proof of position transitions: [10 — Settlement & PQ L1](./10-settlement-pq.md), [15 — Batch proof statement](./15-batch-proof.md)

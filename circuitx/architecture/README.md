@@ -24,6 +24,7 @@ Crypto markets run continuously. Stock and TradFi markets follow a session calen
 | [08 — Orders & positions](./08-orders-positions.md) | Orders, netting, fills, commitments |
 | [09 — Funding & liquidations](./09-funding-liquidations.md) | Funding rates, partial/full liqs, liq bands, insurance, backstop |
 | [10 — Settlement & PQ L1](./10-settlement-pq.md) | Off-chain batches, STARK proofs, deposits, withdrawals, forced exit |
+| [15 — Batch proof statement](./15-batch-proof.md) | What the STARK must show for a batch to become the next accepted root |
 | [11 — Migration path](./11-migration-path.md) | Current rails to native PQ custody, without a trading rewrite |
 
 Parent thesis / summary: [`../README.md`](../README.md), [`../ARCHITECTURE.md`](../ARCHITECTURE.md).

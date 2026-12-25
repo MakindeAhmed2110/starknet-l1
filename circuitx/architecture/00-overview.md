@@ -89,4 +89,5 @@ Operator / matcher can be wrong on **speed**. It must not be able to **silently 
 - Matching: [07](./07-clob-matching.md)
 - Sessions: [14](./14-stocks-tradfi-sessions.md)
 - Settlement: [10](./10-settlement-pq.md)
+- Batch proof statement: [15](./15-batch-proof.md)
 - Parent summary: [`../ARCHITECTURE.md`](../ARCHITECTURE.md)

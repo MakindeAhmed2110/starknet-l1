@@ -79,7 +79,7 @@ Rules:
 
 ## What the STARK proves
 
-The proof attests that `new_root` follows from `prev_root` and this batch, and that every included event obeyed the published rules.
+The full statement, application order, public output, and checks are in [15 — Batch proof statement](./15-batch-proof.md). The proof attests that `new_root` follows from `prev_root` and this batch, and that every included event obeyed the published rules.
 
 It must show:
 
@@ -94,7 +94,7 @@ It must show:
 9. **Conservation.** The sum of account equity changes equals deposits, minus withdrawals, plus or minus fees, funding, realized PnL transfers, and insurance movements. Nothing is created.
 10. **Root.** The public output is `prev_root`, `new_root`, and the batch commitment. The verifier accepts the batch only if the proof verifies for that output.
 
-The circuit does not need to prove that the operator was fast, or that the UI showed the right book. It proves that the settled state is a legal successor of the previous settled state.
+The circuit does not need to prove that the operator was fast, or that the UI showed the right book. It proves that the settled state is a legal successor of the previous settled state. See [15](./15-batch-proof.md).
 
 ## Public inputs and private witness
 
