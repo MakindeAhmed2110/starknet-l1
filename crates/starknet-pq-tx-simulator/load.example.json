@@ -1,0 +1,10 @@
+{
+  "active_accounts": 6,
+  "target_tps": 4,
+  "signing_workers": 2,
+  "single_key": true,
+  "scheme_probabilities": {
+    "SLH-BLAKE2s-128f": 50,
+    "SLH-DSA-SHA2-128f": 50
+  }
+}

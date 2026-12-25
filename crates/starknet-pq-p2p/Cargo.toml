@@ -11,12 +11,13 @@ description = "Starknet L1 peer protocol: messages, signed transactions and thei
 workspace = true
 
 [dependencies]
-ledger_core = { path = "../ledger_core" }
+hashlink = "0.12.2"
+starknet-pq-ledger-core = { path = "../starknet-pq-ledger-core" }
 starknet-pq-authorization-proof = { path = "../starknet-pq-authorization-proof" }
 starknet-pq-pow = { path = "../starknet-pq-pow" }
+tracing = { version = "0.1.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
-blake2.workspace = true
 # Fake accounts and signed transactions for node-level flows; never a normal dependency.
-fakes = { path = "../fakes" }
+starknet-pq-test-utils = { path = "../starknet-pq-test-utils" }
 proptest.workspace = true

@@ -14,14 +14,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ledger_core::{DecodeError, Encode as _, decode_exact};
 use redb::{Database, ReadableDatabase as _, TableDefinition};
 use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_api::mining_credential::MiningAuth;
-use starknet_pq_devnet::chain_params::{CHAIN_ID, ChainParams, reward_address};
+use starknet_pq_devnet::chain_params::{CHAIN_ID, ChainParams, DEFAULT_FEE_PARAMS, reward_address};
 use starknet_pq_devnet::devnet_producer::{
     DevnetConfig, DevnetProducer, STORAGE_FILE_NAME, launch,
 };
+use starknet_pq_ledger_core::{DecodeError, Encode as _, decode_exact};
 use starknet_pq_miner::aux_block::AuxBlock;
 use starknet_pq_miner::aux_rpc_client::AuxRpcClient;
 use starknet_pq_miner::aux_rpc_endpoint::AuxRpcEndpoint;
@@ -36,9 +36,9 @@ use tokio::net::TcpListener;
 
 const WAIT: Duration = Duration::from_secs(60);
 
-/// A node that keeps its chain in `data_dir`: a producer when `producer_id` is given, with no
+/// A node that keeps its chain in `data_dir`: a producer when `produce_blocks`, with no
 /// miner but the test.
-fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>, data_dir: &Path) -> DevnetConfig {
+fn config(peers: Vec<SocketAddr>, produce_blocks: bool, data_dir: &Path) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers,
@@ -47,26 +47,23 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>, data_dir: &Path) -> 
             network: NetworkId(53),
             // 16 hashes a block, so the test finds a proof in one batch.
             difficulty: 16,
+            fee_params: DEFAULT_FEE_PARAMS,
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-            num_funded_accounts: 2,
             block_interval_secs: 10,
             difficulty_period_blocks: None,
         },
         relay_txs: true,
-        producer_id,
-        payment_interval: None,
-        split_accounts: false,
-        seed: 1,
+        produce_blocks,
         status_interval: Duration::from_secs(1),
         run_for: None,
         data_dir: Some(data_dir.to_path_buf()),
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        tx_simulator_accounts: None,
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
+        checkpoint_cap: None,
     }
 }
 
@@ -136,7 +133,7 @@ async fn stored_aux_pow_bytes(node: &DevnetProducer, block_hash: BlockHash, what
 /// holds open: the bytes as they are stored, read past the storage crate's decoder. The
 /// table is the storage crate's, by its name and key.
 fn aux_pow_row_on_disk(data_dir: &Path, block_hash: BlockHash) -> Vec<u8> {
-    const AUX_POWS: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::new("aux_pows");
+    const AUX_POWS: TableDefinition<'_, &[u8; 32], &[u8]> = TableDefinition::new("aux_pows");
     let database = Database::open(data_dir.join(STORAGE_FILE_NAME))
         .expect("the database opens once its node stopped");
     let read = database.begin_read().unwrap();
@@ -153,11 +150,11 @@ fn aux_pow_row_on_disk(data_dir: &Path, block_hash: BlockHash) -> Vec<u8> {
 async fn a_second_node_stores_the_one_encoding_of_a_proof_whatever_was_handed_in() {
     let producer_dir = TempDir::new().unwrap();
     let second_dir = TempDir::new().unwrap();
-    let producer = launch(&config(vec![], Some(1), producer_dir.path()))
+    let producer = launch(&config(vec![], true, producer_dir.path()))
         .await
         .unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
-    let second = launch(&config(vec![producer_addr], None, second_dir.path()))
+    let second = launch(&config(vec![producer_addr], false, second_dir.path()))
         .await
         .unwrap();
     wait_for("the two nodes connected", || async {
@@ -235,9 +232,9 @@ async fn a_second_node_stores_the_one_encoding_of_a_proof_whatever_was_handed_in
         stored_aux_pow_bytes(&second, next.block_hash, "the second node to store block 2").await,
         next_canonical
     );
-    wait_for("the second node on the producer's tip", || async {
-        let tip = second.handle().tip().await.unwrap();
-        tip.hash == next.block_hash && tip.height == Height(2)
+    wait_for("the second node on the producer's head", || async {
+        let head = second.handle().head().await.unwrap();
+        head.hash == next.block_hash && head.height == Height(2)
     })
     .await;
 

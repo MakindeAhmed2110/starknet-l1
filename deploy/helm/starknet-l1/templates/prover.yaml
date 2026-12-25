@@ -16,7 +16,7 @@ spec:
     {{- include "spq.selector" (dict "root" . "app" "spq-prover") | nindent 4 }}
   ports:
     - name: p2p
-      port: {{ .Values.ports.p2p }}
+      port: 9000
     - name: workers
       port: {{ .Values.ports.proverWorkers }}
 ---
@@ -64,7 +64,7 @@ spec:
                 name: {{ $name }}-network
           ports:
             - name: p2p
-              containerPort: {{ .Values.ports.p2p }}
+              containerPort: 9000
             - name: metrics
               containerPort: {{ .Values.ports.metrics }}
             - name: workers
@@ -101,6 +101,17 @@ spec:
         runAsNonRoot: true
         runAsUser: 10001
       {{- include "spq.affinity" (dict "families" (list "n1")) | nindent 6 }}
+      {{- if .Values.prover.workers.spot }}
+      # GKE's node auto-provisioning makes a spot pool for a pod that selects one and
+      # tolerates its taint.
+      nodeSelector:
+        cloud.google.com/gke-spot: "true"
+      tolerations:
+        - key: cloud.google.com/gke-spot
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      {{- end }}
       containers:
         - name: worker
           image: {{ include "spq.image" (dict "image" .Values.images.prover "name" "prover") | quote }}
@@ -143,7 +154,10 @@ spec:
       {{- include "spq.podSecurityContext" . | nindent 6 }}
       containers:
         - name: syncer
-          image: {{ include "spq.image" (dict "image" .Values.images.api "name" "api") | quote }}
+          image: {{ include "spq.image" (dict "image" .Values.images.producer "name" "producer") | quote }}
+          # The image alone runs the bare node (Dockerfile): the pod runs the entrypoint,
+          # which reads its environment.
+          command: ["/usr/local/bin/spq-entrypoint"]
           imagePullPolicy: {{ .Values.images.pullPolicy }}
           env:
             - name: ROLE
@@ -156,7 +170,7 @@ spec:
                 name: {{ $name }}-network
           ports:
             - name: p2p
-              containerPort: {{ .Values.ports.p2p }}
+              containerPort: 9000
             - name: metrics
               containerPort: {{ .Values.ports.metrics }}
           resources:

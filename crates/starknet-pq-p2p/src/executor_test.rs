@@ -1,64 +1,57 @@
-use ledger_core::gas::RECORD_CREATE_GAS;
-use ledger_core::{
-    AccountDelays, Action, ActionBody, BLOCK_GAS_LIMIT, Digest, GasEffect, KeyHash, NetworkId,
-    SignerSet, TransactionVersion, action_gas, num_required_signatures,
-};
 use proptest::prelude::*;
+use starknet_pq_ledger_core::{
+    AccountPolicy, AccountPolicyState, Action, BLOCK_GAS_LIMIT, BoundedVec, Delay, Digest,
+    FeeParams, GasEffect, GasPrice, Height, LogicalKey, NetworkId, PreparationError, SchemeSet,
+    SignaturePosition, SignerError, TransactionVersion, Triplet, TxBody, TxBodyError, action_gas,
+    num_required_signatures,
+};
+use std::collections::HashMap;
 
 use super::*;
 use crate::authorization_record::{KeyBits, SignerKeys};
 use crate::block::test_support::header;
 use crate::config::test_support::delay_params;
 use crate::hash::{BlockHash, TxHash};
-use crate::release_outcome::{ReleaseEffect, ReleaseOutcome};
+use crate::release_outcome::{FinalRelease, ReleaseEffect, ReleaseOutcome};
 use crate::rules::test_support::rules;
-use crate::storage::{
-    AccountConfig, AccountDefinition, AlertLevel, DelayedTransfer, DelayedTransferKey,
-    MemoryStorage, Storage,
-};
+use crate::storage::{DelayedTransfer, DelayedTransferKey, MemoryStorage, Storage, WatcherState};
+use crate::test_world::key;
+use crate::transaction::test_support::{TEST_SCHEME, configured, first_row, policy};
 use crate::transaction::{Amount, Nonce, Transfer, Transfers};
-use crate::transfer_status::{DelayedRequest, TransferStatusEntry};
-use crate::tx_execution::{ExecutionParams, SignerRole, Signers, TxFailure, TxOutcome};
+use crate::transfer_status::TransferStatusEntry;
+use crate::tx_execution::{ExecutionParams, Signers, TxFailure, TxOutcome};
 
 const FUNDS: u128 = 10_000_000;
 const REWARD: u128 = 1_000_000;
 const NETWORK: NetworkId = NetworkId(1);
-/// The highest base price at which a test transaction pays its whole priority: its price is
-/// this plus its priority. The test rules hold the base price at 1.
-const MAX_BASE_PRICE: u128 = 3;
-/// When a transaction is checked at the tip. No test transaction waits, so any time does.
+/// When a transaction is checked at the head. No test transaction waits, so any time does.
 const NOW: u64 = 1_700_000_000;
 
 fn params() -> ExecutionParams {
     ExecutionParams {
         network: NETWORK,
+        signature_schemes: SchemeSet::single(TEST_SCHEME),
+        fee_params: FeeParams::new(GasPrice(1), GasPrice(u128::MAX)).unwrap(),
         delay_params: delay_params(),
     }
 }
 
-/// The hash of the one key of test account `seed`: execution reads no key.
-fn key_hash(seed: u8) -> KeyHash {
-    KeyHash(Digest([seed; 32]))
-}
-
-/// The address of test account `seed`: the hash of its one key, so with no config row the
-/// account has the initial config of that key.
 fn address(seed: u8) -> Address {
-    Address(key_hash(seed).0)
+    key(seed).address()
 }
 
 /// A transaction as a test builds it: its body, and the key said to have signed it.
 #[derive(Clone, Debug)]
 struct Tx {
-    body: TransactionBody,
-    owner: [KeyHash; 1],
+    body: TxBody,
+    signers: Signers,
 }
 
 impl Tx {
     fn signed(&self) -> SignedBody<'_> {
         SignedBody {
             body: &self.body,
-            signers: Signers::Owner(self.owner[0]),
+            signers: &self.signers,
         }
     }
 }
@@ -67,15 +60,7 @@ fn signed(transactions: &[Tx]) -> Vec<SignedBody<'_>> {
     transactions.iter().map(Tx::signed).collect()
 }
 
-/// A body of `sender` at `nonce` paying each (recipient, amount) of `list`,
-/// a `priority` per unit of gas and a price that leaves room for all of it at any base price up
-/// to [`MAX_BASE_PRICE`].
-fn transfer_body(
-    sender: Address,
-    nonce: u64,
-    priority: u128,
-    list: &[(Address, u128)],
-) -> ActionBody {
+fn transfer_body(sender: Address, nonce: u64, price: u128, list: &[(Address, u128)]) -> TxBody {
     let transfers = list
         .iter()
         .map(|(recipient, amount)| Transfer {
@@ -83,74 +68,71 @@ fn transfer_body(
             amount: Amount(*amount),
         })
         .collect();
-    ActionBody {
+    TxBody {
         version: TransactionVersion::V1,
-        network: NETWORK,
         sender,
         nonce: Nonce(nonce),
-        price: Amount(MAX_BASE_PRICE + priority),
-        priority: Amount(priority),
-        signer_set: SignerSet::Owner,
-        action: Action::Transfers(Transfers::new(transfers).expect("within the cap")),
+        price: GasPrice(price),
+        action: Action::Transfer {
+            triplet_index: first_row(),
+            transfers: Transfers::new(transfers).expect("within the cap"),
+        },
+        metadata: None,
     }
 }
 
 /// A body of account `from` paying `amount` to account `to`.
-fn body(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> ActionBody {
-    transfer_body(address(from), nonce, priority, &[(address(to), amount)])
+fn body(from: u8, nonce: u64, price: u128, to: u8, amount: u128) -> TxBody {
+    transfer_body(address(from), nonce, price, &[(address(to), amount)])
 }
 
 /// `body` signed by the key of test account `signer`.
-fn signed_by(signer: u8, body: ActionBody) -> Tx {
+fn signed_by(signer: u8, body: TxBody) -> Tx {
     Tx {
-        body: TransactionBody::Action(Box::new(body)),
-        owner: [key_hash(signer)],
+        body,
+        signers: Signers::from_single_signers(Some(key(signer)), None),
     }
 }
 
 /// A transaction of account `from` paying `amount` to account `to`, signed by `from`.
-fn transaction(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> Tx {
-    signed_by(from, body(from, nonce, priority, to, amount))
+fn transaction(from: u8, nonce: u64, price: u128, to: u8, amount: u128) -> Tx {
+    signed_by(from, body(from, nonce, price, to, amount))
 }
 
 /// The gas of `body`, a transfer signed by one key, where `record_exists` says which recipients
 /// have a record.
-fn gas_with(body: &ActionBody, record_exists: impl FnMut(&Address) -> bool) -> u128 {
-    let Action::Transfers(transfers) = &body.action else {
+fn gas_with(body: &TxBody, record_exists: impl FnMut(&Address) -> bool) -> u128 {
+    let Action::Transfer { transfers, .. } = &body.action else {
         unreachable!("a test body is a transfer");
     };
-    let one_key = num_required_signatures(Some(&AccountDefinition::single_key(key_hash(1))), None);
-    u128::from(action_gas(
-        body,
-        one_key,
-        GasEffect::pays(transfers, record_exists),
-    ))
+    let one_key = num_required_signatures(&Signers::from_single_signers(Some(key(1)), None));
+    u128::from(action_gas(body, one_key, GasEffect::pays(transfers, record_exists)).0)
 }
 
 /// The gas of a test transaction at `nonce` whose recipient has a record.
 fn gas_updating(nonce: u64) -> u128 {
-    gas_with(&body(1, nonce, 0, 2, 1), |_| true)
+    gas_with(&body(1, nonce, 1, 2, 1), |_| true)
 }
 
 /// The gas of a test transaction at `nonce` whose transfer creates the recipient's record.
 fn gas_creating(nonce: u64) -> u128 {
-    gas_with(&body(1, nonce, 0, 2, 1), |_| false)
+    gas_with(&body(1, nonce, 1, 2, 1), |_| false)
 }
 
-/// The gas of `tx` at the tip's state, where it is valid.
-fn gas_at_tip(executor: &Executor, storage: &impl StateStorage, tx: &Tx) -> u128 {
+/// The gas of `tx` at the head's state, where it is valid.
+fn gas_at_head(executor: &Executor, storage: &impl StateStorage, tx: &Tx) -> u128 {
     let outcome = executor
-        .check_kind_at_tip(storage, &params(), NOW, tx.signed())
-        .expect("valid at the tip");
-    u128::from(outcome.gas)
+        .check_kind_at_head(storage, &params(), NOW, tx.signed())
+        .expect("valid at the head");
+    u128::from(outcome.gas.0)
 }
 
-/// What the check at the tip returns for a transfer of `gas` that pays at once.
-fn valid_at_tip(gas: u128) -> Result<TxOutcome, TxFailure> {
+/// What the check at the head returns for a transfer of `gas` that pays at once.
+fn valid_at_head(gas: u128) -> Result<TxOutcome, TxFailure> {
     Ok(TxOutcome {
-        gas: u64::try_from(gas).unwrap(),
-        priority_fee: 0,
-        delayed_request: None,
+        gas: GasAmount(u64::try_from(gas).unwrap()),
+        fee: Amount(gas),
+        release_time: None,
     })
 }
 
@@ -158,8 +140,6 @@ fn record(balance: u128, nonce: u64) -> AccountRecord {
     AccountRecord {
         balance: Amount(balance),
         nonce: Nonce(nonce),
-        alert_level: AlertLevel::None,
-        alert_raised_at: 0,
     }
 }
 
@@ -177,12 +157,11 @@ fn funded(accounts: &[(u8, u128)]) -> MemoryStorage {
     storage
 }
 
-/// A header at base price 1 rewarding account `reward_to`, whose transactions have `gas` in
-/// all.
+/// A header rewarding account `reward_to`, whose `gas_used` is `gas`.
 fn block(reward_to: u8, gas: u128) -> BlockHeader {
     BlockHeader {
         reward_address: address(reward_to),
-        gas: u64::try_from(gas).unwrap(),
+        gas_used: GasAmount(u64::try_from(gas).unwrap()),
         ..header(BlockHash::default(), 0)
     }
 }
@@ -210,27 +189,20 @@ fn apply(
         .map(|applied| applied.writes)
 }
 
-/// What a block built from `selection` at base price 1 holds and carries, under
+/// What a block built from `selection` holds and carries, under
 /// `block_gas_limit`.
 fn block_fields(
     executor: &Executor,
     storage: &impl StateStorage,
-    block_gas_limit: u64,
+    block_gas_limit: GasAmount,
     selection: &[Tx],
 ) -> BlockFields {
     executor
-        .block_fields(
-            storage,
-            &params(),
-            block_gas_limit,
-            1,
-            NOW,
-            &signed(selection),
-        )
+        .block_fields(storage, &params(), block_gas_limit, NOW, &signed(selection))
         .expect("the release phase passes: the queue is empty")
 }
 
-/// The writes that revert the block of `header`, the tip, from the undo record `storage`
+/// The writes that revert the block of `header`, the head, from the undo record `storage`
 /// holds for it: the executor reads no node storage, so the record is read here, as the node
 /// does. The blocks of these tests request no transfer that waits and release none, so they
 /// have no entry in the status index.
@@ -242,18 +214,18 @@ fn revert(executor: &mut Executor, storage: &MemoryStorage, header: &BlockHeader
 }
 
 #[test]
-fn apply_moves_amounts_burns_the_base_fee_and_pays_the_producer_the_priority_fee_and_the_reward() {
+fn apply_moves_amounts_and_credits_all_fees_and_the_reward() {
     let mut storage = funded(&[(1, FUNDS)]);
     let mut executor = Executor::new(16);
-    // Account 1 sends 100 to account 2, which has no record, at a priority of 2 per gas;
+    // Account 1 sends 100 to account 2, which has no record, at a price of 2 per gas;
     // account 9 produces the block.
     let tx = transaction(1, 0, 2, 2, 100);
     let gas = gas_creating(0);
     let header = block(9, gas);
     let ops = apply(&mut executor, &storage, &header, &[tx]).unwrap();
     // Three account rows, the undo record, the keys that signed (the one key of the sender's
-    // initial config), and the list of releases: none, the queue is empty. The sender gets
-    // no config row.
+    // initial policy), and the list of releases: none, the queue is empty. The sender gets
+    // no policy row.
     assert_eq!(ops.len(), 6);
     assert_eq!(
         ops[5],
@@ -267,7 +239,7 @@ fn apply_moves_amounts_burns_the_base_fee_and_pays_the_producer_the_priority_fee
         WriteOp::PutBlockSignerKeys {
             block_hash: header.hash(),
             signer_keys: vec![SignerKeys {
-                owner_keys: KeyBits::from_byte(0b1),
+                owner_keys: KeyBits::from_bits(0b1).unwrap(),
                 custody_keys: KeyBits::NONE,
             }],
         }
@@ -289,30 +261,82 @@ fn apply_moves_amounts_burns_the_base_fee_and_pays_the_producer_the_priority_fee
         }
     );
     storage.write(ops);
-    // The sender pays the amount, the gas at the block's base price of 1 (burned) and the
-    // gas at its priority; not at the price it would have accepted.
-    assert_eq!(balance(&executor, &storage, 1), FUNDS - 100 - gas - 2 * gas);
+    assert_eq!(balance(&executor, &storage, 1), FUNDS - 100 - 2 * gas);
     assert_eq!(*executor.view(&storage, address(1)).nonce, 1);
     assert_eq!(balance(&executor, &storage, 2), 100);
     assert_eq!(balance(&executor, &storage, 9), REWARD + 2 * gas);
-    // The base fee left the supply.
     let total: u128 = [1, 2, 9]
         .iter()
         .map(|seed| balance(&executor, &storage, *seed))
         .sum();
-    assert_eq!(total, FUNDS + REWARD - gas);
+    assert_eq!(total, FUNDS + REWARD);
     // The table agrees with the cache.
-    assert_eq!(*storage.account(address(1)).balance, FUNDS - 100 - 3 * gas);
+    assert_eq!(*storage.account(address(1)).balance, FUNDS - 100 - 2 * gas);
     assert_eq!(*storage.account(address(9)).balance, REWARD + 2 * gas);
+}
+
+#[test]
+fn test_apply_records_a_bit_for_each_of_several_keys_that_signed() {
+    // Account 1 has a policy of four keys, any two of which sign a transfer.
+    let mut keys = [key(1), key(2), key(3), key(4)];
+    keys.sort();
+    let logical_keys = keys
+        .iter()
+        .map(|key| LogicalKey::new(key.clone(), None).unwrap())
+        .collect();
+    let two_of_four = Triplet::new(false, 2, Delay::Zero).unwrap();
+    let policy = AccountPolicy::new(
+        BoundedVec::new(logical_keys).unwrap(),
+        BoundedVec::new(vec![two_of_four]).unwrap(),
+        BoundedVec::new(vec![two_of_four]).unwrap(),
+        None,
+        BoundedVec::new(vec![]).unwrap(),
+        Some(1),
+        None,
+    )
+    .unwrap();
+    let mut storage = funded(&[(1, FUNDS)]);
+    storage.write(vec![WriteOp::PutStateRow(StateRow::AccountPolicyState(
+        address(1),
+        Some(configured(policy)),
+    ))]);
+    let mut executor = Executor::new(16);
+    // The second and the fourth key of the policy sign.
+    let tx = Tx {
+        body: body(1, 0, 2, 2, 100),
+        signers: Signers::new(
+            BoundedVec::new(vec![keys[1].clone(), keys[3].clone()]).unwrap(),
+            BoundedVec::new(vec![]).unwrap(),
+        )
+        .unwrap(),
+    };
+    let mut header = block(9, 0);
+    let Err(StateFailure::GasMismatch { found, .. }) =
+        apply(&mut executor, &storage, &header, std::slice::from_ref(&tx))
+    else {
+        panic!("a block that names no gas is refused with the gas it uses");
+    };
+    header.gas_used = found;
+    let ops = apply(&mut executor, &storage, &header, &[tx]).unwrap();
+    assert_eq!(
+        ops[ops.len() - 2],
+        WriteOp::PutBlockSignerKeys {
+            block_hash: header.hash(),
+            signer_keys: vec![SignerKeys {
+                owner_keys: KeyBits::from_bits(0b1010).unwrap(),
+                custody_keys: KeyBits::NONE,
+            }],
+        }
+    );
 }
 
 #[test]
 fn test_a_block_whose_release_commitment_is_not_the_one_of_no_outcome_is_refused() {
     let storage = funded(&[(1, FUNDS)]);
     let expected = release_commitment(&[]);
-    let released_something = release_commitment(&[ReleaseOutcome {
-        tx_id: TxHash::from([7; 32]),
-        effect: ReleaseEffect::Released,
+    let released_something = release_commitment(&[FinalRelease {
+        tx_hash: TxHash::from([7; 32]),
+        outcome: ReleaseOutcome::Released,
     }]);
     for release_commitment in [released_something, Digest([0; 32])] {
         // A block of the account design's transactions.
@@ -326,7 +350,7 @@ fn test_a_block_whose_release_commitment_is_not_the_one_of_no_outcome_is_refused
                 &mut executor,
                 &storage,
                 &header,
-                &[transaction(1, 0, 0, 2, 100)]
+                &[transaction(1, 0, 1, 2, 100)]
             ),
             Err(StateFailure::ReleaseCommitmentMismatch { expected })
         );
@@ -349,95 +373,33 @@ fn test_a_block_whose_release_commitment_is_not_the_one_of_no_outcome_is_refused
 }
 
 #[test]
-fn the_base_fee_follows_the_blocks_base_price() {
-    let storage = funded(&[(1, FUNDS)]);
-    let mut executor = Executor::new(16);
-    let header = BlockHeader {
-        base_price: 3,
-        ..block(9, gas_creating(0))
-    };
-    apply(
-        &mut executor,
-        &storage,
-        &header,
-        &[transaction(1, 0, 0, 2, 100)],
-    )
-    .unwrap();
-    assert_eq!(
-        balance(&executor, &storage, 1),
-        FUNDS - 100 - 3 * gas_creating(0)
-    );
-    assert_eq!(
-        balance(&executor, &storage, 9),
-        REWARD,
-        "no priority, the reward alone"
-    );
-}
-
-#[test]
-fn the_priority_fee_is_what_the_price_leaves_above_the_base_price() {
-    // A priority of 2 under a price of MAX_BASE_PRICE + 2 = 5.
-    let first = body(1, 0, 2, 2, 100);
-    assert_eq!(*first.price, MAX_BASE_PRICE + 2);
-    let tx = signed_by(1, first);
-
-    // At a base price of 4 the price leaves 1 for the producer.
-    let storage = funded(&[(1, FUNDS)]);
-    let mut executor = Executor::new(16);
-    let header = BlockHeader {
-        base_price: 4,
-        ..block(9, gas_creating(0))
-    };
-    apply(&mut executor, &storage, &header, std::slice::from_ref(&tx)).unwrap();
-    assert_eq!(
-        balance(&executor, &storage, 1),
-        FUNDS - 100 - 5 * gas_creating(0)
-    );
-    assert_eq!(balance(&executor, &storage, 9), REWARD + gas_creating(0));
-
-    // At a base price above the price the block is invalid.
-    let mut executor = Executor::new(16);
-    let header = BlockHeader {
-        base_price: 6,
-        ..block(9, gas_creating(0))
-    };
-    assert_eq!(
-        apply(&mut executor, &storage, &header, &[tx]),
-        Err(StateFailure::Tx {
-            index: 0,
-            failure: TxFailure::PriceBelowBase
-        })
-    );
-}
-
-#[test]
 fn gas_charges_for_a_record_only_where_the_transfer_creates_it() {
     let mut storage = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
     let mut executor = Executor::new(16);
     // To an account that has a record.
     assert_eq!(
-        gas_at_tip(&executor, &storage, &transaction(1, 0, 0, 2, 5)),
+        gas_at_head(&executor, &storage, &transaction(1, 0, 1, 2, 5)),
         gas_updating(0)
     );
     // To one that has none.
     assert_eq!(
-        gas_at_tip(&executor, &storage, &transaction(1, 0, 0, 7, 5)),
+        gas_at_head(&executor, &storage, &transaction(1, 0, 1, 7, 5)),
         gas_creating(0)
     );
     // Two transactions paying the same new address: only the first creates it.
-    let txs = [transaction(1, 0, 0, 7, 5), transaction(2, 0, 0, 7, 5)];
+    let txs = [transaction(1, 0, 1, 7, 5), transaction(2, 0, 1, 7, 5)];
     let in_order = block_fields(&executor, &storage, BLOCK_GAS_LIMIT, &txs);
     assert_eq!(in_order.left_out, Vec::<usize>::new());
     assert_eq!(in_order.failed, Vec::<usize>::new());
-    let in_order = u128::from(in_order.gas);
+    let in_order = u128::from(in_order.gas_used.0);
     assert_eq!(in_order, gas_creating(0) + gas_updating(0));
-    // A header carrying the sum of the gas at the tip is refused; the exact one is applied.
+    // A header carrying the sum of the gas at the head is refused; the exact one is applied.
     let header = block(9, 2 * gas_creating(0));
     assert_eq!(
         apply(&mut executor, &storage, &header, &txs),
         Err(StateFailure::GasMismatch {
-            header_gas: u64::try_from(2 * gas_creating(0)).unwrap(),
-            found: in_order,
+            header_gas_used: GasAmount(u64::try_from(2 * gas_creating(0)).unwrap()),
+            found: GasAmount(u64::try_from(in_order).unwrap()),
         })
     );
     let header = block(9, in_order);
@@ -445,24 +407,25 @@ fn gas_charges_for_a_record_only_where_the_transfer_creates_it() {
     assert_eq!(balance(&executor, &storage, 1), FUNDS - 5 - gas_creating(0));
     assert_eq!(balance(&executor, &storage, 2), FUNDS - 5 - gas_updating(0));
     // The record exists now: a transfer to it no longer pays for one.
-    let to_seven = transaction(3, 0, 0, 7, 5);
-    assert_eq!(gas_at_tip(&executor, &storage, &to_seven), gas_updating(0));
+    let to_seven = transaction(3, 0, 1, 7, 5);
+    assert_eq!(gas_at_head(&executor, &storage, &to_seven), gas_updating(0));
     // Reverting the block removes the record, and the gas is back up.
     storage.write(revert(&mut executor, &storage, &header));
-    assert_eq!(gas_at_tip(&executor, &storage, &to_seven), gas_creating(0));
+    assert_eq!(gas_at_head(&executor, &storage, &to_seven), gas_creating(0));
 }
 
 #[test]
-fn two_transfers_of_one_transaction_to_a_new_address_create_it_once() {
+fn test_a_block_cannot_pay_the_same_recipient_twice_in_one_transaction() {
     let storage = funded(&[(1, FUNDS)]);
-    let executor = Executor::new(16);
-    let twice = transfer_body(address(1), 0, 0, &[(address(7), 1), (address(7), 2)]);
-    // As if the address had a record, and one record.
-    let one_record = gas_with(&twice, |_| true) + u128::from(RECORD_CREATE_GAS);
+    let mut executor = Executor::new(16);
+    let twice = transfer_body(address(1), 0, 1, &[(address(7), 1), (address(7), 2)]);
+    let tx = signed_by(1, twice);
     assert_eq!(
-        gas_at_tip(&executor, &storage, &signed_by(1, twice)),
-        one_record,
-        "one record"
+        apply(&mut executor, &storage, &block(9, 0), &[tx]),
+        Err(StateFailure::Tx {
+            index: 0,
+            failure: TxFailure::Body(TxBodyError::DuplicateRecipient),
+        })
     );
 }
 
@@ -503,11 +466,8 @@ fn apply_then_revert_is_the_identity_over_several_blocks() {
     );
     // 2 and 3 each pay 1, which exists.
     let second = (
-        BlockHeader {
-            base_price: 2,
-            ..block(9, gas_updating(1) + gas_updating(0))
-        },
-        vec![transaction(2, 1, 1, 1, 200), transaction(3, 0, 0, 1, 10)],
+        block(9, gas_updating(1) + gas_updating(0)),
+        vec![transaction(2, 1, 1, 1, 200), transaction(3, 0, 1, 1, 10)],
     );
     storage.write(apply(&mut executor, &storage, &first.0, &first.1).unwrap());
     let after_first: Vec<AccountRecord> = [1, 2, 3, 9]
@@ -570,7 +530,7 @@ fn the_gas_rule_is_checked_against_the_state() {
     let mut executor = Executor::new(16);
     let tx = transaction(1, 0, 1, 2, 100);
     let exact = u64::try_from(gas_creating(0)).unwrap();
-    // The header's gas must be the sum, to the unit.
+    // The header's `gas_used` must be the sum, to the unit.
     for wrong in [exact - 1, exact + 1, 0] {
         assert_eq!(
             apply(
@@ -580,8 +540,8 @@ fn the_gas_rule_is_checked_against_the_state() {
                 std::slice::from_ref(&tx)
             ),
             Err(StateFailure::GasMismatch {
-                header_gas: wrong,
-                found: gas_creating(0),
+                header_gas_used: GasAmount(wrong),
+                found: GasAmount(exact),
             })
         );
     }
@@ -589,52 +549,41 @@ fn the_gas_rule_is_checked_against_the_state() {
     let txs = [tx.signed()];
     // A block above the limit.
     assert_eq!(
-        executor.apply_kinds(&storage, &rules(), &params(), exact - 1, &header, &txs),
+        executor.apply_kinds(
+            &storage,
+            &rules(),
+            &params(),
+            GasAmount(exact - 1),
+            &header,
+            &txs
+        ),
         Err(StateFailure::GasAboveLimit)
     );
     assert_eq!(balance(&executor, &storage, 1), FUNDS);
 }
 
 #[test]
-fn a_block_needs_the_debit_covered_and_admission_the_most_the_transaction_can_cost() {
+fn admission_and_execution_require_the_same_balance_in_the_same_state() {
     let amount = 100;
-    let debit = amount + gas_creating(0) * (1 + 2);
-    let max_cost = amount + gas_creating(0) * (MAX_BASE_PRICE + 2);
-    assert!(debit < max_cost - 1);
+    let debit = amount + gas_creating(0) * 2;
     let tx = transaction(1, 0, 2, 2, amount);
     let header = block(9, gas_creating(0));
-
-    // Below the most it can cost: not admitted, but valid in a block at base price 1.
-    let short_of_the_bound = funded(&[(1, max_cost - 1)]);
+    let exact = funded(&[(1, debit)]);
     let mut executor = Executor::new(16);
     assert_eq!(
-        executor.check_kind_at_tip(&short_of_the_bound, &params(), NOW, tx.signed()),
-        Err(TxFailure::Balance)
-    );
-    assert!(
-        apply(
-            &mut executor,
-            &short_of_the_bound,
-            &header,
-            std::slice::from_ref(&tx)
-        )
-        .is_ok()
-    );
-    assert_eq!(
-        balance(&executor, &short_of_the_bound, 1),
-        max_cost - 1 - debit
-    );
-
-    // Exactly the bound: admitted.
-    let exact = funded(&[(1, max_cost)]);
-    let mut executor = Executor::new(16);
-    assert_eq!(
-        executor.check_kind_at_tip(&exact, &params(), NOW, tx.signed()),
-        valid_at_tip(gas_creating(0))
+        executor
+            .check_kind_at_head(&exact, &params(), NOW, tx.signed())
+            .unwrap()
+            .fee,
+        Amount(debit - amount)
     );
 
     // Below the debit: the block is invalid; exactly the debit: valid.
     let short_of_the_debit = funded(&[(1, debit - 1)]);
+    assert_eq!(
+        executor.check_kind_at_head(&short_of_the_debit, &params(), NOW, tx.signed()),
+        Err(TxFailure::Balance)
+    );
     assert_eq!(
         apply(
             &mut executor,
@@ -708,31 +657,33 @@ fn the_producers_income_cannot_be_spent_in_its_own_block_but_received_funds_can(
 }
 
 #[test]
-fn a_transfer_to_oneself_costs_only_the_fees() {
-    let mut storage = funded(&[(1, FUNDS)]);
+fn test_a_block_cannot_pay_the_sender() {
+    let storage = funded(&[(1, FUNDS)]);
     let mut executor = Executor::new(16);
     let txs = [transaction(1, 0, 1, 1, 400)];
-    let header = block(9, gas_updating(0));
-    storage.write(apply(&mut executor, &storage, &header, &txs).unwrap());
-    assert_eq!(balance(&executor, &storage, 1), FUNDS - 2 * gas_updating(0));
-    storage.write(revert(&mut executor, &storage, &header));
-    assert_eq!(balance(&executor, &storage, 1), FUNDS);
+    assert_eq!(
+        apply(&mut executor, &storage, &block(9, 0), &txs),
+        Err(StateFailure::Tx {
+            index: 0,
+            failure: TxFailure::Body(TxBodyError::SelfTransfer),
+        })
+    );
 }
 
 #[test]
-fn check_kind_at_tip_names_each_outcome() {
+fn check_kind_at_head_names_each_outcome() {
     let mut storage = funded(&[(1, FUNDS), (4, FUNDS)]);
     let executor = Executor::new(16);
     let check = |storage: &MemoryStorage, tx: &Tx| {
-        executor.check_kind_at_tip(storage, &params(), NOW, tx.signed())
+        executor.check_kind_at_head(storage, &params(), NOW, tx.signed())
     };
     assert_eq!(
         check(&storage, &transaction(1, 0, 1, 2, 100)),
-        valid_at_tip(gas_creating(0))
+        valid_at_head(gas_creating(0))
     );
     assert_eq!(
         check(&storage, &transaction(1, 0, 1, 4, 100)),
-        valid_at_tip(gas_updating(0))
+        valid_at_head(gas_updating(0))
     );
     assert_eq!(
         check(&storage, &transaction(1, 0, 1, 2, FUNDS)),
@@ -749,32 +700,29 @@ fn check_kind_at_tip_names_each_outcome() {
         check(&storage, &transaction(3, 0, 1, 2, 1)),
         Err(TxFailure::Balance)
     );
-    // The gas at the tip is the gas in the tip's state: more where the transfer creates a
+    // The gas at the head is the gas in the head's state: more where the transfer creates a
     // record.
     assert_eq!(
         check(&storage, &transaction(1, 0, 1, 2, 100)),
-        valid_at_tip(gas_creating(0))
+        valid_at_head(gas_creating(0))
     );
     assert_eq!(
         check(&storage, &transaction(1, 0, 1, 4, 100)),
-        valid_at_tip(gas_updating(0))
+        valid_at_head(gas_updating(0))
     );
-    // The signers are checked against the definition: a body signed by a key it does not
+    // The signers are checked against the policy: a body signed by a key it does not
     // list is refused.
     assert_eq!(
         check(&storage, &signed_by(7, body(1, 0, 1, 2, 100))),
-        Err(TxFailure::NotAKey {
-            role: SignerRole::Owner,
-            key_hash: key_hash(7)
-        })
+        Err(TxFailure::Preparation(PreparationError::Signers(
+            SignerError::UnauthorizedKey(SignaturePosition::Sender(0))
+        )))
     );
     storage.write(vec![
         WriteOp::PutStateRow(StateRow::Account(address(1), record(FUNDS, 4))),
-        WriteOp::PutStateRow(StateRow::AccountConfig(
+        WriteOp::PutStateRow(StateRow::AccountPolicyState(
             address(1),
-            Some(AccountConfig::new(AccountDefinition::single_key(key_hash(
-                1,
-            )))),
+            Some(configured(AccountPolicy::single_key(key(1)))),
         )),
     ]);
     assert_eq!(
@@ -792,12 +740,12 @@ fn check_kind_at_tip_names_each_outcome() {
     );
     assert_eq!(
         check(&storage, &signed_by(1, overflowing)),
-        Err(TxFailure::Overflow)
+        Err(TxFailure::Preparation(PreparationError::AmountOverflow))
     );
 }
 
 #[test]
-fn a_full_cache_is_dropped_and_the_table_still_answers() {
+fn a_block_larger_than_the_cache_keeps_the_bound_and_the_table_still_answers() {
     let mut storage = funded(&[(1, FUNDS)]);
     let mut executor = Executor::new(2);
     let first = block(9, gas_creating(0));
@@ -812,6 +760,7 @@ fn a_full_cache_is_dropped_and_the_table_still_answers() {
     );
     let second = BlockHeader {
         parent_hash: first.hash(),
+        height: Height(2),
         ..block(9, gas_creating(1))
     };
     storage.write(
@@ -823,62 +772,60 @@ fn a_full_cache_is_dropped_and_the_table_still_answers() {
         )
         .unwrap(),
     );
+    assert_eq!(executor.cache.len(), 2);
     assert_eq!(balance(&executor, &storage, 2), 100);
     assert_eq!(balance(&executor, &storage, 3), 100);
     let gas_sum = gas_creating(0) + gas_creating(1);
-    assert_eq!(balance(&executor, &storage, 1), FUNDS - 200 - 2 * gas_sum);
+    assert_eq!(balance(&executor, &storage, 1), FUNDS - 200 - gas_sum);
     assert_eq!(balance(&executor, &storage, 9), 2 * REWARD + gas_sum);
 }
 
 #[test]
-fn rows_the_cache_does_not_hold_take_no_room_in_it() {
-    // A cache of two records that holds one. A block's rows are then one account and two rows
-    // of the delayed tables, which the cache does not take: the two records fit, so the first
-    // is kept. Nothing is written to the storage, so a kept record shows as itself and a
-    // dropped one as the empty record.
+fn only_account_writes_refresh_eviction_order() {
+    // Leave storage empty so a cache miss returns the empty record.
     let storage = MemoryStorage::new();
     let mut executor = Executor::new(2);
     let header = block(9, 0);
-    executor.revert(
-        &header,
-        BlockUndo {
-            rows_before: vec![StateRow::Account(address(1), record(700, 3))],
-        },
-        &[],
+    let restore = |executor: &mut Executor, rows_before| {
+        executor.revert(&header, BlockUndo { rows_before }, &[]);
+    };
+    restore(
+        &mut executor,
+        vec![StateRow::Account(address(1), record(700, 3))],
     );
-    assert_eq!(executor.view(&storage, address(1)), record(700, 3));
-    executor.revert(
-        &header,
-        BlockUndo {
-            rows_before: vec![
-                StateRow::Account(address(2), record(500, 1)),
-                StateRow::AccountConfig(address(2), None),
-                StateRow::DelayedTransfer(
-                    DelayedTransferKey {
-                        release_time: 4,
-                        sequence_number: 0,
-                    },
-                    None,
-                ),
-                StateRow::DelayedSequence(0),
-            ],
-        },
-        &[],
+    restore(
+        &mut executor,
+        vec![
+            StateRow::Account(address(2), record(500, 1)),
+            StateRow::AccountPolicyState(address(2), None),
+            StateRow::DelayedTransfer(
+                DelayedTransferKey {
+                    release_time: 4,
+                    sequence_number: 0,
+                },
+                None,
+            ),
+            StateRow::DelayedSequence(0),
+        ],
     );
     assert_eq!(executor.view(&storage, address(1)), record(700, 3));
     assert_eq!(executor.view(&storage, address(2)), record(500, 1));
-    // A third record does not fit, and the cache is dropped before it takes it.
-    executor.revert(
-        &header,
-        BlockUndo {
-            rows_before: vec![StateRow::Account(address(3), record(100, 0))],
-        },
-        &[],
+
+    // Rewrite 1, then read 2. Adding 3 must evict 2.
+    restore(
+        &mut executor,
+        vec![StateRow::Account(address(1), record(800, 2))],
+    );
+    assert_eq!(executor.view(&storage, address(2)), record(500, 1));
+    restore(
+        &mut executor,
+        vec![StateRow::Account(address(3), record(100, 0))],
     );
     assert_eq!(
-        executor.view(&storage, address(1)),
+        executor.view(&storage, address(2)),
         AccountRecord::default()
     );
+    assert_eq!(executor.view(&storage, address(1)), record(800, 2));
     assert_eq!(executor.view(&storage, address(3)), record(100, 0));
 }
 
@@ -889,8 +836,11 @@ impl StateStorage for AccountsOnly {
     fn account(&self, address: Address) -> AccountRecord {
         self.0.get(&address).cloned().unwrap_or_default()
     }
-    fn account_config(&self, _address: Address) -> Option<AccountConfig> {
+    fn account_policy_state(&self, _address: Address) -> Option<AccountPolicyState> {
         None
+    }
+    fn watcher(&self, _address: Address) -> WatcherState {
+        WatcherState::default()
     }
     fn first_delayed_transfer(
         &self,
@@ -916,7 +866,7 @@ fn apply_and_revert_need_the_execution_state_and_no_node_storage() {
     let txs = [transaction(1, 0, 2, 2, 100)];
     let mut ops = apply(&mut executor, &state, &header, &txs).unwrap();
     assert_eq!(
-        gas_at_tip(&executor, &state, &transaction(3, 0, 0, 2, 5)),
+        gas_at_head(&executor, &state, &transaction(3, 0, 1, 2, 5)),
         gas_updating(0)
     );
     assert_eq!(
@@ -931,7 +881,7 @@ fn apply_and_revert_need_the_execution_state_and_no_node_storage() {
         Some(WriteOp::PutBlockSignerKeys {
             block_hash: header.hash(),
             signer_keys: vec![SignerKeys {
-                owner_keys: KeyBits::from_byte(0b1),
+                owner_keys: KeyBits::from_bits(0b1).unwrap(),
                 custody_keys: KeyBits::NONE,
             }],
         })
@@ -953,9 +903,12 @@ fn apply_and_revert_need_the_execution_state_and_no_node_storage() {
     expected.push(WriteOp::DeleteBlockReleases { block_hash });
     // The block's one transaction has no entry in the status index: deleting it deletes
     // nothing, and the executor need not know.
-    let tx_id = txs[0].body.tx_hash();
-    expected.push(WriteOp::DeleteTransferStatus { tx_id, block_hash });
-    assert_eq!(executor.revert(&header, undo, &[tx_id]), expected);
+    let tx_hash = txs[0].body.tx_hash(NETWORK);
+    expected.push(WriteOp::DeleteTransferStatus {
+        tx_hash,
+        block_hash,
+    });
+    assert_eq!(executor.revert(&header, undo, &[tx_hash]), expected);
     assert_eq!(executor.view(&state, address(1)), record(FUNDS, 0));
     assert_eq!(executor.view(&state, address(2)), AccountRecord::default());
 }
@@ -1004,7 +957,7 @@ const NUM_GENERATED_ACCOUNTS: u8 = 6;
 struct GeneratedTx {
     sender: u8,
     nonce_offset: u64,
-    priority: u128,
+    price: u128,
     /// (recipient, amount) of each transfer.
     transfers: Vec<(u8, u128)>,
 }
@@ -1012,7 +965,6 @@ struct GeneratedTx {
 #[derive(Clone, Debug)]
 struct GeneratedBlock {
     reward_to: u8,
-    base_price: u64,
     txs: Vec<GeneratedTx>,
 }
 
@@ -1021,13 +973,13 @@ fn generated_tx() -> impl proptest::strategy::Strategy<Value = GeneratedTx> {
         0..NUM_GENERATED_ACCOUNTS,
         // Mostly the valid nonce; sometimes one that fails the block.
         prop_oneof![9 => Just(0u64), 1 => Just(1u64)],
-        0u128..4,
+        1u128..=4,
         proptest::collection::vec((0..NUM_GENERATED_ACCOUNTS, 1u128..10_000), 0..4),
     )
-        .prop_map(|(sender, nonce_offset, priority, transfers)| GeneratedTx {
+        .prop_map(|(sender, nonce_offset, price, transfers)| GeneratedTx {
             sender,
             nonce_offset,
-            priority,
+            price,
             transfers,
         })
 }
@@ -1035,14 +987,9 @@ fn generated_tx() -> impl proptest::strategy::Strategy<Value = GeneratedTx> {
 fn generated_block() -> impl proptest::strategy::Strategy<Value = GeneratedBlock> {
     (
         0..NUM_GENERATED_ACCOUNTS,
-        1u64..=3,
         proptest::collection::vec(generated_tx(), 0..5),
     )
-        .prop_map(|(reward_to, base_price, txs)| GeneratedBlock {
-            reward_to,
-            base_price,
-            txs,
-        })
+        .prop_map(|(reward_to, txs)| GeneratedBlock { reward_to, txs })
 }
 
 /// A record of a generated account before the first block: none, whose nonce 0 no generated
@@ -1054,21 +1001,11 @@ fn generated_record() -> impl proptest::strategy::Strategy<Value = AccountRecord
         4 => (
             1_000_000_000u128..1_000_000_000_000,
             1u64..6,
-            proptest::sample::select(AlertLevel::ALL.to_vec()),
-            any::<u64>(),
-        )
-            .prop_map(
-                |(balance, nonce, alert_level, alert_raised_at)| AccountRecord {
-                    balance: Amount(balance),
-                    nonce: Nonce(nonce),
-                    alert_level,
-                    alert_raised_at,
-                },
-            ),
+        ).prop_map(|(balance,nonce)|AccountRecord{balance:Amount(balance),nonce:Nonce(nonce)}),
     ]
 }
 
-/// The transactions of `block` against the state at the tip, each signed by its sender's key:
+/// The transactions of `block` against the state at the head, each signed by its sender's key:
 /// each nonce is the sender's at that point of the block, plus the generated offset.
 fn generated_txs(executor: &Executor, storage: &MemoryStorage, block: &GeneratedBlock) -> Vec<Tx> {
     let mut num_sent: HashMap<u8, u64> = HashMap::new();
@@ -1087,12 +1024,12 @@ fn generated_txs(executor: &Executor, storage: &MemoryStorage, block: &Generated
                 .map(|(recipient, amount)| (generated_address(*recipient), *amount))
                 .collect();
             let sender = generated_address(tx.sender);
-            signed_by(tx.sender, transfer_body(sender, nonce, tx.priority, &list))
+            signed_by(tx.sender, transfer_body(sender, nonce, tx.price, &list))
         })
         .collect()
 }
 
-/// Every generated account as the executor sees it at the tip.
+/// Every generated account as the executor sees it at the head.
 fn generated_views(executor: &Executor, storage: &MemoryStorage) -> Vec<AccountRecord> {
     (0..NUM_GENERATED_ACCOUNTS)
         .map(|index| executor.view(storage, generated_address(index)))
@@ -1113,10 +1050,11 @@ fn total_balance(storage: &MemoryStorage) -> u128 {
         .map(|row| match row {
             StateRow::Account(_, record) => *record.balance,
             // No generated block writes these: the rules that do come with the
-            // transactions that change a definition and those that delay a
+            // transactions that change a policy and those that delay a
             // transfer.
-            StateRow::AccountConfig(..)
+            StateRow::AccountPolicyState(..)
             | StateRow::DelayedTransfer(..)
+            | StateRow::Watcher(..)
             | StateRow::DelayedSequence(_) => 0,
         })
         .sum()
@@ -1127,7 +1065,7 @@ proptest::proptest! {
     /// whole `accounts` table, row for row, as it was before each of them, and no undo record.
     /// On the way: a block that fails changes nothing; the undo record of one that passes
     /// holds exactly the rows it wrote, once each and in key order, as the table held them
-    /// before; the supply moves by the reward less the burned base fee; and the executor's
+    /// before; the supply moves by the reward; and the executor's
     /// cache, of any size, agrees with the table.
     #[test]
     fn apply_then_revert_leaves_the_accounts_table_as_it_was(
@@ -1139,16 +1077,16 @@ proptest::proptest! {
         cache_capacity in proptest::sample::select(vec![0usize, 1, 3, 64]),
     ) {
         let mut storage = MemoryStorage::new();
-        // Every account has the definition of its one key, as after its first action.
+        // Every account has the policy of its one key, as after its first action.
         storage.write(
             (0..NUM_GENERATED_ACCOUNTS)
                 .zip(records)
                 .flat_map(|(index, record)| {
                     let address = generated_address(index);
-                    let config = AccountConfig::new(AccountDefinition::single_key(key_hash(index)));
+                    let policy_state = configured(AccountPolicy::single_key(key(index)));
                     [
                         StateRow::Account(address, record),
-                        StateRow::AccountConfig(address, Some(config)),
+                        StateRow::AccountPolicyState(address, Some(policy_state)),
                     ]
                 })
                 .map(WriteOp::PutStateRow)
@@ -1159,20 +1097,21 @@ proptest::proptest! {
         let mut applied: Vec<(BlockHeader, Vec<StateRow>)> = Vec::new();
         let mut parent_hash = BlockHash::default();
         for block in &blocks {
-            let rows_at_tip = storage.state_rows();
+            let rows_at_head = storage.state_rows();
             let txs = generated_txs(&executor, &storage, block);
             let mut header = BlockHeader {
                 parent_hash,
+                // One above the last applied block: a block that fails is not on the chain.
+                height: Height(u64::try_from(applied.len()).unwrap() + 1),
                 reward_address: generated_address(block.reward_to),
-                base_price: block.base_price,
                 ..header(parent_hash, 0)
             };
-            // The header's gas is a function of the state: a first attempt without it names
+            // The header's `gas_used` is a function of the state: a first attempt without it names
             // the sum, unless a transaction fails or the block is empty.
             let mut outcome = apply(&mut executor, &storage, &header, &txs);
             if let Err(StateFailure::GasMismatch { found, .. }) = outcome {
                 prop_assert_eq!(&generated_views(&executor, &storage), &generated_rows(&storage));
-                header.gas = u64::try_from(found).expect("the gas of a few transactions");
+                header.gas_used = found;
                 outcome = apply(&mut executor, &storage, &header, &txs);
             }
             let Ok(mut ops) = outcome else {
@@ -1195,7 +1134,7 @@ proptest::proptest! {
                     block_hash: header.hash(),
                     signer_keys: vec![
                         SignerKeys {
-                            owner_keys: KeyBits::from_byte(0b1),
+                            owner_keys: KeyBits::from_bits(0b1).unwrap(),
                             custody_keys: KeyBits::NONE,
                         };
                         txs.len()
@@ -1229,10 +1168,10 @@ proptest::proptest! {
             storage.write(std::mem::take(&mut ops));
             prop_assert_eq!(
                 total_balance(&storage),
-                total_before + REWARD - u128::from(header.gas) * u128::from(header.base_price)
+                total_before + REWARD
             );
             prop_assert_eq!(&generated_views(&executor, &storage), &generated_rows(&storage));
-            applied.push((header, rows_at_tip));
+            applied.push((header, rows_at_head));
             parent_hash = header.hash();
         }
         prop_assert_eq!(storage.num_block_undos(), applied.len());
@@ -1272,25 +1211,15 @@ fn revert_writes_back_the_rows_of_every_state_table() {
         .unwrap(),
     )
     .unwrap();
-    // One key, a delay of an hour, no watchtowers or guardian.
-    let config = AccountConfig::new(
-        AccountDefinition::new(
-            vec![KeyHash(Digest([8; 32]))],
-            1,
-            AccountDelays::without_recovery(3_600).unwrap(),
-            vec![],
-            None,
-        )
-        .unwrap(),
-    );
+    let policy_state = configured(policy(&[8], Delay::TwoHours, vec![]));
     // What a block that released one transfer and delayed another would leave behind: the
-    // account as it was, its definition as it was, the definition of an account that set its
+    // account as it was, its policy as it was, the policy of an account that set its
     // first (absent before), the transfer it released, the one it put in the queue (absent
     // before), and the queue's counter as it was.
     let mut rows_before = vec![
         StateRow::Account(address(1), record(FUNDS, 2)),
-        StateRow::AccountConfig(address(1), Some(config.clone())),
-        StateRow::AccountConfig(address(2), None),
+        StateRow::AccountPolicyState(address(1), Some(policy_state.clone())),
+        StateRow::AccountPolicyState(address(2), None),
         StateRow::DelayedTransfer(released_key, Some(queued.clone())),
         StateRow::DelayedTransfer(created_key, None),
         StateRow::DelayedSequence(4),
@@ -1299,25 +1228,25 @@ fn revert_writes_back_the_rows_of_every_state_table() {
     // The block's transaction requested the transfer it delayed; the other is the one its
     // release phase examined.
     let block_hash = header.hash();
-    let (delayed_id, released_id) = (TxHash::from([6; 32]), queued.tx_id());
+    let (delayed_hash, released_hash) = (TxHash::from([6; 32]), queued.tx_hash());
 
     let ops = executor.revert(
         &header,
         BlockUndo {
             rows_before: rows_before.clone(),
         },
-        &[delayed_id, released_id],
+        &[delayed_hash, released_hash],
     );
     let mut expected: Vec<WriteOp> = rows_before.into_iter().map(WriteOp::PutStateRow).collect();
     expected.push(WriteOp::DeleteBlockUndo { block_hash });
     expected.push(WriteOp::DeleteBlockSignerKeys { block_hash });
     expected.push(WriteOp::DeleteBlockReleases { block_hash });
     expected.push(WriteOp::DeleteTransferStatus {
-        tx_id: delayed_id,
+        tx_hash: delayed_hash,
         block_hash,
     });
     expected.push(WriteOp::DeleteTransferStatus {
-        tx_id: released_id,
+        tx_hash: released_hash,
         block_hash,
     });
     assert_eq!(ops, expected);
@@ -1325,48 +1254,43 @@ fn revert_writes_back_the_rows_of_every_state_table() {
     // On a state where the block's own rows stand, the writes put every table back, and
     // leave the entry of the released transfer's request, which an earlier block wrote.
     let request_block = BlockHash::from([0xe1; 32]);
-    let request = TransferStatusEntry::Requested(DelayedRequest {
-        sender: address(1),
-        cancel_count: 0,
-        release_time: 5,
-    });
+    let request = TransferStatusEntry::Requested { release_time: 5 };
     let mut storage = MemoryStorage::new();
     storage.write(vec![
         WriteOp::PutStateRow(StateRow::Account(address(1), record(1, 3))),
-        WriteOp::PutStateRow(StateRow::AccountConfig(address(1), None)),
-        WriteOp::PutStateRow(StateRow::AccountConfig(address(2), Some(config.clone()))),
+        WriteOp::PutStateRow(StateRow::AccountPolicyState(address(1), None)),
+        WriteOp::PutStateRow(StateRow::AccountPolicyState(
+            address(2),
+            Some(policy_state.clone()),
+        )),
         WriteOp::PutStateRow(StateRow::DelayedTransfer(created_key, Some(queued.clone()))),
         WriteOp::PutStateRow(StateRow::DelayedSequence(5)),
         WriteOp::PutTransferStatus {
-            tx_id: released_id,
+            tx_hash: released_hash,
             block_hash: request_block,
             entry: request,
         },
         WriteOp::PutTransferStatus {
-            tx_id: released_id,
+            tx_hash: released_hash,
             block_hash,
             entry: TransferStatusEntry::Examined(ReleaseEffect::Released),
         },
         WriteOp::PutTransferStatus {
-            tx_id: delayed_id,
+            tx_hash: delayed_hash,
             block_hash,
-            entry: TransferStatusEntry::Requested(DelayedRequest {
-                sender: address(1),
-                cancel_count: 0,
-                release_time: 9,
-            }),
+            entry: TransferStatusEntry::Requested { release_time: 9 },
         },
     ]);
     storage.write(ops);
     assert_eq!(
-        storage.transfer_status(released_id),
+        storage.transfer_status(released_hash),
         vec![(request_block, request)]
     );
-    assert_eq!(storage.transfer_status(delayed_id), vec![]);
+    assert_eq!(storage.transfer_status(delayed_hash), vec![]);
     assert_eq!(executor.view(&storage, address(1)), record(FUNDS, 2));
     assert_eq!(storage.account(address(1)), record(FUNDS, 2));
-    assert_eq!(storage.account_config(address(1)), Some(config));
-    assert_eq!(storage.account_config(address(2)), None);
+    assert_eq!(storage.account_policy_state(address(1)), Some(policy_state));
+    assert_eq!(storage.account_policy_state(address(2)), None);
     // The queue holds the released transfer again, and it alone.
     let least_key = DelayedTransferKey {
         release_time: 0,
@@ -1386,18 +1310,18 @@ fn test_block_fields_leaves_out_each_failing_transaction_and_holds_the_valid_one
     let storage = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS), (4, 1)]);
     let executor = Executor::new(16);
     let valid = [
-        transaction(1, 0, 0, 7, 5),
-        transaction(2, 0, 0, 7, 5),
-        transaction(3, 0, 0, 8, 5),
+        transaction(1, 0, 1, 7, 5),
+        transaction(2, 0, 1, 7, 5),
+        transaction(3, 0, 1, 8, 5),
     ];
     let selection = [
         valid[0].clone(),
         // Account 1's nonce is 1 once the first is executed.
-        transaction(1, 0, 0, 8, 5),
-        transaction(4, 0, 0, 7, 5),
+        transaction(1, 0, 1, 8, 5),
+        transaction(4, 0, 1, 7, 5),
         valid[1].clone(),
         // Ahead of account 3's nonce.
-        transaction(3, 5, 0, 7, 5),
+        transaction(3, 5, 1, 7, 5),
         valid[2].clone(),
     ];
     // The first creates the record of 7, the second pays it, the third creates that of 8,
@@ -1407,9 +1331,9 @@ fn test_block_fields_leaves_out_each_failing_transaction_and_holds_the_valid_one
     assert_eq!(
         block_fields(&executor, &storage, BLOCK_GAS_LIMIT, &selection),
         BlockFields {
-            gas,
+            gas_used: GasAmount(gas),
             release_commitment: no_release,
-            priority_fees: 0,
+            fees: Amount(u128::from(gas)),
             left_out: vec![1, 2, 4],
             failed: vec![1, 2, 4],
         }
@@ -1418,9 +1342,9 @@ fn test_block_fields_leaves_out_each_failing_transaction_and_holds_the_valid_one
     assert_eq!(
         block_fields(&executor, &storage, BLOCK_GAS_LIMIT, &valid),
         BlockFields {
-            gas,
+            gas_used: GasAmount(gas),
             release_commitment: no_release,
-            priority_fees: 0,
+            fees: Amount(u128::from(gas)),
             left_out: vec![],
             failed: vec![],
         }
@@ -1428,15 +1352,15 @@ fn test_block_fields_leaves_out_each_failing_transaction_and_holds_the_valid_one
     let mut executor = executor;
     let header = block(9, u128::from(gas));
     apply(&mut executor, &storage, &header, &valid).unwrap();
-    // Every transaction fails on the tip (a sender that cannot pay, a nonce ahead): an empty
+    // Every transaction fails on the head (a sender that cannot pay, a nonce ahead): an empty
     // block.
     let failing = [selection[2].clone(), selection[4].clone()];
     assert_eq!(
         block_fields(&Executor::new(16), &storage, BLOCK_GAS_LIMIT, &failing),
         BlockFields {
-            gas: 0,
+            gas_used: GasAmount(0),
             release_commitment: no_release,
-            priority_fees: 0,
+            fees: Amount(0),
             left_out: vec![0, 1],
             failed: vec![0, 1],
         }
@@ -1448,10 +1372,10 @@ fn test_block_fields_stops_at_the_first_transaction_that_passes_the_block_gas_li
     let storage = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
     let executor = Executor::new(16);
     let selection = [
-        transaction(1, 0, 0, 7, 5),
-        transaction(2, 0, 0, 8, 5),
+        transaction(1, 0, 1, 7, 5),
+        transaction(2, 0, 1, 8, 5),
         // Pays the record the first created: less gas than the second, which creates one.
-        transaction(3, 0, 0, 7, 5),
+        transaction(3, 0, 1, 7, 5),
     ];
     let (creating, updating) = (
         u64::try_from(gas_creating(0)).unwrap(),
@@ -1459,10 +1383,10 @@ fn test_block_fields_stops_at_the_first_transaction_that_passes_the_block_gas_li
     );
     assert!(updating < creating);
     let held = |block_gas_limit: u64| {
-        let fields = block_fields(&executor, &storage, block_gas_limit, &selection);
+        let fields = block_fields(&executor, &storage, GasAmount(block_gas_limit), &selection);
         // None failed: the ones left out did not fit.
         assert_eq!(fields.failed, Vec::<usize>::new());
-        (fields.gas, fields.left_out)
+        (fields.gas_used.0, fields.left_out)
     };
     // At exactly their gas all three are held; one unit less leaves out the last.
     let all = 2 * creating + updating;
@@ -1478,30 +1402,29 @@ fn test_block_fields_stops_at_the_first_transaction_that_passes_the_block_gas_li
 }
 
 #[test]
-fn test_block_fields_leaves_out_a_priority_fee_that_overflows_the_sum_and_undoes_its_writes() {
-    // Two accounts that can each pay a priority fee above half of `u128::MAX`.
+fn test_block_fields_leaves_out_a_fee_that_overflows_the_sum_and_undoes_its_writes() {
+    // Two accounts that can each pay a fee above half of `u128::MAX`.
     let storage = funded(&[(1, u128::MAX), (2, u128::MAX), (3, FUNDS), (7, 1)]);
     let executor = Executor::new(16);
-    let high_priority = u128::MAX / gas_updating(0) / 10 * 6;
+    let high_price = u128::MAX / gas_updating(0) / 10 * 6;
     let selection = [
-        transaction(1, 0, high_priority, 7, 5),
-        // Valid on its own, and its priority fee does not fit beside the first's.
-        transaction(2, 0, high_priority, 7, 5),
+        transaction(1, 0, high_price, 7, 5),
+        // Valid on its own, and its fee does not fit beside the first's.
+        transaction(2, 0, high_price, 7, 5),
         // Account 2 at nonce 0 again: valid only if the one before left no write.
-        transaction(2, 0, 0, 7, 5),
-        transaction(3, 0, 0, 7, 5),
+        transaction(2, 0, 1, 7, 5),
+        transaction(3, 0, 1, 7, 5),
     ];
     assert_eq!(
-        gas_at_tip(&executor, &storage, &selection[1]),
+        gas_at_head(&executor, &storage, &selection[1]),
         gas_updating(0)
     );
     assert_eq!(
         block_fields(&executor, &storage, BLOCK_GAS_LIMIT, &selection),
         BlockFields {
-            gas: u64::try_from(3 * gas_updating(0)).unwrap(),
+            gas_used: GasAmount(u64::try_from(3 * gas_updating(0)).unwrap()),
             release_commitment: release_commitment(&[]),
-            // The first's alone: the others held pay no priority fee.
-            priority_fees: gas_updating(0) * high_priority,
+            fees: Amount(gas_updating(0) * (high_price + 2)),
             left_out: vec![1],
             failed: vec![],
         }

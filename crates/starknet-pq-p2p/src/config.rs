@@ -3,35 +3,48 @@
 
 use core::fmt;
 
-use ledger_core::{DelayParams, KIND_GAS_MAX, MAX_BLOCK_TIMESTAMP};
+use starknet_pq_ledger_core::domain_tags::GENESIS_CONFIG_TAG;
+use starknet_pq_ledger_core::{
+    Amount, DelayParams, Encode, FeeParams, GasAmount, Height, KIND_GAS_MAX, LedgerHash,
+    LedgerHasher, MAX_BLOCK_TIMESTAMP, SignatureScheme, encode_len, encode_list,
+};
+use starknet_pq_pow::compact_target::CompactTarget;
 
 use crate::block::{BlockHeader, MAX_TXS_PER_BLOCK_WIRE};
 use crate::candidate_book::{CandidateCap, CandidateRefreshSecs};
-use crate::hash::Address;
+use crate::checkpoint_cap::CheckpointCap;
+use crate::hash::{Address, BlockHash, Digest};
+use crate::merkle::tx_list_root;
 use crate::message::MAX_HEADERS_PER_MESSAGE;
 use crate::pool::PoolLimits;
+use crate::release_outcome::release_commitment;
 use crate::scheme_set::SchemeSet;
 use crate::tx_execution::ExecutionParams;
 use crate::units::{NetworkId, ProtocolVersion};
-use crate::waiting::WaitingLimits;
 
 /// Block-production settings; `None` for a node that produces no blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProducerConfig {
-    /// The account the block reward is minted into, named in every header this producer builds
-    /// (design §6.4).
-    pub reward_address: Address,
     /// A transaction is mature, and so goes into a template, this many seconds after it
     /// entered the pool (design §6.2).
     pub maturity_secs: u64,
-    /// Templates are rebuilt for new transactions at most once per this many seconds, and the
-    /// timestamp is refreshed at least this often (design §6.5).
+    /// Minimum interval between requested refreshes while the template remains usable (§6.5).
     pub rebuild_interval_secs: u64,
     /// How long the candidate of a reward address stands before new transactions give the
     /// address a new one ([`crate::node::Node::candidate_for`], design §6.8).
     pub candidate_refresh: CandidateRefreshSecs,
-    /// The most candidates remembered for reward addresses on one tip (design §6.8).
+    /// The most candidates remembered for reward addresses on one head (design §6.8).
     pub candidate_cap: CandidateCap,
+}
+
+/// What a network picks for its genesis header (design §6.6). The header's other fields follow
+/// from the rest of the config ([`NodeConfig::genesis_header`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GenesisParams {
+    /// Unix time in seconds, at most [`MAX_BLOCK_TIMESTAMP`].
+    pub timestamp: u64,
+    /// The target the first block's is computed from.
+    pub difficulty_target: CompactTarget,
 }
 
 /// Everything a node needs besides its storage and rules.
@@ -44,20 +57,22 @@ pub struct NodeConfig {
     /// The lowest and highest protocol versions this node speaks.
     pub min_version: ProtocolVersion,
     pub max_version: ProtocolVersion,
-    /// The genesis header (design §6.6): valid by definition, never reverted.
-    pub genesis: BlockHeader,
+    /// What the network picks for its genesis header (design §6.6); the header itself is
+    /// [`Self::genesis_header`].
+    pub genesis: GenesisParams,
     /// The state after genesis: `(address, balance)` pairs. Empty on a real network; a
-    /// development network may fund accounts here.
-    pub genesis_accounts: Vec<(Address, u128)>,
+    /// development network may fund accounts here. The genesis hash covers the list in this
+    /// order ([`Self::genesis_config_digest`]).
+    pub genesis_accounts: Vec<(Address, Amount)>,
     /// The signature schemes the network accepts: a transaction with a signature under another
     /// scheme is never includable. An account's keys may be of any of these.
     pub signature_schemes: SchemeSet,
     /// The most gas the transactions of one block may have together; at least
     /// [`KIND_GAS_MAX`], so every transaction fits a block of its own.
-    pub block_gas_limit: u64,
-    /// What the network sets for delayed actions (design item 30): the bounds on the delays an
-    /// account may set, and the delay of each alert level. Rules of the network, the same on
-    /// every node. The executor's rules for the transaction kinds read them.
+    pub block_gas_limit: GasAmount,
+    /// Bid bounds committed at genesis.
+    pub fee_params: FeeParams,
+    /// Release budget per block.
     pub delay_params: DelayParams,
     /// At most this many transactions per block (design §4.5 step 3, size); at most
     /// [`MAX_TXS_PER_BLOCK_WIRE`].
@@ -94,10 +109,9 @@ pub struct NodeConfig {
     /// A pool transaction is dropped this long after it entered the pool (`pool_tx_ttl`,
     /// design §5.3 E6). Housekeeping, not expiry.
     pub pool_tx_ttl_secs: u64,
-    /// A transaction replaces the sender's pool transaction only if both its `price` and its
-    /// `priority` are higher by at least this many percent (`replace_bump`, design §4.4 step 5).
+    /// Minimum percentage increase in price when neither
+    /// transaction takes precedence by action or delay (§4.4).
     pub replace_bump_percent: u64,
-    pub waiting_limits: WaitingLimits,
     /// Records the executor's account cache holds (design §5.2).
     pub account_cache_size: usize,
     /// How long a ban for an invalid authorization lasts (design §1.2, §4.8).
@@ -109,7 +123,7 @@ pub struct NodeConfig {
     /// the transaction; an outbound peer is asked at once (design §2.2 step 3). Zero asks an
     /// inbound peer at once too.
     pub inbound_tx_request_delay_millis: u64,
-    /// Capacity of the `invalid_signatures` and `invalid_blocks` caches.
+    /// Capacity of each of the valid signature, invalid signature and invalid block caches.
     pub invalid_cache_size: usize,
     /// Capacity of each peer's `known_inventory`.
     pub known_inventory_size: usize,
@@ -118,6 +132,147 @@ pub struct NodeConfig {
     /// with their records (design §8.7), after which it cannot serve them. Off on a prover's
     /// node, which proves from them.
     pub replace_proven_signatures: bool,
+    /// The most checkpoints the node keeps (design §8.7): each time it makes one past this
+    /// many, its oldest go. It then serves the ranges before the oldest it kept under that
+    /// one's proof, with their digests (design §8.5). `None` for a node that keeps every
+    /// checkpoint.
+    pub checkpoint_cap: Option<CheckpointCap>,
+}
+
+impl NodeConfig {
+    /// What the network fixes for transaction execution.
+    pub const fn execution_params(&self) -> ExecutionParams {
+        ExecutionParams {
+            network: self.network,
+            signature_schemes: self.signature_schemes,
+            fee_params: self.fee_params,
+            delay_params: self.delay_params,
+        }
+    }
+
+    /// The digest the genesis header carries in place of a reward address: `H(`
+    /// [`GENESIS_CONFIG_TAG`]`, config)` over what every node of the network must agree on
+    /// besides the header's own fields and the caller's `ConsensusRules`. The preimage is, in
+    /// the canonical encoding: `network`; `genesis_accounts` as a `u32` count, then each
+    /// address and its balance as a `u128`, in the list's order; `signature_schemes` as a
+    /// `u32` count, then each scheme's tag in tag order; `block_gas_limit`; `fee_params`; `delay_params`;
+    /// and `max_txs_per_block` as a `u64`.
+    pub fn genesis_config_digest(&self) -> Digest {
+        let mut preimage = self.network.encode();
+        encode_len(self.genesis_accounts.len(), &mut preimage);
+        for (address, balance) in &self.genesis_accounts {
+            address.encode_to(&mut preimage);
+            balance.encode_to(&mut preimage);
+        }
+        let schemes: Vec<SignatureScheme> = self.signature_schemes.iter().collect();
+        encode_list(&schemes, &mut preimage);
+        self.block_gas_limit.encode_to(&mut preimage);
+        self.fee_params.encode_to(&mut preimage);
+        self.delay_params.encode_to(&mut preimage);
+        u64::try_from(self.max_txs_per_block)
+            .expect("a usize fits a u64")
+            .encode_to(&mut preimage);
+        LedgerHasher::hash(GENESIS_CONFIG_TAG, &preimage)
+    }
+
+    /// The genesis header (design §6.6): valid by definition, never reverted. It has no parent,
+    /// no transactions and no reward, so its `reward_address` holds
+    /// [`Self::genesis_config_digest`] instead: two networks that differ in a field the digest
+    /// covers differ in their genesis hash. Networks that differ only in their `ConsensusRules`
+    /// can share one.
+    pub fn genesis_header(&self) -> BlockHeader {
+        BlockHeader {
+            parent_hash: BlockHash::default(),
+            height: Height::GENESIS,
+            tx_list_commitment: tx_list_root(&[]),
+            release_commitment: release_commitment(&[]),
+            gas_used: GasAmount(0),
+            reward_address: Address(self.genesis_config_digest()),
+            timestamp: self.genesis.timestamp,
+            difficulty_target: self.genesis.difficulty_target,
+        }
+    }
+
+    /// Checks the bounds the node relies on.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.max_txs_per_block == 0 || self.max_txs_per_block > MAX_TXS_PER_BLOCK_WIRE {
+            return Err(ConfigError::TxsPerBlock {
+                value: self.max_txs_per_block,
+            });
+        }
+        if self.max_headers_per_reply == 0 || self.max_headers_per_reply > MAX_HEADERS_PER_MESSAGE {
+            return Err(ConfigError::HeadersPerReply {
+                value: self.max_headers_per_reply,
+            });
+        }
+        if self.min_version > self.max_version {
+            return Err(ConfigError::VersionRange);
+        }
+        if self.block_gas_limit < KIND_GAS_MAX {
+            return Err(ConfigError::BlockGasLimit {
+                value: self.block_gas_limit,
+            });
+        }
+        if self.genesis.timestamp > MAX_BLOCK_TIMESTAMP {
+            return Err(ConfigError::GenesisTimestamp {
+                timestamp: self.genesis.timestamp,
+            });
+        }
+        for (is_zero, what) in [
+            (self.block_interval_secs == 0, "block_interval_secs"),
+            (
+                self.pending_forget_intervals == 0,
+                "pending_forget_intervals",
+            ),
+            (self.request_timeout_secs == 0, "request_timeout_secs"),
+            (
+                self.max_pending_headers_per_peer == 0,
+                "max_pending_headers_per_peer",
+            ),
+            (
+                self.max_blocks_in_flight_per_peer == 0,
+                "max_blocks_in_flight_per_peer",
+            ),
+            (self.max_sync_txs_per_pass == 0, "max_sync_txs_per_pass"),
+            (
+                self.max_pending_blocks_per_peer == 0,
+                "max_pending_blocks_per_peer",
+            ),
+            (self.max_held_bytes == 0, "max_held_bytes"),
+            (self.pool_limits.max_txs == 0, "pool_limits.max_txs"),
+            (self.pool_limits.max_bytes == 0, "pool_limits.max_bytes"),
+            (self.pool_tx_ttl_secs == 0, "pool_tx_ttl_secs"),
+        ] {
+            if is_zero {
+                return Err(ConfigError::Zero { what });
+            }
+        }
+        if let Some(producer) = &self.producer
+            && producer.rebuild_interval_secs == 0
+        {
+            return Err(ConfigError::Zero {
+                what: "producer.rebuild_interval_secs",
+            });
+        }
+        Ok(())
+    }
+
+    /// When a `GetHeaders` or `GetBlockTxHashes` sent at `now` is given up on.
+    pub(crate) const fn sync_reply_deadline(&self, now: u64) -> u64 {
+        now.saturating_add(self.request_timeout_secs)
+    }
+
+    /// The first second at which a ban made at `banned_at` no longer holds: the one rule for
+    /// when a ban ends, for the bans loaded at a start and for those made since.
+    pub(crate) const fn ban_end(&self, banned_at: u64) -> u64 {
+        banned_at.saturating_add(self.ban_duration_secs)
+    }
+
+    /// Whether a timestamp exceeds the local clock tolerance. A later clock
+    /// can accept the same timestamp, so this check never invalidates a block.
+    pub(crate) const fn is_too_new(&self, timestamp: u64, now: u64) -> bool {
+        timestamp > now.saturating_add(self.max_future_timestamp_secs)
+    }
 }
 
 /// A configuration the node cannot run with.
@@ -131,9 +286,8 @@ pub enum ConfigError {
     VersionRange,
     /// `block_gas_limit` is below [`KIND_GAS_MAX`], the most gas one transaction can have:
     /// a transaction could fit no block.
-    BlockGasLimit { value: u64 },
-    /// The genesis header's `timestamp` is above
-    /// [`MAX_BLOCK_TIMESTAMP`](ledger_core::MAX_BLOCK_TIMESTAMP), the last a block may carry.
+    BlockGasLimit { value: GasAmount },
+    /// The genesis timestamp exceeds [`MAX_BLOCK_TIMESTAMP`].
     GenesisTimestamp { timestamp: u64 },
     /// A value that must be positive is zero (`what` names it).
     Zero { what: &'static str },
@@ -170,157 +324,10 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-impl NodeConfig {
-    /// What the network fixes for the execution of a transaction: `network` and `delay_params`.
-    pub const fn execution_params(&self) -> ExecutionParams {
-        ExecutionParams {
-            network: self.network,
-            delay_params: self.delay_params,
-        }
-    }
-
-    /// Checks the bounds the node relies on.
-    pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.max_txs_per_block == 0 || self.max_txs_per_block > MAX_TXS_PER_BLOCK_WIRE {
-            return Err(ConfigError::TxsPerBlock {
-                value: self.max_txs_per_block,
-            });
-        }
-        if self.max_headers_per_reply == 0 || self.max_headers_per_reply > MAX_HEADERS_PER_MESSAGE {
-            return Err(ConfigError::HeadersPerReply {
-                value: self.max_headers_per_reply,
-            });
-        }
-        if self.min_version > self.max_version {
-            return Err(ConfigError::VersionRange);
-        }
-        if self.block_gas_limit < KIND_GAS_MAX {
-            return Err(ConfigError::BlockGasLimit {
-                value: self.block_gas_limit,
-            });
-        }
-        if self.genesis.timestamp > MAX_BLOCK_TIMESTAMP {
-            return Err(ConfigError::GenesisTimestamp {
-                timestamp: self.genesis.timestamp,
-            });
-        }
-        let positives = [
-            (self.block_interval_secs, "block_interval_secs"),
-            (self.pending_forget_intervals, "pending_forget_intervals"),
-            (self.request_timeout_secs, "request_timeout_secs"),
-            (
-                self.max_pending_headers_per_peer as u64,
-                "max_pending_headers_per_peer",
-            ),
-            (
-                self.max_blocks_in_flight_per_peer as u64,
-                "max_blocks_in_flight_per_peer",
-            ),
-            (self.max_sync_txs_per_pass as u64, "max_sync_txs_per_pass"),
-            (
-                self.max_pending_blocks_per_peer as u64,
-                "max_pending_blocks_per_peer",
-            ),
-            (self.max_held_bytes as u64, "max_held_bytes"),
-            (self.pool_limits.max_txs as u64, "pool_limits.max_txs"),
-            (self.pool_limits.max_bytes as u64, "pool_limits.max_bytes"),
-            (self.pool_tx_ttl_secs, "pool_tx_ttl_secs"),
-            (self.waiting_limits.ttl_secs, "waiting_limits.ttl_secs"),
-        ];
-        if let Some((_, what)) = positives.iter().find(|(value, _)| *value == 0) {
-            return Err(ConfigError::Zero { what });
-        }
-        if let Some(producer) = &self.producer
-            && producer.rebuild_interval_secs == 0
-        {
-            return Err(ConfigError::Zero {
-                what: "producer.rebuild_interval_secs",
-            });
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
-pub(crate) mod test_support {
-    use ledger_core::{
-        AlertDelays, Amount, BLOCK_GAS_LIMIT, DelayBounds, TipCaps, WatchtowerWhitelist,
-    };
-
-    use super::*;
-    use crate::block::test_support::header;
-    use crate::transaction::test_support::TEST_SCHEME;
-
-    /// Delay parameters for tests: a transfer delay of a
-    /// minute to 7 days with 365 days for the other two, the alert delays of the
-    /// requirements (24 hours, 48 hours and 7 days), no watchtower, tips of at most 1,000 and
-    /// a release limit of a full block.
-    pub fn delay_params() -> DelayParams {
-        let alert_delays = AlertDelays::new(&[86_400, 172_800, 604_800])
-            .expect("each step is at least a second and longer than the one before");
-        DelayParams::new(
-            DelayBounds::new(60, 604_800, 31_536_000, 31_536_000, 60)
-                .expect("the bounds are in order, and the grid is within the shortest delay"),
-            alert_delays,
-            WatchtowerWhitelist::EMPTY,
-            TipCaps {
-                max_config_change_tip: Amount(1_000),
-                max_alert_tip: Amount(1_000),
-            },
-            BLOCK_GAS_LIMIT,
-        )
-        .expect("a full block covers the heaviest delayed transfer")
-    }
-
-    /// A config for tests: a pool peer, no producer, the easiest target, an empty genesis
-    /// state.
-    pub fn config() -> NodeConfig {
-        NodeConfig {
-            network: NetworkId(1),
-            relay_txs: true,
-            min_version: ProtocolVersion::V1,
-            max_version: ProtocolVersion::V1,
-            // Stamped before the clock of the tests, so that a block stamped at it is valid.
-            genesis: BlockHeader {
-                timestamp: 1_600_000_000,
-                ..header(Default::default(), 0)
-            },
-            genesis_accounts: Vec::new(),
-            signature_schemes: SchemeSet::single(TEST_SCHEME),
-            block_gas_limit: KIND_GAS_MAX,
-            delay_params: delay_params(),
-            max_txs_per_block: 8,
-            max_headers_per_reply: 3,
-            max_pending_headers_per_peer: 6,
-            max_blocks_in_flight_per_peer: 2,
-            max_sync_txs_per_pass: 4_096,
-            max_pending_blocks_per_peer: 8,
-            max_held_bytes: 1 << 20,
-            block_interval_secs: 10,
-            max_future_timestamp_secs: 60,
-            pending_forget_intervals: 3,
-            pool_limits: PoolLimits {
-                max_txs: 8,
-                max_bytes: 1 << 20,
-            },
-            pool_tx_ttl_secs: 3_600,
-            replace_bump_percent: 10,
-            waiting_limits: WaitingLimits {
-                max_txs: 16,
-                ttl_secs: 30,
-            },
-            account_cache_size: 1_024,
-            ban_duration_secs: 3_600,
-            request_timeout_secs: 5,
-            inbound_tx_request_delay_millis: 300,
-            invalid_cache_size: 16,
-            known_inventory_size: 64,
-            producer: None,
-            replace_proven_signatures: false,
-        }
-    }
-}
+#[path = "config_test_support.rs"]
+pub(crate) mod test_support;
 
 #[cfg(test)]
 #[path = "config_test.rs"]
-mod tests;
+mod config_test;

@@ -5,165 +5,124 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use ledger_core::{
-    AccountDefinition, AccountDelays, AlertDelays, Amount, BLOCK_GAS_LIMIT, DelayBounds,
-    DelayParams, Encode, KeyHash, MAX_ALERT_STEPS, MAX_DELAY_BOUND_SECONDS, RecoveryDelay,
-    SigningKey, TipCaps, WatchtowerWhitelist,
+pub use starknet_pq_devnet_accounts::{FUNDED_KEY_TAG, RECOVERED_ACCOUNT_INDEX, has_long_delay};
+use starknet_pq_devnet_accounts::{devnet_seed, funded_policy, funded_seed};
+use starknet_pq_ledger_core::{
+    AccountPolicy, Amount, BLOCK_GAS_LIMIT, DelayParams, FeeParams, GasPrice, SigningKey,
+    UNIT_DECIMALS,
 };
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
-use starknet_pq_p2p::config::{NodeConfig, ProducerConfig};
-use starknet_pq_p2p::hash::{Address, BlockHash, DomainTag, ledger_hash};
-use starknet_pq_p2p::merkle::tx_list_root;
+use starknet_pq_p2p::config::{GenesisParams, NodeConfig, ProducerConfig};
+use starknet_pq_p2p::hash::{Address, DomainTag};
 use starknet_pq_p2p::pool::PoolLimits;
-use starknet_pq_p2p::rules::BasePriceRule;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{NetworkId, ProtocolVersion};
-use starknet_pq_p2p::waiting::WaitingLimits;
 use starknet_pq_pow::aux_pow::ChainId;
 use starknet_pq_pow::compact_target::{CompactTarget, FULL_TARGET_BYTES, FullTarget};
-use starknet_pq_wallet::wallet::WalletAccount;
 
 use crate::devnet_rules::DevnetRules;
 use crate::difficulty_adjustment::DifficultyAdjustment;
 
-/// Domain tag of a funded account's key seed, `H(tag, network id, index, counter)`, so that
-/// networks differ in their genesis accounts.
-pub const FUNDED_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-ACCOUNT/v0");
-/// Domain tag of the seed of the key a recovery of [`RECOVERED_ACCOUNT_INDEX`] installs,
-/// `H(tag, network id, index, counter)` as a funded account's key seed is under
-/// [`FUNDED_KEY_TAG`], so that anyone can derive it too.
-pub const RECOVERY_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-RECOVERY-KEY/v0");
-/// Domain tag of the digest of a network's genesis accounts in [`network_params`].
-pub const GENESIS_ACCOUNTS_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-GENESIS-ACCOUNTS/v0");
-/// Domain tag of the digest of a network's delay parameters in [`network_params`].
-pub const DELAY_PARAMS_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-DELAY-PARAMS/v0");
+// The rules of a devnet and the bounds of its parameters, which every node of a network holds
+// the same: in the order of the fields of `NodeConfig`, then of `DevnetRules`.
 
-/// The devnets' slot in a miner's aux Merkle tree ("SP"). No other merge-mined chain is known
-/// to use it.
-pub const CHAIN_ID: ChainId = ChainId(0x5350);
 /// The one version of the peer protocol a devnet node speaks.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V1;
-pub const BASE_PRICE: u64 = 1;
-/// The reward minted per block, on top of the priority fees of its transactions.
-pub const BLOCK_REWARD: u128 = 1_000_000;
-pub const MAX_TXS_PER_BLOCK: usize = 1_024;
-/// The least difficulty of a network, in expected hashes per block: about what the easiest
-/// target a header may hold takes, which just under half of all hashes meet.
-pub const MIN_DIFFICULTY: u64 = 2;
-
+/// Devnet bids are in STRK base units per gas.
+pub const DEFAULT_FEE_PARAMS: FeeParams =
+    match FeeParams::new(GasPrice(10_000_000_000), GasPrice(200_000_000_000_000)) {
+        Ok(params) => params,
+        Err(_) => panic!("the default prices must be positive and ordered"),
+    };
+/// The most transactions a block holds (`max_txs_per_block`, design §4.5 step 3).
+const MAX_TXS_PER_BLOCK: usize = 1_024;
 /// The block interval of a network that names none, in seconds.
-pub const DEFAULT_BLOCK_INTERVAL_SECS: u64 = 10;
+pub const DEFAULT_BLOCK_INTERVAL_SECS: u64 = 20;
 /// The longest block interval a network can have, in seconds: a day.
 pub const MAX_BLOCK_INTERVAL_SECS: u64 = 86_400;
-/// Blocks per difficulty adjustment: an hour of blocks a minute apart. Bitcoin's 2016 are two
-/// weeks of its blocks; a devnet is watched for hours.
-pub const DIFFICULTY_PERIOD_BLOCKS: u64 = 60;
-pub const GENESIS_TIMESTAMP: u64 = 1_762_000_000;
-
 /// How far ahead of a node's clock a block's timestamp may be, in seconds. A placeholder: it
 /// must cover the clock disagreement between honest producers, which is not measured yet, and
 /// every delay measured in block timestamps must be well above it.
 pub const MAX_FUTURE_TIMESTAMP_SECS: u64 = 60;
-/// The shortest transfer delay an account with a guardian may set, in seconds
-/// (`MIN_TRANSFER_DELAY`): 3 minutes, which a person watching a devnet can wait out. It is
-/// above [`MAX_FUTURE_TIMESTAMP_SECS`], so a producer cannot skip it by stamping its block
-/// ahead.
-pub const MIN_TRANSFER_DELAY_SECS: u64 = 3 * 60;
-/// The longest transfer delay an account may set, in seconds (`MAX_TRANSFER_DELAY`): 2 days.
-pub const MAX_TRANSFER_DELAY_SECS: u64 = 2 * 24 * 60 * 60;
-/// The longest owner delay and the longest recovery delay an account may set, in seconds
-/// (`MAX_OWNER_DELAY`, `MAX_RECOVERY_DELAY`): 365 days, the longest any network allows.
-pub const MAX_OWNER_DELAY_SECS: u64 = MAX_DELAY_BOUND_SECONDS;
-/// The grid every due time is rounded up to, in seconds (`TIME_GRID`): a minute, so a wait
-/// is up to a minute longer than its delay.
-pub const TIME_GRID_SECS: u64 = 60;
-/// The steps of the network's alerts, in seconds, the step of level 1 first: 5, 10 and 20
-/// minutes. Each is longer than [`MIN_TRANSFER_DELAY_SECS`], so that an alert lengthens the
-/// wait of an account with the shortest delay.
-pub const ALERT_DELAYS_SECS: [u64; MAX_ALERT_STEPS] = [5 * 60, 10 * 60, 20 * 60];
-/// The most a config change names as its priority fee per unit of gas, in base units
-/// (`MAX_CONFIG_CHANGE_TIP`). A placeholder: the production value is open.
-pub const MAX_CONFIG_CHANGE_TIP: u128 = 1_000;
-/// The most an alert names as its priority fee per unit of gas, in base units
-/// (`MAX_ALERT_TIP`). A placeholder: the production value is open.
-pub const MAX_ALERT_TIP: u128 = 1_000;
-/// The transfer delay and the owner delay of a funded account of index 1 modulo 4, in
-/// seconds: the shortest an account with a guardian may set.
-pub const FUNDED_TRANSFER_DELAY_SECS: u64 = MIN_TRANSFER_DELAY_SECS;
-/// The transfer delay and the owner delay of a funded account of index 3 modulo 4, in block
-/// intervals ([`ChainParams::long_delay_secs`]): long enough that the network's transaction
-/// simulator has a block include the account's next transaction, a config change that cancels
-/// the account's waiting transfer, before a block releases that transfer.
-pub const LONG_DELAY_BLOCK_INTERVALS: u64 = 10;
-/// The one funded account with recovery on: its guardian, account 0, may replace its key alone, and
-/// the network's transaction simulator has it do so once
-/// ([`crate::fake_payments::RECOVERY_NONCE`]). It has the short delay. A devnet of fewer than six
-/// accounts has no recovery account.
-pub const RECOVERED_ACCOUNT_INDEX: u64 = 5;
-// It has a guardian, and the short delay.
-const _: () = assert!(RECOVERED_ACCOUNT_INDEX % 2 == 1 && !has_long_delay(RECOVERED_ACCOUNT_INDEX));
-/// The recovery delay of [`RECOVERED_ACCOUNT_INDEX`], in seconds: its owner delay,
-/// [`FUNDED_TRANSFER_DELAY_SECS`], the shortest recovery delay an account may set, since a
-/// recovery delay is at least the owner delay.
-pub const FUNDED_RECOVERY_DELAY_SECS: u64 = FUNDED_TRANSFER_DELAY_SECS;
-/// The most funded accounts that are watchtowers ([`ChainParams::watchtower_indexes`]): enough for a
-/// follower to name more than one, and for a test to raise and lower alerts of several at once.
-pub const NUM_WATCHTOWERS: u64 = 3;
-/// Accounts the genesis state funds when a network names no number, so that transactions can
-/// be sent from the first block.
-pub const DEFAULT_NUM_FUNDED_ACCOUNTS: u64 = 256;
-/// The fewest accounts a network funds: a payment goes from one funded account to another.
-pub const MIN_FUNDED_ACCOUNTS: u64 = 2;
-/// The most accounts a network funds: more than a block holds payments. Every process
-/// derives every key before it listens, about 45 ms of one core per key under
-/// SLH-BLAKE2s-128s, and a pod that takes minutes to listen fails its liveness probe.
-pub const MAX_FUNDED_ACCOUNTS: u64 = 1_024;
-pub const FUNDED_BALANCE: u128 = 1_000_000_000_000_000;
-pub const POOL_MAX_TXS: usize = 10_000;
-pub const POOL_MAX_BYTES: usize = 1 << 27;
+/// The devnets' slot in a miner's aux Merkle tree ("SP"). No other merge-mined chain is known
+/// to use it.
+pub const CHAIN_ID: ChainId = ChainId(0x5350);
+/// The least difficulty of a network, in expected hashes per block: about what the easiest
+/// target a header may hold takes, which just under half of all hashes meet.
+pub const MIN_DIFFICULTY: u64 = 2;
+/// Blocks per difficulty adjustment: 20 minutes of blocks 20 seconds apart. Bitcoin's 2016 are
+/// two weeks of its blocks; a devnet is watched for hours.
+pub const DIFFICULTY_PERIOD_BLOCKS: u64 = 60;
+/// The reward minted per block, on top of the fees of its transactions.
+pub const BLOCK_REWARD: Amount = Amount(1_000_000);
+
+// The genesis block and state of a devnet.
+
+/// The timestamp of every devnet's genesis header, in seconds since the Unix epoch.
+pub const GENESIS_TIMESTAMP: u64 = 1_762_000_000;
+/// Genesis funds the demo faucet at index zero and the simulator at index one.
+pub const NUM_FUNDED_ACCOUNTS: usize = 2;
+pub const SIMULATOR_SOURCE: usize = 1;
+/// The faucet and simulator source each start with 10 billion STRK.
+pub const FUNDED_BALANCE: Amount = Amount(10_000_000_000 * 10_u128.pow(UNIT_DECIMALS));
+/// Each simulator worker starts with this amount.
+pub const WORKER_BALANCE: Amount = Amount(1_000 * 10_u128.pow(UNIT_DECIMALS));
+const WORKER_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-WORKER/v0");
+/// Domain tag of the seed of the key a recovery of [`RECOVERED_ACCOUNT_INDEX`] installs,
+/// `H(tag, network id, index, counter)` as a funded account's key seed is under
+/// [`FUNDED_KEY_TAG`], so that anyone can derive it too.
+pub const RECOVERY_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-RECOVERY-KEY/v0");
+
+// What a devnet node chooses for itself, which other nodes need not share: in the order of
+// the fields of `NodeConfig`, then of `ProducerConfig`.
+
 /// The most bytes of transactions held for pending blocks alone: 256 MiB. A full block is about
 /// 565 fake payments under [`BLOCK_GAS_LIMIT`], about 4.5 MB signed under SLH-BLAKE2s-128s
 /// (7,856-byte signatures), and a header sync fetches up to 16 (`max_blocks_in_flight_per_peer`)
 /// blocks at once, about 72 MB of full ones: room for three syncing peers and the announced
 /// pending blocks besides. Past it a sync can lose its far end and end early (design §4.5
 /// step 8). Within the producer pods' 2 GiB beside the pool and redb's cache.
-pub const HELD_MAX_BYTES: usize = 1 << 28;
+const HELD_MAX_BYTES: usize = 1 << 28;
+/// The most transactions the pool holds.
+const POOL_MAX_TXS: usize = 10_000;
+/// The most bytes of transactions the pool holds: 128 MiB.
+const POOL_MAX_BYTES: usize = 1 << 27;
 /// A transaction stays in the pool for an hour at least.
-pub const POOL_TX_TTL_SECS: u64 = 3_600;
+const POOL_TX_TTL_SECS: u64 = 3_600;
 /// And for this many block intervals at least, so that a network of long intervals does not
 /// drop a transaction before a block is likely to take it.
-pub const POOL_TX_TTL_INTERVALS: u64 = 60;
-pub const REPLACE_BUMP_PERCENT: u64 = 10;
-pub const WAITING_MAX_TXS: usize = 10_000;
-/// A transaction stays in the waiting cache for this many block intervals: a few.
-pub const WAITING_TTL_INTERVALS: u64 = 3;
-pub const ACCOUNT_CACHE_SIZE: usize = 100_000;
+const POOL_TX_TTL_INTERVALS: u64 = 60;
+/// A transaction that ranks with the sender's pooled one (the same kind of action, and for a
+/// transfer or a policy change the same delay) replaces it only if its price is higher
+/// by at least this many percent. One that outranks it needs no bump.
+const REPLACE_BUMP_PERCENT: u64 = 10;
+/// Records the executor's account cache holds.
+const ACCOUNT_CACHE_SIZE: usize = 100_000;
 /// An inbound peer is asked for a transaction this long after it announced it (design §2.2
 /// step 3). A placeholder: Bitcoin waits 2 seconds.
-pub const INBOUND_TX_REQUEST_DELAY_MILLIS: u64 = 300;
-/// Transactions enter a template as soon as they arrive.
-pub const MATURITY_SECS: u64 = 0;
-pub const REBUILD_INTERVAL_SECS: u64 = 1;
+const INBOUND_TX_REQUEST_DELAY_MS: u64 = 300;
+/// How long the IP of a peer that sent an invalid authorization is refused.
+const BAN_DURATION_SECS: u64 = 3_600;
+/// Transactions are eligible for the first template built after admission.
+const MATURITY_SECS: u64 = 0;
+/// Minimum interval between on-demand template refreshes, in seconds.
+const REBUILD_INTERVAL_SECS: u64 = 1;
 
-/// A development network: its id, the expected number of hashes its first blocks take, the
-/// signature schemes it accepts, how many accounts its genesis state funds, its block interval,
-/// and whether the difficulty is adjusted to hold it.
+/// A development network's id, initial difficulty, gas price bounds, signature schemes,
+/// block interval and difficulty adjustment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainParams {
     pub network: NetworkId,
     /// Expected hashes per block at the genesis block's target, at least [`MIN_DIFFICULTY`].
     /// With a difficulty adjustment it is where the difficulty starts.
     pub difficulty: u64,
+    /// Network bid bounds.
+    pub fee_params: FeeParams,
     /// The signature schemes the network accepts. The funded accounts take them in turn
     /// ([`Self::funded_account`]).
     pub schemes: SchemeSet,
-    /// Accounts the genesis state funds, [`MIN_FUNDED_ACCOUNTS`] to [`MAX_FUNDED_ACCOUNTS`], of
-    /// all the schemes together. An account has one transaction waiting for a block at a time,
-    /// so this is also the most transactions of the network's transaction simulator a block
-    /// can hold.
-    pub num_funded_accounts: u64,
     /// The block interval, in seconds, at least 1. The timeouts are multiples of it: how long a
     /// transaction waits aside, when a pending block is forgotten, when the transaction simulator
     /// announces again. With a difficulty adjustment the network holds it; without one the
@@ -173,209 +132,6 @@ pub struct ChainParams {
     /// Blocks per difficulty adjustment, at least 2; `None` keeps the difficulty fixed at
     /// `difficulty`.
     pub difficulty_period_blocks: Option<u64>,
-}
-
-/// The accounts a devnet's genesis state funds, with their signing keys: a devnet account's
-/// key is derived from the network id, so anyone can sign for it. Deriving the keys takes a
-/// moment under the hash-based schemes, so this is built once and shared.
-///
-/// Each account starts at the hash of its public key. Every other account,
-/// those of odd index, has account 0 as its guardian and transfers that wait
-/// [`FUNDED_TRANSFER_DELAY_SECS`], or [`ChainParams::long_delay_secs`] for those of index 3
-/// modulo 4. Account [`RECOVERED_ACCOUNT_INDEX`] alone has recovery on, and a recovery key
-/// anyone can derive too. The transaction simulator installs non-default policies at nonce
-/// zero.
-pub struct FundedAccounts {
-    keys: Vec<Arc<SigningKey>>,
-    /// The intended definition of each account, in account order.
-    definitions: Vec<AccountDefinition>,
-    /// The key a recovery of account [`RECOVERED_ACCOUNT_INDEX`] installs; `None` when the
-    /// network does not fund that account.
-    recovery_key: Option<Arc<SigningKey>>,
-}
-
-impl FundedAccounts {
-    /// The `params.num_funded_accounts` accounts of `params`' network, account `index` being
-    /// [`ChainParams::funded_account`]`(index)`. An account is the same whatever the number of
-    /// accounts, and an account of a scheme and an index among that scheme's accounts is the
-    /// same whatever the other schemes of the network. The keys are derived on every core the
-    /// process may use: under the hash-based schemes one takes tens of milliseconds. The
-    /// recovery key is of the recovered account's scheme, and derived as a funded key is, from
-    /// `H(RECOVERY_KEY_TAG, network id, RECOVERED_ACCOUNT_INDEX, counter)`.
-    pub fn new(params: &ChainParams) -> Self {
-        let key = |index: u64| {
-            let (scheme, scheme_index) = params.funded_account(index);
-            let seed = params.funded_seed(scheme, scheme_index);
-            let key =
-                SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length");
-            Arc::new(key)
-        };
-        let num_accounts = params.num_funded_accounts;
-        let num_threads = std::thread::available_parallelism()
-            .map_or(1, |parallelism| parallelism.get() as u64)
-            .min(num_accounts.max(1));
-        // Thread `thread` derives the accounts `thread`, `thread + num_threads`, and so on.
-        let per_thread: Vec<Vec<Arc<SigningKey>>> = std::thread::scope(|scope| {
-            let derivations: Vec<_> = (0..num_threads)
-                .map(|thread| {
-                    let key = &key;
-                    scope.spawn(move || {
-                        (thread..num_accounts)
-                            .step_by(num_threads as usize)
-                            .map(key)
-                            .collect()
-                    })
-                })
-                .collect();
-            derivations
-                .into_iter()
-                .map(|derivation| derivation.join().expect("deriving a key does not panic"))
-                .collect()
-        });
-        let keys: Vec<Arc<SigningKey>> = (0..num_accounts)
-            .map(|index| {
-                let thread = (index % num_threads) as usize;
-                let position = (index / num_threads) as usize;
-                Arc::clone(&per_thread[thread][position])
-            })
-            .collect();
-        let mut definitions: Vec<AccountDefinition> = Vec::with_capacity(keys.len());
-        for (index, key) in (0..num_accounts).zip(&keys) {
-            let guardian = || keys[0].address();
-            let definition = funded_definition(
-                index,
-                key.public_key().key_hash(),
-                params.long_delay_secs(),
-                guardian,
-            );
-            definitions.push(definition);
-        }
-        let recovery_key = (RECOVERED_ACCOUNT_INDEX < num_accounts).then(|| {
-            let (scheme, _) = params.funded_account(RECOVERED_ACCOUNT_INDEX);
-            let seed = params.seed(RECOVERY_KEY_TAG, scheme, RECOVERED_ACCOUNT_INDEX);
-            let key =
-                SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length");
-            Arc::new(key)
-        });
-        Self {
-            keys,
-            definitions,
-            recovery_key,
-        }
-    }
-
-    pub fn len(&self) -> usize {
-        self.keys.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.keys.is_empty()
-    }
-
-    /// The signing key of account `index`.
-    pub fn key(&self, index: usize) -> &SigningKey {
-        &self.keys[index]
-    }
-
-    /// The key a recovery of account `index` installs: `None` but for
-    /// [`RECOVERED_ACCOUNT_INDEX`] when the network funds it.
-    pub fn recovery_key(&self, index: usize) -> Option<&SigningKey> {
-        self.recovery_key
-            .as_deref()
-            .filter(|_| index as u64 == RECOVERED_ACCOUNT_INDEX)
-    }
-
-    /// The address funded at genesis, independent of the policy the transaction simulator
-    /// installs.
-    pub fn address(&self, index: usize) -> Address {
-        self.keys[index].address()
-    }
-
-    /// The definition intended for this account after setup.
-    pub fn definition(&self, index: usize) -> &AccountDefinition {
-        &self.definitions[index]
-    }
-
-    /// The accounts as a wallet of the `starknet-pq-wallet` library holds them, with their
-    /// intended definitions, guardians and recovery keys.
-    pub fn wallet_accounts(&self) -> Vec<WalletAccount> {
-        let mut accounts: Vec<WalletAccount> = Vec::with_capacity(self.keys.len());
-        for (index, (key, definition)) in self.keys.iter().zip(&self.definitions).enumerate() {
-            let account = match accounts.first() {
-                Some(guardian) if definition.guardian().is_some() => {
-                    let account = WalletAccount::with_guardian(
-                        Arc::clone(key),
-                        definition.clone(),
-                        guardian,
-                    )
-                    .expect(
-                        "a funded account with a guardian lists its key alone, at a threshold \
-                         of 1, and names account 0",
-                    );
-                    match &self.recovery_key {
-                        Some(recovery_key) if index as u64 == RECOVERED_ACCOUNT_INDEX => account
-                            .with_recovery_key(Arc::clone(recovery_key))
-                            .expect("the recovered account has a guardian and a recovery delay"),
-                        _ => account,
-                    }
-                }
-                _ => WalletAccount::new(Arc::clone(key), definition.clone()).expect(
-                    "a funded account of even index lists its key alone, at a threshold of 1, \
-                     and names no guardian",
-                ),
-            };
-            accounts.push(account);
-        }
-        accounts
-    }
-
-    /// The state after genesis: every account holds [`FUNDED_BALANCE`].
-    pub fn genesis_accounts(&self) -> Vec<(Address, u128)> {
-        self.keys
-            .iter()
-            .map(|key| (key.address(), FUNDED_BALANCE))
-            .collect()
-    }
-}
-
-/// Whether funded account `index` is one whose transfers and owner's config changes wait
-/// [`ChainParams::long_delay_secs`]: one of index 3 modulo 4.
-pub const fn has_long_delay(index: u64) -> bool {
-    index % 4 == 3
-}
-
-/// The definition of funded account `index`, whose key has the hash `key_hash`. The key signs
-/// alone, and no watchtower is named. An account of even index transfers at once and has no
-/// guardian. One of odd index has `guardian()`, account 0's address, as its guardian; its
-/// transfers and its owner's config changes wait [`FUNDED_TRANSFER_DELAY_SECS`], or
-/// `long_delay_secs` seconds if it [`has_long_delay`], and its guardian alone changes nothing,
-/// but for [`RECOVERED_ACCOUNT_INDEX`], which its guardian alone may recover after
-/// [`FUNDED_RECOVERY_DELAY_SECS`].
-fn funded_definition(
-    index: u64,
-    key_hash: KeyHash,
-    long_delay_secs: u64,
-    guardian: impl FnOnce() -> Address,
-) -> AccountDefinition {
-    if index.is_multiple_of(2) {
-        return AccountDefinition::single_key(key_hash);
-    }
-    let delay_secs = if has_long_delay(index) {
-        long_delay_secs
-    } else {
-        FUNDED_TRANSFER_DELAY_SECS
-    };
-    let recovery_delay = if index == RECOVERED_ACCOUNT_INDEX {
-        RecoveryDelay::After(FUNDED_RECOVERY_DELAY_SECS)
-    } else {
-        RecoveryDelay::Never
-    };
-    let delays = AccountDelays::new(delay_secs, delay_secs, recovery_delay).expect(
-        "a delay of at most the longest transfer delay is within the bound, and the recovery \
-         delay, never or the owner delay, is in order",
-    );
-    AccountDefinition::new(vec![key_hash], 1, delays, vec![], Some(guardian()))
-        .expect("one key at a threshold of 1, no watchtower and a guardian is a valid definition")
 }
 
 impl ChainParams {
@@ -402,76 +158,29 @@ impl ChainParams {
             .expect("the target of a difficulty from 2 to 2^64 - 1 is in range")
     }
 
-    /// The transfer delay and the owner delay of a funded account that [`has_long_delay`], in
-    /// seconds: [`LONG_DELAY_BLOCK_INTERVALS`] block intervals, held within
-    /// [`MIN_TRANSFER_DELAY_SECS`], which a block interval under 18 seconds falls below, and
-    /// [`MAX_TRANSFER_DELAY_SECS`], which a block interval of 4.8 hours (17,280 seconds) or
-    /// more reaches.
-    pub fn long_delay_secs(&self) -> u64 {
-        // The `clamp` is the rule. The product saturates only far above the bound, so the
-        // result is exact.
-        self.block_interval_secs
-            .saturating_mul(LONG_DELAY_BLOCK_INTERVALS)
-            .clamp(MIN_TRANSFER_DELAY_SECS, MAX_TRANSFER_DELAY_SECS)
-    }
-
-    /// The genesis block: no parent, no transactions, no reward; the starting target and base
-    /// price. The network id is in its reward address, so that networks differ in their
-    /// genesis hash.
-    pub fn genesis(&self) -> BlockHeader {
-        BlockHeader {
-            parent_hash: BlockHash::default(),
-            tx_list_commitment: tx_list_root(&[]),
-            release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-            gas: 0,
-            base_price: BASE_PRICE,
-            reward_address: reward_address(self.network.0),
+    /// What the devnet picks for its genesis header: the fixed timestamp and the
+    /// starting target. The header itself also carries the digest of the network's config
+    /// ([`Self::genesis_header`]).
+    pub fn genesis_params(&self) -> GenesisParams {
+        GenesisParams {
             timestamp: GENESIS_TIMESTAMP,
             difficulty_target: self.target(),
         }
     }
 
-    /// The funded accounts that are the network's watchtowers, the only accounts whose alerts
-    /// the network takes and the only ones a config may name as watchtowers: up to
-    /// [`NUM_WATCHTOWERS`] accounts of even index just below the last account of even index,
-    /// highest first, account 0 left out (504, 506 and 508 of 512). A devnet of 5 to 8
-    /// accounts has fewer, and one of 2 to 4 has none. An account of even index
-    /// signs alone ([`funded_definition`]), so its key alone sends its alerts, and anyone can
-    /// derive it. They are at the top of the funded range, which the network's transaction
-    /// simulator leaves to people when it runs with `--tx-simulator-accounts` below the funded
-    /// count, so a person who raises an alert does not race the simulator for the account's
-    /// nonce. The last even one is left out: the demo wallet's faucet.
-    pub fn watchtower_indexes(&self) -> Vec<u64> {
-        let last_even = self.num_funded_accounts.saturating_sub(1) & !1;
-        (1..=NUM_WATCHTOWERS)
-            .filter_map(|step| last_even.checked_sub(2 * step))
-            .filter(|&index| index > 0)
-            .collect()
+    /// The genesis header of this network when its genesis funds `genesis_accounts`: no
+    /// parent, no transactions, no reward, and the digest of the network's config in place of a
+    /// reward address ([`NodeConfig::genesis_header`]), so that networks that differ in their
+    /// id, schemes, funded accounts, fee or delay parameters have different genesis hashes.
+    /// The header also binds the starting target directly.
+    pub fn genesis_header(&self, genesis_accounts: Vec<(Address, Amount)>) -> BlockHeader {
+        self.node_config(genesis_accounts, false, None)
+            .genesis_header()
     }
 
-    /// The addresses of [`Self::watchtower_indexes`]: the hashes of their keys, which the
-    /// genesis state funds. Only those keys are derived, not every funded account's.
-    pub fn watchtowers(&self) -> Vec<Address> {
-        self.watchtower_indexes()
-            .into_iter()
-            .map(|index| {
-                let (scheme, scheme_index) = self.funded_account(index);
-                let key = SigningKey::from_seed(scheme, &self.funded_seed(scheme, scheme_index))
-                    .expect("a funded seed has the scheme's length");
-                key.address()
-            })
-            .collect()
-    }
-
-    /// The network's rules of delayed actions ([`delay_params`]), with [`Self::watchtowers`] on
-    /// its whitelist.
+    /// Budget for the release phase.
     pub fn delay_params(&self) -> DelayParams {
-        let mut watchtowers = self.watchtowers();
-        watchtowers.sort();
-        let whitelist = WatchtowerWhitelist::new(&watchtowers).expect(
-            "at most NUM_WATCHTOWERS distinct addresses, sorted, below the whitelist's capacity",
-        );
-        delay_params(whitelist)
+        delay_params()
     }
 
     /// The scheme of funded account `index`, and its index among the accounts of that scheme:
@@ -479,7 +188,8 @@ impl ChainParams {
     /// is index `index / k` of the scheme at `index % k`. A network of one scheme has account
     /// `index` at index `index` of its scheme.
     pub fn funded_account(&self, index: u64) -> (SignatureScheme, u64) {
-        let num_schemes = self.schemes.num_schemes() as u64;
+        let num_schemes = u64::try_from(self.schemes.num_schemes())
+            .expect("the scheme set fits in a 16-bit mask");
         let scheme_position = usize::try_from(index % num_schemes)
             .expect("below the number of schemes, which fits a usize");
         let scheme = self
@@ -492,29 +202,19 @@ impl ChainParams {
 
     /// The key seed of funded account `scheme_index` of `scheme`, of the scheme's seed length.
     fn funded_seed(&self, scheme: SignatureScheme, scheme_index: u64) -> Vec<u8> {
-        self.seed(FUNDED_KEY_TAG, scheme, scheme_index)
+        funded_seed(self.network.0, scheme_index, scheme)
     }
 
-    /// A key seed of account `index` under `tag`, of `scheme`'s seed length: the blocks
-    /// `H(tag, network id, index, counter)` for a counter from 0, concatenated and cut. It
-    /// depends on the network and the index; the scheme only cuts it to its length.
-    fn seed(&self, tag: DomainTag, scheme: SignatureScheme, index: u64) -> Vec<u8> {
-        let mut seed = Vec::new();
-        let mut counter = 0u64;
-        while seed.len() < scheme.seed_bytes() {
-            let block = ledger_hash(
-                tag,
-                &[
-                    &self.network.0.to_be_bytes(),
-                    &index.to_be_bytes(),
-                    &counter.to_be_bytes(),
-                ],
-            );
-            seed.extend_from_slice(block.as_bytes());
-            counter += 1;
-        }
-        seed.truncate(scheme.seed_bytes());
-        seed
+    /// The worker key for this network, stable instance and index.
+    pub fn worker_key(&self, id: u32, index: usize) -> SigningKey {
+        let (scheme, _) = self.funded_account(account_index(index));
+        let seed = devnet_seed(
+            WORKER_KEY_TAG,
+            self.network.0,
+            simulator_index(id, index),
+            scheme,
+        );
+        SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length")
     }
 
     /// How the target follows the block times; `None` for a fixed difficulty.
@@ -533,9 +233,6 @@ impl ChainParams {
             chain_id: CHAIN_ID,
             start_target: self.target(),
             difficulty_adjustment: self.difficulty_adjustment(),
-            base_price: BasePriceRule::constant(
-                NonZeroU64::new(BASE_PRICE).expect("the devnet's base price is positive"),
-            ),
             reward: BLOCK_REWARD,
         }
     }
@@ -545,7 +242,7 @@ impl ChainParams {
     /// producer when `producer` is given.
     pub fn node_config(
         &self,
-        genesis_accounts: Vec<(Address, u128)>,
+        genesis_accounts: Vec<(Address, Amount)>,
         relay_txs: bool,
         producer: Option<ProducerConfig>,
     ) -> NodeConfig {
@@ -554,10 +251,11 @@ impl ChainParams {
             relay_txs,
             min_version: PROTOCOL_VERSION,
             max_version: PROTOCOL_VERSION,
-            genesis: self.genesis(),
+            genesis: self.genesis_params(),
             genesis_accounts,
             signature_schemes: self.schemes,
             block_gas_limit: BLOCK_GAS_LIMIT,
+            fee_params: self.fee_params,
             delay_params: self.delay_params(),
             max_txs_per_block: MAX_TXS_PER_BLOCK,
             max_headers_per_reply: 500,
@@ -579,25 +277,22 @@ impl ChainParams {
                 .saturating_mul(self.block_interval_secs)
                 .max(POOL_TX_TTL_SECS),
             replace_bump_percent: REPLACE_BUMP_PERCENT,
-            waiting_limits: WaitingLimits {
-                max_txs: WAITING_MAX_TXS,
-                ttl_secs: WAITING_TTL_INTERVALS.saturating_mul(self.block_interval_secs),
-            },
             account_cache_size: ACCOUNT_CACHE_SIZE,
-            ban_duration_secs: 3_600,
+            ban_duration_secs: BAN_DURATION_SECS,
             request_timeout_secs: 5,
-            inbound_tx_request_delay_millis: INBOUND_TX_REQUEST_DELAY_MILLIS,
+            inbound_tx_request_delay_millis: INBOUND_TX_REQUEST_DELAY_MS,
             invalid_cache_size: 1_024,
             known_inventory_size: 4_096,
             producer,
             replace_proven_signatures: false,
+            checkpoint_cap: None,
         }
     }
 
-    /// The producer settings of the producer rewarded at `reward_address`.
-    pub const fn producer_config(reward_address: Address) -> ProducerConfig {
+    /// The producer settings of the devnet: every candidate pays the address its mining call
+    /// names.
+    pub const fn producer_config() -> ProducerConfig {
         ProducerConfig {
-            reward_address,
             maturity_secs: MATURITY_SECS,
             rebuild_interval_secs: REBUILD_INTERVAL_SECS,
             candidate_refresh: CandidateRefreshSecs::DEFAULT,
@@ -606,34 +301,169 @@ impl ChainParams {
     }
 }
 
-/// What every devnet sets for delayed actions: the bounds on an account's delays
-/// ([`MIN_TRANSFER_DELAY_SECS`], [`MAX_TRANSFER_DELAY_SECS`],
-/// [`MAX_OWNER_DELAY_SECS`] for the owner delay and the recovery delay, [`TIME_GRID_SECS`]),
-/// [`ALERT_DELAYS_SECS`], `whitelist` as its watchtowers ([`ChainParams::watchtowers`] for a
-/// devnet's own), the tip caps ([`MAX_CONFIG_CHANGE_TIP`], [`MAX_ALERT_TIP`]), and a release
-/// limit of [`BLOCK_GAS_LIMIT`].
-pub fn delay_params(whitelist: WatchtowerWhitelist) -> DelayParams {
-    let alert_delays = AlertDelays::new(&ALERT_DELAYS_SECS)
-        .expect("three steps, each between a second and 365 days and longer than the one before");
-    let delay_bounds = DelayBounds::new(
-        MIN_TRANSFER_DELAY_SECS,
-        MAX_TRANSFER_DELAY_SECS,
-        MAX_OWNER_DELAY_SECS,
-        MAX_OWNER_DELAY_SECS,
-        TIME_GRID_SECS,
-    )
-    .expect("the devnet's bounds are in order, and its grid is within the shortest delay");
-    DelayParams::new(
-        delay_bounds,
-        alert_delays,
-        whitelist,
-        TipCaps {
-            max_config_change_tip: Amount(MAX_CONFIG_CHANGE_TIP),
-            max_alert_tip: Amount(MAX_ALERT_TIP),
-        },
-        BLOCK_GAS_LIMIT,
-    )
-    .expect("a full block holds the heaviest delayed transfer")
+/// Deterministic development keys, including the policies workers install at nonce zero.
+/// All of these keys are public test fixtures.
+#[derive(Default)]
+pub struct FundedAccounts {
+    keys: Vec<Arc<SigningKey>>,
+    /// The intended policy of each account, in account order.
+    policies: Vec<AccountPolicy>,
+    /// The replacement key when this set includes [`RECOVERED_ACCOUNT_INDEX`].
+    recovery_key: Option<Arc<SigningKey>>,
+}
+
+impl FundedAccounts {
+    /// The demo faucet and transaction simulator funding source.
+    pub fn new(params: &ChainParams) -> Self {
+        Self::derive(params, NUM_FUNDED_ACCOUNTS, None)
+    }
+
+    /// The first `count` accounts: the funded ones for `instance` `None`, or the workers of
+    /// transaction simulator `instance`.
+    pub fn derive(params: &ChainParams, count: usize, instance: Option<u32>) -> Self {
+        let mut accounts = Self::default();
+        accounts.extend(params, instance, count);
+        accounts
+    }
+
+    /// Grows the workers of transaction simulator `instance` to `count`, keeping the keys it
+    /// holds.
+    pub fn extend_workers(&mut self, params: &ChainParams, instance: u32, count: usize) {
+        self.extend(params, Some(instance), count);
+    }
+
+    fn extend(&mut self, params: &ChainParams, instance: Option<u32>, count: usize) {
+        let start = self.len();
+        let Some(num_accounts) = count.checked_sub(start).filter(|&num| num > 0) else {
+            return;
+        };
+        let key = |offset: usize| {
+            let index = start
+                .checked_add(offset)
+                .expect("below the requested count");
+            if let Some(id) = instance {
+                return Arc::new(params.worker_key(id, index));
+            }
+            let (scheme, scheme_index) = params.funded_account(account_index(index));
+            let seed = params.funded_seed(scheme, scheme_index);
+            Arc::new(
+                SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length"),
+            )
+        };
+        let num_threads = std::thread::available_parallelism()
+            .map_or(1, |parallelism| parallelism.get())
+            .min(num_accounts);
+        // Thread `thread` derives the accounts `thread`, `thread + num_threads`, and so on.
+        let per_thread: Vec<Vec<Arc<SigningKey>>> = std::thread::scope(|scope| {
+            let derivations: Vec<_> = (0..num_threads)
+                .map(|thread| {
+                    let key = &key;
+                    scope.spawn(move || {
+                        (thread..num_accounts)
+                            .step_by(num_threads)
+                            .map(key)
+                            .collect()
+                    })
+                })
+                .collect();
+            derivations
+                .into_iter()
+                .map(|derivation| derivation.join().expect("deriving a key does not panic"))
+                .collect()
+        });
+        self.keys.extend(
+            (0..num_accounts)
+                .map(|offset| Arc::clone(&per_thread[offset % num_threads][offset / num_threads])),
+        );
+        for index in start..count {
+            let policy = funded_policy(
+                account_index(index),
+                self.key(index).public_key().clone(),
+                || self.address(0),
+            );
+            self.policies.push(policy);
+        }
+        if (account_index(start)..account_index(count)).contains(&RECOVERED_ACCOUNT_INDEX) {
+            let (scheme, _) = params.funded_account(RECOVERED_ACCOUNT_INDEX);
+            let index = instance.map_or(RECOVERED_ACCOUNT_INDEX, |id| {
+                simulator_index(
+                    id,
+                    usize::try_from(RECOVERED_ACCOUNT_INDEX)
+                        .expect("the recovered account fits in memory"),
+                )
+            });
+            let seed = devnet_seed(RECOVERY_KEY_TAG, params.network.0, index, scheme);
+            self.recovery_key = Some(Arc::new(
+                SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length"),
+            ));
+        }
+    }
+
+    /// The signing key of account `index`, shared.
+    pub fn shared_key(&self, index: usize) -> Arc<SigningKey> {
+        Arc::clone(&self.keys[index])
+    }
+
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// The signing key of account `index`.
+    pub fn key(&self, index: usize) -> &SigningKey {
+        &self.keys[index]
+    }
+
+    /// The replacement key for [`RECOVERED_ACCOUNT_INDEX`], if present.
+    pub fn recovery_key(&self, index: usize) -> Option<&SigningKey> {
+        self.recovery_key
+            .as_deref()
+            .filter(|_| account_index(index) == RECOVERED_ACCOUNT_INDEX)
+    }
+
+    /// [`Self::recovery_key`], shared.
+    pub fn shared_recovery_key(&self, index: usize) -> Option<Arc<SigningKey>> {
+        self.recovery_key
+            .clone()
+            .filter(|_| account_index(index) == RECOVERED_ACCOUNT_INDEX)
+    }
+
+    /// The original address, unchanged by setup or recovery.
+    pub fn address(&self, index: usize) -> Address {
+        self.keys[index].address()
+    }
+
+    /// The policy intended for this account after setup.
+    pub fn policy(&self, index: usize) -> &AccountPolicy {
+        &self.policies[index]
+    }
+
+    /// The state after genesis: every account holds [`FUNDED_BALANCE`].
+    pub fn genesis_accounts(&self) -> Vec<(Address, Amount)> {
+        self.keys
+            .iter()
+            .map(|key| (key.address(), FUNDED_BALANCE))
+            .collect()
+    }
+}
+
+/// Each instance owns a separate range of worker and distributor keys.
+pub fn simulator_index(instance: u32, position: usize) -> u64 {
+    let position = u32::try_from(position).expect("the simulator account limit fits in u32");
+    (u64::from(instance) << 32) | u64::from(position)
+}
+
+/// A position in the funded accounts list, in the units used for key derivation.
+pub fn account_index(position: usize) -> u64 {
+    u64::try_from(position).expect("a funded account index fits in u64")
+}
+
+/// Release budget. Delays are fixed by the ledger.
+pub fn delay_params() -> DelayParams {
+    DelayParams::new(BLOCK_GAS_LIMIT).expect("a full block holds the heaviest delayed transfer")
 }
 
 /// The reward address of the producer numbered `producer_id`: the id in the last eight bytes,
@@ -644,32 +474,18 @@ pub fn reward_address(producer_id: u64) -> Address {
     Address::from(bytes)
 }
 
-/// What a stored chain of `config`'s network depends on, as one line: the genesis block (which
-/// holds the network id and the starting target and base price), the signature schemes (a
-/// set of one scheme as that scheme's name alone), the accounts the genesis state funds, and
-/// `difficulty_adjustment`, the rule the targets of its blocks follow, if it has one. A data
-/// directory is bound to it, so a later run with other parameters is refused instead of
-/// continuing a chain it cannot extend.
-/// The line also names `config.delay_params`, all of them (their encoding, which names every
-/// field), which the rules of every block read: a node with others judges the same chain
-/// differently.
+/// What a stored chain of `config`'s network depends on, as one line: the genesis hash, which
+/// covers the network id, the signature schemes, the accounts the genesis state funds, the
+/// price bounds, the delay parameters and the block limits ([`NodeConfig::genesis_header`]), and
+/// `difficulty_adjustment`, the rule the targets of its blocks follow, if it has one, which the
+/// genesis hash does not cover. A data directory is bound to it, so a later run with other
+/// parameters is refused instead of continuing a chain it cannot extend.
 pub fn network_params(
     config: &NodeConfig,
     difficulty_adjustment: Option<DifficultyAdjustment>,
 ) -> String {
-    let mut accounts = Vec::new();
-    for (address, balance) in &config.genesis_accounts {
-        address.encode_to(&mut accounts);
-        balance.encode_to(&mut accounts);
-    }
-    let mut params = format!(
-        "genesis={} scheme={} genesis-accounts={} delay-params={}",
-        config.genesis.hash(),
-        config.signature_schemes,
-        ledger_hash(GENESIS_ACCOUNTS_TAG, &[&accounts]),
-        ledger_hash(DELAY_PARAMS_TAG, &[&config.delay_params.encode()]),
-    );
-    // A chain of a fixed difficulty is bound as it was before there was an adjustment.
+    let mut params = format!("genesis={}", config.genesis_header().hash());
+    // A chain of a fixed difficulty is bound by its genesis hash alone.
     if let Some(difficulty_adjustment) = difficulty_adjustment {
         params.push_str(&format!(
             " block-interval-secs={} difficulty-period-blocks={}",

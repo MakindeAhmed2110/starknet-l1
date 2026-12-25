@@ -7,6 +7,9 @@ below, a deterministic net under the reviewers' checklist row 11. Names of priva
 or organizations do not belong in this public file: the repository variable
 `PRIVATE_TEXT_PATTERNS` adds them, one regular expression per line, read from the environment.
 
+It also refuses a coding agent's attribution line (`ATTRIBUTION_PATTERNS`), which no commit of
+`main` carries; `pr_commits.py` refuses the same in the PR's commits.
+
 Usage: pr_text.py [--label NAME] < text, where the text is the title, a blank line, then the
 description, as GitHub keeps them. Exits 1 and names each match: in the title, or by its line in
 the description.
@@ -33,6 +36,21 @@ PRIVATE_PATTERNS = [
     r"\bnotion\.(?:so|site)\b",
     r"\bshare-md\.com\b",
     r"\btypefully\.com\b",
+]
+
+# The lines Claude Code signs its work with: the co-author trailer and the line that ends a
+# description. Each is matched as a whole line, alone or with punctuation around it (a quote
+# mark, a dash, emphasis, an emoji). A word before or after it makes the line pass: a sentence
+# that names the line, or the line after a list number. The trailer is known by its address: a
+# `Co-Authored-By:` line that ends in an `@anthropic.com` address is refused, whatever stands
+# between the two. Case does not matter, nor how much whitespace separates the footer's words.
+PUNCTUATION = r"[\W_]*"
+ATTRIBUTION_PATTERNS = [
+    re.compile(rf"^{PUNCTUATION}{line}{PUNCTUATION}$", re.IGNORECASE)
+    for line in [
+        r"co-authored-by:.*@anthropic\.com>?",
+        r"generated\s+(?:with|by)\s+\[?claude\s+code\]?(?:\([^()\s]*\))?",
+    ]
 ]
 
 
@@ -72,11 +90,14 @@ def annotation_text(text):
 
 def main():
     label = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--label" else "the PR"
-    compiled = patterns(os.environ.get("PRIVATE_TEXT_PATTERNS", ""))
-    found = findings(sys.stdin.read(), compiled)
-    for number, matched in found:
+    text = sys.stdin.read()
+    private = findings(text, patterns(os.environ.get("PRIVATE_TEXT_PATTERNS", "")))
+    for number, matched in private:
         print(f"::error::{label}: {where(number)} holds `{annotation_text(matched)}`, which must not be published")
-    sys.exit(1 if found else 0)
+    attributions = findings(text, ATTRIBUTION_PATTERNS)
+    for number, matched in attributions:
+        print(f"::error::{label}: {where(number)} holds `{annotation_text(matched)}`, an agent's attribution, which must be removed")
+    sys.exit(1 if private or attributions else 0)
 
 
 if __name__ == "__main__":

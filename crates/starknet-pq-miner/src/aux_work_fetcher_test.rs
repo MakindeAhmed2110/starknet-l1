@@ -1,8 +1,8 @@
 use core::num::{NonZeroU16, NonZeroU32};
 use std::sync::Mutex;
 
-use ledger_core::{BlockHash, Digest};
 use serde_json::{Value, json};
+use starknet_pq_ledger_core::{BlockHash, Digest};
 use starknet_pq_pow::aux_pow::ChainId;
 use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_pow::submitted_aux_pow::read_submitted_aux_pow;
@@ -16,7 +16,7 @@ use crate::hashing_pool::{HashingPoolConfig, HashingStats};
 
 const CHAIN_ID: ChainId = ChainId(0x5350);
 /// How long a test waits for the task before it fails.
-const DEADLINE: Duration = Duration::from_secs(30);
+const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a test watches to see that nothing happens.
 const QUIET_TIME: Duration = Duration::from_millis(200);
 /// A poll interval short enough for a test to see many polls.
@@ -179,7 +179,7 @@ async fn serve_one_call(
 
 /// The value `condition` gives, once it gives one.
 async fn eventually<T>(waited_for: &str, condition: impl Fn() -> Option<T>) -> T {
-    tokio::time::timeout(DEADLINE, async {
+    tokio::time::timeout(TEST_TIMEOUT, async {
         loop {
             if let Some(value) = condition() {
                 return value;
@@ -188,7 +188,7 @@ async fn eventually<T>(waited_for: &str, condition: impl Fn() -> Option<T>) -> T
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("{waited_for}: not within {DEADLINE:?}"))
+    .unwrap_or_else(|_| panic!("{waited_for}: not within {TEST_TIMEOUT:?}"))
 }
 
 /// A running task with one hashing thread, against `producer`.
@@ -199,7 +199,7 @@ struct RunningFetcher {
 }
 
 impl RunningFetcher {
-    fn start(producer: &StubProducer, poll_interval: Duration, call_time_limit: Duration) -> Self {
+    fn start(producer: &StubProducer, poll_interval: Duration, call_timeout: Duration) -> Self {
         let hashing_stats = Arc::new(HashingStats::default());
         let (hashing_pool, found_proofs) = HashingPool::spawn(
             HashingPoolConfig {
@@ -216,7 +216,7 @@ impl RunningFetcher {
             FetcherConfig {
                 reward_address: reward_address(),
                 poll_interval,
-                call_time_limit,
+                call_timeout,
             },
             hashing_pool,
             found_proofs,
@@ -267,7 +267,7 @@ fn the_default_config_polls_every_second_and_waits_five_for_a_call() {
         FetcherConfig {
             reward_address: reward_address(),
             poll_interval: Duration::from_secs(1),
-            call_time_limit: Duration::from_secs(5),
+            call_timeout: Duration::from_secs(5),
         }
     );
 }
@@ -276,7 +276,7 @@ fn the_default_config_polls_every_second_and_waits_five_for_a_call() {
 /// no hash meets in a test's time. A task that started is aborted.
 async fn spawn_with(
     poll_interval: Duration,
-    call_time_limit: Duration,
+    call_timeout: Duration,
 ) -> Result<(), FetcherConfigError> {
     let producer =
         StubProducer::start(|_, _| StubAnswer::Result(aux_block_answer(1, CompactTarget::HARDEST)))
@@ -295,7 +295,7 @@ async fn spawn_with(
         FetcherConfig {
             reward_address: reward_address(),
             poll_interval,
-            call_time_limit,
+            call_timeout,
         },
         hashing_pool,
         found_proofs,
@@ -313,7 +313,7 @@ async fn a_zero_duration_in_the_config_starts_no_task_and_the_shortest_starts_on
     );
     assert_eq!(
         spawn_with(shortest, Duration::ZERO).await,
-        Err(FetcherConfigError::ZeroCallTimeLimit)
+        Err(FetcherConfigError::ZeroCallTimeout)
     );
     assert_eq!(spawn_with(shortest, shortest).await, Ok(()));
 }
@@ -333,7 +333,7 @@ fn work_is_the_answers_block_at_the_target_of_its_bits() {
 #[tokio::test]
 async fn a_proof_is_handed_in_as_aux_pow_bytes_and_work_is_asked_for_at_once() {
     let producer = producer_of_easy_work(|| StubAnswer::Result(json!(true))).await;
-    let fetcher = RunningFetcher::start(&producer, NEVER_BY_THE_CLOCK, DEADLINE);
+    let fetcher = RunningFetcher::start(&producer, NEVER_BY_THE_CLOCK, TEST_TIMEOUT);
 
     // The poll at the start, the proof, and a poll that the clock did not make.
     let calls = producer.first_calls(3).await;
@@ -386,7 +386,7 @@ async fn a_proof_is_handed_in_as_aux_pow_bytes_and_work_is_asked_for_at_once() {
 #[tokio::test]
 async fn a_refused_proof_is_counted_and_work_is_asked_for_at_once() {
     let producer = producer_of_easy_work(|| StubAnswer::Result(json!(false))).await;
-    let fetcher = RunningFetcher::start(&producer, NEVER_BY_THE_CLOCK, DEADLINE);
+    let fetcher = RunningFetcher::start(&producer, NEVER_BY_THE_CLOCK, TEST_TIMEOUT);
 
     let calls = producer.first_calls(3).await;
     assert_eq!(calls[1].method, "submitauxblock");
@@ -412,7 +412,7 @@ async fn a_refused_proof_is_counted_and_work_is_asked_for_at_once() {
 async fn a_failed_submit_is_counted_not_made_again_and_work_is_asked_for_at_once() {
     // -8: the producer does not know the block.
     let producer = producer_of_easy_work(|| StubAnswer::Error(-8)).await;
-    let fetcher = RunningFetcher::start(&producer, NEVER_BY_THE_CLOCK, DEADLINE);
+    let fetcher = RunningFetcher::start(&producer, NEVER_BY_THE_CLOCK, TEST_TIMEOUT);
 
     // Every proof is handed in once: after each submit comes a poll, not the submit again.
     let calls = producer.first_calls(5).await;
@@ -476,7 +476,7 @@ async fn a_submit_that_is_not_answered_in_time_is_a_failed_submit() {
 async fn the_threads_are_idle_until_a_poll_gives_work() {
     // -10: the producer is syncing.
     let producer = StubProducer::start(|_, _| StubAnswer::Error(-10)).await;
-    let fetcher = RunningFetcher::start(&producer, SHORT_POLL_INTERVAL, DEADLINE);
+    let fetcher = RunningFetcher::start(&producer, SHORT_POLL_INTERVAL, TEST_TIMEOUT);
 
     // A failed poll is followed by the next, an interval later.
     eventually("failed polls are counted", || {
@@ -509,7 +509,7 @@ async fn a_failed_poll_leaves_the_threads_on_the_last_work() {
             }
         })
         .await;
-        let fetcher = RunningFetcher::start(&producer, SHORT_POLL_INTERVAL, DEADLINE);
+        let fetcher = RunningFetcher::start(&producer, SHORT_POLL_INTERVAL, TEST_TIMEOUT);
 
         eventually("failed polls are counted", || {
             (fetcher.fetcher_stats.polls_failed.load(Ordering::Relaxed) >= 2).then_some(())
@@ -554,7 +554,7 @@ async fn other_work_from_a_poll_replaces_the_work_the_threads_are_on() {
         }
     })
     .await;
-    let _fetcher = RunningFetcher::start(&producer, SHORT_POLL_INTERVAL, DEADLINE);
+    let _fetcher = RunningFetcher::start(&producer, SHORT_POLL_INTERVAL, TEST_TIMEOUT);
 
     let submit = eventually("a proof is handed in", || {
         producer
@@ -574,7 +574,7 @@ async fn polls_by_the_clock_are_an_interval_apart() {
     let producer =
         StubProducer::start(|_, _| StubAnswer::Result(aux_block_answer(1, CompactTarget::HARDEST)))
             .await;
-    let _fetcher = RunningFetcher::start(&producer, Duration::from_secs(3600), DEADLINE);
+    let _fetcher = RunningFetcher::start(&producer, Duration::from_secs(3600), TEST_TIMEOUT);
 
     producer.first_calls(1).await;
     // A fixed wait, to show that nothing happens: with no proof, the next poll waits for
@@ -588,13 +588,13 @@ async fn aborting_the_task_ends_the_hashing_threads() {
     let producer =
         StubProducer::start(|_, _| StubAnswer::Result(aux_block_answer(1, CompactTarget::HARDEST)))
             .await;
-    let fetcher = RunningFetcher::start(&producer, SHORT_POLL_INTERVAL, DEADLINE);
+    let fetcher = RunningFetcher::start(&producer, SHORT_POLL_INTERVAL, TEST_TIMEOUT);
     eventually("the threads hash", || (fetcher.hashes() > 0).then_some(())).await;
 
     fetcher.task.abort();
     // The aborted task drops the pool: the threads end after their batch, and the count
     // then stands still.
-    tokio::time::timeout(DEADLINE, async {
+    tokio::time::timeout(TEST_TIMEOUT, async {
         loop {
             let hashes_before = fetcher.hashes();
             tokio::time::sleep(QUIET_TIME).await;

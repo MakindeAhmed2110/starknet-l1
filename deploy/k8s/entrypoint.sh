@@ -1,42 +1,40 @@
 #!/usr/bin/env bash
-# Starts one process of a Starknet L1 devnet in a pod, by ROLE: a block producer, a miner on
-# a producer's mining calls, the transaction simulator, a node that serves the API or a node
-# that only syncs (`spq-devnet`, in the devnet image), or the prover or one of its proving
-# workers (`spq-prover`, in the prover image, prover/Dockerfile).
+# Starts one process of a Starknet L1 devnet in a pod, by ROLE: a block producer, which serves
+# the API too, or a node that only syncs (`spq-devnet`, in the node image), the miner beside a
+# producer (`spq-miner`) or the transaction simulator (`spq-tx-simulator`), both in the
+# devnet-tools image, or the prover or one of its proving workers (`spq-prover`, in the prover
+# image, prover/Dockerfile).
 #
 # Producers are the pods of one StatefulSet, so producer <i> is reachable by the others at
 # <PRODUCER_PREFIX>-<i>.<PEER_DOMAIN>:<PORT>, whatever its address is after a restart. Producer
-# <i> dials the producers before it; the transaction simulator, an API node, a syncing node
-# and the prover dial all of them. A proving worker has no node: it dials the prover's port
-# for workers, <PROVER_PREFIX>-0.<PROVER_DOMAIN>:<PROVER_WORKERS_PORT>. A miner has no node
-# either: miner <i> calls producer <i modulo PRODUCERS> at its MINING_PORT.
+# <i> dials the producers before it; the transaction simulator, a syncing node and the prover
+# dial all of them. A proving worker has no node: it dials the prover's port for workers,
+# <PROVER_PREFIX>-0.<PROVER_DOMAIN>:<PROVER_WORKERS_PORT>. A miner has no node either: it runs
+# in its producer's pod and calls the mining calls the producer serves there, on
+# 127.0.0.1:9550, with the cookie the producer writes to its data directory.
 #
 # A network spread over several clusters has no one StatefulSet to name its producers by: each
 # cluster runs one producer, numbered by PRODUCER_NUMBER, whose peers in the other clusters are
-# addresses, given in PEERS, and whose miner is given its producer's URL in MINING_RPC_URL
-# (deploy/helm/starknet-l1). Unset, the names above are used.
+# addresses, given in PEERS (deploy/helm/starknet-l1). Unset, the names above are used.
 #
 # Environment:
-#   ROLE              producer | miner | tx-simulator | api | sync | prover | prover-worker
-#   POD_NAME          (producer, miner) the pod's name; its ordinal + 1 is the producer's
-#                     number, and a miner takes the producer of its ordinal modulo PRODUCERS.
-#                     A miner without it is miner-0
-#   PRODUCER_NUMBER   (producer, miner) the producer's number, 1 to PRODUCERS, in place of the
-#                     one POD_NAME gives: the producer produces as it, and a miner mines on it
-#                     and pays its reward address by default. Producer 1 keeps its signatures
+#   ROLE              producer | miner | tx-simulator | sync | prover | prover-worker
+#   POD_NAME          (producer, miner, tx-simulator) the pod's name; its ordinal + 1 is the
+#                     producer's number, of the producer and of the miner in its pod. The
+#                     simulator uses the unchanged pod ordinal as the low 16 bits of its ID.
+#   PRODUCER_NUMBER   (producer, miner, tx-simulator) the producer's number, 1 to PRODUCERS, in
+#                     place of the one POD_NAME gives: the producer dials the ones before it,
+#                     and the miner beside it pays its reward address by default. Producer 1
+#                     keeps its signatures. A simulator uses the cluster number as the high 16
+#                     bits of its ID.
 #   PEERS             (every node) the peers to dial, space-separated host:port or IPv4:port, in
 #                     place of the producers' names. Set but empty: none. Unset: the names
-#   MINING_RPC_URL    (miner) the URL of the mining calls, in place of the one of the producer's
-#                     name, http://<host>:<port>/
 #   PRODUCERS         number of producers in the network
-#   NETWORK, SCHEME   the network's id and signature schemes (names separated by commas), the
-#                     same in every process
-#   BLOCK_INTERVAL_SECS  the block interval the network holds (default 10), the same in every
-#                     process: the difficulty is adjusted to it
-#   DIFFICULTY        expected hashes per block at the start (default: the binary's), the
-#                     same in every process; the adjustment corrects it
-#   FUNDED_ACCOUNTS   accounts the genesis state funds (default: the binary's, 256), the same
-#                     in every process
+#   NETWORK, SCHEME, BLOCK_INTERVAL_SECS, DIFFICULTY, MIN_PRICE, MAX_PRICE
+#                     (every node) the network's id, signature schemes (names separated by
+#                     commas), block interval, starting difficulty, and minimum bid and
+#                     maximum transfer and policy bid in base units per gas, the same in every
+#                     process. Unset: the node's defaults, which are the testnet's
 #   PRODUCER_PREFIX   the producers' StatefulSet name (default producer)
 #   PEER_DOMAIN       the producers' headless Service (default producers)
 #   PORT              the port every node listens on (default 9000)
@@ -44,33 +42,29 @@
 #   STATUS_SECS       seconds between status lines (default 30)
 #   METRICS_PORT      the port that answers GET /metrics for Prometheus (default 9464); 0 for
 #                     no metrics endpoint
-#   MINING_PORT       (producer, miner) the port a producer serves the mining calls on
-#                     (default 9550). A producer serves it only with MINING_AUTH
-#   MINING_AUTH       (producer) who may call the mining port: `user:salt$hash`, a user and a
-#                     salted hash of its password (`--mining-auth`). Unset: no mining port
 #   MINING_COOKIE_FILE
-#                     (miner) the file with the miner's credential, one line of
-#                     `user:password` (default /mining/cookie)
+#                     (miner) the producer's cookie file, which it writes at every start and
+#                     the miner reads before every call (default DATA_DIR/.cookie)
 #   REWARD_ADDRESS    (miner) the address the miner's blocks pay, 64 hex digits (default:
-#                     the reward address of producer PRODUCER_NUMBER, or else of its pod's
-#                     ordinal modulo PRODUCERS + 1, whatever MINING_RPC_URL names)
+#                     the reward address of its producer, PRODUCER_NUMBER or its pod's
+#                     ordinal + 1)
 #   MINER_THREADS     (miner) hashing threads (default 1)
-#   TXS_PER_BLOCK     (tx-simulator) payments per block interval (default 5)
+#   TXS_PER_BLOCK     (tx-simulator) payments per block interval (default 5) only when
+#                     SIMULATOR_SETTINGS is unset
 #   SPLIT_ACCOUNTS    (tx-simulator) true: each account's payments go to one producer
 #                     (default true)
-#   TX_SIMULATOR_ACCOUNTS
-#                     (tx-simulator) pay only between the first TX_SIMULATOR_ACCOUNTS funded
-#                     accounts and leave the others to people (default: all of them)
-#   API_PORT          (api) the port that serves the JSON-RPC API, POST /v0, and GET /health
-#                     (default 9545)
+#   SIMULATOR_SETTINGS (tx-simulator) path of the live load file
+#   API_PORT          (producer) the port that serves the JSON-RPC API, POST /v0 and
+#                     /v0/submit, and GET /health (default 9545)
 #   PROOFS            (every role but miner) the proof format: standard (the default),
 #                     insecure-test (no security at all, for trying the prover on small
 #                     machines) or none (a node that verifies no proof and asks for none; not
 #                     for the prover or its workers). Every node of a network must agree
 #   REPLACE_SIGNATURES
-#                     (producer, tx-simulator, api, sync) true: the node drops the signatures its
-#                     proven chain covers (`--replace-signatures`; default false). Producer 1
-#                     keeps them, for a node that syncs by signatures. Ignored with
+#                     (producer, tx-simulator, sync) true (default): the node drops the
+#                     signatures its proven chain covers; false: it keeps them
+#                     (`--keep-signatures`). Producer 1 keeps them, for a node that syncs by
+#                     signatures. Ignored with
 #                     PROOFS=none, where no node holds a proof to replace them by
 #   PROVER_WORKERS_PORT
 #                     (prover, prover-worker) the prover's port that its proving workers
@@ -84,25 +78,33 @@
 #   SPQ_PRINT_COMMAND 1: print the command line and exit, to check a configuration
 set -euo pipefail
 
-role=${ROLE:?ROLE must be producer, miner, tx-simulator, api, sync, prover or prover-worker}
+role=${ROLE:?ROLE must be producer, miner, tx-simulator, sync, prover or prover-worker}
 producers=${PRODUCERS:?PRODUCERS must be the number of producers}
-network=${NETWORK:?NETWORK must be the network id}
-scheme=${SCHEME:?SCHEME must be the signature schemes}
 prefix=${PRODUCER_PREFIX:-producer}
 domain=${PEER_DOMAIN:-producers}
 port=${PORT:-9000}
-mining_port=${MINING_PORT:-9550}
+data_dir=${DATA_DIR:-/data}
 
-args=(--listen "0.0.0.0:$port" --network "$network" --scheme "$scheme"
-    --block-interval-secs "${BLOCK_INTERVAL_SECS:-10}"
-    --data-dir "${DATA_DIR:-/data}" --status-secs "${STATUS_SECS:-30}")
-if [ -n "${DIFFICULTY:-}" ]; then
-    args+=(--difficulty "$DIFFICULTY")
-fi
-if [ -n "${FUNDED_ACCOUNTS:-}" ]; then
-    args+=(--funded-accounts "$FUNDED_ACCOUNTS")
-fi
+# A flag from the variable named <variable>, when it is set and not empty: unset, the
+# binary's default holds.
+optional_flag() {
+    local flag=$1 variable=$2
+    if [ -n "${!variable:-}" ]; then
+        args+=("$flag" "${!variable}")
+    fi
+}
 
+# Every node's pod is dialed and probed on its port, and a binary given no --listen may keep to
+# localhost.
+args=(--data-dir "$data_dir" --status-secs "${STATUS_SECS:-30}" --listen "0.0.0.0:$port")
+# The node's defaults are the testnet's: a pod passes the network's settings only where a
+# devnet wants other values.
+optional_flag --network NETWORK
+optional_flag --scheme SCHEME
+optional_flag --block-interval-secs BLOCK_INTERVAL_SECS
+optional_flag --difficulty DIFFICULTY
+optional_flag --min-price MIN_PRICE
+optional_flag --max-price MAX_PRICE
 metrics_port=${METRICS_PORT:-9464}
 if [ "$metrics_port" != 0 ]; then
     args+=(--metrics-listen "0.0.0.0:$metrics_port")
@@ -150,6 +152,23 @@ if [ -n "${PRODUCER_NUMBER:-}" ]; then
     producer_number=$PRODUCER_NUMBER
 fi
 
+# Sets `number` to the number of the producer of this pod, by which the producer dials the ones
+# before it and the miner beside it pays that producer's reward address: PRODUCER_NUMBER, or
+# else its pod's ordinal + 1.
+number_of_pod_producer() {
+    if [ -n "$producer_number" ]; then
+        number=$producer_number
+    else
+        local pod=${POD_NAME:?POD_NAME must be the pod name, or PRODUCER_NUMBER set}
+        local ordinal=${pod##*-}
+        if ! [[ "$ordinal" =~ ^[0-9]+$ ]] || [ "$ordinal" -ge "$producers" ]; then
+            echo "pod $pod is not one of the $producers producers $prefix-0..$prefix-$((producers - 1))" >&2
+            exit 1
+        fi
+        number=$((ordinal + 1))
+    fi
+}
+
 # The proof format, which every node of the network must agree on. A miner is no node.
 proofs=${PROOFS:-standard}
 case "$proofs" in
@@ -166,10 +185,10 @@ proof_format() {
     esac
 }
 
-# Whether a node drops the signatures its proven chain covers. Not the prover's, which takes
-# no such flag. With PROOFS=none no node holds a proof, so there is nothing to
-# replace, and the node would refuse the flag.
-replace=${REPLACE_SIGNATURES:-false}
+# Whether a node drops the signatures its proven chain covers, as a node does by default. Not
+# the prover's, which keeps them all. With PROOFS=none no node holds a proof, so there is
+# nothing to replace: the node keeps them without a flag, and is given none.
+replace=${REPLACE_SIGNATURES:-true}
 case "$replace" in
 true | false) ;;
 *)
@@ -178,16 +197,10 @@ true | false) ;;
     ;;
 esac
 replace_signatures() {
-    if [ "$replace" = true ] && [ "$proofs" != none ]; then
-        args+=(--replace-signatures)
-    fi
+    [ "$replace" = true ] || keep_signatures
 }
-
-# A flag of `spq-prover prove` from the variable of that name, when it is set.
-prover_flag() {
-    if [ -n "${!2:-}" ]; then
-        args+=("$1" "${!2}")
-    fi
+keep_signatures() {
+    [ "$proofs" = none ] || args+=(--keep-signatures)
 }
 
 # The prover and its workers make proofs, so they need a format.
@@ -202,87 +215,68 @@ binary=spq-devnet
 
 case "$role" in
 producer)
-    # Its number: PRODUCER_NUMBER, or else its pod's ordinal + 1.
-    if [ -n "$producer_number" ]; then
-        number=$producer_number
-    else
-        pod=${POD_NAME:?POD_NAME must be the pod name, or PRODUCER_NUMBER set}
-        ordinal=${pod##*-}
-        if ! [[ "$ordinal" =~ ^[0-9]+$ ]] || [ "$ordinal" -ge "$producers" ]; then
-            echo "pod $pod is not one of the $producers producers $prefix-0..$prefix-$((producers - 1))" >&2
-            exit 1
-        fi
-        number=$((ordinal + 1))
-    fi
+    number_of_pod_producer
     command=run
     proof_format
     # Producer 1 keeps every signature: every other node dials it, and one that syncs the
     # proven blocks by their signatures finds them there.
     if [ "$number" -gt 1 ]; then
         replace_signatures
+    else
+        keep_signatures
     fi
-    args+=(--producer "$number")
-    # The mining calls, for the callers that hold the password MINING_AUTH is the hash of.
-    if [ -n "${MINING_AUTH:-}" ]; then
-        args+=(--mining-listen "0.0.0.0:$mining_port" --mining-auth "$MINING_AUTH")
-    fi
+    # The API for wallets and explorers. The mining calls are served on 127.0.0.1:9550 by
+    # default, behind the cookie in the data directory, for the miner in the pod.
+    args+=(--api-listen "0.0.0.0:${API_PORT:-9545}")
     # The producers before it, by name, unless PEERS names its peers.
     dial_peers 0 "$((number - 1))"
     ;;
 miner)
-    # The producer it mines on: PRODUCER_NUMBER, or else the one of its pod's ordinal modulo
-    # PRODUCERS.
-    if [ -n "$producer_number" ]; then
-        number=$producer_number
-    else
-        pod=${POD_NAME:-miner-0}
-        ordinal=${pod##*-}
-        if ! [[ "$ordinal" =~ ^[0-9]+$ ]]; then
-            echo "pod $pod does not end in a number: its ordinal chooses the producer it mines on" >&2
-            exit 1
-        fi
-        number=$((ordinal % producers + 1))
-    fi
+    number_of_pod_producer
     binary=spq-miner
     command=
-    # Not a node: none of the node's flags. It asks one producer for work and hands its
-    # proofs in there, so the miners are spread over the producers. Its blocks pay the reward
-    # address of the producer numbered PRODUCER_NUMBER, or else by its pod's ordinal (the
-    # number in 64 hex digits), unless told another, whatever URL MINING_RPC_URL names.
-    args=(--mining-rpc "${MINING_RPC_URL:-http://$prefix-$((number - 1)).$domain:$mining_port/}"
-        --mining-cookie-file "${MINING_COOKIE_FILE:-/mining/cookie}"
+    # Not a node: none of the node's flags. It mines on the producer of its pod, at the mining
+    # calls' default address, 127.0.0.1:9550, with the cookie on the volume the two share. Its
+    # blocks pay that producer's reward address (its number in 64 hex digits), unless told
+    # another.
+    args=(--mining-cookie-file "${MINING_COOKIE_FILE:-$data_dir/.cookie}"
         --reward-address "${REWARD_ADDRESS:-$(printf '%064x' "$number")}"
         --threads "${MINER_THREADS:-1}" --status-secs "${STATUS_SECS:-30}")
-    # Its hashes, proofs and failed polls, on the same port as a node's metrics.
+    # Its hashes, proofs and failed polls, on METRICS_PORT, which is not its producer's in a
+    # pod the two share.
     if [ "$metrics_port" != 0 ]; then
         args+=(--metrics-listen "0.0.0.0:$metrics_port")
     fi
     ;;
 tx-simulator)
-    command=tx-simulator
+    # A node, with the node's flags, of its own binary, which takes no command word.
+    binary=spq-tx-simulator
+    command=
     proof_format
     replace_signatures
-    args+=(--txs-per-block "${TXS_PER_BLOCK:-5}")
     if [ "${SPLIT_ACCOUNTS:-true}" = true ]; then
         args+=(--split-accounts)
     fi
-    if [ -n "${TX_SIMULATOR_ACCOUNTS:-}" ]; then
-        args+=(--tx-simulator-accounts "$TX_SIMULATOR_ACCOUNTS")
+    # Each cluster and StatefulSet ordinal owns a disjoint group of keys.
+    cluster=${PRODUCER_NUMBER:-1}
+    pod=${POD_NAME:-tx-simulator-0}
+    ordinal=${pod##*-}
+    if ! [[ "$cluster" =~ ^[1-9][0-9]{0,4}$ && "$ordinal" =~ ^(0|[1-9][0-9]{0,4})$ ]] \
+        || (( cluster > 65535 || ordinal > 65535 )); then
+        echo "invalid simulator cluster or pod ordinal" >&2
+        exit 1
+    fi
+    args+=(--simulator-id "$((cluster << 16 | ordinal))")
+    if [ -n "${SIMULATOR_SETTINGS:-}" ]; then
+        args+=(--simulator-settings "$SIMULATOR_SETTINGS")
+    elif [ -n "${TXS_PER_BLOCK:-}" ]; then
+        args+=(--txs-per-block "$TXS_PER_BLOCK")
     fi
     dial_peers 0 "$producers"
     ;;
-api)
-    # A node that produces nothing: it follows the chain, answers the API from it and relays
-    # the transactions it is sent to the producers.
-    command=run
-    proof_format
-    replace_signatures
-    args+=(--api-listen "0.0.0.0:${API_PORT:-9545}")
-    dial_peers 0 "$producers"
-    ;;
 sync)
-    # A node that produces and serves nothing: it syncs from its volume on, from proofs where
-    # its peers hold them, and follows the chain.
+    # A node no miner calls and that serves nothing: it syncs from its volume on, from proofs
+    # where its peers hold them, and follows the chain.
     command=run
     proof_format
     replace_signatures
@@ -294,11 +288,11 @@ prover)
     command=prove
     proof_format
     args+=(--workers-listen "0.0.0.0:${PROVER_WORKERS_PORT:-9100}")
-    prover_flag --range-signatures RANGE_SIGNATURES
-    prover_flag --range-blocks RANGE_BLOCKS
-    prover_flag --range-depth RANGE_DEPTH
-    prover_flag --ranges-in-flight RANGES_IN_FLIGHT
-    prover_flag --reorg-depth REORG_DEPTH
+    optional_flag --range-signatures RANGE_SIGNATURES
+    optional_flag --range-blocks RANGE_BLOCKS
+    optional_flag --range-depth RANGE_DEPTH
+    optional_flag --ranges-in-flight RANGES_IN_FLIGHT
+    optional_flag --reorg-depth REORG_DEPTH
     dial_peers 0 "$producers"
     ;;
 prover-worker)
@@ -310,7 +304,7 @@ prover-worker)
     proof_format
     ;;
 *)
-    echo "ROLE must be producer, miner, tx-simulator, api, sync, prover or prover-worker, got $role" >&2
+    echo "ROLE must be producer, miner, tx-simulator, sync, prover or prover-worker, got $role" >&2
     exit 1
     ;;
 esac
@@ -319,6 +313,7 @@ if [ "${SPQ_PRINT_COMMAND:-}" = 1 ]; then
     echo "$binary" ${command:+"$command"} "${args[@]}"
     exit 0
 fi
-# exec: the process must receive the pod's SIGTERM itself to stop cleanly. The miner has no
-# command word: `spq-miner` takes its flags alone.
+# exec: the process must receive the pod's SIGTERM itself to stop cleanly. The miner and the
+# transaction simulator have no command word: `spq-miner` and `spq-tx-simulator` take their
+# flags alone.
 exec "$binary" ${command:+"$command"} "${args[@]}"

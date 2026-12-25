@@ -1,1 +1,26 @@
 allow-unwrap-in-tests = true
+# The protocol hashes through `starknet_pq_ledger_core::LedgerHasher` alone, so that replacing the
+# hash is one change (`docs/agents/WORKING_DESIGN.md`, "The hash function"). The places that mean
+# BLAKE2s itself, such as the SLH-BLAKE2s signature scheme and a proof format's own hash, carry an
+# `expect`.
+disallowed-types = [
+    { path = "blake2::Blake2s256", reason = "hash through `starknet_pq_ledger_core::LedgerHasher`" },
+    { path = "starknet_pq_ledger_core::hash::Blake2s256", reason = "hash through `starknet_pq_ledger_core::LedgerHasher`" },
+]
+
+# Names `.claude/rules/code-style.md` asks to spell out. `..` keeps clippy's own list.
+disallowed-names = ["..", "val", "res", "tmp", "ret"]
+# A tokio guard held across an `.await` blocks every other task that wants the lock; clippy's
+# own lint knows the `std` and `parking_lot` guards alone.
+await-holding-invalid-types = [
+    { path = "tokio::sync::MutexGuard", reason = "release the lock before the await" },
+    { path = "tokio::sync::OwnedMutexGuard", reason = "release the lock before the await" },
+    { path = "tokio::sync::MappedMutexGuard", reason = "release the lock before the await" },
+    { path = "tokio::sync::OwnedMappedMutexGuard", reason = "release the lock before the await" },
+    { path = "tokio::sync::RwLockReadGuard", reason = "release the lock before the await" },
+    { path = "tokio::sync::RwLockWriteGuard", reason = "release the lock before the await" },
+    { path = "tokio::sync::RwLockMappedWriteGuard", reason = "release the lock before the await" },
+    { path = "tokio::sync::OwnedRwLockReadGuard", reason = "release the lock before the await" },
+    { path = "tokio::sync::OwnedRwLockWriteGuard", reason = "release the lock before the await" },
+    { path = "tokio::sync::OwnedRwLockMappedWriteGuard", reason = "release the lock before the await" },
+]

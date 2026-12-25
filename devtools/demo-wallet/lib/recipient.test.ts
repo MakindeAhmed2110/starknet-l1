@@ -5,24 +5,24 @@ import { parseRecipient, shortAddress } from "./recipient";
 const address = "0x" + "Ab".repeat(32);
 
 describe("parseRecipient", () => {
-  it("reads a funded index, with or without #", () => {
-    expect(parseRecipient("451", 512)).toEqual({ kind: "index", index: 451 });
-    expect(parseRecipient(" #0 ", 512)).toEqual({ kind: "index", index: 0 });
+  it("reads a demo index, with or without #", () => {
+    expect(parseRecipient("451")).toEqual({ kind: "index", index: 451 });
+    expect(parseRecipient(" #0 ")).toEqual({ kind: "index", index: 0 });
   });
 
-  it("refuses an index the devnet does not fund", () => {
-    expect(parseRecipient("512", 512)).toEqual({ kind: "invalid", reason: "The devnet funds accounts 0 to 511." });
+  it("refuses an index outside the demo range", () => {
+    expect(parseRecipient("512")).toEqual({ kind: "invalid", reason: "Demo account numbers range from 0 to 511." });
   });
 
   it("reads an address in either case and lowers it", () => {
-    expect(parseRecipient(address, 512)).toEqual({ kind: "address", address: address.toLowerCase() });
+    expect(parseRecipient(address)).toEqual({ kind: "address", address: address.toLowerCase() });
   });
 
   it("refuses what is neither", () => {
-    expect(parseRecipient("", 512).kind).toBe("invalid");
-    expect(parseRecipient("0x1234", 512)).toEqual({ kind: "invalid", reason: "An address is 0x and 64 hex digits." });
-    expect(parseRecipient("bob", 512).kind).toBe("invalid");
-    expect(parseRecipient("-3", 512).kind).toBe("invalid");
+    expect(parseRecipient("").kind).toBe("invalid");
+    expect(parseRecipient("0x1234")).toEqual({ kind: "invalid", reason: "An address is 0x and 64 hex digits." });
+    expect(parseRecipient("bob").kind).toBe("invalid");
+    expect(parseRecipient("-3").kind).toBe("invalid");
   });
 });
 

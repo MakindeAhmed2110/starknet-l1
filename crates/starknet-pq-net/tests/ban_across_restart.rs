@@ -9,26 +9,21 @@
 
 use starknet_pq_pow::compact_target::CompactTarget;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::num::NonZeroU64;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ledger_core::{
-    AlertDelays, Amount, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, TipCaps, WatchtowerWhitelist,
+use starknet_pq_ledger_core::{
+    Amount, BLOCK_GAS_LIMIT, DelayParams, FeeParams, GasAmount, GasPrice,
 };
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
 use starknet_pq_net::transport::NoSessionAuth;
-use starknet_pq_p2p::block::BlockHeader;
-use starknet_pq_p2p::config::NodeConfig;
-use starknet_pq_p2p::hash::{Address, BlockHash};
-use starknet_pq_p2p::merkle::tx_list_root;
+use starknet_pq_p2p::config::{GenesisParams, NodeConfig};
 use starknet_pq_p2p::node::Node;
 use starknet_pq_p2p::pool::PoolLimits;
-use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
+use starknet_pq_p2p::rules::FixedTargetRules;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage, WriteOp};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{NetworkId, ProtocolVersion};
-use starknet_pq_p2p::waiting::WaitingLimits;
 use starknet_pq_pow::aux_pow::ChainId;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
@@ -39,22 +34,8 @@ const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 /// How often the service looks for addresses to dial.
 const TICK_INTERVAL: Duration = Duration::from_millis(20);
 
-/// The delay parameters of the test network; no rule a node runs reads them yet.
 fn delay_params() -> DelayParams {
-    let alert_delays = AlertDelays::new(&[86_400, 172_800, 604_800])
-        .expect("each step is at least a second and longer than the one before");
-    DelayParams::new(
-        DelayBounds::new(60, 604_800, 31_536_000, 31_536_000, 60)
-            .expect("the bounds are in order, and the grid is within the shortest delay"),
-        alert_delays,
-        WatchtowerWhitelist::EMPTY,
-        TipCaps {
-            max_config_change_tip: Amount(1_000),
-            max_alert_tip: Amount(1_000),
-        },
-        BLOCK_GAS_LIMIT,
-    )
-    .expect("a full block covers the heaviest delayed transfer")
+    DelayParams::new(BLOCK_GAS_LIMIT).expect("a full block covers the heaviest delayed transfer")
 }
 
 fn node_config() -> NodeConfig {
@@ -63,19 +44,14 @@ fn node_config() -> NodeConfig {
         relay_txs: true,
         min_version: ProtocolVersion::V1,
         max_version: ProtocolVersion::V1,
-        genesis: BlockHeader {
-            parent_hash: BlockHash::default(),
-            tx_list_commitment: tx_list_root(&[]),
-            release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-            gas: 0,
-            base_price: 1,
-            reward_address: Address::default(),
+        genesis: GenesisParams {
             timestamp: 1_700_000_000,
             difficulty_target: CompactTarget::EASIEST,
         },
         genesis_accounts: Vec::new(),
         signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-        block_gas_limit: 10_000_000,
+        block_gas_limit: GasAmount(10_000_000),
+        fee_params: FeeParams::new(GasPrice(1), GasPrice(1_000)).unwrap(),
         delay_params: delay_params(),
         max_txs_per_block: 64,
         max_headers_per_reply: 100,
@@ -93,10 +69,6 @@ fn node_config() -> NodeConfig {
         },
         pool_tx_ttl_secs: 3_600,
         replace_bump_percent: 10,
-        waiting_limits: WaitingLimits {
-            max_txs: 100,
-            ttl_secs: 60,
-        },
         account_cache_size: 1_024,
         ban_duration_secs: BAN_DURATION_SECS,
         request_timeout_secs: 5,
@@ -105,6 +77,7 @@ fn node_config() -> NodeConfig {
         known_inventory_size: 256,
         producer: None,
         replace_proven_signatures: false,
+        checkpoint_cap: None,
     }
 }
 
@@ -134,10 +107,9 @@ async fn start_listening_with_localhost_banned_at(
     let rules = FixedTargetRules {
         chain_id: ChainId(0x5350),
         target: CompactTarget::EASIEST,
-        base_price: BasePriceRule::constant(NonZeroU64::MIN),
-        reward: 1,
+        reward: Amount(1),
     };
-    let node = Node::new(node_config(), storage, rules, now_secs());
+    let node = Node::new(node_config(), storage, rules, now_secs()).unwrap();
     let mut config = ServiceConfig::new(NETWORK, listen);
     config.tick_interval = TICK_INTERVAL;
     let (handle, _service_task) = start(node, config, NoSessionAuth).await.unwrap();

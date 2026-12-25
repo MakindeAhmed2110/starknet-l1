@@ -6,37 +6,47 @@
 /** The largest amount the ledger holds, 2^128 - 1. */
 export const MAX_AMOUNT = (1n << 128n) - 1n;
 
-/** `amount` (a decimal string) with its digits grouped by threes, for example 1,250,000. */
-export function formatAmount(amount: string | bigint): string {
-  const digits = typeof amount === "bigint" ? amount.toString() : amount;
-  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+// Matches starknet_pq_ledger_core::UNIT_DECIMALS.
+export const STRK_DECIMALS = 18;
+
+export function formatCount(count: number | string): string {
+  return count.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
-/** A signed change of balance, with its sign: +250,000 or −250,000 (a minus sign, not a hyphen). */
+/** Exact STRK for inputs and displays with a separate unit label. */
+export function formatStrkValue(amount: string | bigint): string {
+  const digits = amount.toString().padStart(STRK_DECIMALS + 1, "0");
+  const whole = formatCount(digits.slice(0, -STRK_DECIMALS));
+  const fraction = digits.slice(-STRK_DECIMALS).replace(/0+$/, "");
+  return fraction ? `${whole}.${fraction}` : whole;
+}
+
+export function formatAmount(amount: string | bigint): string {
+  return `${formatStrkValue(amount)} STRK`;
+}
+
 export function formatDelta(delta: bigint): string {
-  if (delta === 0n) {
-    return "0";
-  }
-  return delta > 0n ? `+${formatAmount(delta)}` : `−${formatAmount(-delta)}`;
+  if (delta < 0n) return `−${formatAmount(-delta)}`;
+  return delta === 0n ? formatAmount(delta) : `+${formatAmount(delta)}`;
 }
 
 /** Why a person's input is not an amount to send. */
 export type AmountInputError = "empty" | "not-a-number" | "zero" | "too-large";
 
-/**
- * The amount a person typed, as a canonical decimal string: digits, with commas, spaces and
- * underscores between them allowed and dropped. Leading zeros are dropped too.
- */
-export function parseAmountInput(text: string): { amount: string } | { error: AmountInputError } {
-  const compact = text.trim().replace(/[,_\s]/g, "");
+/** Convert decimal STRK to the integer string expected by the signer, without rounding. */
+export function parseAmountInput(text: string, allowZero = false): { amount: string } | { error: AmountInputError } {
+  const compact = text.trim();
   if (compact === "") {
     return { error: "empty" };
   }
-  if (!/^\d+$/.test(compact)) {
+  const [whole = "", fraction = ""] = compact.split(".", 2);
+  if (!/^(?:\d+(?:[,_ ]\d{3})*(?:\.\d*)?|\.\d+)$/.test(compact) || fraction.length > STRK_DECIMALS) {
     return { error: "not-a-number" };
   }
-  const value = BigInt(compact);
-  if (value === 0n) {
+  const digits = whole.replace(/[,_ ]/g, "").replace(/^0+/, "") + fraction.padEnd(STRK_DECIMALS, "0");
+  if (digits.length > MAX_AMOUNT.toString().length) return { error: "too-large" };
+  const value = BigInt(digits);
+  if (!allowZero && value === 0n) {
     return { error: "zero" };
   }
   if (value > MAX_AMOUNT) {
@@ -51,19 +61,10 @@ export function describeAmountInputError(error: AmountInputError): string {
     case "empty":
       return "Enter an amount.";
     case "not-a-number":
-      return "Use digits only, in base units.";
+      return "Enter a STRK amount with up to 18 decimal places. Use a period for decimals.";
     case "zero":
       return "Send more than 0.";
     case "too-large":
       return "That is more than the ledger holds.";
   }
-}
-
-/**
- * The price per unit of gas the wallet offers at base price `nextBasePrice` (a decimal string):
- * twice it, so a block or two of rising base price still takes the transaction, and at least 1,
- * so a replacement can outbid a pool transaction of price 0.
- */
-export function offeredPrice(nextBasePrice: string): string {
-  return (BigInt(nextBasePrice) * 2n || 1n).toString();
 }

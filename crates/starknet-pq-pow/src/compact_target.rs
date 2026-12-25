@@ -10,9 +10,11 @@ use core::fmt;
 use core::num::NonZeroU64;
 
 use crate::work::Work;
-use ledger_core::Digest;
-use ledger_core::{Decode, DecodeError, Encode, Reader};
 use ruint::aliases::U256;
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer};
+use starknet_pq_ledger_core::Digest;
+use starknet_pq_ledger_core::{Decode, DecodeError, Encode, Reader};
 
 /// Bytes of a full target.
 pub const FULL_TARGET_BYTES: usize = 32;
@@ -143,7 +145,7 @@ impl FullTarget {
     /// this chain on its range or on its form.
     fn set_compact(bits: u32) -> Result<Self, CompactTargetError> {
         // The size is a byte, so it fits a `usize`.
-        let size = (bits >> 24) as usize;
+        let size = usize::from(bits.to_be_bytes()[0]);
         let mut mantissa = bits & MANTISSA_MASK;
         if size < MANTISSA_BYTES {
             mantissa >>= 8 * (MANTISSA_BYTES - size);
@@ -219,7 +221,7 @@ pub enum CompactTargetError {
     Negative,
     /// The target does not fit 256 bits, as in Bitcoin.
     Overflow,
-    /// The target is zero, which no hash meets.
+    /// Zero is an invalid target.
     Zero,
     /// The four bytes give a target whose compact form is other bytes: one target has one
     /// encoding.
@@ -301,7 +303,7 @@ impl CompactTarget {
     /// The target in full.
     pub fn full(self) -> FullTarget {
         // The size is a byte, so it fits a `usize`; the range leaves it between 9 and 32.
-        let size = (self.0 >> 24) as usize;
+        let size = usize::from(self.0.to_be_bytes()[0]);
         let mantissa = self.0 & MANTISSA_MASK;
         let mut bytes = [0u8; FULL_TARGET_BYTES];
         let first_position = FULL_TARGET_BYTES
@@ -317,6 +319,14 @@ impl CompactTarget {
 impl fmt::Display for CompactTarget {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{:08x}", self.0)
+    }
+}
+
+#[cfg(feature = "serde")]
+/// `0x` and the eight lowercase hex digits of `bits`.
+impl Serialize for CompactTarget {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&format_args!("0x{self}"))
     }
 }
 

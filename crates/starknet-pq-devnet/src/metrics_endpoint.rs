@@ -22,19 +22,18 @@ use starknet_pq_p2p::node::NodeMetrics;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_pow::work::Work;
-use starknet_pq_wallet::wallet::WalletTimings;
+use starknet_pq_producer::runner::Status;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::devnet_producer::DevnetStatus;
 use crate::rpc_miner::RpcMinerStatus;
 
 /// The path a scrape asks for.
-pub const METRICS_PATH: &str = "/metrics";
+const METRICS_PATH: &str = "/metrics";
 /// The most bytes of a request that are read. A scrape's request is a few hundred bytes.
 pub const MAX_REQUEST_BYTES: usize = 8 * 1024;
 /// How long a connection has to send its request and take the answer.
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+pub const SCRAPE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Scrapes answered at the same time; a connection beyond them is closed unanswered.
 pub const MAX_CONCURRENT_SCRAPES: usize = 16;
 /// How long the endpoint waits after an accept that failed: one that fails for lack of file
@@ -47,10 +46,9 @@ const HEAD_END: &[u8] = b"\r\n\r\n";
 /// What the process is in its network.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
-    /// Produces blocks.
-    Producer,
-    /// Relays and validates without producing blocks.
-    Relay,
+    /// A node of `spq-devnet run`: it relays, validates and produces blocks for the miners
+    /// that call it.
+    Node,
     /// Follows the chain and sends payments.
     TxSimulator,
     /// Follows the chain and proves its authorizations (design §8.9): `spq-prover prove`.
@@ -63,8 +61,7 @@ impl Role {
     /// The value of the `role` label.
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Producer => "producer",
-            Self::Relay => "relay",
+            Self::Node => "node",
             Self::TxSimulator => "tx-simulator",
             Self::Prover => "prover",
             Self::Miner => "miner",
@@ -85,32 +82,19 @@ pub struct ProcessInfo {
     pub block_interval_secs: u64,
     /// When the process started, in seconds since the Unix epoch.
     pub start_time_secs: u64,
-    /// The payments the transaction simulator sends; `None` for a process that is not one.
-    pub tx_simulator_load: Option<TxSimulatorLoad>,
-}
-
-/// The payments the transaction simulator sends: what it asks of the chain.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TxSimulatorLoad {
-    /// The time between two payments, to the millisecond.
-    pub payment_interval: Duration,
-    /// The gas of each payment.
-    pub payment_gas: u64,
 }
 
 /// The process's figures at one moment: the status line's, and those only a scrape reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MetricsSnapshot {
-    pub status: DevnetStatus,
+    pub status: Status,
     pub node: NodeMetrics,
-    /// Transactions in the waiting cache.
-    pub waiting_size: usize,
     /// Blocks reorgs took out of the main chain since the process started.
     pub blocks_dropped: u64,
     /// Gas of the main chain's blocks above genesis.
     pub chain_gas: u128,
-    /// The tip's header; `None` if the node no longer had it when it was asked.
-    pub tip_header: Option<BlockHeader>,
+    /// The head's header; `None` if the node no longer had it when it was asked.
+    pub head_header: Option<BlockHeader>,
     /// The time between each block that joined the main chain and its parent.
     pub block_intervals: Histogram,
     /// What the connections carried and what handling it cost, at each kind's
@@ -121,15 +105,12 @@ pub struct MetricsSnapshot {
     /// Size of the database file; `None` for a process that keeps its chain in memory, or if
     /// the file could not be read.
     pub storage_file_bytes: Option<u64>,
-    /// How long the transaction simulator's transactions took; `None` for a process that is not
-    /// one.
-    pub tx_simulator_timings: Option<WalletTimings>,
 }
 
 /// The first six bytes of `block_hash` as a big-endian number. Six bytes are exact in the
-/// double a Prometheus sample is, so processes on the same tip expose the same value and a
-/// query can count the distinct tips of a network.
-pub fn tip_hash_prefix(block_hash: BlockHash) -> u64 {
+/// double a Prometheus sample is, so processes on the same head expose the same value and a
+/// query can count the distinct heads of a network.
+pub fn head_hash_prefix(block_hash: BlockHash) -> u64 {
     let digest = block_hash.0.as_bytes();
     let mut bytes = [0; 8];
     bytes[2..].copy_from_slice(&digest[..6]);
@@ -144,6 +125,11 @@ pub struct Exposition(String);
 impl Exposition {
     pub const fn new() -> Self {
         Self(String::new())
+    }
+
+    /// The text written so far.
+    pub fn into_text(self) -> String {
+        self.0
     }
 
     /// The `# HELP` and `# TYPE` lines that open the metric `name`.
@@ -352,12 +338,12 @@ pub fn render_miner(info: &MinerInfo, status: &RpcMinerStatus) -> String {
 }
 
 /// `snapshot` and `info` in the Prometheus text exposition format: the body of the answer to
-/// a scrape. Counters and histograms count since the process started. The transaction
-/// simulator's metrics are there only for the transaction simulator, the tip header's only when
-/// `snapshot.tip_header` is set, and the storage's only when `snapshot.storage_file_bytes` is.
+/// a scrape. Counters and histograms count since the process started. The head header's
+/// metrics are there only when `snapshot.head_header` is set, and the storage's only when
+/// `snapshot.storage_file_bytes` is.
 pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
     let mut out = Exposition::new();
-    let status = &snapshot.status.producer;
+    let status = &snapshot.status;
     let node = &snapshot.node;
 
     let info_labels = format!(
@@ -377,15 +363,15 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         "When the process started, in seconds since the Unix epoch.",
         info.start_time_secs,
     );
-    // The tip's difficulty; the one the chain started at while the tip's header is unknown.
+    // The head's difficulty; the one the chain started at while the head's header is unknown.
     let difficulty = snapshot
-        .tip_header
-        .map_or(Work::from(u128::from(info.difficulty)), |tip_header| {
-            tip_header.difficulty_target.work()
+        .head_header
+        .map_or(Work::from(u128::from(info.difficulty)), |head_header| {
+            head_header.difficulty_target.work()
         });
     out.gauge(
         "spq_difficulty_hashes",
-        "Expected hashes per block at the tip's difficulty target.",
+        "Expected hashes per block at the head's difficulty target.",
         difficulty,
     );
     out.gauge(
@@ -395,27 +381,22 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         info.block_interval_secs,
     );
 
-    out.gauge("spq_chain_height", "Height of the tip.", status.height.0);
+    out.gauge("spq_chain_height", "Height of the head.", status.height.0);
     out.gauge(
-        "spq_chain_tip_hash_prefix",
-        "First six bytes of the tip's hash as a number: equal on processes with the same tip.",
-        tip_hash_prefix(status.tip),
+        "spq_chain_head_hash_prefix",
+        "First six bytes of the head's hash as a number: equal on processes with the same head.",
+        head_hash_prefix(status.head),
     );
-    if let Some(tip_header) = &snapshot.tip_header {
+    if let Some(head_header) = &snapshot.head_header {
         out.gauge(
-            "spq_chain_tip_timestamp_seconds",
-            "The tip header's timestamp, in seconds since the Unix epoch.",
-            tip_header.timestamp,
+            "spq_chain_head_timestamp_seconds",
+            "The head header's timestamp, in seconds since the Unix epoch.",
+            head_header.timestamp,
         );
         out.gauge(
-            "spq_chain_tip_base_price",
-            "The base price in force for the tip.",
-            tip_header.base_price,
-        );
-        out.gauge(
-            "spq_chain_tip_gas",
-            "Gas of the tip's transactions.",
-            tip_header.gas,
+            "spq_chain_head_gas_used",
+            "Gas of the head's transactions.",
+            head_header.gas_used,
         );
     }
     out.gauge(
@@ -430,12 +411,12 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
     );
     out.gauge(
         "spq_chain_own_blocks",
-        "Main-chain blocks this producer mined.",
+        "Main-chain blocks this node stored from proofs handed in to it since it started.",
         status.own_in_chain,
     );
     out.counter(
         "spq_chain_reorgs_total",
-        "Tip changes that took at least one block out of the main chain.",
+        "Head changes that took at least one block out of the main chain.",
         status.num_reorgs,
     );
     out.counter(
@@ -461,11 +442,6 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         status.pool_size,
     );
     out.gauge(
-        "spq_waiting_txs",
-        "Transactions in the waiting cache.",
-        snapshot.waiting_size,
-    );
-    out.gauge(
         "spq_pending_held_bytes",
         "Bytes of the transactions held in memory for pending blocks alone.",
         node.held_bytes,
@@ -476,13 +452,8 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         node.txs_pooled,
     );
     out.counter(
-        "spq_txs_waiting_total",
-        "Transactions that entered the waiting cache.",
-        node.txs_waiting,
-    );
-    out.counter(
         "spq_txs_refused_total",
-        "Transactions that entered neither the pool nor the waiting cache.",
+        "Transactions refused by the pool.",
         node.txs_refused,
     );
     out.counter(
@@ -631,93 +602,11 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         );
     }
 
-    if let Some(tx_simulator) = &snapshot.status.tx_simulator {
-        out.gauge(
-            "spq_tx_simulator_accounts",
-            "Accounts the transaction simulator holds keys of.",
-            tx_simulator.num_accounts,
-        );
-        out.gauge(
-            "spq_tx_simulator_balance",
-            "Sum of the transaction simulator's balances at the tip.",
-            tx_simulator.balance,
-        );
-        out.counter(
-            "spq_tx_simulator_txs_sent_total",
-            "Transactions the transaction simulator signed and sent.",
-            tx_simulator.sent,
-        );
-        out.gauge(
-            "spq_tx_simulator_txs_confirmed",
-            "Sent transactions the chain includes now; a reorg can lower it.",
-            tx_simulator.confirmed,
-        );
-        out.gauge(
-            "spq_tx_simulator_txs_pending",
-            "Sent transactions waiting for a block.",
-            tx_simulator.pending,
-        );
-        out.counter(
-            "spq_tx_simulator_rebroadcasts_total",
-            "Announcements repeated because a transaction was not included in time.",
-            tx_simulator.rebroadcasts,
-        );
-        out.counter(
-            "spq_tx_simulator_txs_reverted_total",
-            "Times a reorg took a confirmed transaction out of the chain.",
-            tx_simulator.reverted,
-        );
-        out.gauge(
-            "spq_tx_simulator_transfers_waiting",
-            "Delayed transfers the chain includes that no release phase released or dropped yet.",
-            tx_simulator.waiting,
-        );
-        out.gauge(
-            "spq_tx_simulator_transfers_released",
-            "Delayed transfers the chain released now; a reorg can lower it.",
-            tx_simulator.released,
-        );
-        out.gauge(
-            "spq_tx_simulator_transfers_dropped",
-            "Delayed transfers the chain dropped now; a reorg can lower it.",
-            tx_simulator.dropped,
-        );
-    }
-    if let Some(tx_simulator_load) = &info.tx_simulator_load {
-        let payment_interval_ms =
-            u64::try_from(tx_simulator_load.payment_interval.as_millis()).unwrap_or(u64::MAX);
-        out.gauge(
-            "spq_tx_simulator_payment_interval_seconds",
-            "Time between two of the transaction simulator's payments: the block interval over \
-             it is the payments per block the simulator asks for.",
-            seconds_from_millis(payment_interval_ms),
-        );
-        out.gauge(
-            "spq_tx_simulator_payment_gas",
-            "Gas of each of the transaction simulator's payments from an account that pays in \
-             its block; one from an account whose transfers wait has its guardian's signature \
-             and the weight of its release on top. Times the payments per block, about the gas \
-             per block the simulator asks for.",
-            tx_simulator_load.payment_gas,
-        );
-    }
-    if let Some(tx_simulator_timings) = &snapshot.tx_simulator_timings {
-        out.histogram(
-            "spq_tx_simulator_inclusion_seconds",
-            "Time from sending a transaction to first observing it included.",
-            &tx_simulator_timings.inclusion,
-        );
-        out.histogram(
-            "spq_tx_simulator_signing_seconds",
-            "Time to sign a transaction.",
-            &tx_simulator_timings.signing,
-        );
-    }
     out.0
 }
 
 /// `millis` milliseconds in seconds, without trailing zeros: `1500` is `1.5`.
-fn seconds_from_millis(millis: u64) -> String {
+pub fn seconds_from_millis(millis: u64) -> String {
     let fraction = format!("{:03}", millis % 1_000);
     let fraction = fraction.trim_end_matches('0');
     if fraction.is_empty() {
@@ -797,7 +686,7 @@ pub async fn next_scrape(metrics_listener: Option<&TcpListener>) -> io::Result<T
 /// Reads one request from `stream` and answers it with [`respond`], then closes the
 /// connection. A connection that does not send a whole request head within
 /// [`MAX_REQUEST_BYTES`] gets an error status; one that takes longer than
-/// [`REQUEST_TIMEOUT`], or fails, is dropped.
+/// [`SCRAPE_TIMEOUT`], or fails, is dropped.
 pub async fn answer_scrape(mut stream: TcpStream, metrics: String) {
     let exchange = async {
         let mut request = Vec::new();
@@ -828,7 +717,7 @@ pub async fn answer_scrape(mut stream: TcpStream, metrics: String) {
         stream.shutdown().await
     };
     // Either way the connection is done: a scraper asks again at its next interval.
-    let _ = tokio::time::timeout(REQUEST_TIMEOUT, exchange).await;
+    let _ = tokio::time::timeout(SCRAPE_TIMEOUT, exchange).await;
 }
 
 #[cfg(test)]

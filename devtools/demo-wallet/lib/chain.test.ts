@@ -6,12 +6,12 @@ import {
   changeHeights,
   lookupIncoming,
   releasedHashes,
-  replacesHeld,
+  replacedFrom,
   chainWindow,
   heightsToRead,
   inWindow,
   summarize,
-  tipHealth,
+  headHealth,
   touches,
   transfersTo,
   txKindLabel,
@@ -33,10 +33,9 @@ function tx(hash: string, sender: string, transfers: [string, string][], nonce =
     sender,
     nonce,
     price: "2",
-    priority: "1",
-    action: "transfers",
+    action: "transfer",
+    effect: "paid",
     transfers: transfers.map(([recipient, amount]) => ({ recipient, amount })),
-    delayed: false,
   };
 }
 
@@ -47,8 +46,8 @@ function block(height: number, transactions: BlockTx[] | undefined = [], branch 
     height,
     parentHash: hashOf(height - 1, parentBranch),
     timestamp: 1_000 + height * 10,
-    gas: 53_160 * (transactions?.length ?? 0),
-    basePrice: "3",
+    gas: 52_744 * (transactions?.length ?? 0),
+
     rewardAddress: "0x" + "00".repeat(31) + "01",
     txHashes: transactions?.map((transaction) => transaction.hash) ?? [],
     transactions,
@@ -61,7 +60,7 @@ function held(...blocks: BlockInfo[]): Map<number, BlockInfo> {
 }
 
 describe("chainWindow", () => {
-  it("takes the linked blocks from the tip down, lowest first, at most the window", () => {
+  it("takes the linked blocks from the head down, lowest first, at most the window", () => {
     const blocks = held(...[1, 2, 3, 4, 5].map((height) => block(height)));
     expect(chainWindow(blocks, { hash: hashOf(5), height: 5 }, 3).map((each) => each.height)).toEqual([3, 4, 5]);
   });
@@ -74,13 +73,13 @@ describe("chainWindow", () => {
     expect(chainWindow(gap, { hash: hashOf(5), height: 5 }).map((each) => each.height)).toEqual([4, 5]);
   });
 
-  it("is empty when the held tip is another block", () => {
+  it("is empty when the held head is another block", () => {
     expect(chainWindow(held(block(5)), { hash: hashOf(5, "1"), height: 5 })).toEqual([]);
   });
 });
 
 describe("heightsToRead", () => {
-  it("reads only the new tip when the blocks below it are held", () => {
+  it("reads only the new head when the blocks below it are held", () => {
     const blocks = held(...[1, 2, 3, 4, 5].map((height) => block(height)));
     expect(heightsToRead(blocks, { hash: hashOf(6), height: 6 }, 5)).toEqual([6]);
     expect(heightsToRead(blocks, { hash: hashOf(5), height: 5 }, 5)).toEqual([]);
@@ -117,7 +116,7 @@ describe("summarize", () => {
       avgIntervalSecs: 20,
       txPerSec: 3 / 40,
       txsInSpan: 3,
-      avgFill: (53_160 * 4) / 3 / 1_000_000,
+      avgFill: (52_744 * 4) / 3 / 1_000_000,
       busiest: window[1],
       longestGap: { block: window[2], secs: 30 },
     });
@@ -155,7 +154,7 @@ describe("summarize", () => {
 
 describe("a block with transactions that are not payments", () => {
   const alert: BlockTx = { ...tx("0x06", other, []), action: "alert" };
-  const change: BlockTx = { ...tx("0x07", me, []), action: "change_definition" };
+  const change: BlockTx = { ...tx("0x07", me, []), action: "change_policy" };
   const payment = tx("0x08", faucet, [[other, "5"]]);
   const mixed = block(7, [tx("0x01", other, [[me, "100"]]), alert, change, payment]);
 
@@ -166,7 +165,6 @@ describe("a block with transactions that are not payments", () => {
       // `other` twice, `me` and `faucet` once each.
       senders: 3,
       intervalSecs: 10,
-      burned: 53_160n * 4n * 3n,
       valueMoved: 105n,
     });
   });
@@ -181,12 +179,13 @@ describe("a block with transactions that are not payments", () => {
   });
 
   it("names what is not a payment", () => {
-    expect(mixed.transactions?.map(txKindLabel)).toEqual([undefined, "Alert", "Definition change", undefined]);
+    expect(txKindLabel(tx("0x09", me, []))).toBe("No recipients");
+    expect(mixed.transactions?.map((tx) => tx && txKindLabel(tx))).toEqual([undefined, "Alert", "Policy change", undefined]);
   });
 });
 
 describe("blockStats", () => {
-  it("counts transfers and senders, burns gas times the base price, and sums the amounts", () => {
+  it("counts transfers and senders, and sums the amounts", () => {
     const parent = block(6);
     const stats = blockStats(
       block(7, [tx("0x01", other, [[me, "100"], [faucet, "20"]]), tx("0x02", other, [[me, "3"]], 1), tx("0x03", me, [[other, "4"]])]),
@@ -197,7 +196,6 @@ describe("blockStats", () => {
       transfers: 4,
       senders: 2,
       intervalSecs: 10,
-      burned: 53_160n * 3n * 3n,
       valueMoved: 127n,
     });
   });
@@ -209,7 +207,6 @@ describe("blockStats", () => {
       transfers: undefined,
       senders: undefined,
       intervalSecs: undefined,
-      burned: 53_160n * 3n,
       valueMoved: undefined,
     });
   });
@@ -225,15 +222,15 @@ describe("touches", () => {
   });
 });
 
-describe("tipHealth", () => {
+describe("headHealth", () => {
   it("is late past three intervals, and down while the node does not answer", () => {
-    expect(tipHealth(1_000, 1_030_000, 10, true)).toBe("ok");
-    expect(tipHealth(1_000, 1_031_000, 10, true)).toBe("late");
-    expect(tipHealth(1_000, 1_001_000, 10, false)).toBe("down");
-    // Before the first tip read nothing has failed yet.
-    expect(tipHealth(undefined, 1_001_000, 10, true)).toBe("starting");
-    expect(tipHealth(undefined, 1_001_000, 10, false)).toBe("down");
-    expect(tipHealth(1_000, 9_999_000, undefined, true)).toBe("ok");
+    expect(headHealth(1_000, 1_030_000, 10, true)).toBe("ok");
+    expect(headHealth(1_000, 1_031_000, 10, true)).toBe("late");
+    expect(headHealth(1_000, 1_001_000, 10, false)).toBe("down");
+    // Before the first head read nothing has failed yet.
+    expect(headHealth(undefined, 1_001_000, 10, true)).toBe("starting");
+    expect(headHealth(undefined, 1_001_000, 10, false)).toBe("down");
+    expect(headHealth(1_000, 9_999_000, undefined, true)).toBe("ok");
   });
 });
 
@@ -261,7 +258,7 @@ describe("changeHeights", () => {
 });
 
 describe("lookupIncoming", () => {
-  const change = { heightBefore: 7, height: 9 };
+  const change = { heightBefore: 7, height: 9, blockHash: hashOf(9) };
   const paid = [block(8, [tx("0x08", other, [[me, "5"]])]), block(9, [])];
 
   it("finds the transfers once the change's blocks are read", () => {
@@ -273,10 +270,10 @@ describe("lookupIncoming", () => {
 
   it("ends without a sender where none can be named", () => {
     // Over more blocks than the lookup reads: a sender in some of them may have paid only part.
-    expect(lookupIncoming({ heightBefore: 1, height: 9 }, held(...paid), 12, new Set(), me, new Set())).toBe("too wide");
-    // An account read a block or two ahead of the polled tip: still to read.
+    expect(lookupIncoming({ ...change, heightBefore: 1 }, held(...paid), 12, new Set(), me, new Set())).toBe("too wide");
+    // An account read a block or two ahead of the polled head: still to read.
     expect(lookupIncoming(change, held(...paid), 8, new Set(), me, new Set())).toBe("reading");
-    // The tip far below the change, or a read found no block, as after a devnet restart.
+    // The head far below the change, or a read found no block, as after a devnet restart.
     expect(lookupIncoming(change, held(...paid), 6, new Set(), me, new Set())).toBe("unavailable");
     expect(lookupIncoming(change, held(paid[1] as BlockInfo), 12, new Set([8]), me, new Set())).toBe("unavailable");
     // Mid-repair of a reorganization: block 9 names another parent than the held 8.
@@ -284,11 +281,8 @@ describe("lookupIncoming", () => {
       "reading",
     );
     // The change came with another block 9 than the one held now: a reorganization replaced it.
-    const withHash = { ...change, blockHash: hashOf(9, "7") };
-    expect(lookupIncoming(withHash, held(...paid), 12, new Set(), me, new Set())).toBe("replaced");
-    expect(lookupIncoming({ ...change, blockHash: hashOf(9) }, held(...paid), 12, new Set(), me, new Set())).toEqual([
-      { txHash: "0x08", sender: other, amount: "5", height: 8, position: 0 },
-    ]);
+    const replaced = { ...change, blockHash: hashOf(9, "7") };
+    expect(lookupIncoming(replaced, held(...paid), 12, new Set(), me, new Set())).toBe("replaced");
     // The node does not hold the bodies.
     const bare = { ...(paid[0] as BlockInfo), transactions: undefined };
     expect(lookupIncoming(change, held(bare, paid[1] as BlockInfo), 12, new Set(), me, new Set())).toBe("no bodies");
@@ -297,13 +291,29 @@ describe("lookupIncoming", () => {
 
 describe("lookupIncoming of a transfer that waited", () => {
   // Block 3 includes a payment to `me` that waits, beside one paid at once; block 9 releases it.
-  const waiting = { ...tx("0x03", other, [[me, "7"], [faucet, "1"]]), delayed: true };
+  const waiting: BlockTx = { ...tx("0x03", other, [[me, "7"], [faucet, "1"]]), effect: "delayed" };
   const including = block(3, [waiting, tx("0x04", faucet, [[me, "2"]])]);
-  const releasing = (outcome: "released" | "rescheduled" | "dropped", sender = other) => ({
+  const releasing = (outcome: "released" | "dropped") => ({
     ...block(9, []),
-    releases: [{ hash: "0x03", sender, outcome }],
+    releases: [{ hash: "0x03", outcome }],
   });
-  const change = { heightBefore: 8, height: 9 };
+  const change = { heightBefore: 8, height: 9, blockHash: hashOf(9) };
+
+  it("keeps positions and received amounts when other bodies are missing", () => {
+    const paid = tx("0x09", faucet, [[me, "4"]]);
+    const partial = { ...releasing("released"), txHashes: ["0x08", paid.hash], transactions: [null, paid] };
+    const origins = new Map([[waiting.hash, { height: including.height, hash: including.hash }]]);
+    const direct = { txHash: paid.hash, sender: faucet, amount: "4", height: 9, position: 1 };
+    expect(blockStats(partial, undefined)).toMatchObject({ txs: 2, transfers: undefined, valueMoved: undefined, senders: undefined });
+    expect(touches(partial, me, new Set())).toBe(true);
+    expect(lookupIncoming(change, held(partial, including), 12, new Set(), me, new Set(), origins)).toEqual({
+      partial: [direct, { txHash: waiting.hash, sender: other, amount: "7", height: 3, position: 0, releasedAt: 9 }],
+    });
+    const unavailable = { ...including, transactions: [null, null] };
+    expect(lookupIncoming(change, held(partial, unavailable), 12, new Set(), me, new Set(), origins)).toEqual({
+      partial: [direct],
+    });
+  });
 
   it("moves nothing in the block that includes it: its release does", () => {
     expect(transfersTo([including], me, new Set())).toEqual([
@@ -312,11 +322,11 @@ describe("lookupIncoming of a transfer that waited", () => {
   });
 
   it("names the sender and amount from the block that includes it, once that is read", () => {
-    const origins = new Map([["0x03", 3]]);
+    const origins = new Map([[waiting.hash, { height: including.height, hash: including.hash }]]);
     expect(lookupIncoming(change, held(releasing("released"), including), 12, new Set(), me, new Set(), origins)).toEqual([
       { txHash: "0x03", sender: other, amount: "7", height: 3, position: 0, releasedAt: 9 },
     ]);
-    expect(releasedHashes([releasing("released")], me)).toEqual(["0x03"]);
+    expect(releasedHashes([releasing("released")], new Set())).toEqual(["0x03"]);
     // Until the including height is known, and then its block read.
     expect(lookupIncoming(change, held(releasing("released"), including), 12, new Set(), me, new Set())).toBe("reading");
     expect(lookupIncoming(change, held(releasing("released")), 12, new Set(), me, new Set(), origins)).toBe("reading");
@@ -336,27 +346,27 @@ describe("lookupIncoming of a transfer that waited", () => {
     );
   });
 
-  it("reads only what was released, and not what this account or this browser sent", () => {
-    for (const outcome of ["rescheduled", "dropped"] as const) {
-      expect(releasedHashes([releasing(outcome)], me)).toEqual([]);
-      expect(lookupIncoming(change, held(releasing(outcome)), 12, new Set(), me, new Set())).toEqual([]);
-    }
-    expect(releasedHashes([releasing("released", me)], me)).toEqual([]);
-    expect(lookupIncoming(change, held(releasing("released")), 12, new Set(), me, new Set(["0x03"]))).toEqual([]);
+  it("skips drops and local rows before lookup, then checks the original sender", () => {
+    expect(releasedHashes([releasing("dropped")], new Set())).toEqual([]);
+    const released = releasing("released");
+    expect(releasedHashes([released], new Set(["0x03"]))).toEqual([]);
+    const self = block(3, [{ ...waiting, sender: me }]);
+    expect(lookupIncoming(change, held(released, self), 12, new Set(), me, new Set(), new Map([[waiting.hash, { height: self.height, hash: self.hash }]]))).toEqual([]);
   });
 });
 
-describe("replacesHeld", () => {
-  it("is true when a read brings another block at a height already held", () => {
+describe("replacedFrom", () => {
+  it("finds the fork at a shared parent, or covers all heights if the parent changed too", () => {
     const blocks = held(block(3), block(4));
-    expect(replacesHeld(blocks, held(block(4, [], "1")))).toBe(true);
-    expect(replacesHeld(blocks, held(block(4), block(5)))).toBe(false);
-    expect(replacesHeld(new Map(), held(block(4)))).toBe(false);
+    expect(replacedFrom(blocks, held(block(4, [], "1"), block(3, [], "1", "0")))).toBe(3);
+    expect(replacedFrom(blocks, held(block(4, [], "1")))).toBe(0);
+    expect(replacedFrom(blocks, held(block(4), block(5)))).toBeUndefined();
+    expect(replacedFrom(new Map(), held(block(4)))).toBeUndefined();
   });
 });
 
 describe("inWindow", () => {
-  it("covers the size heights ending at the tip, none below 0 or above the tip", () => {
+  it("covers the size heights ending at the head, none below 0 or above the head", () => {
     expect([79, 80, 99, 100, 101].map((height) => inWindow(height, 99, 20))).toEqual([false, true, true, false, false]);
     expect([-1, 0, 3].map((height) => inWindow(height, 3, 20))).toEqual([false, true, true]);
   });

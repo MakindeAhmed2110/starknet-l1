@@ -3,9 +3,9 @@
 # first. Where start-devnet-over.sh deletes a network and then starts one, this starts the new
 # network beside the old, and the old is deleted last, once the new one is seen to work:
 #
-#   1. builds and pushes the image of the current commit, makes the new namespace and its
-#      Secret `spq-mining`, and applies the manifests there, with a NETWORK number other than
-#      the old network's, so the two can never be peers;
+#   1. builds and pushes the node and devnet-tools images of the current commit, makes the new
+#      namespace, and applies the manifests there, with a NETWORK number other than the old network's, so the two can
+#      never be peers;
 #   2. waits until the new network's pods are ready and its chain has grown by a few blocks;
 #   3. prints the two networks side by side: namespace, image, network number and height;
 #   4. when the new namespace's name is typed, moves the public address (--ingress-file): the
@@ -26,8 +26,10 @@
 #
 #   --network <n>          The new network's NETWORK number. Default: the old one's plus one.
 #                          The old network's number is refused.
-#   --ingress-file <file>  The manifests of the public address as they were applied to the old
-#                          namespace: api-ingress.yaml with its host and issuer set. Without
+#   --ingress-file <file>  The manifests of the public address: this checkout's
+#                          api-ingress.yaml with the host and issuer applied to the old
+#                          namespace. Its objects are deleted there by name and applied to the
+#                          new network as they are in the file. Without
 #                          it the address is not moved, and whatever serves it goes with the
 #                          old namespace. Where the Ingress names a reserved address
 #                          (`kubernetes.io/ingress.global-static-ip-name`) the address itself
@@ -44,8 +46,8 @@
 #   --dry-run              Read the cluster and print every command that would change
 #                          something. Nothing is built, applied, moved or deleted.
 #
-# Needs docker, kubectl and git, and openssl for the Secret. Prints one line per step; a
-# failure names the step that failed and shows what the failing command printed.
+# Needs docker, kubectl and git. Prints one line per step; a failure names the step that failed
+# and shows what the failing command printed.
 set -euo pipefail
 # With CDPATH set, `cd` to a relative path may go elsewhere and prints where it went.
 unset CDPATH
@@ -54,6 +56,8 @@ unset CDPATH
 . "$(dirname "$0")/devnet-steps.sh"
 
 network_config=spq-network
+# The NETWORK of a node given none: the testnet's, the network of a ConfigMap that names none.
+node_default_network=1
 reserved_address_annotation=kubernetes.io/ingress.global-static-ip-name
 
 usage() {
@@ -175,8 +179,10 @@ kubectl config get-contexts "$context" -o name >/dev/null
 in_namespace "$old_namespace" get namespace "$old_namespace" -o name >/dev/null
 old_image=$(in_namespace "$old_namespace" get statefulset producer --ignore-not-found \
     -o jsonpath='{.spec.template.spec.containers[0].image}')
-old_network=$(in_namespace "$old_namespace" get configmap "$network_config" --ignore-not-found \
+# A namespace without the ConfigMap holds no devnet, and the read fails.
+old_network=$(in_namespace "$old_namespace" get configmap "$network_config" \
     -o jsonpath='{.data.NETWORK}')
+old_network=${old_network:-$node_default_network}
 if ! [[ "$old_network" =~ ^(0|[1-9][0-9]{0,17})$ ]]; then
     echo "the namespace $old_namespace has no devnet whose NETWORK this script reads: its ConfigMap $network_config gives '$old_network'" >&2
     exit 1
@@ -195,8 +201,9 @@ if "$resume"; then
         echo "--resume: the namespace $new_namespace holds no devnet to go on with; run without --resume to start one" >&2
         exit 1
     fi
-    new_network=$(in_namespace "$new_namespace" get configmap "$network_config" --ignore-not-found \
+    new_network=$(in_namespace "$new_namespace" get configmap "$network_config" \
         -o jsonpath='{.data.NETWORK}')
+    new_network=${new_network:-$node_default_network}
     if ! [[ "$new_network" =~ ^(0|[1-9][0-9]{0,17})$ ]]; then
         echo "--resume: the devnet of $new_namespace has no NETWORK this script reads: its ConfigMap $network_config gives '$new_network'" >&2
         exit 1
@@ -227,8 +234,6 @@ else
         echo "the new network would have the old one's NETWORK, $old_network: the two could be peers. Give another --network" >&2
         exit 1
     fi
-    # The new namespace's Secret is made with it: found missing now, before anything is built.
-    "$dry_run" || check_openssl
 fi
 
 tls_secret=
@@ -272,7 +277,7 @@ if "$resume"; then
     echo "new namespace:  $new_namespace, network $new_network, $devnet_image (already there: --resume)"
 else
     echo "new namespace:  $new_namespace, which will be made"
-    echo "new network:    $new_network, $devnet_image (commit $commit)"
+    echo "new network:    $new_network, $devnet_image and $tools_image (commit $commit)"
     if "$with_prover"; then
         echo "new prover:     $prover_image"
     fi
@@ -303,13 +308,14 @@ if ! "$resume"; then
     advice_on_failure="$old_namespace was not touched. To remove the namespace this run made, if it made it: $remove_new_namespace"
     change kubectl --context "$context" create namespace "$new_namespace"
     advice_on_failure="$old_namespace was not touched. To remove the namespace this run made: $remove_new_namespace"
-    make_mining_secret "$new_namespace"
 
     begin "give the new network the number $new_network"
-    sed "s/^\(  NETWORK: \)\"[0-9]*\"/\1\"$new_network\"/" "$devnet_dir/config.yaml" >"$devnet_dir/config.yaml.new"
+    # In place of the NETWORK config.yaml names, if it names one, right after `data:`.
+    awk -v entry="  NETWORK: \"$new_network\"" '/^  NETWORK: /{ next } { print } /^data:$/{ print entry }' \
+        "$devnet_dir/config.yaml" >"$devnet_dir/config.yaml.new"
     mv "$devnet_dir/config.yaml.new" "$devnet_dir/config.yaml"
     if [ "$(grep -c "^  NETWORK: \"$new_network\"\$" "$devnet_dir/config.yaml")" != 1 ]; then
-        echo "config.yaml has no line '  NETWORK: \"<number>\"' to set the new network's number on" >&2
+        echo "config.yaml has no line 'data:' to give the new network its number under" >&2
         exit 1
     fi
     apply_manifests "$new_namespace"
@@ -437,5 +443,6 @@ step=
 if "$dry_run"; then
     echo "--dry-run: nothing was changed."
 else
-    echo "done: $new_namespace runs $devnet_image as network $new_network, and $old_namespace is gone."
+    # A run that goes on with --resume built no image and names only the producers'.
+    echo "done: $new_namespace runs $devnet_image${tools_image:+ and $tools_image} as network $new_network, and $old_namespace is gone."
 fi

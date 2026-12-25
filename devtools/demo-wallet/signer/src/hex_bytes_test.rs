@@ -1,5 +1,5 @@
-use ledger_core::{Address, Digest};
 use proptest::prelude::*;
+use starknet_pq_ledger_core::{Address, Digest};
 
 use super::{HexError, from_hex, from_hex_capped, parse_address, to_hex};
 

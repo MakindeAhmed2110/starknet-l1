@@ -1,5 +1,5 @@
-//! `spq-devnet`: one block producer or the transaction simulator of a Starknet L1 development
-//! network. See `spq-devnet --help`.
+//! `spq-devnet`: one node of a Starknet L1 development network, which produces blocks for the
+//! miners that call it. See `spq-devnet --help`.
 
 use std::ffi::OsString;
 use std::process::ExitCode;

@@ -1,6 +1,7 @@
 name: Images
 
-# Builds the two container images, without pushing them, so a change that breaks an image fails
+# Builds the three container images (the node and the devnet tools from Dockerfile, and the
+# prover), without pushing them, so a change that breaks an image fails
 # in its own pull request and not at the next deploy. It runs when a file changes that an image
 # build reads apart from the crates' sources: the Dockerfiles, the entrypoint, the pinned
 # toolchains, the manifests and lockfiles, and the prover's cargo configuration.
@@ -49,8 +50,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dockerfile: [Dockerfile, prover/Dockerfile]
+        include:
+          - dockerfile: Dockerfile
+            target: node
+          - dockerfile: Dockerfile
+            target: devnet-tools
+          - dockerfile: prover/Dockerfile
+            target: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: docker build (no push)
-        run: docker build -f "${{ matrix.dockerfile }}" .
+        env:
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          TARGET: ${{ matrix.target }}
+        run: docker build -f "$DOCKERFILE" ${TARGET:+--target "$TARGET"} .

@@ -1,22 +1,23 @@
 use super::*;
 use crate::block::test_support::{aux_pow, header};
+use crate::transaction::test_support::TEST_NETWORK;
 use crate::transaction::test_support::{body, signed_by, transaction};
-use crate::tx_list_entry::test_support::entry_of_id;
-use crate::tx_list_entry::{EntryKeys, listed_tx_ids};
-use ledger_core::KeyHash;
+use crate::tx_list_entry::listed_tx_hashes;
+use crate::tx_list_entry::test_support::entry_of_hash;
+use crate::tx_list_entry::test_support::keys;
 
 fn block_hash(byte: u8) -> BlockHash {
     BlockHash::from([byte; 32])
 }
 
-fn tx_id(byte: u8) -> TxHash {
+fn tx_hash(byte: u8) -> TxHash {
     TxHash::from([byte; 32])
 }
 
 fn block(parent: BlockHash, missing: &[TxHash], received: u64, peer: u64) -> PendingBlock {
     block_listing(
         parent,
-        missing.iter().copied().map(entry_of_id).collect(),
+        missing.iter().copied().map(entry_of_hash).collect(),
         received,
         peer,
     )
@@ -33,7 +34,7 @@ fn block_listing(
     PendingBlock {
         header,
         aux_pow: Box::new(aux_pow(&header)),
-        missing: tx_list.iter().map(|entry| entry.tx_id).collect(),
+        missing: tx_list.iter().map(|entry| entry.tx_hash).collect(),
         tx_list,
         height: Height(1),
         total_work: Work::from(1),
@@ -50,20 +51,20 @@ fn listed_transactions_are_tracked_until_the_last_block_listing_them_leaves() {
     let mut pending = PendingBlocks::new();
     let first = block_hash(1);
     let second = block_hash(2);
-    let mut shared = block(block_hash(0), &[tx_id(1)], 10, 1);
-    shared.tx_list.push(entry_of_id(tx_id(2)));
+    let mut shared = block(block_hash(0), &[tx_hash(1)], 10, 1);
+    shared.tx_list.push(entry_of_hash(tx_hash(2)));
     shared.missing.clear();
     pending.insert(first, shared, false);
-    pending.insert(second, block(block_hash(0), &[tx_id(2)], 11, 1), false);
-    assert!(pending.lists(tx_id(1)));
-    assert!(pending.lists(tx_id(2)));
-    assert!(!pending.lists(tx_id(3)));
+    pending.insert(second, block(block_hash(0), &[tx_hash(2)], 11, 1), false);
+    assert!(pending.lists(tx_hash(1)));
+    assert!(pending.lists(tx_hash(2)));
+    assert!(!pending.lists(tx_hash(3)));
 
     pending.remove(first);
-    assert!(!pending.lists(tx_id(1)));
-    assert!(pending.lists(tx_id(2)));
+    assert!(!pending.lists(tx_hash(1)));
+    assert!(pending.lists(tx_hash(2)));
     pending.remove(second);
-    assert!(!pending.lists(tx_id(2)));
+    assert!(!pending.lists(tx_hash(2)));
     assert_eq!(pending.remove(second), None);
 }
 
@@ -72,27 +73,31 @@ fn tx_arrival_completes_blocks_that_miss_nothing_else() {
     let mut pending = PendingBlocks::new();
     let one_missing = block_hash(1);
     let two_missing = block_hash(2);
-    pending.insert(one_missing, block(block_hash(0), &[tx_id(1)], 10, 1), false);
+    pending.insert(
+        one_missing,
+        block(block_hash(0), &[tx_hash(1)], 10, 1),
+        false,
+    );
     pending.insert(
         two_missing,
-        block(block_hash(0), &[tx_id(1), tx_id(2)], 11, 1),
+        block(block_hash(0), &[tx_hash(1), tx_hash(2)], 11, 1),
         false,
     );
     assert_eq!(
-        pending.waiting_on_tx(&entry_of_id(tx_id(1))),
+        pending.waiting_on_tx(&entry_of_hash(tx_hash(1))),
         vec![one_missing, two_missing]
     );
     assert_eq!(
-        pending.tx_arrived(&entry_of_id(tx_id(1))),
+        pending.tx_arrived(&entry_of_hash(tx_hash(1))),
         vec![one_missing]
     );
-    assert_eq!(pending.waiting_on_tx(&entry_of_id(tx_id(1))), vec![]);
+    assert_eq!(pending.waiting_on_tx(&entry_of_hash(tx_hash(1))), vec![]);
     assert!(pending.get(one_missing).unwrap().missing.is_empty());
     assert_eq!(
-        pending.tx_arrived(&entry_of_id(tx_id(2))),
+        pending.tx_arrived(&entry_of_hash(tx_hash(2))),
         vec![two_missing]
     );
-    assert_eq!(pending.tx_arrived(&entry_of_id(tx_id(9))), vec![]);
+    assert_eq!(pending.tx_arrived(&entry_of_hash(tx_hash(9))), vec![]);
     assert_eq!(pending.len(), 2);
 }
 
@@ -100,15 +105,15 @@ fn tx_arrival_completes_blocks_that_miss_nothing_else() {
 fn remove_unregisters_every_wait() {
     let mut pending = PendingBlocks::new();
     let child = block_hash(2);
-    pending.insert(child, block(block_hash(1), &[tx_id(1)], 10, 1), true);
+    pending.insert(child, block(block_hash(1), &[tx_hash(1)], 10, 1), true);
     assert_eq!(
         pending.with_descendants(block_hash(1)),
         vec![block_hash(1), child]
     );
     assert!(pending.remove(child).is_some());
     assert!(pending.remove(child).is_none());
-    assert!(!pending.awaits(&entry_of_id(tx_id(1))));
-    assert_eq!(pending.tx_arrived(&entry_of_id(tx_id(1))), vec![]);
+    assert!(!pending.awaits(&entry_of_hash(tx_hash(1))));
+    assert_eq!(pending.tx_arrived(&entry_of_hash(tx_hash(1))), vec![]);
     assert_eq!(pending.take_children(block_hash(1)), vec![]);
     assert!(pending.is_empty());
 }
@@ -215,31 +220,36 @@ fn a_transaction_is_held_only_while_a_pending_block_lists_it() {
         false,
     );
 
-    assert!(!pending.hold(unlisted.clone()), "no pending block lists it");
-    assert!(!pending.holds(unlisted.tx_hash()));
-    assert!(pending.hold(shared.clone()));
-    assert!(pending.hold(shared.clone()), "holding twice counts once");
-    assert!(pending.hold(own.clone()));
-    assert_eq!(pending.held(shared.tx_hash()), Some(&shared));
+    assert!(
+        !pending.hold(unlisted.clone(), TEST_NETWORK),
+        "no pending block lists it"
+    );
+    assert!(!pending.holds(unlisted.tx_hash(TEST_NETWORK)));
+    assert!(pending.hold(shared.clone(), TEST_NETWORK));
+    assert!(
+        pending.hold(shared.clone(), TEST_NETWORK),
+        "holding twice counts once"
+    );
+    assert!(pending.hold(own.clone(), TEST_NETWORK));
+    assert_eq!(pending.held(shared.tx_hash(TEST_NETWORK)), Some(&shared));
     assert_eq!(pending.held_bytes(), size_bytes(&shared) + size_bytes(&own));
 
     // The first block goes: `own` is released, `shared` stays held for the second.
     let removed = pending.remove(first).unwrap();
     assert_eq!(
-        listed_tx_ids(&removed.block.tx_list),
-        vec![shared.tx_hash(), own.tx_hash()]
+        listed_tx_hashes(&removed.tx_list),
+        vec![shared.tx_hash(TEST_NETWORK), own.tx_hash(TEST_NETWORK)]
     );
-    assert_eq!(removed.released, vec![own.clone()]);
-    assert!(pending.holds(shared.tx_hash()));
-    assert!(!pending.holds(own.tx_hash()));
+    assert!(pending.holds(shared.tx_hash(TEST_NETWORK)));
+    assert!(!pending.holds(own.tx_hash(TEST_NETWORK)));
     assert_eq!(pending.held_bytes(), size_bytes(&shared));
 
     // Taken by the tables: no longer held, and nothing left to release.
-    let shared_entry = TxListEntry::of_transaction(&shared);
+    let shared_entry = TxListEntry::of_transaction(&shared, TEST_NETWORK);
     assert_eq!(pending.unhold(&shared_entry), Some(shared.clone()));
     assert_eq!(pending.unhold(&shared_entry), None);
     assert_eq!(pending.held_bytes(), 0);
-    assert_eq!(pending.remove(second).unwrap().released, vec![]);
+    assert!(pending.remove(second).is_some());
 }
 
 #[test]
@@ -299,8 +309,8 @@ fn a_block_lists_held_bytes_alone_or_shared_but_not_when_nothing_of_it_is_held()
         block_listing(block_hash(0), entries(&[&unheld]), 12, 1),
         false,
     );
-    assert!(pending.hold(shared.clone()));
-    assert!(pending.hold(own.clone()));
+    assert!(pending.hold(shared.clone(), TEST_NETWORK));
+    assert!(pending.hold(own.clone(), TEST_NETWORK));
 
     assert!(pending.lists_held(with_own));
     assert!(pending.lists_held(with_shared), "shared with another block");
@@ -311,14 +321,14 @@ fn a_block_lists_held_bytes_alone_or_shared_but_not_when_nothing_of_it_is_held()
 #[test]
 fn test_a_copy_signed_by_other_keys_than_a_block_lists_completes_nothing() {
     let mut pending = PendingBlocks::new();
-    let listed = entry_of_id(tx_id(1));
+    let listed = entry_of_hash(tx_hash(1));
     let other_keys = TxListEntry {
-        keys: EntryKeys::Owner(KeyHash::from([0xbb; 32])),
+        keys: keys(&[0xbb], &[]),
         ..listed
     };
     pending.insert(
         block_hash(1),
-        block(block_hash(0), &[tx_id(1)], 10, 1),
+        block(block_hash(0), &[tx_hash(1)], 10, 1),
         false,
     );
     assert!(pending.lists_entry(&listed));
@@ -327,22 +337,29 @@ fn test_a_copy_signed_by_other_keys_than_a_block_lists_completes_nothing() {
     assert!(!pending.awaits(&other_keys));
 
     assert_eq!(pending.tx_arrived(&other_keys), vec![]);
-    assert!(pending.misses(tx_id(1)), "the block still misses its copy");
+    assert!(
+        pending.misses(tx_hash(1)),
+        "the block still misses its copy"
+    );
     assert_eq!(
         pending.get(block_hash(1)).unwrap().missing,
-        BTreeSet::from([tx_id(1)])
+        BTreeSet::from([tx_hash(1)])
     );
     assert_eq!(pending.tx_arrived(&listed), vec![block_hash(1)]);
-    assert!(!pending.misses(tx_id(1)));
-    assert!(pending.lists(tx_id(1)));
+    assert!(!pending.misses(tx_hash(1)));
+    assert!(pending.lists(tx_hash(1)));
 }
 
 #[test]
 fn test_two_blocks_listing_one_transaction_under_other_keys_hold_a_copy_each() {
     let by_sender = signed_by(1, body(1, 0, 2, 2, 5));
     let by_other_key = signed_by(4, body(1, 0, 2, 2, 5));
-    let tx_id = by_sender.tx_hash();
-    assert_eq!(by_other_key.tx_hash(), tx_id, "one body, so one ID");
+    let tx_hash = by_sender.tx_hash(TEST_NETWORK);
+    assert_eq!(
+        by_other_key.tx_hash(TEST_NETWORK),
+        tx_hash,
+        "one body, so one hash"
+    );
     let mut pending = PendingBlocks::new();
     let (first, second) = (block_hash(1), block_hash(2));
     pending.insert(
@@ -356,42 +373,39 @@ fn test_two_blocks_listing_one_transaction_under_other_keys_hold_a_copy_each() {
         false,
     );
 
-    assert!(pending.hold(by_sender.clone()));
+    assert!(pending.hold(by_sender.clone(), TEST_NETWORK));
     assert_eq!(
-        pending.tx_arrived(&TxListEntry::of_transaction(&by_sender)),
+        pending.tx_arrived(&TxListEntry::of_transaction(&by_sender, TEST_NETWORK)),
         vec![first]
     );
     assert!(
-        pending.misses(tx_id),
+        pending.misses(tx_hash),
         "the second block lists the other copy"
     );
-    assert!(pending.hold(by_other_key.clone()));
+    assert!(pending.hold(by_other_key.clone(), TEST_NETWORK));
     assert_eq!(
-        pending.tx_arrived(&TxListEntry::of_transaction(&by_other_key)),
+        pending.tx_arrived(&TxListEntry::of_transaction(&by_other_key, TEST_NETWORK)),
         vec![second]
     );
     assert_eq!(
-        pending.held_copies(tx_id).collect::<Vec<_>>(),
+        pending.held_copies(tx_hash).collect::<Vec<_>>(),
         vec![&by_sender, &by_other_key]
     );
-    assert_eq!(pending.held(tx_id), Some(&by_sender));
+    assert_eq!(pending.held(tx_hash), Some(&by_sender));
     assert_eq!(
         pending.held_bytes(),
         size_bytes(&by_sender) + size_bytes(&by_other_key)
     );
 
     // The first block goes with its copy alone.
+    assert!(pending.remove(first).is_some());
     assert_eq!(
-        pending.remove(first).unwrap().released,
-        vec![by_sender.clone()]
-    );
-    assert_eq!(
-        pending.held_copies(tx_id).collect::<Vec<_>>(),
+        pending.held_copies(tx_hash).collect::<Vec<_>>(),
         vec![&by_other_key]
     );
     assert_eq!(pending.held_bytes(), size_bytes(&by_other_key));
     assert!(
-        !pending.hold(by_sender),
+        !pending.hold(by_sender, TEST_NETWORK),
         "no pending block lists its keys any more"
     );
 }
@@ -400,6 +414,6 @@ fn test_two_blocks_listing_one_transaction_under_other_keys_hold_a_copy_each() {
 fn entries(transactions: &[&Transaction]) -> Vec<TxListEntry> {
     transactions
         .iter()
-        .map(|transaction| TxListEntry::of_transaction(transaction))
+        .map(|transaction| TxListEntry::of_transaction(transaction, TEST_NETWORK))
         .collect()
 }

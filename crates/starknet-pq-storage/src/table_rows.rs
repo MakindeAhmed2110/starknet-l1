@@ -5,18 +5,18 @@ use core::cmp::Ordering;
 use core::fmt;
 use std::net::IpAddr;
 
-use ledger_core::encoding::{
+use starknet_pq_ledger_core::encoding::{
     Decode, DecodeError, Encode, Reader, decode_list, encode_len, encode_list,
 };
-use ledger_core::{
-    AccountConfig, AccountRecord, AlertLevel, Amount, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer,
-    DelayedTransferKey, Nonce, read_block_timestamp,
+use starknet_pq_ledger_core::{
+    AccountPolicyState, AccountRecord, Amount, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer,
+    DelayedTransferKey, Nonce, WatcherState,
 };
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, SignerKeys};
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::{Address, BlockHash};
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
-use starknet_pq_p2p::storage::{BlockStatus, BlockUndo, ChainTip, StateRow, StoredHeader};
+use starknet_pq_p2p::storage::{BlockStatus, BlockUndo, ChainHead, StateRow, StoredHeader};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::Height;
 use starknet_pq_pow::work::Work;
@@ -26,12 +26,14 @@ const STATUS_STATE_INVALID: u8 = 1;
 /// The tag of the `accounts` table in a `block_undo` entry. Tags follow the order of
 /// `StateRowKey`'s variants, so that the order of the encoded entries is the key order.
 const STATE_TABLE_ACCOUNTS: u8 = 0;
-/// The tag of the `account_configs` table in a `block_undo` entry.
-const STATE_TABLE_ACCOUNT_CONFIGS: u8 = 1;
+/// The tag of the `account_policy_states` table in a `block_undo` entry.
+const STATE_TABLE_ACCOUNT_POLICY_STATES: u8 = 1;
 /// The tag of the `delayed_transfers` table in a `block_undo` entry.
 const STATE_TABLE_DELAYED_TRANSFERS: u8 = 2;
 /// The tag of the `delayed_meta` table in a `block_undo` entry.
 const STATE_TABLE_DELAYED_META: u8 = 3;
+/// The watcher row follows the delayed sequence in state key order.
+const STATE_TABLE_WATCHER_HISTORY: u8 = 4;
 /// The mark of a `block_undo` entry whose row did not exist before the block.
 const ROW_ABSENT: u8 = 0;
 /// The mark of a `block_undo` entry whose row existed before the block; the row follows.
@@ -70,15 +72,15 @@ const fn encode_status(status: BlockStatus) -> u8 {
     }
 }
 
-pub fn encode_chain_tip(tip: &ChainTip) -> Vec<u8> {
-    let mut out = tip.hash.encode();
-    tip.height.encode_to(&mut out);
-    tip.total_work.encode_to(&mut out);
+pub fn encode_chain_head(head: &ChainHead) -> Vec<u8> {
+    let mut out = head.hash.encode();
+    head.height.encode_to(&mut out);
+    head.total_work.encode_to(&mut out);
     out
 }
 
-pub fn decode_chain_tip(reader: &mut Reader<'_>) -> Result<ChainTip, DecodeError> {
-    Ok(ChainTip {
+pub fn decode_chain_head(reader: &mut Reader<'_>) -> Result<ChainHead, DecodeError> {
+    Ok(ChainHead {
         hash: BlockHash::decode_from(reader)?,
         height: Height::decode_from(reader)?,
         total_work: Work::decode_from(reader)?,
@@ -88,7 +90,8 @@ pub fn decode_chain_tip(reader: &mut Reader<'_>) -> Result<ChainTip, DecodeError
 /// A `block_txs` row: a `u32` count, then each entry of the block's transaction list, in block
 /// order ([`TxListEntry`]).
 pub fn encode_tx_list(tx_list: &[TxListEntry]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(4 + tx_list.len() * TxListEntry::MAX_ENCODED_BYTES);
+    let mut out =
+        Vec::with_capacity(4 + tx_list.iter().map(TxListEntry::encoded_len).sum::<usize>());
     encode_list(tx_list, &mut out);
     out
 }
@@ -100,7 +103,7 @@ pub fn decode_tx_list(reader: &mut Reader<'_>) -> Result<Vec<TxListEntry>, Decod
 
 /// A `block_records` row: a `u32` count, then each record of the block, in block order.
 pub fn encode_block_records(records: &[AuthorizationRecord]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(4 + records.len() * 2);
+    let mut out = Vec::with_capacity(4 + records.len() * 5);
     encode_list(records, &mut out);
     out
 }
@@ -113,9 +116,9 @@ pub fn decode_block_records(
 }
 
 /// A `block_signer_keys` row: a `u32` count, then the keys that signed each transaction of
-/// the block, in block order, two bytes each.
+/// the block, in block order, four bytes each.
 pub fn encode_block_signer_keys(signer_keys: &[SignerKeys]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(4 + signer_keys.len() * 2);
+    let mut out = Vec::with_capacity(4 + signer_keys.len() * 4);
     encode_list(signer_keys, &mut out);
     out
 }
@@ -125,11 +128,10 @@ pub fn decode_block_signer_keys(reader: &mut Reader<'_>) -> Result<Vec<SignerKey
     decode_list(reader, "block signer keys", usize::MAX)
 }
 
-/// A `block_releases` row: a `u32` count, then each row the block's release phase examined,
-/// in order: its sender, then its outcome as a leaf of the release commitment encodes it (65
-/// bytes, 73 for a reschedule).
+/// A u32 count followed by the hash and local effect of each transfer examined in order.
+/// Each entry takes 33 bytes, or 41 including a rescheduled transfer's new deadline.
 pub fn encode_block_releases(releases: &[ReleaseListEntry]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(4 + releases.len() * 73);
+    let mut out = Vec::with_capacity(4 + releases.len() * 41);
     encode_list(releases, &mut out);
     out
 }
@@ -141,13 +143,10 @@ pub fn decode_block_releases(
     decode_list(reader, "block releases", usize::MAX)
 }
 
-/// An `accounts` row: the balance, the nonce, the alert level and the time the alert was
-/// raised, 33 bytes.
+/// Each account stores its balance and nonce in 24 bytes. Alerts use the watcher table.
 pub fn encode_account(record: &AccountRecord) -> Vec<u8> {
     let mut out = record.balance.encode();
     record.nonce.encode_to(&mut out);
-    record.alert_level.encode_to(&mut out);
-    record.alert_raised_at.encode_to(&mut out);
     out
 }
 
@@ -155,8 +154,6 @@ pub fn decode_account(reader: &mut Reader<'_>) -> Result<AccountRecord, DecodeEr
     Ok(AccountRecord {
         balance: Amount::decode_from(reader)?,
         nonce: Nonce::decode_from(reader)?,
-        alert_level: AlertLevel::decode_from(reader)?,
-        alert_raised_at: read_block_timestamp(reader, "AccountRecord")?,
     })
 }
 
@@ -203,7 +200,8 @@ impl From<DecodeError> for BlockUndoDecodeError {
 
 /// A `block_undo` row: a `u32` count of entries, then each entry of
 /// [`BlockUndo::rows_before`]: the tag byte of its state table (0 for `accounts`, 1 for
-/// `account_configs`, 2 for `delayed_transfers`, 3 for `delayed_meta`), its key in that table
+/// `account_policy_states`, 2 for `delayed_transfers`, 3 for `delayed_meta`, 4 for `watcher_history`),
+/// its key in that table
 /// (an address of 32 bytes, the 16 bytes of a delayed transfer's key, or nothing for the one row of
 /// `delayed_meta`), and its earlier value: the byte 0 for a row that was absent, or the byte 1
 /// and the length-prefixed row of the table.
@@ -219,10 +217,15 @@ pub fn encode_block_undo(undo: &BlockUndo) -> Vec<u8> {
                 address.as_bytes().as_slice(),
                 Some(encode_account(record)),
             ),
-            StateRow::AccountConfig(address, config) => (
-                STATE_TABLE_ACCOUNT_CONFIGS,
+            StateRow::AccountPolicyState(address, policy_state) => (
+                STATE_TABLE_ACCOUNT_POLICY_STATES,
                 address.as_bytes().as_slice(),
-                config.as_ref().map(AccountConfig::encode),
+                policy_state.as_ref().map(AccountPolicyState::encode),
+            ),
+            StateRow::Watcher(address, watcher) => (
+                STATE_TABLE_WATCHER_HISTORY,
+                address.as_bytes().as_slice(),
+                Some(watcher.encode()),
             ),
             StateRow::DelayedTransfer(key, delayed_transfer) => {
                 delayed_transfer_key = key.to_bytes();
@@ -278,12 +281,28 @@ pub fn decode_block_undo(reader: &mut Reader<'_>) -> Result<BlockUndo, BlockUndo
                     was_present,
                 )
             }
-            STATE_TABLE_ACCOUNT_CONFIGS => {
+            STATE_TABLE_ACCOUNT_POLICY_STATES => {
                 let address = Address::decode_from(reader)?;
-                let config =
-                    decode_row_before(reader, "AccountConfig row", AccountConfig::decode_from)?;
-                let was_present = config.is_some();
-                (StateRow::AccountConfig(address, config), was_present)
+                let policy_state = decode_row_before(
+                    reader,
+                    "AccountPolicyState row",
+                    AccountPolicyState::decode_from,
+                )?;
+                let was_present = policy_state.is_some();
+                (
+                    StateRow::AccountPolicyState(address, policy_state),
+                    was_present,
+                )
+            }
+            STATE_TABLE_WATCHER_HISTORY => {
+                let address = Address::decode_from(reader)?;
+                let watcher =
+                    decode_row_before(reader, "WatcherState row", WatcherState::decode_from)?;
+                let was_present = watcher.is_some();
+                (
+                    StateRow::Watcher(address, watcher.unwrap_or_default()),
+                    was_present,
+                )
             }
             STATE_TABLE_DELAYED_TRANSFERS => {
                 let key = DelayedTransferKey::from_bytes(reader.take_array()?);
@@ -362,4 +381,4 @@ pub fn ban_key(ip: IpAddr) -> String {
 
 #[cfg(test)]
 #[path = "table_rows_test.rs"]
-mod tests;
+mod table_rows_test;

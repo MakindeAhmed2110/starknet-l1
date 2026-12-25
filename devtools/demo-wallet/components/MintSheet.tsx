@@ -1,28 +1,27 @@
 "use client";
 
+import { CopyChip, CopyFull } from "./Copy";
 import { errorText } from "@/lib/errorText";
 import { useEffect, useRef, useState } from "react";
 
-import { type ActiveAccount, type KeyRef, fundedKeyRef } from "@/lib/accounts";
-import { describeAmountInputError, formatAmount, offeredPrice, parseAmountInput } from "@/lib/amounts";
+import { type ActiveAccount, fundedKeyRef } from "@/lib/accounts";
+import { describeAmountInputError, formatAmount, formatStrkValue, parseAmountInput } from "@/lib/amounts";
 import { DEFAULT_MINT_AMOUNT, MAX_MINT_AMOUNT, MAX_MINT_ATTEMPTS, isFaucetBusy } from "@/lib/faucet";
-import type { AccountState, NodeApi, TransferDelays } from "@/lib/nodeApi";
-import { shortAddress } from "@/lib/recipient";
+import type { AccountState, FeeParams, NodeApi } from "@/lib/nodeApi";
 import { type SentTransaction, describeSent } from "@/lib/sentLog";
 import type { SignerClient } from "@/lib/signer/signerClient";
-import { waitForNewTip } from "@/lib/waitForTip";
+import { waitForNewHead } from "@/lib/waitForHead";
 
 interface MintSheetProps {
   api: NodeApi;
   signer: SignerClient;
   networkId: number;
-  scheme: string;
+  feeParams: FeeParams;
+  schemes: readonly string[];
   /** The funded index of the faucet that pays the mint. */
   faucetIndex: number;
-  /** The network's block interval in seconds, when the node reports it: how long to wait for a block. */
-  blockIntervalSecs: number | undefined;
-  /** The network's transfer delays, when the node reports them. */
-  transferDelays: TransferDelays | undefined;
+  /** The network's block interval in seconds: how long to wait for a block. */
+  blockIntervalSeconds: number;
   /** The account that receives the mint. */
   me: ActiveAccount;
   /** Whether that account has a record yet: a first mint creates it. */
@@ -42,15 +41,8 @@ type Step =
  * derives, to the person's own account. The faucet pays the fee.
  */
 export function MintSheet(props: MintSheetProps) {
-  // The faucet is of even index, whose address the block interval and the delays do not change.
-  const faucetKey: KeyRef = fundedKeyRef(
-    props.networkId,
-    props.scheme,
-    props.faucetIndex,
-    props.blockIntervalSecs,
-    props.transferDelays,
-  );
-  const [amountText, setAmountText] = useState(formatAmount(DEFAULT_MINT_AMOUNT));
+  const faucetKey = fundedKeyRef(props.networkId, props.schemes, props.faucetIndex);
+  const [amountText, setAmountText] = useState(formatStrkValue(DEFAULT_MINT_AMOUNT));
   const [faucet, setFaucet] = useState<{ address: string; state: AccountState | undefined }>();
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined });
 
@@ -96,41 +88,30 @@ export function MintSheet(props: MintSheetProps) {
     if (faucet === undefined) {
       return;
     }
-    const blockMs = (props.blockIntervalSecs ?? 60) * 1_000;
+    const blockMs = props.blockIntervalSeconds * 1_000;
     // Someone else's mint holds the faucet this block: say so, and wait for the next one.
-    const waitForFaucet = async (tipHash: string, attempt: number) => {
+    const waitForFaucet = async (headHash: string, attempt: number) => {
       setStep({
         kind: "working",
         message: `The faucet is busy this block: someone else is minting. Trying again at the next block, attempt ${attempt + 1} of ${MAX_MINT_ATTEMPTS}.`,
       });
-      await waitForNewTip(() => props.api.tip(), tipHash, 3 * blockMs);
+      await waitForNewHead(() => props.api.head(), headHash, 3 * blockMs);
     };
     setStep({ kind: "working", message: "Signing with the faucet's key…" });
     try {
       for (let attempt = 1; attempt <= MAX_MINT_ATTEMPTS; attempt++) {
-        const tip = await props.api.tip();
+        const head = await props.api.head();
         const faucetState = await props.api.account(faucet.address);
-        // The pool already holds a faucet transaction: a mint now would be refused, so wait.
-        if (faucetState.poolTx !== undefined) {
-          if (attempt === MAX_MINT_ATTEMPTS) {
-            setStep({ kind: "failed", reason: `The faucet stayed busy for ${MAX_MINT_ATTEMPTS} blocks. Try again later.` });
-            return;
-          }
-          await waitForFaucet(tip.hash, attempt);
-          continue;
-        }
         const request = {
           network: props.networkId,
           nonce: faucetState.nonce,
-          price: offeredPrice(tip.nextBasePrice),
-          priority: "1",
+          price: props.feeParams.minPrice,
           transfers: [{ recipient: props.me.address, amount: parsed.amount }],
         };
         const preview = await props.signer.previewTransfer(
           faucetKey,
           request,
           props.meExists ? [] : [props.me.address],
-          tip.nextBasePrice,
           faucetState.balance,
         );
         if (preview.balanceAfter === null) {
@@ -138,8 +119,7 @@ export function MintSheet(props: MintSheetProps) {
           return;
         }
         const signed = await props.signer.signTransfer(faucetKey, request);
-        // A lost answer comes back as unconfirmed; a request no node saw throws, and the sheet
-        // shows why.
+        // Internal errors and missing replies both leave the submission unconfirmed.
         // Stamped before the request: a block can land, and the poll see it, while it is under way.
         const sentAt = Date.now();
         const answer = await props.api.submitSigned(signed.raw, signed.hash);
@@ -167,7 +147,7 @@ export function MintSheet(props: MintSheetProps) {
           setStep({ kind: "failed", reason: `The node refused the mint: ${answer.reason}` });
           return;
         }
-        await waitForFaucet(tip.hash, attempt);
+        await waitForFaucet(head.hash, attempt);
       }
     } catch (error) {
       setStep({ kind: "failed", reason: errorText(error) });
@@ -183,21 +163,21 @@ export function MintSheet(props: MintSheetProps) {
         {step.kind === "form" && (
           <>
             <div className="field">
-              <label htmlFor="mint-amount">Amount</label>
+              <label htmlFor="mint-amount">Amount (STRK)</label>
               <input
                 id="mint-amount"
                 value={amountText}
                 onChange={(event) => setAmountText(event.target.value)}
-                inputMode="numeric"
+                inputMode="decimal"
                 autoComplete="off"
               />
-              <span className="hint">In base units, at most {formatAmount(MAX_MINT_AMOUNT)} at a time.</span>
+              <span className="hint">At most {formatAmount(MAX_MINT_AMOUNT)} at a time.</span>
             </div>
             <dl className="facts">
               <dt>From the faucet</dt>
               <dd>
                 Account {props.faucetIndex}{" "}
-                <span className="mono small">{faucet === undefined ? "…" : shortAddress(faucet.address)}</span>
+                {faucet === undefined ? "…" : <CopyChip explore="account" value={faucet.address} what="faucet address" />}
               </dd>
               <dt className="small">Faucet balance</dt>
               <dd className="small">{faucet?.state === undefined ? "…" : formatAmount(faucet.state.balance)}</dd>
@@ -226,7 +206,7 @@ export function MintSheet(props: MintSheetProps) {
           <>
             {step.sent.answer.kind === "unconfirmed" ? (
               <p className="note">
-                Sent {formatAmount(step.sent.amount)}, but the node&apos;s answer was lost ({step.sent.answer.reason}).
+                The mint of {formatAmount(step.sent.amount)} is unconfirmed ({step.sent.answer.reason}).
                 The wallet asks for its status, and Activity shows whether it lands.
               </p>
             ) : (
@@ -235,7 +215,7 @@ export function MintSheet(props: MintSheetProps) {
                 balance.
               </p>
             )}
-            <p className="small mono">{step.sent.hash}</p>
+            <CopyFull explore="tx" value={step.sent.hash} what="transaction hash" />
             <div className="sheet-actions">
               <button className="btn primary big" onClick={props.onClose}>
                 Done

@@ -10,47 +10,42 @@
 use starknet_pq_p2p::peer::PeerCounts;
 use starknet_pq_pow::compact_target::CompactTarget;
 use std::net::SocketAddr;
-use std::num::NonZeroU64;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use ledger_core::{
-    AccountAuthorization, AccountDefinition, AlertDelays, BLOCK_GAS_LIMIT, DelayBounds,
-    DelayParams, GasEffect, SignerSet, SigningKey, TipCaps, TransactionVersion,
-    WatchtowerWhitelist, action_gas, num_required_signatures,
-};
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
+use starknet_pq_ledger_core::{
+    BLOCK_GAS_LIMIT, DelayParams, FeeParams, GasAmount, GasEffect, GasPrice, RoleLists, SigningKey,
+    TransactionVersion, TripletIndex, action_gas, num_required_signatures,
+};
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::{
-    AccountAtTip, BlockContents, BlockParts, BlockSelector, MissingReleaseList, NodeEvent,
-    NodeHandle, ServiceConfig, SubmitReport, SyncState, TipWithHeader, TxStatus, start,
+    AccountAtHead, BlockContents, BlockParts, BlockReadError, BlockSelector, HeadWithHeader,
+    NodeEvent, NodeHandle, ServiceConfig, SubmitReport, SyncState, TxStatus, start,
 };
 use starknet_pq_net::transport::{NoSessionAuth, dial};
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
-use starknet_pq_p2p::config::{NodeConfig, ProducerConfig};
+use starknet_pq_p2p::config::{GenesisParams, NodeConfig, ProducerConfig};
 use starknet_pq_p2p::hash::{Address, BlockHash, Digest};
 use starknet_pq_p2p::interval_size::IntervalSize;
-use starknet_pq_p2p::merkle::tx_list_root;
-use starknet_pq_p2p::message::{Channel, Handshake, MAX_TX_IDS_PER_REQUEST, Message, TxsReply};
+use starknet_pq_p2p::message::{Channel, Handshake, MAX_TX_HASHES_PER_REQUEST, Message, TxsReply};
 use starknet_pq_p2p::node::{
-    AuxProofRefusal, CandidateRefusal, ConfigAtTip, ExtendProvenChainError, Node, Placement,
-    ProvenTip, Refusal, SubmitOutcome,
+    AuxProofRefusal, CandidateRefusal, ExtendProvenChainError, Node, PolicyStateAtHead,
+    ProvenEndProof, ProvenHead, Refusal, SubmitOutcome,
 };
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::proven_ranges_reply::{ListedRange, RangeListing};
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
-use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
+use starknet_pq_p2p::rules::FixedTargetRules;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{AccountRecord, MemoryStorage, Storage, WriteOp};
 use starknet_pq_p2p::transaction::{
-    Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
+    Action, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers, TxBody,
 };
-use starknet_pq_p2p::tx_list_entry::listed_tx_ids;
-use starknet_pq_p2p::tx_placement::TxPlacement;
+use starknet_pq_p2p::tx_list_entry::listed_tx_hashes;
 use starknet_pq_p2p::units::{Height, NetworkId, ProtocolVersion};
-use starknet_pq_p2p::waiting::WaitingLimits;
 use starknet_pq_pow::aux_pow::{AuxPow, AuxPowError, ChainId};
 use starknet_pq_pow::bitcoin_job::BitcoinJob;
 use starknet_pq_pow::work::Work;
@@ -59,42 +54,28 @@ const NETWORK: NetworkId = NetworkId(7);
 const WAIT: Duration = Duration::from_secs(20);
 /// The key of the account the genesis state funds.
 static PAYER: LazyLock<SigningKey> = LazyLock::new(|| SigningKey::slh_blake2s_128s(&[1; 48]));
-const PAYER_FUNDS: u128 = 1_000_000_000;
+const PAYER_FUNDS: Amount = Amount(1_000_000_000);
 
 fn payer_address() -> Address {
     PAYER.address()
 }
 const REWARD: u128 = 1_000_000;
 
+/// The genesis header every node of the test's network stores: what a node picks for itself
+/// does not change it.
 fn genesis() -> BlockHeader {
-    BlockHeader {
-        parent_hash: BlockHash::default(),
-        tx_list_commitment: tx_list_root(&[]),
-        release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-        gas: 0,
-        base_price: 1,
-        reward_address: Address::default(),
+    node_config(true, false).genesis_header()
+}
+
+fn genesis_params() -> GenesisParams {
+    GenesisParams {
         timestamp: 1_700_000_000,
         difficulty_target: CompactTarget::EASIEST,
     }
 }
 
-/// The delay parameters of the test network; no rule a node runs reads them yet.
 fn delay_params() -> DelayParams {
-    let alert_delays = AlertDelays::new(&[86_400, 172_800, 604_800])
-        .expect("each step is at least a second and longer than the one before");
-    DelayParams::new(
-        DelayBounds::new(60, 604_800, 31_536_000, 31_536_000, 60)
-            .expect("the bounds are in order, and the grid is within the shortest delay"),
-        alert_delays,
-        WatchtowerWhitelist::EMPTY,
-        TipCaps {
-            max_config_change_tip: Amount(1_000),
-            max_alert_tip: Amount(1_000),
-        },
-        BLOCK_GAS_LIMIT,
-    )
-    .expect("a full block covers the heaviest delayed transfer")
+    DelayParams::new(BLOCK_GAS_LIMIT).expect("a full block covers the heaviest delayed transfer")
 }
 
 fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
@@ -103,10 +84,11 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
         relay_txs,
         min_version: ProtocolVersion::V1,
         max_version: ProtocolVersion::V1,
-        genesis: genesis(),
+        genesis: genesis_params(),
         genesis_accounts: vec![(payer_address(), PAYER_FUNDS)],
         signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-        block_gas_limit: 10_000_000,
+        block_gas_limit: GasAmount(10_000_000),
+        fee_params: FeeParams::new(GasPrice(1), GasPrice(1_000)).unwrap(),
         delay_params: delay_params(),
         max_txs_per_block: 64,
         max_headers_per_reply: 100,
@@ -124,10 +106,6 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
         },
         pool_tx_ttl_secs: 3_600,
         replace_bump_percent: 10,
-        waiting_limits: WaitingLimits {
-            max_txs: 100,
-            ttl_secs: 60,
-        },
         account_cache_size: 1_024,
         ban_duration_secs: 3_600,
         request_timeout_secs: 5,
@@ -135,13 +113,13 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
         invalid_cache_size: 64,
         known_inventory_size: 256,
         producer: producer.then_some(ProducerConfig {
-            reward_address: Address::from([1; 32]),
             maturity_secs: 0,
             rebuild_interval_secs: 1,
             candidate_refresh: CandidateRefreshSecs::new(30).unwrap(),
             candidate_cap: CandidateCap::DEFAULT,
         }),
         replace_proven_signatures: false,
+        checkpoint_cap: None,
     }
 }
 
@@ -149,8 +127,7 @@ fn rules() -> FixedTargetRules {
     FixedTargetRules {
         chain_id: ChainId(0x5350),
         target: CompactTarget::EASIEST,
-        base_price: BasePriceRule::constant(NonZeroU64::MIN),
-        reward: REWARD,
+        reward: Amount(REWARD),
     }
 }
 
@@ -160,7 +137,8 @@ async fn spawn_node(relay_txs: bool, producer: bool) -> NodeHandle {
         MemoryStorage::new(),
         rules(),
         now_secs(),
-    );
+    )
+    .unwrap();
     serve(node).await
 }
 
@@ -181,51 +159,48 @@ async fn serve(node: Node<MemoryStorage, FixedTargetRules>) -> NodeHandle {
     handle
 }
 
-/// A body of the funded account paying `amount` to `to` with a `priority` per unit of gas,
-/// under a price that leaves room for all of it at a base price up to 2.
-fn payment_body(nonce: u64, priority: u128, to: Address, amount: u128) -> ActionBody {
-    ActionBody {
+fn payment_body(nonce: u64, price: u128, to: Address, amount: u128) -> TxBody {
+    TxBody {
         version: TransactionVersion::V1,
-        network: NETWORK,
         sender: payer_address(),
         nonce: Nonce(nonce),
-        price: Amount(2 + priority),
-        priority: Amount(priority),
-        signer_set: SignerSet::Owner,
-        action: Action::Transfers(
-            Transfers::new(vec![Transfer {
+        price: GasPrice(price),
+        action: Action::Transfer {
+            triplet_index: TripletIndex::new(0).unwrap(),
+            transfers: Transfers::new(vec![Transfer {
                 recipient: to,
                 amount: Amount(amount),
             }])
             .unwrap(),
-        ),
+        },
+        metadata: None,
     }
 }
 
 /// `body` signed by the funded account.
-fn signed(body: ActionBody) -> Transaction {
-    let owner = PAYER.authorize_tx(&body.action_hash()).unwrap();
-    Transaction::Action {
-        body: Box::new(body),
-        authorization: AccountAuthorization::Owner(owner),
+fn signed(body: TxBody) -> Transaction {
+    let owner = PAYER.authorize_tx(&body.tx_hash(NETWORK)).unwrap();
+    Transaction {
+        body,
+        authorization: RoleLists::from_single_signers(Some(owner), None),
     }
 }
 
 /// The gas of `transaction`, a payment of the funded account, where its recipient has no
 /// record yet.
-fn gas_creating_a_record(transaction: &Transaction) -> u64 {
-    let body = transaction.action_body();
-    let Action::Transfers(transfers) = &body.action else {
+fn gas_creating_a_record(transaction: &Transaction) -> GasAmount {
+    let body = &transaction.body;
+    let Action::Transfer { transfers, .. } = &body.action else {
         panic!("a payment");
     };
     action_gas(
         body,
-        num_required_signatures(Some(&AccountDefinition::initial(payer_address())), None),
+        num_required_signatures(&transaction.authorization),
         GasEffect::pays(transfers, |_| false),
     )
 }
 
-/// The funded account pays `amount` to `to` at a priority of 2 per unit of gas.
+/// The funded account pays `amount` to `to` at a price of 2 per unit of gas.
 fn payment(nonce: u64, to: Address, amount: u128) -> Transaction {
     signed(payment_body(nonce, 2, to, amount))
 }
@@ -263,7 +238,6 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     let pool_node = spawn_node(true, false).await;
     let observer = spawn_node(false, false).await;
     let producer_addr = producer.local_addr().unwrap();
-    let mut producer_events = producer.subscribe();
 
     pool_node.add_candidate(producer_addr).await.unwrap();
     observer.add_candidate(producer_addr).await.unwrap();
@@ -294,52 +268,50 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     let payee = Address::from([9; 32]);
     let tx = payment(0, payee, 100);
     // The payee has no record: the transfer creates it.
-    let gas = u128::from(gas_creating_a_record(&tx));
-    let tx_id = tx.tx_hash();
+    let gas = u128::from(gas_creating_a_record(&tx).0);
+    let tx_hash = tx.tx_hash(NETWORK);
     assert_eq!(
         producer.submit_transaction(tx.clone()).await.unwrap(),
-        SubmitOutcome::Placed(Placement::Pool)
+        SubmitOutcome::Pool
     );
     wait_for("transaction relay", || async {
-        pool_node.has_tx(tx_id).await.unwrap()
+        pool_node.has_tx(tx_hash).await.unwrap()
     })
     .await;
     assert_eq!(pool_node.pool_size().await.unwrap(), 1);
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!observer.has_tx(tx_id).await.unwrap());
+    assert!(!observer.has_tx(tx_hash).await.unwrap());
 
     // An account has a single live transaction: the sender's next one is refused until the
     // first is included, and so is a cheaper one with the same nonce.
     let next = payment(1, payee, 5);
-    let next_id = next.tx_hash();
+    let next_hash = next.tx_hash(NETWORK);
     assert_eq!(
         producer.submit_transaction(next.clone()).await.unwrap(),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::NonceAhead))
+        SubmitOutcome::Refused(Refusal::NonceTooHigh)
     );
     let cheaper = signed(payment_body(0, 1, payee, 7));
     assert_eq!(
         producer.submit_transaction(cheaper).await.unwrap(),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::MarginNotMet))
+        SubmitOutcome::Refused(Refusal::ReplacementUnderpriced)
     );
-    assert_eq!(producer.waiting_size().await.unwrap(), 0);
 
-    // The producer's template picks the transaction up; a proof of work for a candidate of it
-    // (every AuxPoW meets the easiest target) yields a block announced to both peers, which
-    // validate and apply it.
-    let template = loop {
-        match producer_events.recv().await.unwrap() {
-            NodeEvent::Template(Some(template))
-                if listed_tx_ids(&template.tx_list) == vec![tx_id] =>
-            {
-                break template;
-            }
-            _ => {}
-        }
-    };
-    // The candidate that pays the configured address is the template's block, as the template
-    // stands when the call is answered: a later second may have stamped it anew.
+    wait_for("a template containing the payment", || async {
+        producer
+            .template()
+            .await
+            .unwrap()
+            .is_some_and(|template| listed_tx_hashes(&template.tx_list) == [tx_hash])
+    })
+    .await;
+    let template = producer.template().await.unwrap().unwrap();
+    assert_eq!(listed_tx_hashes(&template.tx_list), vec![tx_hash]);
+
+    // The candidate that pays an address is the template's block for that address, as the
+    // template stands when the call is answered: a later second may have stamped it anew.
+    let reward_address = Address::from([1; 32]);
     let candidate = producer
-        .candidate_for(template.header.reward_address)
+        .candidate_for(reward_address)
         .await
         .unwrap()
         .unwrap();
@@ -348,7 +320,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
         mined,
         BlockHeader {
             timestamp: mined.timestamp,
-            ..template.header
+            ..template.header(reward_address)
         }
     );
     let aux_pow = easiest_aux_pow(&mined);
@@ -358,7 +330,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
         .unwrap()
         .unwrap();
     assert_eq!(block_hash, candidate.block_hash);
-    assert_eq!(producer.tip().await.unwrap().hash, block_hash);
+    assert_eq!(producer.head().await.unwrap().hash, block_hash);
     let stored = producer.header(block_hash).await.unwrap().unwrap();
     assert_eq!(stored.height, Height(1));
     assert_eq!(stored.header, mined);
@@ -384,19 +356,17 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
         None
     );
     wait_for("block relay", || async {
-        pool_node.tip().await.unwrap().hash == block_hash
-            && observer.tip().await.unwrap().hash == block_hash
+        pool_node.head().await.unwrap().hash == block_hash
+            && observer.head().await.unwrap().hash == block_hash
     })
     .await;
     // The observer fetched the transaction to validate the block (design §2.8, "a node
     // without a pool"). Every node reached the same state by applying the block.
-    assert!(observer.has_tx(tx_id).await.unwrap());
+    assert!(observer.has_tx(tx_hash).await.unwrap());
     for node in [&producer, &pool_node, &observer] {
         assert_eq!(*node.account(payee).await.unwrap().balance, 100);
         let payer = node.account(payer_address()).await.unwrap();
-        // The gas at the base price of 1 is burned; the gas at the priority of 2 goes to the
-        // producer, with the block reward.
-        assert_eq!(*payer.balance, PAYER_FUNDS - 100 - 3 * gas);
+        assert_eq!(*payer.balance, *PAYER_FUNDS - 100 - 2 * gas);
         assert_eq!(*payer.nonce, 1);
         let producer_account = node.account(Address::from([1; 32])).await.unwrap();
         assert_eq!(*producer_account.balance, REWARD + 2 * gas);
@@ -409,17 +379,15 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     // The block took the transaction out of the pools and used its nonce. Now the wallet sends
     // the next nonce, which is relayed like the first.
     assert_eq!(producer.pool_size().await.unwrap(), 0);
-    assert_eq!(producer.waiting_size().await.unwrap(), 0);
     assert_eq!(
         producer.submit_transaction(next).await.unwrap(),
-        SubmitOutcome::Placed(Placement::Pool)
+        SubmitOutcome::Pool
     );
     wait_for("the next nonce in the pools", || async {
-        pool_node.has_tx(next_id).await.unwrap()
+        pool_node.has_tx(next_hash).await.unwrap()
     })
     .await;
     assert_eq!(producer.pool_size().await.unwrap(), 1);
-    assert_eq!(producer.waiting_size().await.unwrap(), 0);
     assert_eq!(pool_node.pool_size().await.unwrap(), 1);
 
     // A node joining later learns the chain from the producer: headers first, then the
@@ -427,10 +395,10 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     let late = spawn_node(true, false).await;
     late.add_candidate(producer_addr).await.unwrap();
     wait_for("late sync", || async {
-        late.tip().await.unwrap().hash == block_hash
+        late.head().await.unwrap().hash == block_hash
     })
     .await;
-    assert!(late.has_tx(tx_id).await.unwrap());
+    assert!(late.has_tx(tx_hash).await.unwrap());
     assert_eq!(*late.account(payee).await.unwrap().balance, 100);
 
     let metrics = producer.metrics().await.unwrap();
@@ -478,7 +446,7 @@ async fn other_network_peers_are_dropped_after_the_handshake() {
         .as_secs();
     let mut stranger_config = node_config(true, false);
     stranger_config.network = NetworkId(8);
-    let stranger = Node::new(stranger_config, MemoryStorage::new(), rules(), now);
+    let stranger = Node::new(stranger_config, MemoryStorage::new(), rules(), now).unwrap();
     // The stranger speaks on our transport network id but claims another in its handshake.
     let (stranger_handle, _task) =
         start(stranger, ServiceConfig::new(NETWORK, None), NoSessionAuth)
@@ -523,10 +491,10 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
     const NUM_REQUESTS: u64 = 300;
     let node = spawn_node(true, false).await;
     let tx = payment(0, Address::from([9; 32]), 100);
-    let tx_id = tx.tx_hash();
+    let tx_hash = tx.tx_hash(NETWORK);
     assert_eq!(
         node.submit_transaction(tx.clone()).await.unwrap(),
-        SubmitOutcome::Placed(Placement::Pool)
+        SubmitOutcome::Pool
     );
 
     let link = dial(node.local_addr().unwrap(), NETWORK, WAIT)
@@ -538,13 +506,13 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
         version: ProtocolVersion::V1,
         network: NETWORK,
         relay_txs: false,
-        tip: genesis_hash,
+        head: genesis_hash,
         work: Work::default(),
     });
     write_message(&mut control, &handshake).await.unwrap();
     // Each reply carries the transaction as many times as a request can name it, so the
     // replies together are far more than the sockets buffer.
-    let request = Message::GetTxs(vec![tx_id; MAX_TX_IDS_PER_REQUEST]);
+    let request = Message::GetTxs(vec![tx_hash; MAX_TX_HASHES_PER_REQUEST]);
     let requests = tokio::spawn(async move {
         for _ in 0..NUM_REQUESTS {
             write_message(&mut control, &request).await.unwrap();
@@ -568,7 +536,7 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
     .await;
 
     let expected_reply = Message::Txs(TxsReply {
-        txs: vec![tx; MAX_TX_IDS_PER_REQUEST],
+        txs: vec![tx; MAX_TX_HASHES_PER_REQUEST],
         not_found: vec![],
     });
     for num_read in 0..NUM_REQUESTS {
@@ -597,80 +565,77 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
 }
 
 /// The reads a process outside the node asks through the handle, as the JSON-RPC API does:
-/// each answers in one turn of the service, so what it returns belongs to one tip, and a
-/// refused submission comes back with the sender's account of the turn that refused it.
+/// each answers in one turn of the service, so what it returns belongs to one head, and a
+/// refusal carries the nonce and pool slot observed when the node made its decision.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
+async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
     let node = spawn_node(true, false).await;
     let payer = payer_address();
     let recipient = Address(Digest([7; 32]));
-    let genesis_tip = node.tip().await.unwrap();
-    assert_eq!(genesis_tip.height, Height::GENESIS);
+    let genesis_head = node.head().await.unwrap();
+    assert_eq!(genesis_head.height, Height::GENESIS);
 
-    // Before anything is sent: the funded record, no pool transaction, nothing to catch up on.
-    let funded = AccountAtTip {
-        tip: genesis_tip,
+    // Before submission the account is funded and the node is caught up.
+    let funded = AccountAtHead {
+        head: genesis_head,
         record: AccountRecord {
-            balance: Amount(PAYER_FUNDS),
+            balance: PAYER_FUNDS,
             ..AccountRecord::default()
         },
-        config: Ok(ConfigAtTip::initial(payer, genesis().timestamp)),
-        pool_tx: None,
+        policy_state: PolicyStateAtHead::default(),
     };
-    assert_eq!(node.account_at_tip(payer).await.unwrap(), funded);
+    assert_eq!(node.account_at_head(payer).await.unwrap(), funded);
     assert_eq!(
         node.sync_state().await.unwrap(),
         SyncState {
-            tip_height: Height::GENESIS,
+            head_height: Height::GENESIS,
             synced: true,
-            tip_is_best_stored_block: true,
+            head_is_best_stored_block: true,
+            has_pool_peer: false,
             num_peers: 0,
         }
     );
     assert_eq!(
-        node.tip_with_header().await.unwrap(),
-        Some(TipWithHeader {
-            tip: genesis_tip,
+        node.head_with_header().await.unwrap(),
+        Some(HeadWithHeader {
+            head: genesis_head,
             header: genesis(),
-            next_base_price: 1,
         })
     );
 
-    // Pooled: the report's account already names it.
+    // The submission sees the local pool. The canonical account stays unchanged.
     let first = payment(0, recipient, 100);
-    let first_id = first.tx_hash();
-    let pooled = AccountAtTip {
-        pool_tx: Some(first_id),
-        ..funded.clone()
-    };
+    let first_hash = first.tx_hash(NETWORK);
     assert_eq!(
         node.submit_transaction_reporting(first).await.unwrap(),
         SubmitReport {
-            outcome: SubmitOutcome::Placed(Placement::Pool),
-            sender_account: pooled.clone(),
+            outcome: SubmitOutcome::Pool,
+            expected_nonce: Nonce(0),
+            pool_tx: Some(first_hash),
         }
     );
     assert_eq!(
-        node.tx_status(first_id).await.unwrap(),
+        node.tx_status(first_hash).await.unwrap(),
         TxStatus {
-            tip: genesis_tip,
-            placement: TxPlacement::Pool {
-                price_below_base: false
-            },
+            head: genesis_head,
+            inclusion: None,
             delayed: Ok(None),
         }
     );
+
+    assert_eq!(node.account_at_head(payer).await.unwrap(), funded);
 
     // Refused: another transaction at the same nonce that pays no more, then the next nonce
     // before this one is included. Each report carries the pool transaction and the nonce the
     // refusal was decided against.
     let rival = payment(0, recipient, 101);
-    let rival_id = rival.tx_hash();
+    let rival_hash = rival.tx_hash(NETWORK);
     assert_eq!(
         node.submit_transaction_reporting(rival).await.unwrap(),
         SubmitReport {
-            outcome: SubmitOutcome::Placed(Placement::Refused(Refusal::MarginNotMet)),
-            sender_account: pooled.clone(),
+            outcome: SubmitOutcome::Refused(Refusal::ReplacementUnderpriced),
+            expected_nonce: Nonce(0),
+            pool_tx: Some(first_hash),
         }
     );
     assert_eq!(
@@ -678,29 +643,26 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
             .await
             .unwrap(),
         SubmitReport {
-            outcome: SubmitOutcome::Placed(Placement::Refused(Refusal::NonceAhead)),
-            sender_account: pooled,
+            outcome: SubmitOutcome::Refused(Refusal::NonceTooHigh),
+            expected_nonce: Nonce(0),
+            pool_tx: Some(first_hash),
         }
     );
-    assert_eq!(
-        node.tx_status(rival_id).await.unwrap().placement,
-        TxPlacement::Unknown
-    );
+    assert_eq!(node.tx_status(rival_hash).await.unwrap().inclusion, None);
 
     // Blocks: the genesis block by each way of naming it, with and without its bodies and its
-    // list of releases, which is empty: genesis has no release phase. Nothing above the tip
+    // list of releases, which is empty: genesis has no release phase. Nothing above the head
     // or under an unknown hash.
     let genesis_block = BlockContents {
-        hash: genesis_tip.hash,
-        stored: node.header(genesis_tip.hash).await.unwrap().unwrap(),
+        hash: genesis_head.hash,
+        stored: node.header(genesis_head.hash).await.unwrap().unwrap(),
         tx_list: vec![],
         bodies: None,
-        transfer_effects: None,
-        releases: Ok(None),
+        releases: None,
     };
     for selector in [
-        BlockSelector::Tip,
-        BlockSelector::Hash(genesis_tip.hash),
+        BlockSelector::Head,
+        BlockSelector::Hash(genesis_head.hash),
         BlockSelector::Height(Height::GENESIS),
     ] {
         assert_eq!(
@@ -715,6 +677,7 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
                 selector,
                 BlockParts {
                     bodies: true,
+                    raw: false,
                     releases: false,
                 }
             )
@@ -722,7 +685,6 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
             .unwrap(),
             Some(BlockContents {
                 bodies: Some(vec![]),
-                transfer_effects: Some(vec![]),
                 ..genesis_block.clone()
             }),
             "{selector:?} with bodies"
@@ -732,13 +694,14 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
                 selector,
                 BlockParts {
                     bodies: false,
+                    raw: false,
                     releases: true,
                 }
             )
             .await
             .unwrap(),
             Some(BlockContents {
-                releases: Ok(Some(vec![])),
+                releases: Some(vec![]),
                 ..genesis_block.clone()
             }),
             "{selector:?} with releases"
@@ -753,6 +716,7 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
                 selector,
                 BlockParts {
                     bodies: true,
+                    raw: false,
                     releases: true,
                 }
             )
@@ -792,12 +756,12 @@ impl ProofVerifier for RefusingVerifier {
 async fn a_listing_given_to_the_handle_is_the_node_s_to_check_once_it_has_a_verifier() {
     let node = spawn_node(false, false).await;
     let genesis_hash = genesis().hash();
-    let at_genesis = ProvenTip {
+    let at_genesis = ProvenHead {
         end: genesis_hash,
         end_height: Height(0),
         since_checkpoint: IntervalSize::EMPTY,
     };
-    assert_eq!(node.proven_tip().await.unwrap(), at_genesis);
+    assert_eq!(node.proven_head().await.unwrap(), at_genesis);
     assert_eq!(node.chain_proof().await.unwrap(), None);
 
     let unknown_block = BlockHash::from([9; 32]);
@@ -843,10 +807,13 @@ async fn a_listing_given_to_the_handle_is_the_node_s_to_check_once_it_has_a_veri
             .unwrap(),
         Err(ExtendProvenChainError::RangeNotOnChain { index: 0 })
     );
-    assert_eq!(node.proven_tip().await.unwrap(), at_genesis);
+    assert_eq!(node.proven_head().await.unwrap(), at_genesis);
     assert_eq!(node.chain_proof().await.unwrap(), None);
     // At genesis there is no chain proof to fold onto, and nothing to go back from.
-    assert_eq!(node.proven_end_proof().await.unwrap(), None);
+    assert_eq!(
+        node.proven_end_proof().await.unwrap(),
+        ProvenEndProof::NotHeld
+    );
     assert_eq!(
         node.rewind_proven_chain_to_last_checkpoint().await.unwrap(),
         at_genesis
@@ -929,13 +896,13 @@ async fn the_service_goes_on_while_a_proof_is_verified_and_the_listing_s_result_
             .expect("the verifier is alive");
         // The verifier holds the proof and has not answered: the service answers meanwhile,
         // and nothing is written.
-        assert_eq!(node.proven_tip().await.unwrap().end, genesis_hash);
-        assert_eq!(node.tip().await.unwrap().hash, block_hash);
+        assert_eq!(node.proven_head().await.unwrap().end, genesis_hash);
+        assert_eq!(node.head().await.unwrap().hash, block_hash);
         assert!(!extending.is_finished());
 
         verdicts_tx.send(verifies).unwrap();
         assert_eq!(extending.await.unwrap().unwrap(), result);
-        assert_eq!(node.proven_tip().await.unwrap().end, proven_end);
+        assert_eq!(node.proven_head().await.unwrap().end, proven_end);
     }
     let counts = node.proof_check_counts();
     assert_eq!((counts.num_verified, counts.num_rejected), (1, 1));
@@ -993,7 +960,7 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
     assert_eq!(candidate.header.reward_address, pool_address);
     assert_eq!(candidate.header.parent_hash, genesis_hash);
     assert_eq!(candidate.height, Height(1));
-    assert_eq!(candidate.credit, REWARD);
+    assert_eq!(*candidate.credit, REWARD);
     assert_eq!(candidate.forgotten, None);
     // The address is answered with the same candidate again.
     assert_eq!(
@@ -1026,9 +993,9 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
             .unwrap(),
         Err(AuxProofRefusal::ProofFails(AuxPowError::WrongAuxRoot))
     );
-    assert_eq!(producer.tip().await.unwrap().hash, genesis_hash);
+    assert_eq!(producer.head().await.unwrap().hash, genesis_hash);
 
-    // The proof makes the block: it is the producer's tip, stored with the proof's AuxPoW.
+    // The proof makes the block: it is the producer's head, stored with the proof's AuxPoW.
     assert_eq!(
         producer
             .aux_proof_submitted(candidate.block_hash, proof.clone())
@@ -1036,19 +1003,19 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
             .unwrap(),
         Ok(candidate.block_hash)
     );
-    assert_eq!(producer.tip().await.unwrap().hash, candidate.block_hash);
+    assert_eq!(producer.head().await.unwrap().hash, candidate.block_hash);
     assert_eq!(
         producer.aux_pow(candidate.block_hash).await.unwrap(),
         Some(aux_pow)
     );
     // The second node takes it, and both credit the pool's address what the call said.
     wait_for("block relay", || async {
-        other.tip().await.unwrap().hash == candidate.block_hash
+        other.head().await.unwrap().hash == candidate.block_hash
     })
     .await;
     for node in [&producer, &other] {
         assert_eq!(
-            *node.account(pool_address).await.unwrap().balance,
+            node.account(pool_address).await.unwrap().balance,
             candidate.credit
         );
         assert_eq!(
@@ -1056,7 +1023,7 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
             0
         );
     }
-    // The candidate went with its tip: the proof again is of no candidate.
+    // The candidate went with its head: the proof again is of no candidate.
     assert_eq!(
         producer
             .aux_proof_submitted(candidate.block_hash, proof)
@@ -1071,8 +1038,7 @@ async fn test_a_block_of_the_current_chain_without_its_list_of_releases_is_a_bro
     // A producer makes a block on genesis without its service, and stores the block's list
     // of releases, which is empty.
     let now = now_secs();
-    let mut node = Node::new(node_config(true, true), MemoryStorage::new(), rules(), now);
-    node.tick(now);
+    let mut node = Node::new(node_config(true, true), MemoryStorage::new(), rules(), now).unwrap();
     let candidate = node
         .candidate_for(Address::from([7; 32]), now)
         .expect("a synced producer has a template");
@@ -1082,23 +1048,23 @@ async fn test_a_block_of_the_current_chain_without_its_list_of_releases_is_a_bro
         .unwrap();
     assert_eq!(node.storage().block_releases(block_hash), Some(vec![]));
 
-    // The seeded break: the list's row goes, and the block stays the tip of a node restarted
+    // The seeded break: the list's row goes, and the block stays the head of a node restarted
     // on the storage.
     let mut storage = node.into_storage();
     storage.write(vec![WriteOp::DeleteBlockReleases { block_hash }]);
-    let node = serve(Node::new(node_config(true, true), storage, rules(), now)).await;
-    assert_eq!(node.tip().await.unwrap().hash, block_hash);
+    let node = serve(Node::new(node_config(true, true), storage, rules(), now).unwrap()).await;
+    assert_eq!(node.head().await.unwrap().hash, block_hash);
 
     // Not asked for, the list is not read; asked for, its absence is the typed error.
     let without = node
-        .block_contents(BlockSelector::Tip, BlockParts::default())
+        .block_contents(BlockSelector::Head, BlockParts::default())
         .await
         .unwrap()
-        .expect("the tip is stored");
-    assert_eq!(without.releases, Ok(None));
+        .expect("the head is stored");
+    assert_eq!(without.releases, None);
     assert_eq!(
         releases_of(&node, block_hash).await,
-        Err(MissingReleaseList { block_hash })
+        Err(BlockReadError::MissingReleaseList(block_hash))
     );
 }
 
@@ -1118,7 +1084,7 @@ async fn test_a_block_that_leaves_the_current_chain_lists_no_releases() {
         .await
         .unwrap();
     wait_for("the reorg to the winner's chain", || async {
-        loser.tip().await.unwrap().hash == second_block
+        loser.head().await.unwrap().hash == second_block
     })
     .await;
     for block_hash in [first_block, second_block] {
@@ -1131,15 +1097,15 @@ async fn test_a_block_that_leaves_the_current_chain_lists_no_releases() {
     assert_eq!(releases_of(&loser, left_block).await, Ok(None));
 }
 
-/// Makes a block on `node`'s tip that pays `reward_address`, as a pool does: a candidate for
+/// Makes a block on `node`'s head that pays `reward_address`, as a pool does: a candidate for
 /// the address, and its proof of work.
 async fn mine_a_block(node: &NodeHandle, reward_address: Address) -> BlockHash {
-    let tip_hash = node.tip().await.unwrap().hash;
-    wait_for("a template on the tip", || async {
+    let head_hash = node.head().await.unwrap().hash;
+    wait_for("a template on the head", || async {
         node.template()
             .await
             .unwrap()
-            .is_some_and(|template| template.header.parent_hash == tip_hash)
+            .is_some_and(|template| template.parent_hash == head_hash)
     })
     .await;
     let candidate = node.candidate_for(reward_address).await.unwrap().unwrap();
@@ -1154,16 +1120,15 @@ async fn mine_a_block(node: &NodeHandle, reward_address: Address) -> BlockHash {
 async fn releases_of(
     node: &NodeHandle,
     block_hash: BlockHash,
-) -> Result<Option<Vec<ReleaseListEntry>>, MissingReleaseList> {
+) -> Result<Option<Vec<ReleaseListEntry>>, BlockReadError> {
     node.block_contents(
         BlockSelector::Hash(block_hash),
         BlockParts {
             bodies: false,
+            raw: false,
             releases: true,
         },
     )
     .await
-    .unwrap()
-    .expect("a stored block")
-    .releases
+    .map(|block| block.expect("a stored block").releases)
 }

@@ -15,7 +15,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use starknet_pq_api::aux_calls::TargetName;
-use starknet_pq_devnet::chain_params::{BLOCK_REWARD, CHAIN_ID, ChainParams, reward_address};
+use starknet_pq_devnet::chain_params::{
+    BLOCK_REWARD, CHAIN_ID, ChainParams, DEFAULT_FEE_PARAMS, reward_address,
+};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch, run};
 use starknet_pq_devnet::mining_rpc_config::MiningRpcConfig;
 use starknet_pq_devnet::rpc_miner::RpcMiner;
@@ -32,9 +34,7 @@ const TEST_DIFFICULTY: u64 = 100_000;
 /// Blocks on the second node's chain before the checks.
 const TARGET_HEIGHT: Height = Height(5);
 const WAIT: Duration = Duration::from_secs(120);
-/// The producer's number, which names the address its own blocks would pay.
-const PRODUCER_ID: u64 = 1;
-/// The number in the miner's address, which is no producer's.
+/// The number in the miner's address.
 const MINER_ADDRESS_ID: u64 = 77;
 
 /// A node of the test's network: a producer with the mining port on when `producer_dir` is
@@ -47,16 +47,13 @@ fn config(peers: Vec<SocketAddr>, producer_dir: Option<PathBuf>) -> DevnetConfig
         params: ChainParams {
             network: NetworkId(49),
             difficulty: TEST_DIFFICULTY,
+            fee_params: DEFAULT_FEE_PARAMS,
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-            num_funded_accounts: 2,
             block_interval_secs: 10,
             difficulty_period_blocks: None,
         },
         relay_txs: true,
-        producer_id: producer_dir.is_some().then_some(PRODUCER_ID),
-        payment_interval: None,
-        split_accounts: false,
-        seed: 5,
+        produce_blocks: producer_dir.is_some(),
         status_interval: Duration::from_secs(1),
         // No deadline: the test stops the producer itself when it is done.
         run_for: None,
@@ -72,30 +69,16 @@ fn config(peers: Vec<SocketAddr>, producer_dir: Option<PathBuf>) -> DevnetConfig
         data_dir: producer_dir,
         metrics_listen: None,
         api_listen: None,
-        tx_simulator_accounts: None,
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
+        checkpoint_cap: None,
     }
 }
 
 /// What the producer printed so far, readable while `run` still writes to it.
 #[derive(Clone, Default)]
 struct Printed(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Printed {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// What starts the line the test writes when the producer's run ends with an error.
-const RUN_FAILED: &str = "run failed: ";
 
 impl Printed {
     /// Everything printed so far.
@@ -127,6 +110,20 @@ impl Printed {
         }
     }
 }
+
+impl Write for Printed {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What starts the line the test writes when the producer's run ends with an error.
+const RUN_FAILED: &str = "run failed: ";
 
 /// Polls `check` until it returns `None`, failing after [`WAIT`] with the step's name and
 /// what `check` last saw.
@@ -182,7 +179,7 @@ async fn a_miner_on_the_mining_port_mines_blocks_a_second_node_accepts_and_is_pa
         printed.text()
     );
     assert_eq!(
-        second_node.handle().tip().await.unwrap().height,
+        second_node.handle().head().await.unwrap().height,
         Height::GENESIS,
         "a block was made with no miner"
     );
@@ -205,7 +202,7 @@ async fn a_miner_on_the_mining_port_mines_blocks_a_second_node_accepts_and_is_pa
     wait_for(
         "the second node's chain at the target height on the miner's accepted proofs",
         || async {
-            let height = second_node.handle().tip().await.unwrap().height;
+            let height = second_node.handle().head().await.unwrap().height;
             (height < TARGET_HEIGHT || miner.status().proofs_accepted < TARGET_HEIGHT.0).then(
                 || {
                     format!(
@@ -230,33 +227,23 @@ async fn a_miner_on_the_mining_port_mines_blocks_a_second_node_accepts_and_is_pa
     drop(miner);
 
     // The miner's address holds the reward of every block of the second node's chain. The
-    // balance and the tip it belongs to are read together, so no wait is needed.
-    let at_tip = second_node
+    // balance and the head it belongs to are read together, so no wait is needed.
+    let at_head = second_node
         .handle()
-        .account_at_tip(miner_address)
+        .account_at_head(miner_address)
         .await
         .unwrap();
     assert_eq!(
-        *at_tip.record.balance,
-        BLOCK_REWARD * u128::from(at_tip.tip.height.0),
+        *at_head.record.balance,
+        *BLOCK_REWARD * u128::from(at_head.head.height.0),
         "the miner's balance at height {}",
-        at_tip.tip.height.0
-    );
-    // And the producer's own address holds nothing: its blocks pay who asked for them.
-    assert_eq!(
-        *second_node
-            .handle()
-            .account(reward_address(PRODUCER_ID))
-            .await
-            .unwrap()
-            .balance,
-        0
+        at_head.head.height.0
     );
 
-    // The second node's chain, from its tip down to genesis: every block pays the miner and
+    // The second node's chain, from its head down to genesis: every block pays the miner and
     // carries an AuxPoW with the work of the block's target.
-    let tip = second_node.handle().tip().await.unwrap();
-    let mut block_hash = tip.hash;
+    let head = second_node.handle().head().await.unwrap();
+    let mut block_hash = head.hash;
     let mut num_blocks = 0u64;
     loop {
         let stored = second_node
@@ -285,8 +272,8 @@ async fn a_miner_on_the_mining_port_mines_blocks_a_second_node_accepts_and_is_pa
         num_blocks += 1;
         block_hash = stored.header.parent_hash;
     }
-    assert_eq!(num_blocks, tip.height.0);
-    assert!(tip.height >= TARGET_HEIGHT);
+    assert_eq!(num_blocks, head.height.0);
+    assert!(head.height >= TARGET_HEIGHT);
 
     second_node.shutdown().await;
     assert!(

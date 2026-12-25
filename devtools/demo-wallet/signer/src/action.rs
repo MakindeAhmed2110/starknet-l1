@@ -1,36 +1,28 @@
-//! An action in the account design's transaction format (`ledger_core::transaction_kinds`,
-//! the API's `action_v1`), built from the wallet's request: transfers, a definition change or an
-//! alert, signed by the signer set the request names. Also its gas and fee as the node
-//! computes them, and its signed canonical encoding, which is what `spq_submitTransaction`
-//! takes.
-//!
-//! Who signs what (`docs/agents/WORKING_DESIGN.md`, item 30): on an account with no guardian
-//! the owner signs everything; on one with a guardian a transfer is signed by both, a config
-//! change by the owner, by both or, as a recovery, by the guardian alone, and an alert by the
-//! owner. This module signs whatever set the request names, so the wallet can send one the
-//! node refuses on purpose.
-//!
+//! A wallet request names the action and which lists sign it (its signing mode). The signed
+//! body selects a policy row. Each key signs the same network-bound hash and joins its role's
+//! list, one key at a time.
+
 use std::fmt;
 
-use ledger_core::transaction::MAX_RECIPIENTS;
-use ledger_core::transaction_kinds::Transaction;
-use ledger_core::{
-    AccountAuthorization, AccountDefinition, Action, ActionBody, Address, AlertLevel, Amount,
-    DelayedTransfer, Encode, GasEffect, MAX_ALERT_LEVEL, NetworkId, Nonce, SignerSet, SigningError,
-    SigningKey, TransactionVersion, Transfer, Transfers, TxHash, action_gas, action_least_gas,
-    action_max_cost, action_max_gas, fee_in_block, max_fee, num_new_recipients,
-    num_required_signatures,
-};
 use serde::{Deserialize, Serialize};
+use starknet_pq_ledger_core::transaction::{
+    MAX_RECIPIENTS, Transaction, TxBodyError, check_recipients, total_amount,
+};
+use starknet_pq_ledger_core::{
+    Action, Address, Amount, BalanceError, BoundedVec, Delay, DelayedTransfer, Encode, GasEffect,
+    GasPrice, MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, Metadata, NetworkId, Nonce, PolicyRef,
+    PublicKey, RoleLists, SignatureScheme, SigningError, SigningKey, TransactionVersion, Transfer,
+    Transfers, TripletIndex, TxBody, TxHash, action_gas, action_least_gas, action_max_gas,
+    balance_after, decode_exact, num_new_recipients, num_required_signatures,
+};
 
 use crate::decimal_amount::{AmountError, parse_amount};
-use crate::definition_fields::{DefinitionFieldError, change_from_view, definition_from_view};
-use crate::hex_bytes::{HexError, parse_address, to_hex};
-use crate::transaction_view::{ChangeView, DefinitionView};
+use crate::hex_bytes::{HexError, parse_address, parse_digest, to_hex};
+use crate::policy_fields::{PolicyFieldError, policy_from_view};
+use crate::transaction_view::PolicyView;
 
-/// What the wallet asks an account to do: the network, the sender's nonce, the two prices per
-/// unit of gas, who signs, and the action. Amounts and prices are decimal strings, addresses
-/// `0x` hex.
+/// An action to sign. Amounts and the price per gas are decimal strings in base units.
+/// Addresses use `0x` hex.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActionRequest {
@@ -39,36 +31,56 @@ pub struct ActionRequest {
     pub network: u64,
     /// The nonce the sender's account is at: the transaction uses it.
     pub nonce: u64,
-    /// The most the transaction pays per unit of gas.
+    /// The signed bid per gas.
     pub price: String,
-    /// The most of `price`, per unit of gas, that goes to the block's producer.
-    pub priority: String,
     /// Who signs: the owner alone, the owner and the guardian, or the guardian alone.
-    pub signer_set: SignerSetName,
+    pub signing_mode: SigningMode,
     /// The account that sends and pays. Absent for the signing key's own account, which is
     /// the sender of every action but a recovery: the guardian signs that for the account it
     /// guards, so a recovery names its sender.
     #[serde(default)]
     pub sender: Option<String>,
     pub action: ActionKindRequest,
+    /// The transaction's metadata, `0x` and 64 hex digits; absent for none.
+    #[serde(default)]
+    pub metadata: Option<String>,
 }
 
-/// A signer set, as the node API names it.
+/// Which lists of signatures an action carries: the owner's, both, or the guardian's alone.
+/// The body carries the triplet index.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum SignerSetName {
+pub enum SigningMode {
     Owner,
     Both,
     Guardian,
 }
 
-impl From<SignerSetName> for SignerSet {
-    fn from(name: SignerSetName) -> Self {
-        match name {
-            SignerSetName::Owner => Self::Owner,
-            SignerSetName::Both => Self::Both,
-            SignerSetName::Guardian => Self::Guardian,
+/// The list of a transaction's signatures a key signs in: the sender list for the account's
+/// own keys, the guardian list for its guardian's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignerRole {
+    Owner,
+    Guardian,
+}
+
+impl SignerRole {
+    /// The most keys that sign in this role's list: [`MAX_LOGICAL_KEYS`] of the account's,
+    /// [`MAX_GUARDIAN_SIGNATURES`] of its guardian's.
+    pub const fn max_signatures(self) -> u16 {
+        match self {
+            Self::Owner => MAX_LOGICAL_KEYS,
+            Self::Guardian => MAX_GUARDIAN_SIGNATURES,
         }
+    }
+}
+
+impl fmt::Display for SignerRole {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Owner => "owner",
+            Self::Guardian => "guardian",
+        })
     }
 }
 
@@ -81,18 +93,23 @@ impl From<SignerSetName> for SignerSet {
     deny_unknown_fields
 )]
 pub enum ActionKindRequest {
-    /// Pays the recipients, in order: at least one and at most `MAX_RECIPIENTS`.
+    /// Pay up to `MAX_RECIPIENTS` recipients in order.
     Transfers {
+        triplet_index: u8,
         transfers: Vec<TransferLine>,
-        /// Whether a transfer may move nothing. The node never includes such a transaction
-        /// (the Amount rule); the wallet sends one only with its checks off, to see the node
-        /// refuse it. Absent means false.
+        /// Exercise the node's rejection of a zero amount with checks off.
         #[serde(default)]
         allow_zero_amounts: bool,
+        /// Exercise the node's rejection of a self-payment with checks off.
+        #[serde(default)]
+        allow_self_transfer: bool,
     },
-    /// Changes the fields of the sender's definition that `change` sets.
-    ChangeDefinition { change: ChangeView },
-    /// Sets the sender's alert level, 0 to 3: what a watchtower sends.
+    /// The selected authorization row and full proposed policy.
+    ChangePolicy {
+        triplet_index: u8,
+        proposed_policy: PolicyView,
+    },
+    /// A watcher sets or clears its own level.
     Alert { level: u8 },
 }
 
@@ -110,8 +127,7 @@ pub struct TransferLine {
 /// Why an [`ActionRequest`] gives no action, or an action cannot be priced or signed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActionError {
-    /// The field named `field` (`price`, `priority`, `balance`, `base price` or `amount of
-    /// transfer <index>`) is not an amount.
+    /// An amount, balance or price is malformed.
     Amount { field: String, error: AmountError },
     /// The sender is not an address.
     Sender(HexError),
@@ -119,36 +135,39 @@ pub enum ActionError {
     RecoveryWithoutSender,
     /// The recipient of transfer `index` is not an address.
     Recipient { index: usize, error: HexError },
+    /// The metadata is not `0x` and 64 hex digits.
+    Metadata(HexError),
     /// A new recipient to price for is not an address.
     NewRecipient(HexError),
     /// The context lists `num_new_recipients` new recipients, above the 16 a body can pay.
     TooManyNewRecipients { num_new_recipients: usize },
     /// The body's sender is not the signing key's own account, and the context does not give
-    /// its definition: a recovery is priced by the definition of the account it recovers.
-    NoSenderDefinition,
-    /// The request names no recipient.
-    NoTransfers,
+    /// its policy: a recovery is priced by the policy of the account it recovers.
+    NoSenderPolicy,
+    /// The signed recipient list violates a body rule.
+    Recipients(TxBodyError),
     /// The request has `num_transfers` transfers, above the 16 a body holds.
     TooManyTransfers { num_transfers: usize },
     /// Transfer `index` moves nothing (the Amount rule), and the request does not allow it.
     ZeroAmount { index: usize },
-    /// An alert level above 3.
+    /// An index above the protocol limit.
+    InvalidTripletIndex,
+    /// The unchecked policy test did not produce a policy decoding error.
+    NotInvalidPolicy,
+    /// An invalid alert level.
     AlertLevel { level: u8 },
-    /// A field of a definition or of a change is malformed.
-    Definition(DefinitionFieldError),
-    /// The change does not apply to the account's config in force: what it gives is not a
-    /// config.
-    ChangeInvalid(DefinitionFieldError),
+    /// A field of a policy or of a change is malformed.
+    Policy(PolicyFieldError),
     /// The total of the amounts, the most the fee can be (the gas times the price), or the
     /// two together do not fit a `u128`.
     Overflow,
-    /// The signer set needs the owner's key, and none was given.
-    NoOwnerKey,
-    /// The signer set needs the guardian's key, and none was given.
-    NoGuardianKey,
-    /// The signer set counts the guardian's signature, and the guardian's definition, which
-    /// says how many it takes, was not given.
-    NoGuardianDefinition,
+    /// The preview counts `count` signatures in the list of `role`, a list the signing mode
+    /// names: none, or more than [`SignerRole::max_signatures`].
+    SignatureCount { role: SignerRole, count: u8 },
+    /// The list of `role` already holds its most signatures.
+    TooManySignatures { role: SignerRole },
+    /// The list of `role` already holds this key's signature.
+    DuplicateSigner { role: SignerRole },
     /// The key could not sign.
     Signing,
 }
@@ -165,38 +184,40 @@ impl fmt::Display for ActionError {
             Self::Recipient { index, error } => {
                 write!(formatter, "recipient of transfer {index}: {error}")
             }
+            Self::Metadata(error) => write!(formatter, "metadata: {error}"),
             Self::NewRecipient(error) => write!(formatter, "new recipient: {error}"),
             Self::TooManyNewRecipients { num_new_recipients } => write!(
                 formatter,
                 "{num_new_recipients} new recipients, above the {MAX_RECIPIENTS} a transaction pays"
             ),
-            Self::NoSenderDefinition => write!(
+            Self::NoSenderPolicy => write!(
                 formatter,
-                "the sender's definition is needed: the sender is not this key's account"
+                "the sender's policy is needed: the sender is not this key's account"
             ),
-            Self::NoTransfers => write!(formatter, "the transfer names no recipient"),
+            Self::Recipients(error) => error.fmt(formatter),
             Self::TooManyTransfers { num_transfers } => write!(
                 formatter,
                 "{num_transfers} transfers, above the {MAX_RECIPIENTS} a transaction holds"
             ),
             Self::ZeroAmount { index } => write!(formatter, "transfer {index} moves nothing"),
-            Self::AlertLevel { level } => {
-                write!(
-                    formatter,
-                    "alert level {level}, above the highest, {MAX_ALERT_LEVEL}"
-                )
-            }
-            Self::Definition(error) => write!(formatter, "{error}"),
-            Self::ChangeInvalid(error) => {
-                write!(formatter, "the change gives no config: {error}")
-            }
+            Self::InvalidTripletIndex => formatter.write_str("invalid triplet index"),
+            Self::NotInvalidPolicy => formatter.write_str("expected an invalid policy change"),
+            Self::AlertLevel { level } => write!(formatter, "invalid alert level {level}"),
+            Self::Policy(error) => write!(formatter, "{error}"),
             Self::Overflow => write!(formatter, "an amount or a fee does not fit 128 bits"),
-            Self::NoOwnerKey => write!(formatter, "the signer set needs the owner's key"),
-            Self::NoGuardianKey => write!(formatter, "the signer set needs the guardian's key"),
-            Self::NoGuardianDefinition => write!(
+            Self::SignatureCount { role, count } => write!(
                 formatter,
-                "the guardian's definition is needed to count its signatures"
+                "{count} {role} signatures: a list that signs holds 1 to {}",
+                role.max_signatures()
             ),
+            Self::TooManySignatures { role } => write!(
+                formatter,
+                "the {role} list already holds its {} signatures",
+                role.max_signatures()
+            ),
+            Self::DuplicateSigner { role } => {
+                write!(formatter, "the {role} list already holds this key")
+            }
             Self::Signing => write!(formatter, "the key could not sign"),
         }
     }
@@ -216,42 +237,66 @@ impl From<SigningError> for ActionError {
 /// # Errors
 ///
 /// An [`ActionError`] for the first field that gives no valid body.
-pub fn action_body(
-    own_address: Address,
-    request: &ActionRequest,
-) -> Result<ActionBody, ActionError> {
-    let signer_set = SignerSet::from(request.signer_set);
+pub fn tx_body(own_address: Address, request: &ActionRequest) -> Result<TxBody, ActionError> {
     let sender = match &request.sender {
         Some(text) => parse_address(text).map_err(ActionError::Sender)?,
-        None if signer_set == SignerSet::Guardian => {
+        None if request.signing_mode == SigningMode::Guardian => {
             return Err(ActionError::RecoveryWithoutSender);
         }
         None => own_address,
     };
-    Ok(ActionBody {
+    let metadata = request
+        .metadata
+        .as_deref()
+        .map(|text| parse_digest(text).map(|digest| Metadata(digest.0)))
+        .transpose()
+        .map_err(ActionError::Metadata)?;
+    Ok(TxBody {
         version: TransactionVersion::V1,
-        network: NetworkId(request.network),
         sender,
         nonce: Nonce(request.nonce),
-        price: Amount(amount_field("price", &request.price)?),
-        priority: Amount(amount_field("priority", &request.priority)?),
-        signer_set,
-        action: action(&request.action)?,
+        price: GasPrice(amount_field("price", &request.price)?),
+        action: action(sender, &request.action)?,
+        metadata,
     })
 }
 
-fn action(request: &ActionKindRequest) -> Result<Action, ActionError> {
+fn action(sender: Address, request: &ActionKindRequest) -> Result<Action, ActionError> {
+    let row = |index| TripletIndex::new(index).ok_or(ActionError::InvalidTripletIndex);
     Ok(match request {
         ActionKindRequest::Transfers {
+            triplet_index,
             transfers,
             allow_zero_amounts,
-        } => Action::Transfers(transfer_list(transfers, *allow_zero_amounts)?),
-        ActionKindRequest::ChangeDefinition { change } => {
-            Action::ChangeDefinition(change_from_view(change).map_err(ActionError::Definition)?)
+            allow_self_transfer,
+        } => {
+            let index = row(*triplet_index)?;
+            let payments = transfer_list(transfers, *allow_zero_amounts)?;
+            match check_recipients(sender, &payments) {
+                Ok(()) => {}
+                Err(TxBodyError::SelfTransfer) if *allow_self_transfer => {}
+                Err(error) => return Err(ActionError::Recipients(error)),
+            }
+            Action::Transfer {
+                triplet_index: index,
+                transfers: payments,
+            }
         }
-        ActionKindRequest::Alert { level } => Action::Alert(
-            AlertLevel::from_number(*level).ok_or(ActionError::AlertLevel { level: *level })?,
-        ),
+        ActionKindRequest::ChangePolicy {
+            triplet_index,
+            proposed_policy,
+        } => Action::ChangePolicy {
+            triplet_index: row(*triplet_index)?,
+            proposed_policy: policy_from_view(proposed_policy).map_err(ActionError::Policy)?,
+        },
+        ActionKindRequest::Alert { level } => {
+            let invalid = ActionError::AlertLevel { level: *level };
+            let value = decode_exact::<Delay>(&[*level]).map_err(|_| invalid.clone())?;
+            if !value.is_alert_level() {
+                return Err(invalid);
+            }
+            Action::Alert { level: value }
+        }
     })
 }
 
@@ -259,9 +304,6 @@ fn transfer_list(
     lines: &[TransferLine],
     allow_zero_amounts: bool,
 ) -> Result<Transfers, ActionError> {
-    if lines.is_empty() {
-        return Err(ActionError::NoTransfers);
-    }
     // The cap before any line is parsed, so a long list from the page costs no parsing.
     if lines.len() > MAX_RECIPIENTS {
         return Err(ActionError::TooManyTransfers {
@@ -288,7 +330,7 @@ fn transfer_list(
     Ok(Transfers::new(transfers).expect("at most MAX_RECIPIENTS transfers, checked above"))
 }
 
-fn amount_field(field: &str, text: &str) -> Result<u128, ActionError> {
+pub(crate) fn amount_field(field: &str, text: &str) -> Result<u128, ActionError> {
     parse_amount(text).map_err(|error| ActionError::Amount {
         field: field.to_owned(),
         error,
@@ -300,27 +342,33 @@ fn amount_field(field: &str, text: &str) -> Result<u128, ActionError> {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PreviewContext {
-    /// The sender's config in force (`spq_getAccount`'s `config.in_force`). Absent, the
+    /// The sender's policy in force (`spq_getAccount`'s `policy_state.in_force`). Absent, the
     /// signing account defaults to its initial single-key policy.
     #[serde(default)]
-    pub definition: Option<DefinitionView>,
-    /// The guardian's own config in force, which says how many signatures it gives; needed
-    /// when the guardian signs.
-    #[serde(default)]
-    pub guardian_definition: Option<DefinitionView>,
+    pub policy: Option<PolicyView>,
     /// The recipients with no account record yet; every other one has a record.
     #[serde(default)]
     pub new_recipients: Vec<String>,
     /// Whether the transfers wait, and pay for their row of the queue: the account's transfer
     /// delay, or an active alert of one of its watchtowers, is above zero. Absent: whether the
-    /// sender's definition has a transfer delay, which leaves out the alerts, which only the
+    /// sender's policy has a transfer delay, which leaves out the alerts, which only the
     /// page reads.
     #[serde(default)]
     pub waits: Option<bool>,
-    /// The base price of the next block, a decimal string.
-    pub base_price: String,
     /// The sender's balance, a decimal string.
     pub balance: String,
+    /// How many of the account's keys sign when the signing mode has the owner sign: the
+    /// owner threshold of the rule, or the watcher threshold of an alert. One when absent.
+    #[serde(default = "one_signature")]
+    pub num_owner_signatures: u8,
+    /// How many of the guardian's keys sign when the signing mode has the guardian sign: its
+    /// threshold as a guardian. One when absent.
+    #[serde(default = "one_signature")]
+    pub num_guardian_signatures: u8,
+}
+
+const fn one_signature() -> u8 {
+    1
 }
 
 /// What an action costs and leaves, as the node computes it. Amounts are decimal strings.
@@ -336,67 +384,60 @@ pub struct ActionPreview {
     pub gas: u64,
     /// The least gas any state charges ([`action_least_gas`]).
     pub least_gas: u64,
-    /// `ledger_core`'s bound on the gas in any state, at the number of signatures the signer
-    /// set counts ([`action_max_gas`]).
+    /// `starknet-pq-ledger-core`'s bound on the gas in any state, at the number of signatures the
+    /// context counts in the lists the signing mode names ([`action_max_gas`]).
     pub max_gas: u64,
     /// The sum of the amounts; "0" for an action that is not one of transfers.
     pub total_amount: String,
-    /// The most the transaction can pay at `gas`, gas times price: what the pool checks the
-    /// balance for, beside the amounts.
+    /// Estimated fee in STRK base units, equal to the estimated gas times the signed price.
+    pub estimated_fee: String,
+    /// Maximum fee in STRK base units for this action and signature count.
     pub max_fee: String,
-    /// The fee in a block at the given base price; `None` when the price is below it, since
-    /// such a block cannot include the transaction.
-    pub fee_at_base_price: Option<String>,
-    /// The part of that fee that is burned: gas times the base price.
-    pub burned_at_base_price: Option<String>,
-    /// The part of that fee that goes to the block's producer.
-    pub tip_at_base_price: Option<String>,
-    /// The balance left after the amounts and the most the fee can be; `None` when the balance
-    /// does not cover them, and the pool refuses the transaction. Transfers that wait take
-    /// the fee now and the amounts at their release, and the balance must cover both now.
+    /// Balance after the estimated fee and any immediate payments.
     pub balance_after: Option<String>,
 }
 
 /// The cost of sending `body` in the state `context` describes, where the sender's
-/// definition defaults to the initial config only for the signing account.
+/// policy defaults to the initial policy only for the signing account, signed by as many keys
+/// in each list the signing mode names as the context counts.
 ///
 /// # Errors
 ///
-/// [`ActionError::Definition`] for a malformed definition in the context,
-/// [`ActionError::NoSenderDefinition`] for a sender other than `own_address`
-/// and a context without its definition, [`ActionError::TooManyNewRecipients`] for more new
+/// [`ActionError::SignatureCount`] for a count of none or above its list's cap in a list the
+/// signing mode names, [`ActionError::Policy`] for a malformed policy in the context,
+/// [`ActionError::NoSenderPolicy`] for a sender other than `own_address`
+/// and a context without its policy, [`ActionError::TooManyNewRecipients`] for more new
 /// recipients than a body holds transfers,
-/// [`ActionError::NoGuardianDefinition`] for a body the guardian signs and a context without
-/// its definition, [`ActionError::ChangeInvalid`] for a change that does not apply to the
-/// definition, [`ActionError::Amount`] or [`ActionError::NewRecipient`] for a malformed field
-/// of the context, and [`ActionError::Overflow`] when the most the fee can be, or its sum
-/// with the amounts, does not fit a `u128`.
+/// [`ActionError::Amount`] or [`ActionError::NewRecipient`] for a malformed field
+/// of the context, and [`ActionError::Overflow`] if the transfer total, maximum fee or
+/// estimated debit does not fit a `u128`.
 pub fn preview_action(
     own_address: Address,
-    body: &ActionBody,
+    body: &TxBody,
+    signing_mode: SigningMode,
     context: &PreviewContext,
 ) -> Result<ActionPreview, ActionError> {
-    let definition = match &context.definition {
-        Some(view) => definition_from_view(view).map_err(ActionError::Definition)?,
-        None if body.sender == own_address => AccountDefinition::initial(own_address),
-        None => return Err(ActionError::NoSenderDefinition),
+    let policy = context
+        .policy
+        .as_ref()
+        .map(policy_from_view)
+        .transpose()
+        .map_err(ActionError::Policy)?;
+    if body.sender != own_address && policy.is_none() {
+        return Err(ActionError::NoSenderPolicy);
+    }
+    let active = policy
+        .as_ref()
+        .map_or(PolicyRef::Initial, PolicyRef::Stored);
+    let num_owner = match signing_mode {
+        SigningMode::Owner | SigningMode::Both => Some(context.num_owner_signatures),
+        SigningMode::Guardian => None,
     };
-    let guardian_definition = match body.signer_set {
-        SignerSet::Owner => None,
-        SignerSet::Both | SignerSet::Guardian => Some(
-            definition_from_view(
-                context
-                    .guardian_definition
-                    .as_ref()
-                    .ok_or(ActionError::NoGuardianDefinition)?,
-            )
-            .map_err(ActionError::Definition)?,
-        ),
+    let num_guardian = match signing_mode {
+        SigningMode::Both | SigningMode::Guardian => Some(context.num_guardian_signatures),
+        SigningMode::Owner => None,
     };
-    // The guardian alone signs a recovery, and the account's threshold counts for no key.
-    let owner_definition = (body.signer_set != SignerSet::Guardian).then_some(&definition);
-    let num_signatures = num_required_signatures(owner_definition, guardian_definition.as_ref());
-    // Capped before parsing: the list comes from the page.
+    let num_signatures = num_required_signatures(&counted_signers(num_owner, num_guardian)?);
     let num_listed = context.new_recipients.len();
     if num_listed > MAX_RECIPIENTS {
         return Err(ActionError::TooManyNewRecipients {
@@ -409,12 +450,20 @@ pub fn preview_action(
         .map(|text| parse_address(text).map_err(ActionError::NewRecipient))
         .collect::<Result<Vec<_>, _>>()?;
     let record_exists = |recipient: &Address| !new_recipients.contains(recipient);
-    let waits = matches!(body.action, Action::Transfers(_))
-        && context
-            .waits
-            .unwrap_or(definition.transfer_delay_seconds() > 0);
+    let waits = match &body.action {
+        Action::Transfer {
+            triplet_index: index,
+            ..
+        } => context.waits.unwrap_or_else(|| {
+            active
+                .transfer_triplets()
+                .get(usize::from(index.get()))
+                .is_some_and(|row| row.delay() != Delay::Zero)
+        }),
+        _ => false,
+    };
     let effect = match &body.action {
-        Action::Transfers(transfers) if waits => {
+        Action::Transfer { transfers, .. } if waits => {
             let num_records_paid_for = num_new_recipients(transfers.as_slice(), record_exists);
             let delayed_transfer = DelayedTransfer::new(
                 TxHash::default(),
@@ -428,59 +477,87 @@ pub fn preview_action(
             .expect("the new recipients of a list of transfers are no more than its transfers");
             GasEffect::delays(&delayed_transfer)
         }
-        Action::Transfers(transfers) => GasEffect::pays(transfers, record_exists),
-        Action::ChangeDefinition(change) => {
-            GasEffect::writes(&definition.with_change(change).map_err(|error| {
-                ActionError::ChangeInvalid(DefinitionFieldError::Definition(error))
-            })?)
-        }
-        Action::Alert(_) => GasEffect::NOTHING,
+        Action::Transfer { transfers, .. } => GasEffect::pays(transfers, record_exists),
+        Action::ChangePolicy {
+            proposed_policy: policy,
+            ..
+        } => GasEffect::writes(policy),
+        Action::Alert { .. } => GasEffect::NOTHING,
     };
     let gas = action_gas(body, num_signatures, effect);
-    let base_price = amount_field("base price", &context.base_price)?;
     let balance = amount_field("balance", &context.balance)?;
-    let most_fee = max_fee(gas, body.price).ok_or(ActionError::Overflow)?;
-    // The amounts and the most the fee can be: what the pool holds the balance to.
-    let max_cost = action_max_cost(body, gas).ok_or(ActionError::Overflow)?;
-    let total_amount = max_cost
-        .checked_sub(*most_fee)
-        .expect("the most an action costs is its amounts plus the most its fee can be");
-    let fee_at_base = fee_in_block(gas, body.price, body.priority, base_price);
-    // A fee in the block is `gas` times the base price and the priority fee per gas, so the
-    // burned part fits whenever the fee does, and the tip is what is left of it.
-    let burned = fee_at_base.map(|_| {
-        u128::from(gas)
-            .checked_mul(base_price)
-            .expect("gas times the base price is at most the fee in the block, which fits")
-    });
-    let tip = fee_at_base.zip(burned).map(|(fee, burned)| {
-        fee.checked_sub(burned)
-            .expect("the fee in the block is at least gas times the base price")
-    });
+    let fee = gas.checked_mul(body.price).ok_or(ActionError::Overflow)?;
+    let max_gas = action_max_gas(body, num_signatures);
+    let max_fee = max_gas
+        .checked_mul(body.price)
+        .ok_or(ActionError::Overflow)?;
+    let amount = match &body.action {
+        Action::Transfer { transfers, .. } => {
+            total_amount(transfers.as_slice()).ok_or(ActionError::Overflow)?
+        }
+        _ => Amount(0),
+    };
+    let due_now = if waits { Amount(0) } else { amount };
+    let remaining = match balance_after(Amount(balance), due_now, fee) {
+        Ok(left) => Some(left.to_string()),
+        Err(BalanceError::NotCovered) => None,
+        Err(BalanceError::Overflow) => return Err(ActionError::Overflow),
+    };
     Ok(ActionPreview {
         waits,
         body_bytes: body.encoded_len(),
-        gas,
-        least_gas: action_least_gas(body),
-        max_gas: action_max_gas(body, num_signatures),
-        total_amount: total_amount.to_string(),
-        max_fee: most_fee.to_string(),
-        fee_at_base_price: fee_at_base.map(|fee| fee.to_string()),
-        burned_at_base_price: burned.map(|burned| burned.to_string()),
-        tip_at_base_price: tip.map(|tip| tip.to_string()),
-        // A balance that does not cover the action is an answer, shown as no balance after it.
-        balance_after: balance.checked_sub(*max_cost).map(|left| left.to_string()),
+        gas: gas.0,
+        least_gas: action_least_gas(body).0,
+        max_gas: max_gas.0,
+        total_amount: amount.to_string(),
+        estimated_fee: fee.to_string(),
+        max_fee: max_fee.to_string(),
+        balance_after: remaining,
     })
 }
 
-/// A signed action, ready for `spq_submitTransaction`.
+/// Signer lists of `num_owner` and `num_guardian` keys, `None` for a list the signing mode
+/// leaves out. Gas counts a transaction's signatures and reads nothing else of them
+/// ([`num_required_signatures`]), so distinct placeholder keys stand for the keys that will
+/// sign, which a preview does not know.
+fn counted_signers(
+    num_owner: Option<u8>,
+    num_guardian: Option<u8>,
+) -> Result<RoleLists<PublicKey>, ActionError> {
+    fn placeholders<const MAX: u16>(
+        role: SignerRole,
+        count: Option<u8>,
+    ) -> Result<BoundedVec<PublicKey, MAX>, ActionError> {
+        let count = match count {
+            None => 0,
+            Some(count) if count == 0 || u16::from(count) > MAX => {
+                return Err(ActionError::SignatureCount { role, count });
+            }
+            Some(count) => count,
+        };
+        let [scheme, ..] = SignatureScheme::ALL;
+        let keys = (0..count)
+            .map(|index| {
+                PublicKey::new(scheme, &vec![index; scheme.public_key_bytes()])
+                    .expect("a key of the scheme's length")
+            })
+            .collect();
+        Ok(BoundedVec::new(keys).expect("at most MAX keys, checked above"))
+    }
+    Ok(RoleLists::new(
+        placeholders(SignerRole::Owner, num_owner)?,
+        placeholders(SignerRole::Guardian, num_guardian)?,
+    )
+    .expect("distinct placeholder keys, in increasing order"))
+}
+
+/// A signed transaction, ready for `spq_submitTransaction`.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SignedAction {
-    /// The transaction's hash, `0x` hex: the hash of its body under the action's tag.
+    /// The transaction's hash, `0x` hex: the hash of the network's ID and its body, under the transaction hash's tag.
     pub hash: String,
-    /// The transaction's canonical encoding, `0x` hex: the kind byte, the body, then the
-    /// authorization.
+    /// The transaction's canonical encoding, `0x` hex: the body, then the authorization.
     pub raw: String,
     /// Bytes of the encoded body.
     pub body_bytes: usize,
@@ -488,42 +565,75 @@ pub struct SignedAction {
     pub transaction_bytes: usize,
 }
 
-/// `body` signed by the keys its signer set names: `owner_key` for the owner's signature and
-/// `guardian_key` for the guardian's. A key the set does not name is not used. For the node to
-/// take it, each key must be one the definition it signs for lists; this does not check that.
+/// The transaction of `body` with no signature: what a wallet adds each key's signature to
+/// ([`add_signature`]), and what it asks a guardian in another wallet to sign.
+pub fn unsigned_transaction(body: TxBody) -> Transaction {
+    Transaction {
+        body,
+        authorization: RoleLists::from_single_signers(None, None),
+    }
+}
+
+/// `transaction` with the signature of `key` over its hash on `network` added to the list of
+/// `role`, where the ledger's order of public keys puts it, so that the lists are in the order a
+/// node requires whatever order the keys sign in. The signatures it already carries are kept
+/// as they are: whether they are valid, and whether the keys may sign for the account, is for
+/// the caller and the node to check.
 ///
 /// # Errors
 ///
-/// [`ActionError::NoOwnerKey`] or [`ActionError::NoGuardianKey`] for a key the set needs and
-/// the caller did not give, and [`ActionError::Signing`] for a key that could not sign.
-pub fn sign_action(
-    body: ActionBody,
-    owner_key: Option<&SigningKey>,
-    guardian_key: Option<&SigningKey>,
-) -> Result<SignedAction, ActionError> {
-    let tx_hash = body.action_hash();
-    let owner = || owner_key.ok_or(ActionError::NoOwnerKey);
-    let guardian = || guardian_key.ok_or(ActionError::NoGuardianKey);
-    let authorization = match body.signer_set {
-        SignerSet::Owner => AccountAuthorization::Owner(owner()?.authorize_tx(&tx_hash)?),
-        SignerSet::Both => AccountAuthorization::Both {
-            owner: owner()?.authorize_tx(&tx_hash)?,
-            custodian: guardian()?.authorize_tx(&tx_hash)?,
-        },
-        SignerSet::Guardian => AccountAuthorization::Guardian(guardian()?.authorize_tx(&tx_hash)?),
-    };
-    let body_bytes = body.encoded_len();
-    let transaction = Transaction::Action {
-        body: Box::new(body),
+/// [`ActionError::TooManySignatures`] when the list of `role` is full,
+/// [`ActionError::DuplicateSigner`] when it already holds this key (found before the key
+/// signs), and [`ActionError::Signing`] when the key cannot sign.
+pub fn add_signature(
+    transaction: Transaction,
+    network: NetworkId,
+    role: SignerRole,
+    key: &SigningKey,
+) -> Result<Transaction, ActionError> {
+    let Transaction {
+        body,
         authorization,
+    } = transaction;
+    let mut sender = authorization.sender().to_vec();
+    let mut guardian = authorization.guardian().to_vec();
+    let list = match role {
+        SignerRole::Owner => &mut sender,
+        SignerRole::Guardian => &mut guardian,
     };
-    let raw = transaction.encode();
-    Ok(SignedAction {
-        hash: to_hex(tx_hash.as_bytes()),
-        raw: to_hex(&raw),
-        body_bytes,
-        transaction_bytes: raw.len(),
+    if list.len() >= usize::from(role.max_signatures()) {
+        return Err(ActionError::TooManySignatures { role });
+    }
+    let Err(position) = list.binary_search_by(|entry| entry.public_key().cmp(key.public_key()))
+    else {
+        return Err(ActionError::DuplicateSigner { role });
+    };
+    list.insert(position, key.authorize_tx(&body.tx_hash(network))?);
+    let authorization = RoleLists::new(
+        BoundedVec::new(sender).expect(
+            "the owner list: as the transaction held it, or below its cap before one was added",
+        ),
+        BoundedVec::new(guardian).expect(
+            "the guardian list: as the transaction held it, or below its cap before one was added",
+        ),
+    )
+    .expect("each list was in order, and the new key goes where it sorts and is not in its list");
+    Ok(Transaction {
+        body,
+        authorization,
     })
+}
+
+/// The encoding of `transaction`, with its hash on `network`: what a wallet submits, or shares
+/// with a guardian in another wallet.
+pub fn encode_action(transaction: &Transaction, network: NetworkId) -> SignedAction {
+    let raw = transaction.encode();
+    SignedAction {
+        hash: to_hex(transaction.body.tx_hash(network).as_bytes()),
+        raw: to_hex(&raw),
+        body_bytes: transaction.body.encoded_len(),
+        transaction_bytes: raw.len(),
+    }
 }
 
 #[cfg(test)]

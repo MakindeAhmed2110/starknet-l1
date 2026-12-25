@@ -1,50 +1,51 @@
-use ledger_core::{AccountDefinition, AccountDelays};
+use crate::transaction::test_support::{configured, policy};
+use starknet_pq_ledger_core::Delay;
 
 use super::*;
 use crate::hash::{Digest, TxHash};
 use crate::storage::{MemoryStorage, Storage, WriteOp};
 
 #[test]
-fn a_table_in_a_block_reads_the_tip_once_and_then_what_the_block_wrote() {
+fn a_table_in_a_block_reads_the_head_once_and_then_what_the_block_wrote() {
     let mut table: TableInBlock<u8, u32> = TableInBlock::new();
-    let mut num_reads_at_tip = 0;
-    let mut read_at_tip = |value: u32| {
-        num_reads_at_tip += 1;
+    let mut num_reads_at_head = 0;
+    let mut read_at_head = |value: u32| {
+        num_reads_at_head += 1;
         value
     };
-    // The first read of a row is the tip's, and the next is not asked of the tip again.
-    assert_eq!(table.read(1, || read_at_tip(10)), 10);
-    assert_eq!(table.read(1, || read_at_tip(99)), 10);
+    // The first read of a row is the head's, and the next is not asked of the head again.
+    assert_eq!(table.read(1, || read_at_head(10)), 10);
+    assert_eq!(table.read(1, || read_at_head(99)), 10);
     // A written row reads as written, however often it is written.
     table.write(1, 11, || unreachable!("read before"));
-    assert_eq!(table.read(1, || read_at_tip(99)), 11);
+    assert_eq!(table.read(1, || read_at_head(99)), 11);
     table.write(1, 12, || unreachable!("read before"));
-    assert_eq!(table.read(1, || read_at_tip(99)), 12);
+    assert_eq!(table.read(1, || read_at_head(99)), 12);
     // Another row, read and never written.
-    assert_eq!(table.read(2, || read_at_tip(20)), 20);
-    assert_eq!(num_reads_at_tip, 2);
-    // What the block wrote: the row once, as it is now and as it was at the tip. The row
+    assert_eq!(table.read(2, || read_at_head(20)), 20);
+    assert_eq!(num_reads_at_head, 2);
+    // What the block wrote: the row once, as it is now and as it was at the head. The row
     // it only read is no part of it.
     assert_eq!(table.into_written().collect::<Vec<_>>(), vec![(1, 12, 10)]);
 }
 
 #[test]
-fn a_write_of_a_row_the_block_never_read_keeps_its_value_at_the_tip() {
+fn a_write_of_a_row_the_block_never_read_keeps_its_value_at_the_head() {
     let mut table: TableInBlock<u8, u32> = TableInBlock::new();
-    let mut num_reads_at_tip = 0;
-    let mut read_at_tip = |value: u32| {
-        num_reads_at_tip += 1;
+    let mut num_reads_at_head = 0;
+    let mut read_at_head = |value: u32| {
+        num_reads_at_head += 1;
         value
     };
-    // The first write asks the tip once; the next write, and a read, do not ask again.
-    table.write(1, 11, || read_at_tip(10));
-    table.write(1, 12, || read_at_tip(99));
-    assert_eq!(table.read(1, || read_at_tip(99)), 12);
-    // Taken back to the tip's value, the row reads as the tip has it.
+    // The first write asks the head once; the next write, and a read, do not ask again.
+    table.write(1, 11, || read_at_head(10));
+    table.write(1, 12, || read_at_head(99));
+    assert_eq!(table.read(1, || read_at_head(99)), 12);
+    // Taken back to the head's value, the row reads as the head has it.
     table.rollback();
-    assert_eq!(table.read(1, || read_at_tip(99)), 10);
-    table.write(1, 13, || read_at_tip(99));
-    assert_eq!(num_reads_at_tip, 1);
+    assert_eq!(table.read(1, || read_at_head(99)), 10);
+    table.write(1, 13, || read_at_head(99));
+    assert_eq!(num_reads_at_head, 1);
     assert_eq!(table.into_written().collect::<Vec<_>>(), vec![(1, 13, 10)]);
 }
 
@@ -72,7 +73,7 @@ fn a_rollback_takes_back_the_writes_since_the_checkpoint_and_no_others() {
     table.write(3, 31, || unreachable!("read before"));
     table.write(4, 41, || 40);
     table.rollback();
-    // Row 1 is as the checkpoint left it, and rows 2 and 3 are the tip's again, which is not
+    // Row 1 is as the checkpoint left it, and rows 2 and 3 are the head's again, which is not
     // asked for a second time.
     assert_eq!(table.read(1, || unreachable!("written")), 11);
     assert_eq!(table.read(2, || unreachable!("read before")), 20);
@@ -105,48 +106,47 @@ fn test_a_block_state_holds_the_tables_read_by_key_and_gives_their_undo_rows_in_
     // An empty state reads as absent rows.
     assert_eq!(state.account(address(1)), AccountRecord::default());
     assert!(!state.account_exists(address(1)));
-    assert_eq!(state.account_config(address(1)), None);
+    assert_eq!(state.account_policy_state(address(1)), None);
 
     // One row of each of two tables is written, the higher address first.
     let funded = |balance: u128| AccountRecord {
-        balance: ledger_core::Amount(balance),
+        balance: starknet_pq_ledger_core::Amount(balance),
         ..AccountRecord::default()
     };
     assert_eq!(state.account(address(2)), AccountRecord::default());
     state.set_account(address(2), funded(5));
     state.set_account(address(1), funded(3));
     assert!(state.account_exists(address(1)));
-    let definition = AccountDefinition::new(
-        vec![ledger_core::KeyHash(Digest([9; 32]))],
-        1,
-        AccountDelays::without_recovery(0).unwrap(),
-        vec![],
-        None,
-    )
-    .expect("one key of one");
+    let policy = policy(&[9], Delay::Zero, vec![]);
     // An account with no row gets one.
-    assert_eq!(state.account_config(address(1)), None);
-    let config = AccountConfig::new(definition);
-    state.set_account_config(address(1), Some(config.clone()));
-    assert_eq!(state.account_config(address(1)), Some(config.clone()));
+    assert_eq!(state.account_policy_state(address(1)), None);
+    let policy_state = configured(policy);
+    state.set_account_policy_state(address(1), Some(policy_state.clone()));
+    assert_eq!(
+        state.account_policy_state(address(1)),
+        Some(policy_state.clone())
+    );
 
     // A transaction that fails is taken back, in every table: a row the block had written, and
     // rows it reads for the first time after the checkpoint.
     state.checkpoint();
     state.set_account(address(1), funded(99));
-    state.set_account_config(address(1), None);
+    state.set_account_policy_state(address(1), None);
     assert_eq!(state.account(address(3)), AccountRecord::default());
     state.set_account(address(3), funded(7));
-    assert_eq!(state.account_config(address(2)), None);
-    state.set_account_config(address(2), Some(config.clone()));
+    assert_eq!(state.account_policy_state(address(2)), None);
+    state.set_account_policy_state(address(2), Some(policy_state.clone()));
     state.rollback();
     assert_eq!(state.account(address(1)), funded(3));
-    assert_eq!(state.account_config(address(1)), Some(config.clone()));
+    assert_eq!(
+        state.account_policy_state(address(1)),
+        Some(policy_state.clone())
+    );
     assert_eq!(state.account(address(3)), AccountRecord::default());
     assert!(!state.account_exists(address(3)));
-    assert_eq!(state.account_config(address(2)), None);
+    assert_eq!(state.account_policy_state(address(2)), None);
 
-    let (rows, rows_at_tip) = state.into_rows();
+    let (rows, rows_at_head) = state.into_rows();
     let mut rows = rows;
     rows.sort_by_key(StateRow::key);
     assert_eq!(
@@ -154,16 +154,16 @@ fn test_a_block_state_holds_the_tables_read_by_key_and_gives_their_undo_rows_in_
         vec![
             StateRow::Account(address(1), funded(3)),
             StateRow::Account(address(2), funded(5)),
-            StateRow::AccountConfig(address(1), Some(config)),
+            StateRow::AccountPolicyState(address(1), Some(policy_state)),
         ]
     );
-    // The undo record's rows: each as it was at the tip, by table and then by key.
+    // The undo record's rows: each as it was at the head, by table and then by key.
     assert_eq!(
-        rows_at_tip,
+        rows_at_head,
         vec![
             StateRow::Account(address(1), AccountRecord::default()),
             StateRow::Account(address(2), AccountRecord::default()),
-            StateRow::AccountConfig(address(1), None),
+            StateRow::AccountPolicyState(address(1), None),
         ]
     );
 }
@@ -176,9 +176,9 @@ fn queued_transfer(sender: Address) -> DelayedTransfer {
         1_000,
         0,
         1,
-        ledger_core::Transfers::new(vec![ledger_core::Transfer {
+        starknet_pq_ledger_core::Transfers::new(vec![starknet_pq_ledger_core::Transfer {
             recipient: address(0xee),
-            amount: ledger_core::Amount(500),
+            amount: starknet_pq_ledger_core::Amount(500),
         }])
         .expect("one transfer is a list of transfers"),
     )
@@ -196,7 +196,7 @@ fn test_a_block_state_holds_the_queue_under_the_checkpoints_of_the_tables_and_gi
     }
     let executor = Executor::new(16);
     let mut storage = MemoryStorage::default();
-    // The tip's queue holds one transfer, which took sequence number 0.
+    // The head's queue holds one transfer, which took sequence number 0.
     Storage::write(
         &mut storage,
         vec![
@@ -213,13 +213,13 @@ fn test_a_block_state_holds_the_queue_under_the_checkpoints_of_the_tables_and_gi
         Some((key(120, 0), queued_transfer(address(1))))
     );
 
-    // A transaction puts a transfer in ahead of the tip's and writes an account.
+    // A transaction puts a transfer in ahead of the head's and writes an account.
     assert_eq!(
         state.push_delayed_transfer(60, queued_transfer(address(2))),
         Ok(key(60, 1))
     );
     let funded = AccountRecord {
-        balance: ledger_core::Amount(5),
+        balance: starknet_pq_ledger_core::Amount(5),
         ..AccountRecord::default()
     };
     state.set_account(address(2), funded.clone());
@@ -259,7 +259,7 @@ fn test_a_block_state_holds_the_queue_under_the_checkpoints_of_the_tables_and_gi
         Err(DelayedQueueError::NoRow(key(180, 2)))
     );
 
-    let (rows, rows_at_tip) = state.into_rows();
+    let (rows, rows_at_head) = state.into_rows();
     let mut rows = rows;
     rows.sort_by_key(StateRow::key);
     assert_eq!(
@@ -272,7 +272,7 @@ fn test_a_block_state_holds_the_queue_under_the_checkpoints_of_the_tables_and_gi
     );
     // The undo record's rows: the queue's after the tables', and its counter last.
     assert_eq!(
-        rows_at_tip,
+        rows_at_head,
         vec![
             StateRow::Account(address(2), AccountRecord::default()),
             StateRow::DelayedTransfer(key(60, 1), None),

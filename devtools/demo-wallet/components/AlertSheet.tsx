@@ -1,25 +1,27 @@
 "use client";
 
+import { CopyFull } from "./Copy";
 import { errorText } from "@/lib/errorText";
 import { useState } from "react";
 
-import type { ActiveAccount } from "@/lib/accounts";
-import { formatAmount, offeredPrice } from "@/lib/amounts";
+import { type ActiveAccount, withSender } from "@/lib/accounts";
+import { type SigningPlan, prepareSigning } from "@/lib/guardian";
+import { formatAmount, formatCount } from "@/lib/amounts";
 import {
   ALERT_FAULTS,
   type AlertContext,
   type AlertDraft,
   type AlertFaultId,
-  activeAlert,
+  ALERT_LEVELS,
   alertFaultUnavailable,
   applyAlertFault,
   brokenAlertRule,
   expectAlertAnswer,
-  expiryOf,
+  loweringAllowedAt,
   levelText,
 } from "@/lib/alerts";
-import { type Expectation, poolStop, tamperRaw } from "@/lib/faults";
-import type { AccountState, DelayParams, NodeApi } from "@/lib/nodeApi";
+import { type Expectation, pendingStop, tamperRaw } from "@/lib/faults";
+import { type AccountState, type FeeParams, type NodeApi, withOwnerKey } from "@/lib/nodeApi";
 import { type SentTransaction, describeSent, utcTime } from "@/lib/sentLog";
 import type { ActionPreview, ActionRequest } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
@@ -32,12 +34,14 @@ interface AlertSheetProps {
   signer: SignerClient;
   networkId: number;
   scheme: string;
-  delayParams: DelayParams;
+  feeParams: FeeParams;
+  timestamp: number;
   /** The watchtower that raises the alert. */
   me: ActiveAccount;
   /** The account as last read. */
   myAccount: AccountState;
-  nextBasePrice: string;
+  /** A submission from this wallet still awaiting inclusion for this account. */
+  submission?: Pick<SentTransaction, "nonce" | "status"> | undefined;
   /** Whether the wallet's checks are off: it then sends what it would stop, with a fault if one is picked. */
   checksOff: boolean;
   onClose: () => void;
@@ -48,8 +52,13 @@ interface Review {
   draft: AlertDraft;
   /** The request the review previewed, at the price it showed: Confirm signs this one. */
   request: ActionRequest;
-  /** When the alert would expire if a block stamped at `now` takes it. */
-  expiresAt: number | undefined;
+  /**
+   * The keys the request was built for, which Confirm signs with: the account's keys may change
+   * before Confirm, as when a recovery comes into force, and the request names its sender for it.
+   */
+  plan: SigningPlan;
+  /** The scheme of the account's key, which the review and the sent line name. */
+  signingScheme: string;
   preview: ActionPreview;
   fault: AlertFaultId;
   expectation: Expectation | undefined;
@@ -60,16 +69,17 @@ type Step =
   | { kind: "form"; error: string | undefined; busy: boolean }
   | { kind: "review"; review: Review }
   | { kind: "signing"; review: Review }
-  | { kind: "done"; sent: SentTransaction; expectation: Expectation | undefined };
+  | { kind: "done"; sent: SentTransaction; expectation: Expectation | undefined; signingScheme: string };
 
-/** Raises a watchtower's alert to a level of the network's table; then a review, then sign. */
+/** Sets a watcher's level; then a review, then sign. */
 export function AlertSheet(props: AlertSheetProps) {
-  const params = props.delayParams;
-  const timestamp = props.myAccount.config?.timestamp ?? 0;
-  const active = activeAlert(props.myAccount.alert, timestamp);
-  const lowestAbove = params.alertDelaysSecs.findIndex((_, index) => active === undefined || index + 1 > active.level);
-  // None picked when no level is above the active one: each is refused with the checks on.
-  const [level, setLevel] = useState<number | undefined>(lowestAbove === -1 ? undefined : lowestAbove + 1);
+  const active = props.myAccount.alert;
+  const choices = (each: number) => brokenAlertRule(each, {
+    threshold: props.myAccount.policyState.inForce.thresholdAsWatcher, alert: active, now: props.timestamp,
+  });
+  const [level, setLevel] = useState<number | undefined>(() =>
+    ALERT_LEVELS.find((each) => each > (active?.level ?? 0)) ?? (choices(0) ? undefined : 0),
+  );
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined, busy: false });
   const [pickedFault, setFault] = useState<AlertFaultId>("none");
   const fault = props.checksOff ? pickedFault : "none";
@@ -81,39 +91,40 @@ export function AlertSheet(props: AlertSheetProps) {
     const warnings: string[] = [];
     try {
       // Read now, not at the last poll: the nonce and the alert may have moved.
-      const read = await props.api.account(props.me.address);
-      // A node that reports no config carries no time in the account read: the tip's is the time.
-      const current = read.config;
-      const now = current?.timestamp ?? (await props.api.tip()).timestamp;
-      const poolError = poolStop(read, props.checksOff, warnings);
-      if (poolError !== undefined) return fail(poolError);
-      const context: AlertContext = { address: props.me.address, alert: read.alert, now, params };
-      const built: AlertDraft = { nonce: read.nonce, priority: "1", level };
-      const broken = brokenAlertRule(built.level, built.priority, context);
+      const [read, { timestamp: now }] = await Promise.all([props.api.account(props.me.address), props.api.head()]);
+      const hasPending = props.submission?.nonce === read.nonce;
+      const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
+      if (pendingError !== undefined) return fail(pendingError);
+      const context: AlertContext = { threshold: read.policyState.inForce.thresholdAsWatcher, alert: read.alert, now };
+      const built: AlertDraft = { nonce: read.nonce, level };
+      const broken = brokenAlertRule(built.level, context);
       if (broken !== undefined) {
         if (!props.checksOff) return fail(broken.text);
         warnings.push(broken.text);
       }
-      const nowActive = activeAlert(read.alert, now);
+      const nowActive = read.alert;
       const unavailable = alertFaultUnavailable(fault, read.nonce, nowActive);
       if (unavailable !== undefined) return fail(unavailable);
-      const draft = applyAlertFault(fault, built, read.nonce, nowActive, params);
-      const request = actionOf(draft, props.networkId, props.nextBasePrice);
+      const draft = applyAlertFault(fault, built, read.nonce, nowActive);
+      const request = withSender(props.me, actionOf(draft, props.networkId, props.feeParams.minPrice));
+      const plan = await prepareSigning(props, read, request);
       const preview = await props.signer.previewAction(props.me.key, request, {
-        definition: current?.inForce,
-        basePrice: props.nextBasePrice,
+        // A key that signs for an account not its own prices by that account's policy.
+        ...(props.me.sender === undefined ? {} : { policy: withOwnerKey(read.policyState.inForce, props.me.keySlot) }),
         balance: read.balance,
+        ...plan.counts,
       });
       setStep({
         kind: "review",
         review: {
           draft,
           request,
-          expiresAt: expiryOf(draft.level, now, nowActive, params),
+          plan,
+          signingScheme: props.scheme,
           preview,
           fault,
           expectation: props.checksOff
-            ? expectAlertAnswer(fault, draft, read.nonce, context, preview.balanceAfter !== null, read.poolTx !== undefined)
+            ? expectAlertAnswer(fault, draft, read.nonce, context, preview.balanceAfter !== null, hasPending)
             : undefined,
           warnings,
         },
@@ -126,7 +137,7 @@ export function AlertSheet(props: AlertSheetProps) {
   async function confirm(review: Review) {
     setStep({ kind: "signing", review });
     try {
-      const signed = await props.signer.signAction(props.me.key, review.request);
+      const signed = await review.plan.sign();
       const sentAt = Date.now();
       const answer = await props.api.submitSigned(tamperRaw(review.fault, signed.raw), signed.hash);
       const sent: SentTransaction = {
@@ -147,7 +158,7 @@ export function AlertSheet(props: AlertSheetProps) {
         fault: review.fault === "none" ? undefined : ALERT_FAULTS.find((each) => each.id === review.fault)?.label,
       };
       props.onSent(sent);
-      setStep({ kind: "done", sent, expectation: review.expectation });
+      setStep({ kind: "done", sent, expectation: review.expectation, signingScheme: review.signingScheme });
     } catch (error) {
       setStep({ kind: "form", error: errorText(error), busy: false });
     }
@@ -161,31 +172,29 @@ export function AlertSheet(props: AlertSheetProps) {
             <h2 id="alert-title">Alert</h2>
             <div className="step">Step 1 of 2</div>
             <p>
-              This account is one of the network&apos;s watchtowers. An alert makes every account that follows it wait:
-              while it is active, their transfers wait at least its level&apos;s step from their request, and a config
-              change of theirs not yet due when the alert is raised, and due before it expires, waits until it does.
+              Followers can use your alert to delay transfers and policy changes. The alert stays active
+              until you lower or clear it.
             </p>
-            <AlertNote alert={props.myAccount.alert} now={timestamp} params={params} />
+            <AlertNote alert={active} />
             <fieldset className="choice">
               <legend>Level</legend>
-              {params.alertDelaysSecs.map((_, index) => {
-                const each = index + 1;
-                const notAbove = active !== undefined && each <= active.level;
+              {ALERT_LEVELS.map((each) => {
+                const blocked = choices(each);
                 return (
                   <label key={each}>
                     <input
                       type="radio"
                       name="alert-level"
                       checked={level === each}
-                      disabled={notAbove && !props.checksOff}
+                      disabled={blocked !== undefined && !props.checksOff}
                       onChange={() => setLevel(each)}
                     />
-                    {levelText(each, params)}
-                    {notAbove ? " (not above the active alert)" : ""}
+                    {levelText(each)}
+                    {each === (active?.level ?? 0) ? " (current)" : ""}
                   </label>
                 );
               })}
-              <span className="hint small">An alert only rises: one at or below the active level is refused, and it ends when it expires.</span>
+              <span className="hint small">You can raise an alert immediately. Lowering it requires waiting the current duration.</span>
             </fieldset>
             {props.checksOff && (
               <FaultPicker
@@ -211,8 +220,7 @@ export function AlertSheet(props: AlertSheetProps) {
           <ReviewStep
             review={step.review}
             signing={step.kind === "signing"}
-            scheme={props.scheme}
-            params={params}
+            scheme={step.review.signingScheme}
             onBack={() => setStep({ kind: "form", error: undefined, busy: false })}
             onConfirm={() => confirm(step.review)}
           />
@@ -222,12 +230,12 @@ export function AlertSheet(props: AlertSheetProps) {
           <>
             <h2 id="alert-title">{step.sent.answer.kind === "refused" ? "Not sent" : "Sent"}</h2>
             <div className="step">
-              Signed in {(step.sent.signingMs / 1000).toFixed(2)} s with {props.scheme}
+              Signed in {(step.sent.signingMs / 1000).toFixed(2)} s with {step.signingScheme}
             </div>
             {step.sent.answer.kind === "accepted" && <p>{describeSent(step.sent)}. Activity shows it.</p>}
             {step.sent.answer.kind === "unconfirmed" && (
               <p className="note">
-                The node&apos;s answer was lost ({step.sent.answer.reason}). The wallet asks for its status, and Activity
+                Submission is unconfirmed ({step.sent.answer.reason}). The wallet asks for its status, and Activity
                 shows whether it lands.
               </p>
             )}
@@ -235,7 +243,7 @@ export function AlertSheet(props: AlertSheetProps) {
             {step.expectation !== undefined && (
               <NodeAnswer expectation={step.expectation} answer={step.sent.answer} fault={step.sent.fault} />
             )}
-            <p className="small mono">{step.sent.hash}</p>
+            <CopyFull explore="tx" value={step.sent.hash} what="transaction hash" />
             <div className="sheet-actions">
               <button className="btn primary big" onClick={props.onClose}>
                 Done
@@ -248,21 +256,12 @@ export function AlertSheet(props: AlertSheetProps) {
   );
 }
 
-/** A watchtower's own alert, as its record holds it at `now`. */
-export function AlertNote(props: { alert: AccountState["alert"]; now: number; params: DelayParams }) {
-  const alert = props.alert;
-  if (alert === undefined) return <p className="note">This watchtower has raised no alert.</p>;
-  if (activeAlert(alert, props.now) === undefined) {
-    return (
-      <p className="note">
-        Its last alert, {levelText(alert.level, props.params)}, expired at {utcTime(alert.expiresAt)}.
-      </p>
-    );
-  }
+export function AlertNote({ alert }: { alert: AccountState["alert"] }) {
+  if (!alert) return <p className="note">No active alert.</p>;
   return (
     <p className="note warn">
-      An alert is active: {levelText(alert.level, props.params)}, raised at {utcTime(alert.raisedAt)}, until{" "}
-      {utcTime(alert.expiresAt)}.
+      {levelText(alert.level)} active since {utcTime(alert.levelSetAt)}. You can lower or clear it
+      from {utcTime(loweringAllowedAt(alert))}.
     </p>
   );
 }
@@ -271,7 +270,6 @@ function ReviewStep(props: {
   review: Review;
   signing: boolean;
   scheme: string;
-  params: DelayParams;
   onBack: () => void;
   onConfirm: () => void;
 }) {
@@ -284,24 +282,21 @@ function ReviewStep(props: {
       <h2 id="alert-title">Review</h2>
       <div className="step">Step 2 of 2</div>
       <ul className="review-transfers">
-        <li>Raise the alert to {levelText(review.draft.level, props.params)}</li>
+        <li>{review.draft.level === 0 ? "Clear alert" : "Set alert to " + levelText(review.draft.level)}</li>
       </ul>
-      {review.expiresAt !== undefined && (
-        <p className="note">
-          Active from the block that includes it until {utcTime(review.expiresAt)} at the earliest. Every account that
-          follows this watchtower waits for it.
-        </p>
-      )}
+      {review.draft.level !== 0 && <p className="note">The minimum duration starts in the inclusion block.</p>}
       <dl className="facts">
-        <dt>Fee, at most</dt>
-        <dd>{formatAmount(preview.maxFee)}</dd>
+        <dt>Price per gas</dt>
+        <dd>{formatAmount(review.request.price)}</dd>
+        <dt>Fee</dt>
+        <dd>{formatAmount(preview.estimatedFee)}</dd>
         <dt className="small">Gas</dt>
-        <dd className="small">{formatAmount(String(preview.gas))}</dd>
+        <dd className="small">{formatCount(preview.gas)}</dd>
         <dt>Balance after</dt>
         <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
       </dl>
       {!covered && (
-        <p className={unchecked ? "note warn" : "error"}>The balance does not cover a fee of up to {formatAmount(preview.maxFee)}.</p>
+        <p className={unchecked ? "note warn" : "error"}>The balance does not cover a fee of {formatAmount(preview.estimatedFee)}.</p>
       )}
       {review.warnings.map((warning) => (
         <p key={warning} className="note warn">
@@ -312,9 +307,9 @@ function ReviewStep(props: {
         <dl className="facts unchecked">
           <dt>Fault</dt>
           <dd>{ALERT_FAULTS.find((fault) => fault.id === review.fault)?.label}</dd>
-          <dt>Nonce, priority, level</dt>
+          <dt>Nonce, level</dt>
           <dd className="num">
-            {review.draft.nonce} · {review.draft.priority} · {review.draft.level}
+            {review.draft.nonce} · {review.draft.level}
           </dd>
           <dt>Expected</dt>
           <dd>{review.expectation.text}</dd>
@@ -336,14 +331,12 @@ function ReviewStep(props: {
   );
 }
 
-/** The action of `draft` on network `networkId`, at twice the next base price (or 1), as Send prices a payment. */
-function actionOf(draft: AlertDraft, networkId: number, nextBasePrice: string): ActionRequest {
+function actionOf(draft: AlertDraft, networkId: number, price: string): ActionRequest {
   return {
     network: networkId,
     nonce: draft.nonce,
-    price: offeredPrice(nextBasePrice),
-    priority: draft.priority,
-    signerSet: "owner",
+    price,
+    signingMode: "owner",
     action: { kind: "alert", level: draft.level },
   };
 }

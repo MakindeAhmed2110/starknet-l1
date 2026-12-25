@@ -44,7 +44,7 @@ impl CalledMethod {
 /// node made of the proof.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubmissionOutcome {
-    /// Answered `true`: the block is the new tip.
+    /// Answered `true`: the block is the new head.
     Stored,
     /// Answered `false`: the proof fails its check.
     ProofFails,

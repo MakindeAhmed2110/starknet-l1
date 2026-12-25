@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use ledger_core::{Address, DIGEST_LEN, Digest};
+use starknet_pq_ledger_core::{Address, DIGEST_BYTES, Digest};
 
 /// Why a string is not the hex the wallet expects.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,20 +104,21 @@ pub fn parse_address(text: &str) -> Result<Address, HexError> {
     parse_digest(text).map(Address)
 }
 
-/// The 32 bytes `text` writes as `0x` and 64 hex digits: an address or a key hash.
+/// The 32 bytes `text` writes as `0x` and 64 hex digits: an address, a key hash or a
+/// transaction's metadata.
 ///
 /// # Errors
 ///
 /// [`HexError::TooLong`] for more than 32 bytes, checked first, then what [`from_hex`]
 /// refuses, and [`HexError::WrongLength`] for fewer than 32 bytes.
 pub fn parse_digest(text: &str) -> Result<Digest, HexError> {
-    let bytes = from_hex_capped(text, DIGEST_LEN)?;
-    let digest: [u8; DIGEST_LEN] =
+    let bytes = from_hex_capped(text, DIGEST_BYTES)?;
+    let digest: [u8; DIGEST_BYTES] =
         bytes
             .as_slice()
             .try_into()
             .map_err(|_| HexError::WrongLength {
-                expected: DIGEST_LEN,
+                expected: DIGEST_BYTES,
                 found: bytes.len(),
             })?;
     Ok(Digest(digest))

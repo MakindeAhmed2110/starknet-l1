@@ -5,11 +5,12 @@
 use core::fmt;
 use core::num::NonZeroUsize;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::block::BlockHeader;
-use crate::hash::{Address, BlockHash, TxHash};
+use crate::hash::{Address, BlockHash};
 use crate::producer::SharedTemplate;
+use crate::tx_list_entry::TxListEntry;
 
 /// A block candidate: the header of a shared template for one reward address, stamped at the
 /// template's timestamp, with its block hash.
@@ -111,7 +112,7 @@ impl std::error::Error for CandidateCapOutOfRange {}
 /// The longest refresh time a producer takes (*policy*): an hour.
 pub const MAX_CANDIDATE_REFRESH_SECS: u64 = 3_600;
 
-/// The refresh time of a reward address's candidate, in seconds: while a tip stands, the
+/// The refresh time of a reward address's candidate, in seconds: while a head stands, the
 /// address gets a new candidate only once this long has passed since its latest was made, and
 /// only if the template's transactions changed. From one to [`MAX_CANDIDATE_REFRESH_SECS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +172,7 @@ pub struct Insertion {
 pub struct CandidateBook {
     cap: CandidateCap,
     by_hash: HashMap<BlockHash, Candidate>,
+    listed: OnceLock<HashSet<TxListEntry>>,
     /// The hashes of `by_hash`, each once, in the order the candidates were last inserted:
     /// oldest first.
     oldest_first: VecDeque<BlockHash>,
@@ -185,6 +187,7 @@ impl CandidateBook {
         Self {
             cap,
             by_hash: HashMap::new(),
+            listed: OnceLock::new(),
             oldest_first: VecDeque::new(),
             latest_by_address: HashMap::new(),
         }
@@ -219,6 +222,7 @@ impl CandidateBook {
         } else if self.by_hash.len() == self.cap.get() {
             forgotten = Some(self.forget_oldest());
         }
+        self.listed.take();
         self.by_hash.insert(block_hash, candidate);
         self.oldest_first.push_back(block_hash);
         self.latest_by_address.insert(reward_address, block_hash);
@@ -257,21 +261,22 @@ impl CandidateBook {
         )
     }
 
-    /// The transactions that the candidates the book holds list in their blocks, each once.
-    /// Candidates of one template share its list, which is read once: the cost is the book's
-    /// candidates and then the lists of its distinct templates.
-    pub fn listed_tx_ids(&self) -> HashSet<TxHash> {
-        let mut templates_seen = HashSet::new();
-        self.by_hash
-            .values()
-            .map(Candidate::template)
-            .filter(|template| templates_seen.insert(Arc::as_ptr(template)))
-            .flat_map(|template| template.tx_list.iter().map(|entry| entry.tx_id))
-            .collect()
+    /// Transactions and signer keys committed by outstanding candidates.
+    pub fn listed_entries(&self) -> &HashSet<TxListEntry> {
+        self.listed.get_or_init(|| {
+            let mut templates_seen = HashSet::new();
+            self.by_hash
+                .values()
+                .map(Candidate::template)
+                .filter(|template| templates_seen.insert(Arc::as_ptr(template)))
+                .flat_map(|template| template.tx_list.iter().cloned())
+                .collect()
+        })
     }
 
-    /// Forgets every candidate, as a tip change does.
+    /// Forgets every candidate, as a head change does.
     pub fn clear(&mut self) {
+        self.listed.take();
         self.by_hash.clear();
         self.oldest_first.clear();
         self.latest_by_address.clear();

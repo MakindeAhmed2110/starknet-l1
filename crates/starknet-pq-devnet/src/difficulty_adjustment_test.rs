@@ -1,3 +1,5 @@
+use num_traits::ToPrimitive;
+use starknet_pq_ledger_core::GasAmount;
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 
@@ -19,7 +21,7 @@ const START: u64 = 1_000_000;
 struct Chain {
     adjustment: DifficultyAdjustment,
     headers: HashMap<BlockHash, StoredHeader>,
-    tip: StoredHeader,
+    head: StoredHeader,
 }
 
 impl Chain {
@@ -28,10 +30,10 @@ impl Chain {
         let genesis = StoredHeader {
             header: BlockHeader {
                 parent_hash: BlockHash::default(),
+                height: Height::GENESIS,
                 tx_list_commitment: Digest::default(),
                 release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-                gas: 0,
-                base_price: 1,
+                gas_used: GasAmount(0),
                 reward_address: Address::default(),
                 timestamp: GENESIS_TIMESTAMP,
                 difficulty_target: target,
@@ -45,7 +47,7 @@ impl Chain {
         Self {
             adjustment,
             headers,
-            tip: genesis,
+            head: genesis,
         }
     }
 
@@ -53,7 +55,7 @@ impl Chain {
     /// does not hold.
     fn next_target_if_known(&self) -> Option<CompactTarget> {
         self.adjustment
-            .next_target(&self.tip, &|hash| self.headers.get(&hash).copied())
+            .next_target(&self.head, &|hash| self.headers.get(&hash).copied())
     }
 
     /// The target the rule gives the next block of a chain that holds all its headers.
@@ -67,18 +69,19 @@ impl Chain {
     fn mine(&mut self, timestamp: u64) -> CompactTarget {
         let target = self.next_target();
         let header = BlockHeader {
-            parent_hash: self.tip.header.hash(),
+            parent_hash: self.head.header.hash(),
+            height: self.head.height.plus(1),
             timestamp,
             difficulty_target: target,
-            ..self.tip.header
+            ..self.head.header
         };
-        self.tip = StoredHeader {
+        self.head = StoredHeader {
             header,
-            height: self.tip.height.plus(1),
-            total_work: self.tip.total_work,
+            height: self.head.height.plus(1),
+            total_work: self.head.total_work,
             status: BlockStatus::Stored,
         };
-        self.headers.insert(header.hash(), self.tip);
+        self.headers.insert(header.hash(), self.head);
         target
     }
 
@@ -92,7 +95,7 @@ impl Chain {
     ) -> Vec<CompactTarget> {
         let mut timestamp = first_timestamp;
         let mut targets = Vec::new();
-        while self.tip.height.0 < height {
+        while self.head.height.0 < height {
             targets.push(self.mine(timestamp));
             timestamp += interval_secs;
         }
@@ -208,7 +211,7 @@ fn the_limit_holds_where_the_expected_time_is_not_a_multiple_of_four() {
         (10, 1, 3, 9),
         // 3 seconds expected: a whole second is a third.
         (4, 1, 1, 3),
-        // 590 seconds expected at the default interval.
+        // 590 seconds expected at an interval of 10 seconds.
         (60, 10, 148, 590),
     ] {
         let adjustment = DifficultyAdjustment {
@@ -351,7 +354,7 @@ impl Random {
         mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         mixed ^= mixed >> 31;
-        ((mixed >> 11) + 1) as f64 / (1u64 << 53) as f64
+        ((mixed >> 11) + 1).to_f64().unwrap() / 2.0_f64.powi(53)
     }
 }
 
@@ -364,7 +367,8 @@ const MINUTE_BLOCKS: DifficultyAdjustment = DifficultyAdjustment {
 const HASH_RATE: f64 = 2_000_000.0;
 
 fn target_of(difficulty: f64) -> CompactTarget {
-    let difficulty = NonZeroU64::new(difficulty as u64).expect("a difficulty of 1 or more");
+    let difficulty =
+        NonZeroU64::new(difficulty.to_u64().unwrap()).expect("a difficulty of 1 or more");
     FullTarget::from_be_bytes([0xff; 32])
         .mul_div(1, difficulty)
         .expect("a quotient is no larger")
@@ -385,13 +389,13 @@ fn difficulty_of(target: CompactTarget) -> f64 {
 /// difficulty over the hash rate. Returns each period's mean block interval in seconds.
 fn simulate(
     difficulty: f64,
-    num_periods: u64,
+    num_periods: usize,
     hash_rate: impl Fn(u64) -> f64,
     seed: u64,
 ) -> Vec<f64> {
     let mut chain = Chain::new(MINUTE_BLOCKS, target_of(difficulty));
     let mut random = Random(seed);
-    let mut now = START as f64;
+    let mut now = START.to_f64().unwrap();
     let mut period_intervals = Vec::new();
     for _ in 0..num_periods {
         let period_start = now;
@@ -400,12 +404,12 @@ fn simulate(
             let target = chain.next_target();
             // The target changes between periods only.
             assert_eq!(*period_target.get_or_insert(target), target);
-            let height = chain.tip.height.0 + 1;
+            let height = chain.head.height.0 + 1;
             now += -random.unit().ln() * difficulty_of(target) / hash_rate(height);
             // A header's timestamp is in whole seconds.
-            chain.mine(now as u64);
+            chain.mine(now.to_u64().unwrap());
         }
-        period_intervals.push((now - period_start) / MINUTE_BLOCKS.period_blocks as f64);
+        period_intervals.push((now - period_start) / MINUTE_BLOCKS.period_blocks.to_f64().unwrap());
     }
     period_intervals
 }
@@ -417,24 +421,24 @@ const SEEDS: std::ops::Range<u64> = 1..41;
 /// [`simulate`] for every seed, averaged per period.
 fn simulate_runs(
     difficulty: f64,
-    num_periods: u64,
+    num_periods: usize,
     hash_rate: impl Fn(u64) -> f64 + Copy,
 ) -> Vec<f64> {
-    let mut sums = vec![0.0; num_periods as usize];
+    let mut sums = vec![0.0; num_periods];
     for seed in SEEDS {
         let period_intervals = simulate(difficulty, num_periods, hash_rate, seed);
         for (sum, interval) in sums.iter_mut().zip(period_intervals) {
             *sum += interval;
         }
     }
-    let num_runs = (SEEDS.end - SEEDS.start) as f64;
+    let num_runs = (SEEDS.end - SEEDS.start).to_f64().unwrap();
     sums.into_iter().map(|sum| sum / num_runs).collect()
 }
 
 /// The mean of the entries from `first_period` on.
 fn mean_from(period_intervals: &[f64], first_period: usize) -> f64 {
     let settled = &period_intervals[first_period..];
-    settled.iter().sum::<f64>() / settled.len() as f64
+    settled.iter().sum::<f64>() / settled.len().to_f64().unwrap()
 }
 
 fn assert_within(value: f64, low: f64, high: f64) {

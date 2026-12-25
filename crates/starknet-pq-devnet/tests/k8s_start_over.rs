@@ -1,8 +1,8 @@
 //! Starting a Kubernetes devnet over (`deploy/k8s/start-devnet-over.sh`), run here against
 //! stand-ins for `kubectl` and `docker` that record how they were called: the script names the
 //! cluster in every call, changes nothing before the operator confirms or with `--dry-run`,
-//! makes the mining Secret without its password on a command line, deletes only after the
-//! image is pushed, and names the step that failed. No cluster is involved.
+//! deletes only after the image is pushed, deletes what an older devnet left that this one
+//! dropped, and names the step that failed. No cluster is involved.
 
 #![expect(
     clippy::unwrap_used,
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 
 /// Stands in for `kubectl`. It appends its arguments to `$STUB_DIR/calls`, answers the reads
-/// the script makes from `STUB_*` variables, and keeps the files a Secret is made from.
+/// the script makes from `STUB_*` variables.
 const KUBECTL_STUB: &str = r##"#!/usr/bin/env bash
 set -euo pipefail
 echo "kubectl $*" >>"$STUB_DIR/calls"
@@ -39,15 +39,15 @@ shift 4
 case "$1 $2" in
     "get namespace") echo "namespace/$3" ;;
     "get statefulset") printf '%s' "${STUB_IMAGE_NOW:-}" ;;
-    "get secret") [ -z "${STUB_SECRET_EXISTS:-}" ] || echo "secret/spq-mining" ;;
     "get -k") printf 'configmap/spq-network\nstatefulset.apps/producer\n' ;;
     "get statefulset/wallet")
-        [ -z "${STUB_RENAMED_LEFT:-}" ] || printf 'service/wallet\nstatefulset.apps/wallet\n'
+        [ -z "${STUB_DROPPED_LEFT:-}" ] \
+            || printf 'statefulset.apps/api\nstatefulset.apps/miner\nsecret/spq-mining\n'
         # An object that is there only from the second time they are listed.
-        if [ -n "${STUB_A_RENAMED_OBJECT_APPEARS:-}" ] && [ -e "$STUB_DIR/renamed-listed" ]; then
-            echo "statefulset.apps/wallet"
+        if [ -n "${STUB_A_DROPPED_OBJECT_APPEARS:-}" ] && [ -e "$STUB_DIR/dropped-listed" ]; then
+            echo "statefulset.apps/miner"
         fi
-        touch "$STUB_DIR/renamed-listed"
+        touch "$STUB_DIR/dropped-listed"
         ;;
     "get persistentvolumeclaim")
         case "$4" in
@@ -70,24 +70,13 @@ case "$1 $2" in
         echo "# TYPE spq_chain_height gauge"
         echo "spq_chain_height $((${STUB_FIRST_HEIGHT:-0} + reads))"
         ;;
-    "create secret")
-        for word in "$@"; do
-            case "$word" in
-                --from-file=*)
-                    file=${word#--from-file=}
-                    cp "$file" "$STUB_DIR/secret-$(basename "$file")"
-                    ls -l "$file" | cut -c1-10 >>"$STUB_DIR/secret-modes"
-                    ;;
-            esac
-        done
-        ;;
     "rollout status")
         if [ "$3" = "statefulset/${STUB_NOT_READY:-}" ]; then
             echo "error: timed out waiting for the condition" >&2
             exit 1
         fi
         ;;
-    "delete -k" | "delete persistentvolumeclaim/"* | "delete service/wallet" | "apply -k") ;;
+    "delete -k" | "delete persistentvolumeclaim/"* | "delete statefulset.apps/api" | "apply -k") ;;
     *) echo "the stand-in for kubectl has no answer to: $*" >&2; exit 1 ;;
 esac
 "##;
@@ -134,10 +123,8 @@ struct Run {
     stdout: String,
     stderr: String,
     /// The calls of `kubectl` and `docker`, in order, each as its command line. The temporary
-    /// copy of `deploy/k8s` reads `<copy of deploy/k8s>`, a timeout `--timeout=<left>`, and
-    /// the directory of the Secret's files `<private directory>`.
+    /// copy of `deploy/k8s` reads `<copy of deploy/k8s>` and a timeout `--timeout=<left>`.
     calls: Vec<String>,
-    stub_dir: tempfile::TempDir,
 }
 
 impl Run {
@@ -170,10 +157,6 @@ impl Run {
             .lines()
             .filter(|line| line.starts_with("would "))
             .collect()
-    }
-
-    fn kept(&self, name: &str) -> String {
-        fs::read_to_string(self.stub_dir.path().join(name)).unwrap()
     }
 }
 
@@ -223,7 +206,7 @@ fn start_over(args: &[&str], typed: &str, env: &[(&str, &str)]) -> Run {
         .unwrap_or_default();
     let output = child.wait_with_output().unwrap();
 
-    // Whatever the outcome, nothing of the run is left: no copy, no Secret's file.
+    // Whatever the outcome, nothing of the run is left: no copy of the manifests.
     let left: Vec<_> = fs::read_dir(&tmp_dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -244,40 +227,27 @@ fn start_over(args: &[&str], typed: &str, env: &[(&str, &str)]) -> Run {
                     .join(" ")
             })
             .collect(),
-        stub_dir,
     }
 }
 
 /// `word` of a recorded call with what differs from run to run named: a timeout is
 /// `--timeout=<left>`, and under `tmp_dir`, where the script makes its temporary directory, the
-/// copy of `deploy/k8s` is `<copy of deploy/k8s>` and the directory of the Secret's files
-/// `<private directory>`.
+/// copy of `deploy/k8s` is `<copy of deploy/k8s>`.
 fn named_word(word: &str, tmp_dir: &Path) -> String {
     for timeout in ["--timeout=", "--request-timeout="] {
         if word.starts_with(timeout) {
             return format!("{timeout}<left>");
         }
     }
-    let tmp_dir = tmp_dir.to_str().unwrap();
-    let (option, path) = match word.strip_prefix("--from-file=") {
-        Some(path) => ("--from-file=", path),
-        None => ("", word),
-    };
     // The script's directory is one random name under `tmp_dir`.
-    let Some(in_work_dir) = path
-        .strip_prefix(tmp_dir)
+    match word
+        .strip_prefix(tmp_dir.to_str().unwrap())
         .and_then(|rest| rest.strip_prefix('/'))
         .and_then(|rest| rest.split_once('/'))
-        .map(|(_, in_work_dir)| in_work_dir)
-    else {
-        return word.to_string();
-    };
-    if let Some(file) = in_work_dir.strip_prefix("private/") {
-        format!("{option}<private directory>/{file}")
-    } else if let Some(rest) = in_work_dir.strip_prefix("k8s") {
-        format!("{option}{COPY}{rest}")
-    } else {
-        word.to_string()
+        .and_then(|(_, in_work_dir)| in_work_dir.strip_prefix("k8s"))
+    {
+        Some(rest) => format!("{COPY}{rest}"),
+        None => word.to_string(),
     }
 }
 
@@ -303,18 +273,27 @@ fn named(extra: &[&'static str]) -> Vec<&'static str> {
     args
 }
 
-/// The changing calls of a whole run on a namespace without the Secret, in order.
+/// The calls that build and push the two images, the node's and the devnet tools', which
+/// start [`changes_of_a_whole_run`].
+const NUM_BUILD_CHANGES: usize = 4;
+
+/// The changing calls of a whole run on a namespace without objects this directory dropped,
+/// in order.
 fn changes_of_a_whole_run(tag: &str) -> Vec<String> {
     let root = repository_root();
     let root = root.display();
     let image = format!("{REGISTRY}/spq-devnet:{tag}");
+    let tools_image = format!("{REGISTRY}/spq-devnet-tools:{tag}");
     let mut changes = vec![
-        format!("docker build --build-arg SPQ_NODE_COMMIT={COMMIT} -t {image} {root}"),
+        format!(
+            "docker build --build-arg SPQ_NODE_COMMIT={COMMIT} --target node -t {image} {root}"
+        ),
         format!("docker push {image}"),
+        format!(
+            "docker build --build-arg SPQ_NODE_COMMIT={COMMIT} --target devnet-tools -t {tools_image} {root}"
+        ),
+        format!("docker push {tools_image}"),
     ];
-    changes.push(format!(
-        "{HERE} create secret generic spq-mining --from-file=<private directory>/cookie --from-file=<private directory>/auth"
-    ));
     changes.extend(deletion_and_apply());
     changes
 }
@@ -336,25 +315,29 @@ fn a_dry_run_prints_every_change_and_makes_none() {
 
     let root = shown(repository_root().display().to_string());
     let image = format!("{REGISTRY}/spq-devnet:v1");
+    let tools_image = format!("{REGISTRY}/spq-devnet-tools:v1");
     let mut expected = vec![
-        format!("would run: docker build --build-arg SPQ_NODE_COMMIT={COMMIT} -t {image} {root}"),
+        format!(
+            "would run: docker build --build-arg SPQ_NODE_COMMIT={COMMIT} --target node -t {image} {root}"
+        ),
         format!("would run: docker push {image}"),
         format!(
-            "would run: {HERE} create secret generic spq-mining --from-file=<private directory>/cookie --from-file=<private directory>/auth"
+            "would run: docker build --build-arg SPQ_NODE_COMMIT={COMMIT} --target devnet-tools -t {tools_image} {root}"
         ),
+        format!("would run: docker push {tools_image}"),
         format!("would run: {HERE} delete -k {COPY} --ignore-not-found --timeout=1200s"),
         format!(
             "would run: {HERE} delete persistentvolumeclaim/data-producer-0 persistentvolumeclaim/data-tx-simulator-0 --ignore-not-found --timeout=1200s"
         ),
         format!("would run: {HERE} apply -k {COPY}"),
     ];
-    for workload in ["producer", "miner", "tx-simulator", "api"] {
+    for workload in ["producer", "tx-simulator"] {
         expected.push(format!(
             "would run: {HERE} rollout status statefulset/{workload} --timeout=1200s"
         ));
     }
     expected.push(format!(
-        "would read: {HERE} get --raw /api/v1/namespaces/{NAMESPACE}/pods/api-0:9464/proxy/metrics, every 5 seconds, until spq_chain_height has grown by 3"
+        "would read: {HERE} get --raw /api/v1/namespaces/{NAMESPACE}/pods/producer-0:9464/proxy/metrics, every 5 seconds, until spq_chain_height has grown by 3"
     ));
     assert_eq!(run.would_run(), expected);
 
@@ -392,22 +375,24 @@ fn a_dry_run_with_the_prover_and_a_platform_prints_their_changes_too() {
             "90",
         ]),
         "",
-        &[
-            ("STUB_SECRET_EXISTS", "1"),
-            ("STUB_IMAGE_NOW", "old/spq-devnet:v0"),
-        ],
+        &[("STUB_IMAGE_NOW", "old/spq-devnet:v0")],
     );
     assert_eq!(run.exit_code, 0, "{}", run.stderr);
 
     let root = shown(repository_root().display().to_string());
     let dockerfile = shown(format!("{}/prover/Dockerfile", repository_root().display()));
     let image = format!("{REGISTRY}/spq-devnet:v1");
+    let tools_image = format!("{REGISTRY}/spq-devnet-tools:v1");
     let prover_image = format!("{REGISTRY}/spq-prover:v1");
     let mut expected = vec![
         format!(
-            "would run: docker build --platform linux/amd64 --build-arg SPQ_NODE_COMMIT={COMMIT} -t {image} {root}"
+            "would run: docker build --platform linux/amd64 --build-arg SPQ_NODE_COMMIT={COMMIT} --target node -t {image} {root}"
         ),
         format!("would run: docker push {image}"),
+        format!(
+            "would run: docker build --platform linux/amd64 --build-arg SPQ_NODE_COMMIT={COMMIT} --target devnet-tools -t {tools_image} {root}"
+        ),
+        format!("would run: docker push {tools_image}"),
         format!(
             "would run: docker build --platform linux/amd64 -f {dockerfile} -t {prover_image} {root}"
         ),
@@ -423,7 +408,7 @@ fn a_dry_run_with_the_prover_and_a_platform_prints_their_changes_too() {
         format!("would run: {HERE} apply -k {COPY}"),
         format!("would run: {HERE} apply -k {COPY}/prover"),
     ];
-    for workload in ["producer", "miner", "tx-simulator", "api", "prover"] {
+    for workload in ["producer", "tx-simulator", "prover"] {
         expected.push(format!(
             "would run: {HERE} rollout status statefulset/{workload} --timeout=90s"
         ));
@@ -431,12 +416,6 @@ fn a_dry_run_with_the_prover_and_a_platform_prints_their_changes_too() {
     assert_eq!(run.would_run(), expected);
     assert!(
         run.stdout.contains("image now:  old/spq-devnet:v0\n"),
-        "{}",
-        run.stdout
-    );
-    assert!(
-        run.stdout
-            .contains("Secret:     spq-mining exists and is kept\n"),
         "{}",
         run.stdout
     );
@@ -650,9 +629,9 @@ fn typing_the_namespace_starts_over_in_order_and_waits_for_the_chain() {
         .map(String::as_str)
         .collect();
     let read = format!(
-        "{HERE} get --request-timeout=<left> --raw /api/v1/namespaces/{NAMESPACE}/pods/api-0:9464/proxy/metrics"
+        "{HERE} get --request-timeout=<left> --raw /api/v1/namespaces/{NAMESPACE}/pods/producer-0:9464/proxy/metrics"
     );
-    let mut expected: Vec<String> = ["producer", "miner", "tx-simulator", "api"]
+    let mut expected: Vec<String> = ["producer", "tx-simulator"]
         .iter()
         .map(|workload| format!("{HERE} rollout status statefulset/{workload} --timeout=<left>"))
         .collect();
@@ -665,7 +644,7 @@ fn typing_the_namespace_starts_over_in_order_and_waits_for_the_chain() {
     );
     assert!(
         run.stdout.ends_with(&format!(
-            "done: {NAMESPACE} runs {REGISTRY}/spq-devnet:v1 on a new chain.\n"
+            "done: {NAMESPACE} runs {REGISTRY}/spq-devnet:v1 and {REGISTRY}/spq-devnet-tools:v1 on a new chain.\n"
         )),
         "{}",
         run.stdout
@@ -675,72 +654,6 @@ fn typing_the_namespace_starts_over_in_order_and_waits_for_the_chain() {
     assert_eq!(
         fs::read_to_string(&kustomization).unwrap(),
         kustomization_before
-    );
-}
-
-#[test]
-fn the_secret_is_made_from_private_files_and_its_password_is_on_no_command_line() {
-    let run = start_over(&named(&["--yes"]), "", &[]);
-    assert_eq!(run.exit_code, 0, "{}", run.stderr);
-
-    let cookie = run.kept("secret-cookie");
-    let auth = run.kept("secret-auth");
-    let password = cookie.strip_prefix("miner:").unwrap();
-    let (salt, hash) = auth
-        .strip_prefix("miner:")
-        .unwrap()
-        .split_once('$')
-        .unwrap();
-    let is_hex = |text: &str, len: usize| {
-        text.len() == len
-            && text
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    };
-    assert!(is_hex(password, 64), "{}", password.len());
-    assert!(is_hex(salt, 32), "{salt}");
-    assert!(is_hex(hash, 64), "{hash}");
-    // Only their owner reads the two files.
-    assert_eq!(run.kept("secret-modes"), "-rw-------\n-rw-------\n");
-
-    // The entry is what the producers check a password against (`rpcauth`): the HMAC-SHA256 of
-    // the password under the salt.
-    let mut openssl = Process::new("openssl")
-        .args(["dgst", "-sha256", "-hmac", salt, "-r"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    openssl
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(password.as_bytes())
-        .unwrap();
-    let digest = String::from_utf8(openssl.wait_with_output().unwrap().stdout).unwrap();
-    assert_eq!(digest.split(' ').next().unwrap(), hash);
-
-    for shown in [&run.stdout, &run.stderr, &run.calls.join("\n")] {
-        assert!(!shown.contains(password), "the password was shown");
-        assert!(!shown.contains(hash), "the password's hash was shown");
-    }
-}
-
-#[test]
-fn a_secret_the_namespace_has_is_kept() {
-    let run = start_over(
-        &named(&["--yes", "--tag", "v1", "--blocks", "0"]),
-        "",
-        &[("STUB_SECRET_EXISTS", "1")],
-    );
-    assert_eq!(run.exit_code, 0, "{}", run.stderr);
-    let mut expected = changes_of_a_whole_run("v1");
-    expected.retain(|call| !call.contains("create secret"));
-    assert_eq!(run.changes(), expected);
-    assert!(
-        !run.calls.iter().any(|call| call.contains("--raw")),
-        "{:?}",
-        run.calls
     );
 }
 
@@ -795,7 +708,7 @@ fn a_pod_that_is_not_ready_fails_the_run_with_the_pods_it_saw() {
     assert!(
         !run.calls
             .iter()
-            .any(|call| call.contains("statefulset/api")),
+            .any(|call| call.contains("statefulset/prover")),
         "{:?}",
         run.calls
     );
@@ -836,7 +749,8 @@ fn manifests_that_render_with_another_image_stop_the_run_before_the_cluster_is_r
         run.stderr,
         format!(
             "the manifests of deploy/k8s render with the images:\nspq-devnet:latest\nexpected:\n\
-             {REGISTRY}/spq-devnet:v1\nFAIL  render the manifests with the new image\n"
+             {REGISTRY}/spq-devnet-tools:v1\n{REGISTRY}/spq-devnet:v1\n\
+             FAIL  render the manifests with the new image\n"
         )
     );
     assert_eq!(run.calls.len(), 1, "{:?}", run.calls);
@@ -884,14 +798,18 @@ fn without_a_tag_the_image_is_named_after_the_commit() {
 }
 
 #[test]
-fn the_transaction_simulator_from_before_its_rename_is_shown_and_deleted() {
+fn the_objects_of_an_older_devnet_that_this_one_dropped_are_shown_and_deleted() {
     let run = start_over(
         &named(&["--yes", "--tag", "v1", "--blocks", "0"]),
         "",
-        &[("STUB_RENAMED_LEFT", "1")],
+        &[("STUB_DROPPED_LEFT", "1")],
     );
     assert_eq!(run.exit_code, 0, "{}", run.stderr);
-    for line in ["    service/wallet", "    statefulset.apps/wallet"] {
+    for line in [
+        "    statefulset.apps/api",
+        "    statefulset.apps/miner",
+        "    secret/spq-mining",
+    ] {
         assert!(
             run.stdout.lines().any(|shown| shown == line),
             "no line '{line}' in:\n{}",
@@ -901,9 +819,9 @@ fn the_transaction_simulator_from_before_its_rename_is_shown_and_deleted() {
     // After the devnet's workloads and before its volumes, which include the old one's.
     let mut expected = changes_of_a_whole_run("v1");
     expected.insert(
-        4,
+        NUM_BUILD_CHANGES + 1,
         format!(
-            "{HERE} delete service/wallet statefulset.apps/wallet --ignore-not-found --timeout=<left>"
+            "{HERE} delete statefulset.apps/api statefulset.apps/miner secret/spq-mining --ignore-not-found --timeout=<left>"
         ),
     );
     assert_eq!(run.changes(), expected);
@@ -914,7 +832,7 @@ fn a_volume_that_appears_after_the_confirmation_stops_the_run_before_any_deletio
     let run = start_over(
         &named(&["--tag", "v1"]),
         "test-namespace\n",
-        &[("STUB_A_VOLUME_APPEARS", "1"), ("STUB_SECRET_EXISTS", "1")],
+        &[("STUB_A_VOLUME_APPEARS", "1")],
     );
     assert_eq!(run.exit_code, 1, "{}", run.stderr);
     // The confirmed list had two claims, and the third is named when the run stops.
@@ -927,35 +845,37 @@ fn a_volume_that_appears_after_the_confirmation_stops_the_run_before_any_deletio
          run again to see and confirm them\n\
          FAIL  check that the volumes are the ones that were shown\n"
     );
-    // Only the image was built and pushed.
-    assert_eq!(run.changes(), changes_of_a_whole_run("v1")[..2].to_vec());
+    // Only the two images were built and pushed.
+    assert_eq!(
+        run.changes(),
+        changes_of_a_whole_run("v1")[..NUM_BUILD_CHANGES].to_vec()
+    );
 }
 
 #[test]
-fn an_old_simulator_object_that_appears_after_the_confirmation_stops_the_run_before_any_deletion() {
+fn a_dropped_object_that_appears_after_the_confirmation_stops_the_run_before_any_deletion() {
     let run = start_over(
         &named(&["--tag", "v1"]),
         "test-namespace\n",
-        &[
-            ("STUB_A_RENAMED_OBJECT_APPEARS", "1"),
-            ("STUB_SECRET_EXISTS", "1"),
-        ],
+        &[("STUB_A_DROPPED_OBJECT_APPEARS", "1")],
     );
     assert_eq!(run.exit_code, 1, "{}", run.stderr);
     assert!(
-        !run.stdout.contains("statefulset.apps/wallet"),
+        !run.stdout.contains("statefulset.apps/miner"),
         "{}",
         run.stdout
     );
     assert_eq!(
         run.stderr,
-        "the objects of the transaction simulator from before its rename changed since they were \
-         shown; nothing was deleted. Now:\n    statefulset.apps/wallet\n\
+        "the objects this directory dropped changed since they were shown; nothing was deleted. \
+         Now:\n    statefulset.apps/miner\n\
          run again to see and confirm them\n\
-         FAIL  check that the transaction simulator's objects from before its rename are the \
-         ones shown\n"
+         FAIL  check that the objects this directory dropped are the ones shown\n"
     );
-    assert_eq!(run.changes(), changes_of_a_whole_run("v1")[..2].to_vec());
+    assert_eq!(
+        run.changes(),
+        changes_of_a_whole_run("v1")[..NUM_BUILD_CHANGES].to_vec()
+    );
 }
 
 #[test]

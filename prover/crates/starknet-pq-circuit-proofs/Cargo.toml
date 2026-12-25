@@ -1,0 +1,29 @@
+[package]
+name = "starknet-pq-circuit-proofs"
+description = "Starknet L1 authorization proofs on the stwo circuit prover: recursive proofs that the SLH-BLAKE2s-128s signatures of a list of transactions verify, with their leaf circuit, prover and verifier, and the gadgets they are built from."
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+blake2.workspace = true
+circuit-common.workspace = true
+circuit-prover.workspace = true
+circuit-serialize.workspace = true
+circuit-verifier.workspace = true
+circuits.workspace = true
+circuits-stark-verifier.workspace = true
+starknet-pq-ledger-core.workspace = true
+starknet-pq-authorization-proof.workspace = true
+starknet-pq-proof-verifier.workspace = true
+stwo.workspace = true
+stwo-constraint-framework.workspace = true
+
+[dev-dependencies]
+num-traits.workspace = true
+starknet-pq-test-utils.workspace = true
+
+[lints]
+workspace = true

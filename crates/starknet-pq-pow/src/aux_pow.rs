@@ -38,11 +38,11 @@
 use core::fmt;
 use core::ops::Range;
 
-use ledger_core::{BoundedBytes, BoundedVec, Decode, DecodeError, Encode, Reader};
 use sha2::{Digest as _, Sha256};
+use starknet_pq_ledger_core::{BoundedBytes, BoundedVec, Decode, DecodeError, Encode, Reader};
 
 use crate::compact_target::CompactTarget;
-use ledger_core::{BlockHash, Digest};
+use starknet_pq_ledger_core::{BlockHash, Digest};
 
 /// The bytes that announce the aux Merkle root in a coinbase input script (Namecoin's
 /// `pchMergedMiningHeader`).
@@ -57,10 +57,14 @@ pub const MAX_COINBASE_TX_BYTES: usize = 16_384;
 
 /// Most hashes on the path from the coinbase transaction to the Bitcoin header's Merkle root.
 /// A Bitcoin block holds fewer than 2^15 transactions.
-pub const MAX_COINBASE_BRANCH_LEN: usize = 32;
+pub const MAX_COINBASE_BRANCH_LEN: usize = CoinbaseBranch::MAX_LEN;
+/// Merkle path from the coinbase to the Bitcoin root.
+pub type CoinbaseBranch = BoundedVec<Sha256dHash, 32>;
 
 /// Most hashes on the path from a chain's leaf to the aux Merkle root (Namecoin's limit).
-pub const MAX_AUX_BRANCH_LEN: usize = 30;
+pub const MAX_AUX_BRANCH_LEN: usize = AuxBranch::MAX_LEN;
+/// Merkle path from a chain leaf to the auxiliary root.
+pub type AuxBranch = BoundedVec<Sha256dHash, 30>;
 
 /// Offset of the Merkle root in a Bitcoin block header: after the version and the previous
 /// block hash.
@@ -367,10 +371,10 @@ pub struct AuxPow {
     pub coinbase_tx: CoinbaseTx,
     /// The sibling hashes from the coinbase transaction, the first leaf, up to the Bitcoin
     /// header's Merkle root.
-    pub coinbase_branch: BoundedVec<Sha256dHash, MAX_COINBASE_BRANCH_LEN>,
+    pub coinbase_branch: CoinbaseBranch,
     /// The sibling hashes from this chain's slot up to the aux Merkle root. Empty when the
     /// miner commits to this chain alone.
-    pub aux_branch: BoundedVec<Sha256dHash, MAX_AUX_BRANCH_LEN>,
+    pub aux_branch: AuxBranch,
     /// The slot the AuxPoW names for this chain in the aux tree. [`Self::check`] refuses one
     /// that is not the chain's, so an AuxPoW that passes names [`expected_slot`].
     pub chain_index: u32,
@@ -474,9 +478,6 @@ impl AuxPow {
     }
 }
 
-/// The index of the coinbase transaction in the parent block: it is the first.
-const COINBASE_INDEX: u32 = 0;
-
 impl Encode for AuxPow {
     fn encode_to(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(self.coinbase_tx.as_slice());
@@ -516,6 +517,9 @@ impl Decode for AuxPow {
     }
 }
 
+/// The index of the coinbase transaction in the parent block: it is the first.
+const COINBASE_INDEX: u32 = 0;
+
 /// Why [`Decode`] refuses an AuxPoW whose coinbase index is not 0.
 pub(crate) const COINBASE_NOT_FIRST: &str = "the coinbase index is not 0";
 /// Why [`Decode`] refuses an AuxPoW whose parent block hash field is not its header's hash.
@@ -545,7 +549,7 @@ fn encode_branch(branch: &[Sha256dHash], out: &mut Vec<u8>) {
 
 /// Reads a Merkle branch of at most `MAX` hashes: a `CompactSize` count in its shortest
 /// encoding, then that many hashes. A count over `MAX` is refused before anything is allocated.
-fn decode_branch<const MAX: usize>(
+fn decode_branch<const MAX: u16>(
     reader: &mut Reader<'_>,
     type_name: &'static str,
 ) -> Result<BoundedVec<Sha256dHash, MAX>, DecodeError> {
@@ -564,12 +568,12 @@ fn decode_branch<const MAX: usize>(
     };
     let within_cap = usize::try_from(num_hashes)
         .ok()
-        .filter(|num_hashes| *num_hashes <= MAX);
+        .filter(|num_hashes| *num_hashes <= usize::from(MAX));
     let Some(num_hashes) = within_cap else {
         return Err(DecodeError::LengthOverCap {
             type_name,
             len: num_hashes,
-            cap: MAX,
+            cap: usize::from(MAX),
         });
     };
     let mut hashes = Vec::with_capacity(num_hashes);

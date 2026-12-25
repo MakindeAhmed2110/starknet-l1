@@ -13,7 +13,7 @@ export function NodeAnswer(props: { expectation: Expectation; answer: SentTransa
       ? (props.answer.code ?? "a refusal the wallet does not know")
       : props.answer.kind === "accepted"
         ? `accepted, in the ${props.answer.where === "included" ? "chain" : props.answer.where}`
-        : "no answer";
+        : "unconfirmed";
   return (
     <div className="node-answer">
       <div className="node-answer-head">

@@ -24,7 +24,7 @@ const POOL_S3CRET: &str = "cG9vbDpzM2NyZXQ=";
 /// `pool:wrong` in base64, from `printf 'pool:wrong' | base64`.
 const POOL_WRONG: &str = "cG9vbDp3cm9uZw==";
 /// How long a request may take to be answered in full before its test fails.
-const ANSWER_DEADLINE: Duration = Duration::from_secs(20);
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 /// A call of a method the port does not serve.
 const CALL: &str = r#"{"jsonrpc":"2.0","id":7,"method":"createauxblock","params":[]}"#;
 
@@ -122,7 +122,7 @@ async fn send(
     }
     request.push_str("\r\n");
     request.push_str(body);
-    let answer = tokio::time::timeout(ANSWER_DEADLINE, async {
+    let answer = tokio::time::timeout(ANSWER_TIMEOUT, async {
         let mut stream = TcpStream::connect(addr).await.unwrap();
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut answer = Vec::new();
@@ -130,7 +130,7 @@ async fn send(
         answer
     })
     .await
-    .unwrap_or_else(|_| panic!("no answer to {method} {path} within {ANSWER_DEADLINE:?}"));
+    .unwrap_or_else(|_| panic!("no answer to {method} {path} within {ANSWER_TIMEOUT:?}"));
     let answer = String::from_utf8(answer).unwrap();
     let (head, body) = answer
         .split_once("\r\n\r\n")
@@ -338,7 +338,7 @@ async fn a_connection_beyond_those_served_at_once_is_refused() {
             async move { send(addr, "POST", "/", None, r#"{"id":1,"method":"wait"}"#).await },
         );
     // While the first connection is open, a second has no slot.
-    tokio::time::timeout(ANSWER_DEADLINE, calls.waiting.notified())
+    tokio::time::timeout(ANSWER_TIMEOUT, calls.waiting.notified())
         .await
         .expect("the first call reaches the port's calls");
     let refused = send(addr, "POST", "/", None, r#"{"id":2,"method":"echo"}"#).await;
@@ -357,7 +357,7 @@ async fn a_connection_beyond_those_served_at_once_is_refused() {
             break idle;
         }
         assert!(
-            started.elapsed() < ANSWER_DEADLINE,
+            started.elapsed() < ANSWER_TIMEOUT,
             "an idle connection held no slot"
         );
     };
@@ -370,7 +370,7 @@ async fn a_connection_beyond_those_served_at_once_is_refused() {
         }
         assert_eq!(served.status, 429);
         assert!(
-            started.elapsed() < ANSWER_DEADLINE,
+            started.elapsed() < ANSWER_TIMEOUT,
             "a closed connection kept its slot"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -389,9 +389,9 @@ fn head_of_call(num_body_bytes: usize) -> String {
 /// Reads `stream` until the server closes it, and gives what it sent.
 async fn read_until_closed(stream: &mut TcpStream, what: &str) -> String {
     let mut sent = Vec::new();
-    tokio::time::timeout(ANSWER_DEADLINE, stream.read_to_end(&mut sent))
+    tokio::time::timeout(ANSWER_TIMEOUT, stream.read_to_end(&mut sent))
         .await
-        .unwrap_or_else(|_| panic!("{what} was not closed within {ANSWER_DEADLINE:?}"))
+        .unwrap_or_else(|_| panic!("{what} was not closed within {ANSWER_TIMEOUT:?}"))
         .unwrap();
     String::from_utf8(sent).unwrap()
 }
@@ -435,7 +435,7 @@ async fn a_request_whose_body_comes_late_but_inside_the_limit_is_answered() {
     // The connection stays open after the answer: read up to the answer's end.
     let expected_body = r#"{"error":null,"id":1,"result":[1]}"#;
     let mut answer = Vec::new();
-    tokio::time::timeout(ANSWER_DEADLINE, async {
+    tokio::time::timeout(ANSWER_TIMEOUT, async {
         while !answer.ends_with(expected_body.as_bytes()) {
             let mut bytes = [0_u8; 1024];
             let num_read = stream.read(&mut bytes).await.unwrap();
@@ -449,7 +449,7 @@ async fn a_request_whose_body_comes_late_but_inside_the_limit_is_answered() {
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("no answer within {ANSWER_DEADLINE:?}"));
+    .unwrap_or_else(|_| panic!("no answer within {ANSWER_TIMEOUT:?}"));
     let answer = String::from_utf8(answer).unwrap();
     assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer:?}");
     server.stop().await;
@@ -515,7 +515,7 @@ async fn a_connection_whose_request_does_not_come_is_closed_no_sooner_than_the_l
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stopping_closes_an_idle_connection_without_waiting_for_its_limit() {
     // The default limit is longer than the deadline, so a stop that waited for it fails.
-    assert!(MiningLimits::default().request_timeout > ANSWER_DEADLINE);
+    assert!(MiningLimits::default().request_timeout > ANSWER_TIMEOUT);
     let server = serve(MiningAuth::Off).await;
     let addr = server.local_addr();
     let mut idle = TcpStream::connect(addr).await.unwrap();
@@ -525,13 +525,13 @@ async fn stopping_closes_an_idle_connection_without_waiting_for_its_limit() {
         .await
         .unwrap();
     let mut first_bytes = [0_u8; 15];
-    tokio::time::timeout(ANSWER_DEADLINE, idle.read_exact(&mut first_bytes))
+    tokio::time::timeout(ANSWER_TIMEOUT, idle.read_exact(&mut first_bytes))
         .await
         .expect("the first request is answered")
         .unwrap();
     assert_eq!(&first_bytes, b"HTTP/1.1 200 OK");
 
-    tokio::time::timeout(ANSWER_DEADLINE, server.stop())
+    tokio::time::timeout(ANSWER_TIMEOUT, server.stop())
         .await
         .expect("the server stops while a connection is idle");
     read_until_closed(&mut idle, "an idle connection of a stopped server").await;

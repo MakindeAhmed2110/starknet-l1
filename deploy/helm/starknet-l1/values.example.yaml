@@ -1,24 +1,17 @@
 # An example of one cluster's values: the cluster that runs producer 1. Every address, name
 # and registry here is a placeholder (203.0.113.0/24 is reserved for documentation); the real
 # values files live outside this repository. The other clusters' files differ only in
-# producer.number, producer.p2pIP, peers, api.globalStaticIPName and which one enables the
-# simulator and the prover. network and ports must be the same in all of them.
+# producer.number, producer.p2pIP, peers, api.globalStaticIPName, the simulator's accounts and
+# which one enables the prover. network and ports must be the same in all of them.
 images:
   producer: {repository: REGISTRY/spq-devnet, tag: TAG}
-  miner: {repository: REGISTRY/spq-devnet, tag: TAG}
-  simulator: {repository: REGISTRY/spq-devnet, tag: TAG}
-  api: {repository: REGISTRY/spq-devnet, tag: TAG}
+  miner: {repository: REGISTRY/spq-devnet-tools, tag: TAG}
+  simulator: {repository: REGISTRY/spq-devnet-tools, tag: TAG}
   prover: {repository: REGISTRY/spq-prover, tag: TAG}
 
 network:
-  id: "1"
-  scheme: SLH-BLAKE2s-128s
   producers: 3
-  blockIntervalSecs: 60
-  difficulty: "36000000"
-  fundedAccounts: 512
   proofs: standard
-  replaceSignatures: true
 
 # The producers of the other two clusters.
 peers:
@@ -31,12 +24,11 @@ producer:
   p2pSourceRanges:
     - 203.0.113.0/24
 
-mining:
-  existingSecret: spq-mining
-
-# This cluster runs the network's only simulator.
+# The other clusters can use the same settings with a different producer.number.
 simulator:
   enabled: true
+  accounts: 166
+  targetTps: 2
 
 api:
   globalStaticIPName: example-api-address
@@ -44,3 +36,7 @@ api:
 
 prover:
   enabled: true
+  workers:
+    spot: true
+    # Three simulators at 120 payments a minute each (values.yaml).
+    replicas: 10

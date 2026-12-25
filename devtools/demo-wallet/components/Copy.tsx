@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 
 import { shortAddress } from "@/lib/recipient";
 
+import { ExplorerLink, type Reference } from "./ExplorerLink";
+
 /** How long the copy button shows its check after a copy, in milliseconds. */
 const COPIED_MS = 1_400;
 
@@ -36,24 +38,37 @@ function CopyButton({ value, what, size = 14 }: { value: string; what: string; s
   );
 }
 
+interface CopyProps {
+  value: string;
+  what: string;
+  explore?: Reference;
+}
+
+function Identifier({ value, explore, short, label }: CopyProps & { short?: boolean; label?: string }) {
+  const text = label ?? (short ? shortAddress(value) : value);
+  return explore ? (
+    <ExplorerLink className="mono" kind={explore} value={value}>{text}</ExplorerLink>
+  ) : (
+    <span className="mono" title={short ? value : undefined}>{text}</span>
+  );
+}
+
 /** `value` shortened (0x0243…e541) in a chip, with its copy button. `plain` drops the chip's box. */
-export function CopyChip({ value, what, plain = false }: { value: string; what: string; plain?: boolean }) {
+export function CopyChip({ plain = false, ...props }: CopyProps & { plain?: boolean; label?: string }) {
   return (
     <span className={plain ? "chip plain" : "chip"}>
-      <span className="mono" title={value}>
-        {shortAddress(value)}
-      </span>
-      <CopyButton value={value} what={what} size={plain ? 13 : 14} />
+      <Identifier {...props} short />
+      <CopyButton value={props.value} what={props.what} size={plain ? 13 : 14} />
     </span>
   );
 }
 
 /** `value` whole, wrapped, with its copy button at its end. */
-export function CopyFull({ value, what }: { value: string; what: string }) {
+export function CopyFull(props: CopyProps) {
   return (
     <span className="copy-full">
-      <span className="mono">{value}</span>
-      <CopyButton value={value} what={what} />
+      <Identifier {...props} />
+      <CopyButton value={props.value} what={props.what} />
     </span>
   );
 }

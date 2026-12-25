@@ -1,0 +1,206 @@
+//! SHA-256 compression, FIPS 180-4 sections 4.1.2, 4.2.2, 5.3.3 and 6.2.2.
+//!
+//! A word is two range-checked 16-bit limbs in a single wire. The circuit uses the
+//! prover's three-input XOR gate for Boolean operations. All shifts, rotations and
+//! carries are constrained. The caller supplies the padded message in big-endian words.
+
+use circuits::blake::triple_xor;
+use circuits::context::{Context, Var};
+use circuits::ivalue::{IValue, qm31_from_u32s};
+use circuits::ops::{Guess, add, eq, guess, mul, pointwise_mul, sub};
+
+use crate::byte_wires::{Word, bits, constant_word, pack_limbs};
+
+/// SHA-256 starts the first block with these eight words (FIPS 180-4 section 5.3.3).
+pub const INITIAL_STATE: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+
+/// SHA-256 emits eight 32-bit words.
+pub const DIGEST_BYTES: usize = INITIAL_STATE.len() * size_of::<u32>();
+
+// FIPS 180-4 section 4.2.2.
+const ROUND_CONSTANTS: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+/// Constrain one compression and return the chaining state for the next block.
+/// Each input word must already have two range-checked limbs.
+pub fn compress<Value: IValue>(
+    context: &mut Context<Value>,
+    state: [Word; 8],
+    block: [Word; 16],
+) -> [Word; 8] {
+    // Names and round order follow FIPS 180-4 section 6.2.2.
+    let mut schedule = [block[0]; 64];
+    schedule[..16].copy_from_slice(&block);
+    for t in 16..64 {
+        let sigma0 = small_sigma(context, schedule[t - 15], 7, 18, 3);
+        let sigma1 = small_sigma(context, schedule[t - 2], 17, 19, 10);
+        schedule[t] = sum(
+            context,
+            &[sigma1, schedule[t - 7], sigma0, schedule[t - 16]],
+        );
+    }
+
+    let mut working_state = state;
+    let zero = constant_word(context, 0);
+    for (constant, word) in ROUND_CONSTANTS.into_iter().zip(schedule) {
+        let [a, b, c, d, e, f, g, h] = working_state;
+        let sigma1 = big_sigma(context, e, 6, 11, 25);
+        // Ch(e, f, g) = g XOR (e AND (f XOR g)).
+        let difference = triple_xor(context, f, g, zero);
+        let selected_bits = majority(context, e, difference, zero);
+        let choice = triple_xor(context, g, selected_bits, zero);
+        let round_constant = constant_word(context, constant);
+        let sigma0 = big_sigma(context, a, 2, 13, 22);
+        let majority = majority(context, a, b, c);
+        // Fold T1 and T2 into the two final sums. Only their low 32 bits matter.
+        let next_a = sum(
+            context,
+            &[h, sigma1, choice, round_constant, word, sigma0, majority],
+        );
+        let next_e = sum(context, &[d, h, sigma1, choice, round_constant, word]);
+        working_state = [next_a, a, b, c, next_e, e, f, g];
+    }
+    std::array::from_fn(|index| sum(context, &[state[index], working_state[index]]))
+}
+
+/// Constrain the low limb sum to result_low + 65536 * low_carry, and the high
+/// limb sum plus low_carry to result_high + 65536 * high_carry. Both equations
+/// are exact in M31 because each side is at most 8 * 65536 - 1.
+/// The output limbs are 16-bit values, and both carries are three-bit values.
+fn sum<Value: IValue>(context: &mut Context<Value>, terms: &[Word]) -> Word {
+    assert!(
+        (1..=7).contains(&terms.len()),
+        "a SHA-256 sum has at most seven terms"
+    );
+    let mut total = context.zero();
+    let mut value = 0_u64;
+    let mut low_sum = 0_u32;
+    for word in terms {
+        total = add(context, total, *word.raw());
+        let input = context.get(*word.raw()).unpack_u32();
+        value = value
+            .checked_add(u64::from(input))
+            .expect("seven 32-bit terms fit in u64");
+        low_sum = low_sum
+            .checked_add(input & 0xffff)
+            .expect("seven 16-bit limbs fit in u32");
+    }
+    // SHA-256 additions are modulo 2^32.
+    let residue = u32::try_from(value & u64::from(u32::MAX)).expect("masked to 32 bits");
+    let result = Value::pack_u32(residue).guess(context);
+    let low_carry = carry(context, low_sum >> 16);
+    let high_carry = carry(
+        context,
+        u32::try_from(value >> 32).expect("high half of u64"),
+    );
+    let carries = pack_limbs(context, low_carry, high_carry);
+    let base = context.constant(qm31_from_u32s(1 << 16, 0, 0, 0));
+    let overflow = mul(context, base, *carries.raw());
+    let right = add(context, *result.raw(), overflow);
+    let imaginary_unit = context.constant(qm31_from_u32s(0, 1, 0, 0));
+    let carry_in = mul(context, imaginary_unit, low_carry);
+    let left = add(context, total, carry_in);
+    eq(context, left, right);
+    result
+}
+
+fn carry<Value: IValue>(context: &mut Context<Value>, value: u32) -> Var {
+    let wire = guess(context, Value::from_qm31(qm31_from_u32s(value, 0, 0, 0)));
+    bits(context, wire, 3);
+    wire
+}
+
+/// Per bit, a + b + c = XOR(a,b,c) + 2 * Maj(a,b,c). This identity also
+/// holds for each entire limb. A zero third input gives bitwise AND.
+fn majority<Value: IValue>(context: &mut Context<Value>, a: Word, b: Word, c: Word) -> Word {
+    let parity = triple_xor(context, a, b, c);
+    let pair = add(context, *a.raw(), *b.raw());
+    let total = add(context, pair, *c.raw());
+    let twice = sub(context, total, *parity.raw());
+    // In M31, 2 to the power 30 is the inverse of two.
+    let half = context.constant(qm31_from_u32s(1 << 30, 0, 0, 0));
+    Word::new_unsafe(mul(context, twice, half))
+}
+
+/// Swap the two 16-bit halves by multiplying (low - i * high) by i.
+fn swap_limbs<Value: IValue>(context: &mut Context<Value>, word: Var) -> Var {
+    let signs = context.constant(qm31_from_u32s(1, 0, 0, 0) - qm31_from_u32s(0, 1, 0, 0));
+    let conjugate = pointwise_mul(context, word, signs);
+    let imaginary_unit = context.constant(qm31_from_u32s(0, 1, 0, 0));
+    mul(context, conjugate, imaginary_unit)
+}
+
+/// Rotate each limb's upper part down and move its low bits to the other limb.
+/// For rotations over 16 bits the two destinations exchange places.
+fn rotate_right<Value: IValue>(context: &mut Context<Value>, word: Word, count: u32) -> Word {
+    let count = count % 32;
+    let shift = count % 16;
+    if shift == 0 {
+        return if count == 0 {
+            word
+        } else {
+            Word::new_unsafe(swap_limbs(context, *word.raw()))
+        };
+    }
+    let mask = (1_u32 << shift) - 1;
+    let mask_word = constant_word(context, mask | (mask << 16));
+    let zero = constant_word(context, 0);
+    let low_bits = majority(context, word, mask_word, zero);
+    let upper_bits = sub(context, *word.raw(), *low_bits.raw());
+    // In M31, 2^(31-shift) is the inverse of 2^shift. The mask makes division exact.
+    let inverse = context.constant(qm31_from_u32s(1 << (31 - shift), 0, 0, 0));
+    let scale = context.constant(qm31_from_u32s(1 << (16 - shift), 0, 0, 0));
+    let down = mul(context, upper_bits, inverse);
+    let up = mul(context, *low_bits.raw(), scale);
+    let result = if count < 16 {
+        let wrapped = swap_limbs(context, up);
+        add(context, down, wrapped)
+    } else {
+        let wrapped = swap_limbs(context, down);
+        add(context, wrapped, up)
+    };
+    Word::new_unsafe(result)
+}
+
+fn big_sigma<Value: IValue>(
+    context: &mut Context<Value>,
+    word: Word,
+    first: u32,
+    second: u32,
+    third: u32,
+) -> Word {
+    let left = rotate_right(context, word, first);
+    let middle = rotate_right(context, word, second);
+    let right = rotate_right(context, word, third);
+    triple_xor(context, left, middle, right)
+}
+
+fn small_sigma<Value: IValue>(
+    context: &mut Context<Value>,
+    word: Word,
+    first: u32,
+    second: u32,
+    shift: u32,
+) -> Word {
+    let left = rotate_right(context, word, first);
+    let middle = rotate_right(context, word, second);
+    let rotation = rotate_right(context, word, shift);
+    let keep = constant_word(context, u32::MAX >> shift);
+    let zero = constant_word(context, 0);
+    let right = majority(context, rotation, keep, zero);
+    triple_xor(context, left, middle, right)
+}
+
+#[cfg(test)]
+#[path = "sha256_test.rs"]
+mod sha256_test;

@@ -52,6 +52,10 @@ case "$1 $2" in
         if [ "$namespace" = old ]; then printf 'registry.test/spq-devnet:v0'; else printf '%s' "${STUB_NEW_IMAGE:-}"; fi
         ;;
     "get configmap")
+        if [ "$namespace" = old ] && [ -n "${STUB_OLD_NO_CONFIGMAP:-}" ]; then
+            echo 'Error from server (NotFound): configmaps "spq-network" not found' >&2
+            exit 1
+        fi
         case "$namespace $jsonpath" in
             old\ *METRICS_PORT*) printf '%s' "${STUB_OLD_METRICS_PORT-9464}"; exit 0 ;;
             *METRICS_PORT*) printf '%s' "${STUB_NEW_METRICS_PORT-9464}"; exit 0 ;;
@@ -89,7 +93,6 @@ case "$1 $2" in
         if [ "$namespace" = old ]; then height=500; else height=$reads; fi
         echo "spq_chain_height $height"
         ;;
-    "create secret") ;;
     "apply -k")
         # The network number the applied manifests carry.
         grep 'NETWORK:' "$3/config.yaml" >>"$STUB_DIR/applied-networks" || true
@@ -143,6 +146,8 @@ const SLEEP_STUB: &str = "#!/usr/bin/env bash\n";
 
 const REGISTRY: &str = "registry.test:5000/team";
 const IMAGE: &str = "registry.test:5000/team/spq-devnet:v1";
+/// The devnet tools image the run builds beside the node's, for the miner and the simulator.
+const TOOLS_IMAGE: &str = "registry.test:5000/team/spq-devnet-tools:v1";
 /// What a call on a namespace starts with.
 const OLD: &str = "kubectl --context test-context --namespace old";
 const NEW: &str = "kubectl --context test-context --namespace new";
@@ -352,12 +357,8 @@ fn named_word(word: &str, tmp_dir: &Path, ingress_file: &Path) -> String {
     if Path::new(word) == ingress_file {
         return INGRESS.to_string();
     }
-    let (option, path) = match word.strip_prefix("--from-file=") {
-        Some(path) => ("--from-file=", path),
-        None => ("", word),
-    };
     // The script's directory is one random name under `tmp_dir`.
-    let Some(in_work_dir) = path
+    let Some(in_work_dir) = word
         .strip_prefix(tmp_dir.to_str().unwrap())
         .and_then(|rest| rest.strip_prefix('/'))
         .and_then(|rest| rest.split_once('/'))
@@ -366,9 +367,9 @@ fn named_word(word: &str, tmp_dir: &Path, ingress_file: &Path) -> String {
         return word.to_string();
     };
     if let Some(file) = in_work_dir.strip_prefix("private/") {
-        format!("{option}<private directory>/{file}")
+        format!("<private directory>/{file}")
     } else if let Some(rest) = in_work_dir.strip_prefix("k8s") {
-        format!("{option}{COPY}{rest}")
+        format!("{COPY}{rest}")
     } else {
         word.to_string()
     }
@@ -387,12 +388,15 @@ fn changes_that_start_the_new_network() -> Vec<String> {
     let root = repository_root();
     let root = root.display();
     vec![
-        format!("docker build --build-arg SPQ_NODE_COMMIT={COMMIT} -t {IMAGE} {root}"),
-        format!("docker push {IMAGE}"),
-        "kubectl --context test-context create namespace new".to_string(),
         format!(
-            "{NEW} create secret generic spq-mining --from-file=<private directory>/cookie --from-file=<private directory>/auth"
+            "docker build --build-arg SPQ_NODE_COMMIT={COMMIT} --target node -t {IMAGE} {root}"
         ),
+        format!("docker push {IMAGE}"),
+        format!(
+            "docker build --build-arg SPQ_NODE_COMMIT={COMMIT} --target devnet-tools -t {TOOLS_IMAGE} {root}"
+        ),
+        format!("docker push {TOOLS_IMAGE}"),
+        "kubectl --context test-context create namespace new".to_string(),
         format!("{NEW} apply -k {COPY}"),
     ]
 }
@@ -439,22 +443,25 @@ fn a_dry_run_prints_every_change_and_makes_none() {
     let root = repository_root();
     let root = root.display();
     let mut expected = vec![
-        format!("would run: docker build --build-arg SPQ_NODE_COMMIT={COMMIT} -t {IMAGE} {root}"),
-        format!("would run: docker push {IMAGE}"),
-        "would run: kubectl --context test-context create namespace new".to_string(),
         format!(
-            "would run: {NEW} create secret generic spq-mining --from-file=<private directory>/cookie --from-file=<private directory>/auth"
+            "would run: docker build --build-arg SPQ_NODE_COMMIT={COMMIT} --target node -t {IMAGE} {root}"
         ),
+        format!("would run: docker push {IMAGE}"),
+        format!(
+            "would run: docker build --build-arg SPQ_NODE_COMMIT={COMMIT} --target devnet-tools -t {TOOLS_IMAGE} {root}"
+        ),
+        format!("would run: docker push {TOOLS_IMAGE}"),
+        "would run: kubectl --context test-context create namespace new".to_string(),
         format!("would run: {NEW} apply -k {COPY}"),
     ];
-    for workload in ["producer", "miner", "tx-simulator", "api"] {
+    for workload in ["producer", "tx-simulator"] {
         expected.push(format!(
             "would run: {NEW} rollout status statefulset/{workload} --timeout=1200s"
         ));
     }
     expected.extend([
         format!(
-            "would read: {NEW} get --raw /api/v1/namespaces/new/pods/api-0:9464/proxy/metrics, every 5 seconds, until spq_chain_height has grown by 3"
+            "would read: {NEW} get --raw /api/v1/namespaces/new/pods/producer-0:9464/proxy/metrics, every 5 seconds, until spq_chain_height has grown by 3"
         ),
         "would copy: the issuer letsencrypt from old to new, through a file only its owner reads"
             .to_string(),
@@ -473,7 +480,7 @@ fn a_dry_run_prints_every_change_and_makes_none() {
         "context:        test-context",
         "old namespace:  old, network 7, registry.test/spq-devnet:v0",
         "new namespace:  new, which will be made",
-        "new network:    8, registry.test:5000/team/spq-devnet:v1 (commit abc1234)",
+        "new network:    8, registry.test:5000/team/spq-devnet:v1 and registry.test:5000/team/spq-devnet-tools:v1 (commit abc1234)",
         "address:        the reserved address 'spq-api-address' moves with the Ingress",
         "    ingress.networking.k8s.io/api",
         "--dry-run: nothing was changed.",
@@ -680,7 +687,7 @@ fn both_confirmations_start_the_new_network_move_the_address_and_delete_the_old_
     );
     assert!(
         run.stdout.ends_with(&format!(
-            "done: new runs {IMAGE} as network 8, and old is gone.\n"
+            "done: new runs {IMAGE} and {TOOLS_IMAGE} as network 8, and old is gone.\n"
         )),
         "{}",
         run.stdout
@@ -805,7 +812,7 @@ fn a_resumed_run_builds_and_applies_nothing_and_goes_on_from_the_wait() {
     // The new network's pods and chain are looked at again before the questions.
     assert!(
         run.calls.contains(&format!(
-            "{NEW} rollout status statefulset/api --timeout=<left>"
+            "{NEW} rollout status statefulset/tx-simulator --timeout=<left>"
         )),
         "{:?}",
         run.calls
@@ -899,21 +906,37 @@ fn the_new_network_never_takes_the_old_networks_number() {
     assert_eq!(run.exit_code, 0, "{}", run.stderr);
     assert_eq!(run.kept("applied-networks"), "  NETWORK: \"42\"\n");
 
-    // An old namespace without a network number to differ from stops the run.
+    // An old network whose ConfigMap names no NETWORK is of the node's default, 1.
     let run = move_devnet(
-        &with_build_args(&["--yes-move-address", "--yes-delete-old"]),
+        &with_build_args(&["--yes-move-address", "--yes-delete-old", "--blocks", "0"]),
         Ingress::None,
         "",
         &[("STUB_OLD_NETWORK", "")],
     );
-    assert_eq!(run.exit_code, 1, "{}", run.stderr);
-    assert!(
-        run.stderr
-            .contains("has no devnet whose NETWORK this script reads"),
-        "{}",
-        run.stderr
-    );
-    assert_eq!(run.changes(), Vec::<&str>::new());
+    assert_eq!(run.exit_code, 0, "{}", run.stderr);
+    assert_eq!(run.kept("applied-networks"), "  NETWORK: \"2\"\n");
+
+    // One that names something else, or has no ConfigMap, stops the run.
+    for (env, reason) in [
+        (
+            ("STUB_OLD_NETWORK", "seven"),
+            "has no devnet whose NETWORK this script reads",
+        ),
+        (
+            ("STUB_OLD_NO_CONFIGMAP", "1"),
+            "not found\nFAIL  read the cluster\n",
+        ),
+    ] {
+        let run = move_devnet(
+            &with_build_args(&["--yes-move-address", "--yes-delete-old"]),
+            Ingress::None,
+            "",
+            &[env],
+        );
+        assert_eq!(run.exit_code, 1, "{env:?}: {}", run.stderr);
+        assert!(run.stderr.contains(reason), "{env:?}: {}", run.stderr);
+        assert_eq!(run.changes(), Vec::<&str>::new(), "{env:?}");
+    }
 }
 
 #[test]
@@ -957,9 +980,11 @@ fn without_an_ingress_file_the_address_is_left_and_the_old_namespace_still_needs
 
 #[test]
 fn a_resumed_run_stops_on_a_new_network_without_a_number_of_its_own() {
-    for (new_network, reason) in [
-        ("", "has no NETWORK this script reads"),
-        ("7", "has the old one's NETWORK, 7"),
+    // A ConfigMap that names no NETWORK is of the node's default, 1.
+    for (old_network, new_network, reason) in [
+        ("7", "seven", "has no NETWORK this script reads"),
+        ("7", "7", "has the old one's NETWORK, 7"),
+        ("1", "", "has the old one's NETWORK, 1"),
     ] {
         let run = move_devnet(
             &["--resume", "--yes-move-address", "--yes-delete-old"],
@@ -968,6 +993,7 @@ fn a_resumed_run_stops_on_a_new_network_without_a_number_of_its_own() {
             &[
                 ("STUB_NEW_NAMESPACE_EXISTS", "1"),
                 ("STUB_NEW_IMAGE", IMAGE),
+                ("STUB_OLD_NETWORK", old_network),
                 ("STUB_NEW_NETWORK", new_network),
             ],
         );
@@ -1114,7 +1140,7 @@ fn a_resumed_run_reads_the_chain_on_the_port_the_new_network_serves() {
     );
     assert_eq!(run.exit_code, 0, "{}", run.stderr);
     assert!(
-        run.stdout.contains("pods/api-0:9999/proxy/metrics"),
+        run.stdout.contains("pods/producer-0:9999/proxy/metrics"),
         "{}",
         run.stdout
     );
@@ -1144,14 +1170,17 @@ fn each_network_s_height_is_read_on_its_own_port() {
     assert_eq!(run.exit_code, 0, "{}", run.stderr);
     let calls = run.calls.join("\n");
     assert!(
-        calls.contains("/api/v1/namespaces/old/pods/api-0:9001/proxy/metrics"),
+        calls.contains("/api/v1/namespaces/old/pods/producer-0:9001/proxy/metrics"),
         "{calls}"
     );
     assert!(
-        calls.contains("/api/v1/namespaces/new/pods/api-0:9464/proxy/metrics"),
+        calls.contains("/api/v1/namespaces/new/pods/producer-0:9464/proxy/metrics"),
         "{calls}"
     );
-    assert!(!calls.contains("namespaces/new/pods/api-0:9001"), "{calls}");
+    assert!(
+        !calls.contains("namespaces/new/pods/producer-0:9001"),
+        "{calls}"
+    );
 }
 
 #[test]

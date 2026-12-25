@@ -1,93 +1,87 @@
 /**
- * The node API as the wallet calls it: JSON-RPC 2.0 at `POST /v0`, straight from the browser,
- * with params by name. These are the methods `docs/DEVNET.md` lists under "The JSON-RPC API",
+ * The node API as the wallet calls it: JSON-RPC 2.0 at `POST /v0`, and a submission alone at
+ * `POST /v0/submit`, straight from the browser, with params by name. These are the methods `docs/DEVNET.md` lists under "The JSON-RPC API",
  * with the shapes and error codes given there: this file is the only place that knows the wire
- * format. Fields are snake_case on the wire; the parsers also take
- * camelCase.
+ * format, with `networkSchemes.mjs` for the scheme names, which the devnet script shares. Fields
+ * are snake_case on the wire; the parsers also take camelCase. The node names a scheme, a delay
+ * and an alert level, and writes a logical key as a pair. The wallet holds a key's scheme, a
+ * triplet's delay and an alert's level as their wire tags, the network's schemes as display
+ * names, and a logical key as its slots.
  */
 
-import type { ChangeView, DefinitionView, SignerSetName } from "./signer/protocol";
+import { CHAIN_WINDOW } from "./chain";
+import { networkSchemes, schemeTag } from "./networkSchemes.mjs";
+import type { PolicyView, KeySlot, Triplet } from "./signer/protocol";
 
 /** The node API's URL: dev-01's endpoint in a deployment, a local devnet's by default. */
 export const NODE_API_URL = process.env.NEXT_PUBLIC_SPQ_RPC_URL ?? "http://127.0.0.1:9545/v0";
 
+/** The version the signer puts in each transaction (`TransactionVersion::V1`). */
+export const WALLET_TX_VERSION = 1;
+
 /**
- * The transaction format this wallet signs: the account design's action
- * (`ledger_core::transaction_kinds`). A node that names
- * another format refuses what the wallet sends.
+ * Where the node takes a submission, beside `endpoint`, the path of its other methods
+ * (`…/v0` → `…/v0/submit`): one call per request, never in a batch.
  */
-export const WALLET_TX_FORMAT = "action_v1";
+export function submitEndpoint(endpoint: string): string {
+  return `${endpoint.replace(/\/+$/, "")}/submit`;
+}
 
 /** The most calls the node takes in one batch (the part's "Limits"); longer lists go in several. */
 export const MAX_BATCH_CALLS = 50;
 
 /** What the network is, from spq_getNetwork. */
 export interface NetworkInfo {
-  apiVersion: string | undefined;
+  apiVersion: string;
   /** The network id every transaction names. */
   networkId: number;
   /** The genesis block's hash: a devnet that starts over has a new one. */
-  genesisHash: string | undefined;
-  /** The signature scheme of the network's accounts, as its standard names it. */
-  scheme: string;
-  /** The transaction format the node accepts, `action_v1`; the wallet signs `WALLET_TX_FORMAT`. */
-  txFormat: string | undefined;
+  genesisHash: string;
+  /** All enabled schemes, in the order used to derive funded accounts. */
+  schemes: [string, ...string[]];
+  /** The transaction versions the node accepts, in strictly increasing order. */
+  txVersions: number[];
   /** The block interval the network targets, in seconds. */
-  blockIntervalSecs: number | undefined;
+  blockIntervalSeconds: number;
   /** How far ahead of a node's clock a block's timestamp may run, in seconds. */
-  maxFutureTimestampSecs: number | undefined;
+  maxFutureTimestampSeconds: number;
   /** How many accounts the devnet funds at genesis; `undefined` off a devnet. */
   fundedAccounts: number | undefined;
-  /**
-   * The shortest and the longest transfer delay the network allows, in seconds, from the
-   * `delay_params` the node reports; `undefined` from a node that reports none.
-   */
-  transferDelays: TransferDelays | undefined;
-  /**
-   * The rest of the node's `delay_params`, what a config change must keep to; `undefined` from a
-   * node that reports none, or none whole.
-   */
-  delayParams: DelayParams | undefined;
+  feeParams: FeeParams;
   /** The commit the node was built from, when the build recorded one. */
   nodeCommit: string | undefined;
 }
 
-/** The bounds on the transfer delay an account may set, in seconds. */
-export interface TransferDelays {
-  /** The shortest an account with a guardian may set. */
-  minSecs: number;
-  maxSecs: number;
+export interface FeeParams {
+  minPrice: string;
+  maxPrice: string;
 }
 
-/** The network's rules of delays and config changes, from `spq_getNetwork`'s `delay_params`. */
-export interface DelayParams {
-  /** The longest owner delay an account may set, in seconds. */
-  maxOwnerDelaySecs: number;
-  /** The longest recovery delay an account may set besides never, in seconds. */
-  maxRecoveryDelaySecs: number;
-  /** A due time is the request's time plus the delay, rounded up to a multiple of this, in seconds; a delay of 0 is not rounded. */
-  timeGridSecs: number;
-  /** How long each alert level delays a follower's transfers, level 1 first, in seconds. */
-  alertDelaysSecs: number[];
-  /** The only accounts a config may name as watchtowers, and whose alerts the network takes. */
-  watchtowers: string[];
-  /** The most a config change may name as its priority, in base units per unit of gas, a decimal string. */
-  maxConfigChangeTip: string;
-  /** The most an alert may name as its priority, likewise. */
-  maxAlertTip: string;
-}
-
-/** The chain's tip, from spq_getTip. */
-export interface Tip {
+/** The chain's head, from spq_getHead. */
+export interface Head {
   hash: string;
   height: number;
-  /** The tip's block timestamp, in seconds since the Unix epoch. */
+  /** The head's block timestamp, in seconds since the Unix epoch. */
   timestamp: number;
-  /** The next block's base price per unit of gas, a decimal string. */
-  nextBasePrice: string;
 }
 
-/** An account at the tip, from spq_getAccount. */
+export type ForkBlock = Pick<BlockInfo, "hash" | "height" | "parentHash">;
+
+export interface ForkRange {
+  fromHeight: number;
+  toHeight: number;
+}
+
+export interface Forks {
+  current: ForkBlock[];
+  olderHeight: number | null;
+  newerHeight: number | null;
+  head: Pick<Head, "hash" | "height">;
+  blocks: ForkBlock[];
+  truncated: boolean;
+}
+
+/** An account at the head, from spq_getAccount. */
 export interface AccountState {
   address: string;
   /** Whether the account has a record. One without a record has balance 0 and nonce 0. */
@@ -96,76 +90,65 @@ export interface AccountState {
   balance: string;
   /** The nonce its next transaction must carry. */
   nonce: number;
-  /** The hash of its transaction in the pool; `undefined` when it has none. */
-  poolTx: string | undefined;
-  /** The height of the tip the node read. */
-  tipHeight: number | undefined;
-  /** The hash of the tip the node read. */
-  tipHash: string | undefined;
-  /** Its config at the tip; `undefined` when omitted by an older node. */
-  config: AccountConfig | undefined;
-  /** The alert it raised last, active or expired; `undefined` for an account that never raised one. */
+  /** The height of the head the node read. */
+  headHeight: number;
+  /** The hash of the head the node read. */
+  headHash: string;
+  /** Its policy at the head. */
+  policyState: AccountPolicyState;
+  /** The current alert, absent while idle or after a clear. */
   alert?: AccountAlert | undefined;
 }
 
-/** An account's config at the tip, from spq_getAccount's `config`. */
-export interface AccountConfig {
-  /** The tip's timestamp, in seconds: the time the rest is at, and the time the node judges a submission at. */
-  timestamp: number;
-  /** The definition in force: what signs for the account and how long its transfers wait. */
-  inForce: DefinitionView;
-  /** How many times the account's delayed transfers were canceled: each config change cancels them. */
-  cancelCount: number;
-  /** The config change the account requested last, due or not; `undefined` for none. */
+/** An account's policy at the head, from spq_getAccount's `policy_state`. */
+export interface AccountPolicyState {
+  /** The policy in force: what signs for the account and how long its transfers wait. */
+  inForce: ActivePolicy;
+  /** The policy change the account requested and still waiting; `undefined` for none. */
   pendingChange: PendingChange | undefined;
-  /** Whether a config change waits and is not due yet: the node refuses transfers until it is. */
-  transfersBlocked: boolean;
 }
+
+// Until the first change, only the address is stored. The wallet supplies the actual key.
+export type ActivePolicy = Omit<PolicyView, "keys"> & { keys: PolicyView["keys"] | null };
 
 /**
- * The alert an account raised last, from `spq_getAccount`'s `alert`: only a watchtower's alerts
- * are taken. The record keeps it after it expires, since nothing lowers one.
+ * The network's initial policy, which `spq_getAccount` gives as a null `in_force`: the key whose
+ * hash is the address signs transfers and policy changes alone with no delay, and acts for the
+ * account as a guardian; the account has no guardian or watchers and cannot publish an alert.
  */
-export interface AccountAlert {
-  /** 1 to the number of the network's alert steps. */
-  level: number;
-  /** The timestamp of the block that first raised it, in seconds; one that rose while active keeps it. */
-  raisedAt: number;
-  /** The first block timestamp at which it is not active, in seconds. */
-  expiresAt: number;
+export function initialPolicy(): ActivePolicy {
+  const row: Triplet = { guardianRequired: false, ownerThreshold: 1, delay: 0 };
+  return {
+    keys: null, transferTriplets: [row], changePolicyTriplets: [{ ...row }],
+    guardian: null, watchers: [], thresholdAsGuardian: 1, thresholdAsWatcher: null,
+  };
 }
 
-/** A config change an account requested, from `spq_getAccount`'s `config.pending_change`. */
+export function withOwnerKey(policy: ActivePolicy, owner: KeySlot): PolicyView {
+  return { ...policy, keys: policy.keys ?? [{ slots: [owner] }] };
+}
+
+export interface AccountAlert {
+  level: number;
+  levelSetAt: number;
+}
+
 export interface PendingChange {
-  /** The fields it sets; a change that sets none cancels the delayed transfers and does nothing else. */
-  change: ChangeView;
-  signerSet: SignerSetName;
-  /** The timestamp of the block that requested it, in seconds. */
+  tripletIndex: number;
+  proposedPolicy: PolicyView;
   requestedAt: number;
-  /** The first block timestamp at which it is due unless an alert holds it. */
-  ownDueTime: number;
-  /** While alerts hold it, the first block timestamp at which none is active; `undefined` when none holds it. */
-  heldUntil: number | undefined;
-  /** Whether it is due at the tip, and so in force. */
-  due: boolean;
+  ownDueAt: number;
+  expectedActivationAt: number;
 }
 
 /** Where a delayed transfer stands, from spq_getTransactionStatus's `delayed`. */
 export interface DelayedStatus {
   state: "waiting" | "released" | "dropped";
-  /** Why it was dropped: a config change canceled it, or the balance did not cover it at its release. */
+  /** Why it was dropped: a policy change canceled it, or the balance did not cover it at its release. */
   reason: "canceled" | "insufficient_funds" | undefined;
   /** The first block timestamp at which it may be (or for a dropped one could have been) released, in seconds. */
-  releaseTime: number;
-  /**
-   * The block that released or dropped it; `undefined` while it waits, and for one a config
-   * change canceled (dropped, `canceled`) until a block drops it.
-   */
-  blockHash: string | undefined;
-  /**
-   * That block's height, which the wallet reads by its hash once the status names one; `undefined`
-   * while it waits, or when the read failed.
-   */
+  releaseAt: number;
+  /** Height of the release block. Absent while waiting. */
   blockHeight?: number;
 }
 
@@ -177,7 +160,7 @@ export interface BlockTransfer {
 }
 
 /** What an action does, as spq_getBlock names it. */
-export const ACTION_NAMES = ["transfers", "change_definition", "alert"] as const;
+export const ACTION_NAMES = ["transfer", "change_policy", "alert"] as const;
 export type ActionName = (typeof ACTION_NAMES)[number];
 
 /** A transaction's body as spq_getBlock decodes it: an action, with no authorization. */
@@ -186,31 +169,24 @@ export interface BlockTx {
   /** The account that pays. */
   sender: string;
   nonce: number;
-  /** The most it pays per unit of gas, a decimal string. */
+  /** The bid per unit of gas, a decimal string. */
   price: string;
-  /** The most of that which goes to the producer, a decimal string. */
-  priority: string;
   /** What the action does. */
   action: ActionName;
+  /** Present only for a transfer with a canonical inclusion result. */
+  effect?: "paid" | "delayed";
   /** The transfers of an action of transfers, in order; empty for anything else. */
   transfers: BlockTransfer[];
-  /**
-   * Whether its transfers wait for a release: their amounts move in the block that releases
-   * them, not in this one. False for any other action, and in a block off the current chain,
-   * whose effects the node does not give.
-   */
-  delayed: boolean;
+  /** Its metadata, 32 bytes as `0x` hex; absent for none. */
+  metadata?: string;
 }
 
 /** What a block's release phase did with a delayed transfer, as spq_getBlock names it. */
-export const RELEASE_OUTCOMES = ["released", "rescheduled", "dropped"] as const;
+export const RELEASE_OUTCOMES = ["released", "dropped"] as const;
 
-/** A delayed transfer a block's release phase examined, from spq_getBlock with `releases`. */
+/** A final release in commitment order. The inclusion block identifies the sender. */
 export interface BlockRelease {
-  /** The hash of the transaction that requested it, which a block before this one includes. */
   hash: string;
-  /** The account that requested it. */
-  sender: string;
   outcome: (typeof RELEASE_OUTCOMES)[number];
 }
 
@@ -241,16 +217,14 @@ export interface BlockInfo {
   timestamp: number;
   /** The gas its transactions used. */
   gas: number;
-  /** The base price per unit of gas in this block, a decimal string. */
-  basePrice: string;
   /** Where the block's reward went: its producer's address. */
   rewardAddress: string;
   /** Its transactions' hashes, in block order. */
   txHashes: string[];
-  /** Its transactions' bodies, in block order; `undefined` when they were not asked for or the node does not hold them all. */
-  transactions: BlockTx[] | undefined;
+  /** In block order. A null slot means missing data. An unrequested list is undefined. */
+  transactions: (BlockTx | null)[] | undefined;
   /**
-   * The delayed transfers its release phase examined, in order; `undefined` when they were not
+   * The final releases in commitment order, `undefined` when they were not
    * asked for, or for a block off the current chain.
    */
   releases: BlockRelease[] | undefined;
@@ -260,57 +234,61 @@ export interface BlockInfo {
 export const REFUSAL_NAMES: Readonly<Record<number, string>> = {
   1: "MALFORMED_TRANSACTION",
   2: "INVALID_SIGNATURE",
-  3: "NEVER_INCLUDABLE",
-  4: "NONCE_EXPIRED",
-  5: "NONCE_AHEAD",
-  7: "BALANCE_NOT_COVERED",
-  8: "POOL_FULL",
-  9: "MARGIN_NOT_MET",
-  10: "WAITING_FULL",
-  11: "RULE_NOT_MET",
-  31: "TRANSFER_BLOCKED",
-  32: "CHANGE_WEAKER_THAN_PENDING",
-  33: "CHANGE_INSIDE_SPACING",
-  34: "SIGNER_SET_NOT_ALLOWED",
-  35: "PRIORITY_ABOVE_CAP",
-  36: "WATCHTOWER_NOT_ON_WHITELIST",
-  37: "CONFIG_NAMES_ITSELF",
-  38: "ALERT_LEVEL_NAMES_NO_STEP",
-  39: "ALERT_NOT_ABOVE_ACTIVE",
-  20: "TIP_MOVED",
-  21: "BROKEN_STATE",
+  3: "DUPLICATE_SIGNER",
+  4: "INVALID_SIGNATURE_ORDER",
+  5: "SIGNATURE_COUNT_MISMATCH",
+  6: "UNAUTHORIZED_KEY",
+  7: "WRONG_SIGNATURE_SCHEME",
+  8: "ROLE_DISABLED",
+  9: "INVALID_TRIPLET_INDEX",
+  10: "NONCE_TOO_LOW",
+  11: "NONCE_TOO_HIGH",
+  12: "INSUFFICIENT_FUNDS",
+  13: "PRICE_ABOVE_MAXIMUM",
+  14: "ARITHMETIC_OVERFLOW",
+  16: "ZERO_TRANSFER_AMOUNT",
+  17: "TRANSFER_BLOCKED",
+  18: "INVALID_ACCOUNT_POLICY",
+  19: "CHANGE_DELAY_LONGER_THAN_PENDING",
+  20: "CHANGE_REPLACEMENT_TOO_EARLY",
+  21: "INVALID_ALERT_LEVEL",
+  22: "ALERT_LEVEL_UNCHANGED",
+  23: "ALERT_LOWERING_TOO_EARLY",
+  24: "POOL_FULL",
+  26: "REPLACEMENT_UNDERPRICED",
+  27: "REPLACEMENT_NOT_ALLOWED",
+  28: "HEAD_MOVED",
+  29: "SELF_TRANSFER",
+  30: "DUPLICATE_RECIPIENT",
+  31: "INVALID_RECIPIENT_ORDER",
+  33: "PRICE_BELOW_MINIMUM",
 };
 
 /**
- * Where a submitted transaction went, from spq_submitTransaction; a refusal is its error.
- * `unconfirmed` is the wallet's own: the request failed in transport (no answer, a timeout, a
- * page that is not JSON), so the node may or may not hold the transaction, and the wallet asks
- * for its status as for an accepted one.
+ * A submission is unconfirmed when the node reports an internal error or the wallet
+ * cannot read a matching response. The node may hold the transaction in either case,
+ * so the wallet polls its status by hash.
  */
 export type SubmitOutcome =
-  | { kind: "accepted"; hash: string; where: "pool" | "waiting" | "included" }
+  | { kind: "accepted"; hash: string; where: "pool" | "included" }
   | { kind: "unconfirmed"; hash: string; reason: string }
   | {
       kind: "refused";
       reason: string;
-      /** The refusal's name, such as NONCE_AHEAD; `undefined` for a code the wallet does not know. */
+      /** The refusal's name, such as NONCE_TOO_HIGH; `undefined` for a code the wallet does not know. */
       code: string | undefined;
-      /** The nonce the account is at, for NONCE_EXPIRED and NONCE_AHEAD. */
+      /** The nonce the account is at, for NONCE_TOO_LOW and NONCE_TOO_HIGH. */
       expectedNonce?: number;
-      /** The account's transaction in the pool, for MARGIN_NOT_MET. */
-      poolTx?: string;
-      /**
-       * The rule of execution that refuses it, for RULE_NOT_MET, as the node names it (the
-       * executor's `TxFailure`, such as `NotAKey`).
-       */
-      rule?: string;
+      /** The competing transaction hash for a refused replacement. */
+      poolTxHash?: string;
     };
+
+/** Canonical inclusion of a delayed transfer, or null if it left the chain. */
+export type PaymentOrigin = { height: number; hash: string } | null;
 
 /** A transaction's status, from spq_getTransactionStatus. */
 export type TxStatus =
-  | { kind: "unknown" }
-  | { kind: "pool"; priceBelowBase: boolean }
-  | { kind: "waiting" }
+  | { kind: "absent"; headHash: string }
   | {
       kind: "included";
       blockHash: string;
@@ -380,8 +358,8 @@ export class NodeApi {
     return parseNetwork(await this.call("spq_getNetwork", undefined));
   }
 
-  async tip(): Promise<Tip> {
-    return parseTip(await this.call("spq_getTip", undefined));
+  async head(): Promise<Head> {
+    return parseHead(await this.call("spq_getHead", undefined));
   }
 
   /** The account at `address`. Throws a `NodeApiError` when the read fails. */
@@ -434,22 +412,39 @@ export class NodeApi {
     }
   }
 
-  /** Submits the canonical encoding `raw` (0x hex). A refusal is an answer, not an exception. */
+  /** Returns an admission decision. Throws on internal errors and unreliable responses. */
   async submit(raw: string): Promise<SubmitOutcome> {
-    const [outcome] = await this.batch([{ method: "spq_submitTransaction", params: { transaction: raw } }]);
+    // One call, not a batch, on the path of submissions, which refuses batches.
+    const [outcome] = await this.exchange(
+      [{ method: "spq_submitTransaction", params: { transaction: raw } }],
+      submitEndpoint(this.endpoint),
+    );
     if (outcome === undefined) {
       throw new NodeApiError(-32603, "the node answered no result", undefined);
     }
     if ("error" in outcome) {
-      // Only an error the node gave this request is a refusal. An answer to nothing in
-      // particular (a gateway's error body, an error with no id) says nothing about the
-      // transaction, so it throws, and `submitSigned` takes it as unconfirmed.
-      if (!outcome.answered) {
+      // A server failure can happen after submission. Keep the hash and check for
+      // inclusion, just as for a response that cannot be matched to this request.
+      if (!outcome.answered || outcome.error.code === -32603) {
         throw outcome.error;
       }
       return refusal(outcome.error);
     }
     return parseSubmit(outcome.result);
+  }
+
+  async forks(range?: ForkRange): Promise<Forks> {
+    const params = range && { from_height: String(range.fromHeight), to_height: String(range.toHeight) };
+    return parseForks(await this.call("spq_getForks", params), range);
+  }
+
+  /** Exact lookup, kept separate from the current chain since a hash can name another branch. */
+  async blockByHash(hash: string): Promise<BlockInfo | undefined> {
+    const result = await this.call("spq_getBlock", { block_id: hash, bodies: true, releases: true });
+    if (result === null) return undefined;
+    const block = parseBlock(result);
+    if (block.hash !== hash) throw new NodeApiError(-32603, "The node returned a different block hash.", result);
+    return block;
   }
 
   /**
@@ -460,7 +455,7 @@ export class NodeApi {
    */
   async blocks(heights: number[], bodies: boolean): Promise<BlockReads> {
     const outcomes = await this.batch(
-      heights.map((height) => ({ method: "spq_getBlock", params: { block_id: height, bodies, releases: bodies } })),
+      heights.map((height) => ({ method: "spq_getBlock", params: { block_id: String(height), bodies, releases: bodies } })),
     );
     const reads: BlockReads = { blocks: new Map(), missing: [], failed: [], problem: undefined };
     const fail = (height: number, problem: string) => {
@@ -486,37 +481,35 @@ export class NodeApi {
     return reads;
   }
 
-  /**
-   * The height of the block on the node's current chain that includes each of `hashes`, read in
-   * batches of at most `MAX_BATCH_CALLS`; `null` for one the node gives another status, which the
-   * chain does not include. A hash whose read failed or is malformed is left out.
-   */
-  async includedHeights(hashes: string[]): Promise<Map<string, number | null>> {
-    const outcomes = await this.batch(
-      hashes.map((hash) => ({ method: "spq_getTransactionStatus", params: { hash } })),
-    );
-    const heights = new Map<string, number | null>();
-    hashes.forEach((hash, index) => {
-      const outcome = outcomes[index];
-      if (outcome === undefined || "error" in outcome) return;
-      try {
-        const status = parseStatus(outcome.result);
-        heights.set(hash, status.kind === "included" ? status.height : null);
-      } catch {
-        // Left out, as a failed read is.
-      }
-    });
-    return heights;
+  async paymentOrigins(hashes: string[]): Promise<Map<string, PaymentOrigin>> {
+    const origins = new Map<string, PaymentOrigin>();
+    for (const [hash, status] of await this.statuses(hashes)) {
+      origins.set(hash, status.kind === "included" && status.delayed !== undefined
+        ? { height: status.height, hash: status.blockHash }
+        : null);
+    }
+    return origins;
   }
 
-  /**
-   * Every hash's status, read in batches of at most `MAX_BATCH_CALLS`. A hash whose read failed,
-   * or whose result is malformed, is left out: the wallet keeps the status it had, since a failed
-   * read says nothing about the transaction. For an included transaction whose delayed transfer
-   * a block released or dropped, a second batch of `spq_getBlock` reads, without bodies, sets
-   * `delayed.blockHeight`; a failed read, a malformed block or one with another hash leaves it
-   * unset.
-   */
+  /** A single explorer lookup. Keep the head used by the node and surface any read failure. */
+  async transactionStatus(hash: string): Promise<{ headHeight: number; status: TxStatus }> {
+    const result = asRecord(await this.call("spq_getTransactionStatus", { hash }), "status");
+    const head = asRecord(result.head, "status head");
+    const headHeight = asDecimalNumber(head.height, "head height");
+    const status = parseStatus(result);
+    if (status.kind === "included") {
+      if (status.height > headHeight || status.depth - 1 !== headHeight - status.height) {
+        throw new NodeApiError(-32603, "The transaction depth does not match the head.", result);
+      }
+      // The node uses a u32 index. The explorer displays a one-based position.
+      if (status.position > 0xffff_ffff) {
+        throw new NodeApiError(-32603, "Invalid transaction position.", result);
+      }
+    }
+    return { headHeight, status };
+  }
+
+  /** Leave failed or malformed reads out so the wallet can keep its last observation. */
   async statuses(hashes: string[]): Promise<Map<string, TxStatus>> {
     const outcomes = await this.batch(
       hashes.map((hash) => ({ method: "spq_getTransactionStatus", params: { hash } })),
@@ -531,25 +524,6 @@ export class NodeApi {
         statuses.set(hash, parseStatus(outcome.result));
       } catch {
         // Left out, as a failed read is.
-      }
-    });
-    // The block that released or dropped a delayed transfer, by height: Activity places the
-    // amounts it moved in the balance change that holds it.
-    const settled = [...statuses.values()].flatMap((status) =>
-      status.kind === "included" && status.delayed?.blockHash !== undefined ? [status.delayed] : [],
-    );
-    const blockReads = await this.batch(
-      settled.map((delayed) => ({ method: "spq_getBlock", params: { block_id: delayed.blockHash, bodies: false } })),
-    ).catch(() => [] as Outcome[]);
-    settled.forEach((delayed, index) => {
-      const outcome = blockReads[index];
-      if (outcome === undefined || "error" in outcome || outcome.result === null) return;
-      try {
-        // Checked as every block read is, and only the block asked for gives its height.
-        const block = parseBlock(outcome.result);
-        if (block.hash === delayed.blockHash) delayed.blockHeight = block.height;
-      } catch {
-        // Left without a height, as a failed read is.
       }
     });
     return statuses;
@@ -575,8 +549,25 @@ export class NodeApi {
     return outcomes;
   }
 
-  /** Sends `calls` as one JSON-RPC batch and returns their outcomes in the same order. */
+  /** Keep the other half's answers if one smaller block read fails in transit. */
+  private async blockHalf(calls: Call[]): Promise<Outcome[]> {
+    try {
+      return await this.oneBatch(calls);
+    } catch (error) {
+      return calls.map(() => ({ error: asNodeApiError(error), answered: false }));
+    }
+  }
+
+  /** Sends one batch, splitting only oversized block reads, and returns outcomes in request order. */
   private async oneBatch(calls: Call[]): Promise<Outcome[]> {
+    return this.exchange(calls);
+  }
+
+  /**
+   * Posts `calls` to `url`: as a batch to the endpoint, or, with a `url` of its own, as one call
+   * alone, which `calls` must then be. Returns outcomes in request order.
+   */
+  private async exchange(calls: Call[], url?: string): Promise<Outcome[]> {
     if (calls.length === 0) {
       return [];
     }
@@ -590,10 +581,10 @@ export class NodeApi {
     const signal = AbortSignal.timeout(this.timeoutMs);
     let answer: unknown;
     try {
-      const response = await this.fetchImpl(this.endpoint, {
+      const response = await this.fetchImpl(url ?? this.endpoint, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(requests),
+        body: JSON.stringify(url === undefined ? requests : requests[0]),
         signal,
       });
       if (response.status === 403) {
@@ -623,6 +614,14 @@ export class NodeApi {
       } else {
         byId.set(record.id, record);
       }
+    }
+    // JSON-RPC -32011 rejects the whole batch before any individual answer. A single
+    // oversized block is a failed read. Never replay a submission or a partial answer.
+    if (answers.length === 1 && unmatched?.code === -32011 && calls.length > 1 &&
+        calls.every((call) => call.method === "spq_getBlock")) {
+      const middle = Math.ceil(calls.length / 2);
+      const first = await this.blockHalf(calls.slice(0, middle));
+      return first.concat(await this.blockHalf(calls.slice(middle)));
     }
     return requests.map((request): Outcome => {
       const record = byId.get(request.id);
@@ -672,17 +671,13 @@ function refusal(error: NodeApiError): SubmitOutcome {
   const data = (typeof error.data === "object" && error.data !== null ? error.data : {}) as Record<string, unknown>;
   const code = REFUSAL_NAMES[error.code];
   const outcome: SubmitOutcome = { kind: "refused", reason: capped(refusalText(code, error.message, data)), code };
-  const expectedNonce = field(data, "expectedNonce");
-  if (typeof expectedNonce === "number") {
+  const expectedNonce = optionalDecimalNumber(field(data, "expectedNonce"));
+  if (expectedNonce !== undefined) {
     outcome.expectedNonce = expectedNonce;
   }
-  const poolTx = field(data, "poolTx");
-  if (typeof poolTx === "string") {
-    outcome.poolTx = capped(poolTx);
-  }
-  const rule = field(data, "rule");
-  if (code === "RULE_NOT_MET" && typeof rule === "string") {
-    outcome.rule = capped(rule);
+  const poolTxHash = field(data, "poolTxHash");
+  if (typeof poolTxHash === "string") {
+    outcome.poolTxHash = capped(poolTxHash);
   }
   return outcome;
 }
@@ -692,66 +687,53 @@ function refusal(error: NodeApiError): SubmitOutcome {
  * its detail is in `data`. A code the wallet does not know keeps the node's `message`.
  */
 function refusalText(code: string | undefined, message: string, data: Record<string, unknown>): string {
-  const expectedNonce = field(data, "expectedNonce");
-  const nonceText = typeof expectedNonce === "number" ? ` ${expectedNonce}` : "";
+  const expectedNonce = optionalDecimalNumber(field(data, "expectedNonce"));
+  const nonceText = expectedNonce !== undefined ? ` ${expectedNonce}` : "";
   switch (code) {
-    case "MALFORMED_TRANSACTION": {
-      const reason = field(data, "reason");
-      return `the transaction does not decode${typeof reason === "string" ? `: ${reason}` : ""} (${code})`;
-    }
+    case "MALFORMED_TRANSACTION":
+      return `the transaction does not decode (${code})`;
     case "INVALID_SIGNATURE":
       return `the signature does not verify for this account (${code})`;
-    case "NEVER_INCLUDABLE":
-      return `no block can ever include this transaction (${code})`;
-    case "NONCE_EXPIRED":
+    case "ARITHMETIC_OVERFLOW":
+      return `a transaction calculation exceeds the protocol limit (${code})`;
+    case "SELF_TRANSFER":
+      return `a transfer cannot pay its sender (${code})`;
+    case "DUPLICATE_RECIPIENT":
+      return `combine amounts for the same recipient (${code})`;
+    case "INVALID_RECIPIENT_ORDER":
+      return `sort recipients by increasing address (${code})`;
+    case "PRICE_BELOW_MINIMUM":
+      return `the price is below the network minimum (${code})`;
+    case "ZERO_TRANSFER_AMOUNT":
+      return `each transfer must have a positive amount (${code})`;
+    case "NONCE_TOO_LOW":
       return `the account already used this nonce: its next is${nonceText} (${code})`;
-    case "NONCE_AHEAD":
+    case "NONCE_TOO_HIGH":
       return `the nonce is ahead of the account's${nonceText}: an account has one transaction in flight at a time (${code})`;
-    case "BALANCE_NOT_COVERED":
-      return `the balance does not cover the most this transaction can cost (${code})`;
+    case "INSUFFICIENT_FUNDS":
+      return `the balance does not cover the fee and immediate payments (${code})`;
     case "POOL_FULL":
       return `the node's pool is full and this transaction pays too little to enter it (${code})`;
-    case "MARGIN_NOT_MET":
+    case "REPLACEMENT_NOT_ALLOWED":
+      return `this transaction cannot replace the one in the pool (${code})`;
+    case "REPLACEMENT_UNDERPRICED":
       return `the account already has a transaction in the pool, and this one does not outbid it (${code})`;
-    case "WAITING_FULL":
-      return `the node has no room to keep this transaction until it can enter the pool (${code})`;
-    case "RULE_NOT_MET": {
-      const rule = field(data, "rule");
-      return `a rule of execution refuses it at the tip${typeof rule === "string" ? `: ${rule}` : ""} (${code})`;
-    }
     case "TRANSFER_BLOCKED":
-      return `the account's pending config change is not due yet, and blocks its transfers until it is (${code})`;
-    case "CHANGE_WEAKER_THAN_PENDING": {
-      const pending = field(data, "pendingSignerSet");
-      return `a weaker signer set cannot replace the pending change${typeof pending === "string" ? `, signed by ${pending}` : ""} (${code})`;
-    }
-    case "CHANGE_INSIDE_SPACING": {
-      const end = field(data, "spacingEnd");
-      return `a change of the pending one's signer set must wait for the spacing to end${typeof end === "number" ? `, at ${end}` : ""} (${code})`;
-    }
-    case "SIGNER_SET_NOT_ALLOWED": {
-      const set = field(data, "signerSet");
-      return `the account does not allow this action signed by ${typeof set === "string" ? set : "this signer set"} (${code})`;
-    }
-    case "PRIORITY_ABOVE_CAP": {
-      const priority = field(data, "priority");
-      const cap = field(data, "cap");
-      return `the priority${typeof priority === "string" ? ` ${priority}` : ""} is above the network's cap${typeof cap === "string" ? ` of ${cap}` : ""} (${code})`;
-    }
-    case "WATCHTOWER_NOT_ON_WHITELIST":
-      return `the watchtower is not on the network's whitelist (${code})`;
-    case "CONFIG_NAMES_ITSELF":
-      return `a config cannot name its own account as its guardian or a watchtower (${code})`;
-    case "ALERT_LEVEL_NAMES_NO_STEP":
-      return `the alert's level names no step of the network's table (${code})`;
-    case "ALERT_NOT_ABOVE_ACTIVE": {
-      const active = field(data, "activeLevel");
-      return `the alert is not above the active one${typeof active === "number" ? `, at level ${active}` : ""} (${code})`;
-    }
-    case "BROKEN_STATE": {
-      const reason = field(data, "reason");
-      return `the node's state breaks one of its own rules${typeof reason === "string" ? `: ${reason}` : ""}, which is the node's fault, not this transaction's (${code})`;
-    }
+      return "A pending policy change blocks transfers until it activates.";
+    case "CHANGE_DELAY_LONGER_THAN_PENDING":
+      return "The new change would take longer than the pending one.";
+    case "CHANGE_REPLACEMENT_TOO_EARLY":
+      return "A change with the same delay must wait five minutes.";
+    case "SIGNATURE_COUNT_MISMATCH":
+      return "The number of signatures does not match the selected rule.";
+    case "ROLE_DISABLED":
+      return "The account has disabled this signing role.";
+    case "PRICE_ABOVE_MAXIMUM":
+      return `the price is above the network maximum (${code})`;
+    case "ALERT_LEVEL_UNCHANGED":
+      return "The alert already has this level.";
+    case "ALERT_LOWERING_TOO_EARLY":
+      return "The current alert has not reached its minimum duration.";
     default:
       return message;
   }
@@ -780,21 +762,41 @@ function asNumber(value: unknown, what: string): number {
   return value;
 }
 
+/**
+ * Whether `value` is the canonical decimal string of a whole number, with at most `maxDigits`
+ * digits: the one form the node writes an integer wider than 32 bits in. The length is checked
+ * first, so a long answer is refused without the work of reading it.
+ */
+function isCanonicalDecimal(value: unknown, maxDigits: number): value is string {
+  return typeof value === "string" && value.length <= maxDigits && /^(0|[1-9][0-9]*)$/.test(value);
+}
+
+/** A `u64` has at most 20 decimal digits. */
+const MAX_U64_DIGITS = 20;
+
+/**
+ * `value` as a number: the node writes every 64-bit integer (a height, a time, a nonce, an
+ * amount of gas) as its canonical decimal string, since a JSON number is exact only up to 2^53.
+ * The wallet holds them as numbers, so one past that is refused, not rounded.
+ */
+function asDecimalNumber(value: unknown, what: string): number {
+  if (!isCanonicalDecimal(value, MAX_U64_DIGITS)) {
+    throw new NodeApiError(-32603, `the node's ${what} is not a whole number in decimal`, value);
+  }
+  const read = Number(value);
+  if (!Number.isSafeInteger(read)) {
+    throw new NodeApiError(-32603, `the node's ${what} is larger than this wallet can hold`, value);
+  }
+  return read;
+}
+
 /** The largest u128, the type of every amount and price the node sends, and its 39 digits. */
 const MAX_U128 = 2n ** 128n - 1n;
 const MAX_DECIMAL_DIGITS = 39;
 
-/**
- * `value`, a canonical decimal of at most `MAX_U128`. Its length is checked before it is read
- * as a number, so a long answer is refused without the work of parsing it.
- */
+/** `value`, a canonical decimal of at most `MAX_U128`. */
 function asDecimal(value: unknown, what: string): string {
-  if (
-    typeof value !== "string" ||
-    value.length > MAX_DECIMAL_DIGITS ||
-    !/^(0|[1-9]\d*)$/.test(value) ||
-    BigInt(value) > MAX_U128
-  ) {
+  if (!isCanonicalDecimal(value, MAX_DECIMAL_DIGITS) || BigInt(value) > MAX_U128) {
     throw new NodeApiError(-32603, `the node's ${what} is not a decimal amount`, value);
   }
   return value;
@@ -803,17 +805,11 @@ function asDecimal(value: unknown, what: string): string {
 /** The bytes of a hash, key hash or address: the longest hex value the node sends. */
 const DIGEST_BYTES = 32;
 
-/** The most key hashes a definition lists, as `ledger_core`'s `MAX_KEYS`. */
-export const MAX_KEYS = 8;
-
-/** The most watchtowers a definition names, as `ledger_core`'s `MAX_WATCHTOWERS`. */
-export const MAX_WATCHTOWERS = 8;
-
-/** The most watchtowers a network lists, as `ledger_core`'s `MAX_WHITELISTED_WATCHTOWERS`. */
-export const MAX_WHITELISTED_WATCHTOWERS = 64;
-
-/** The most steps of a network's alert delays, as `ledger_core`'s `MAX_ALERT_STEPS`. */
-export const MAX_ALERT_STEPS = 3;
+export const MAX_KEYS = 12;
+/** The most guardian signatures a transaction carries, so the highest threshold as a guardian. */
+export const MAX_GUARDIAN_SIGNATURES = 6;
+export const MAX_WATCHERS = 6;
+export const MAX_TRIPLETS = 6;
 
 /**
  * `value` as lowercase 0x hex of at most `maxBytes` bytes. The cap keeps a node's oversized value
@@ -841,216 +837,275 @@ function cappedList<T>(list: unknown, what: string, maxLength: number, read: (ea
   return list.map(read);
 }
 
-/** A definition's list of hashes or addresses, at most `maxLength` of them. */
+/** A policy's list of hashes or addresses, at most `maxLength` of them. */
 function hexList(list: unknown, what: string, maxLength: number): string[] {
   return cappedList(list, what, maxLength, (each) => asHex(each, what));
 }
 
-function optionalNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isSafeInteger(value) ? value : undefined;
+/** An optional 64-bit field, a decimal string, or `undefined` if it is absent or malformed. */
+function optionalDecimalNumber(value: unknown): number | undefined {
+  try {
+    return asDecimalNumber(value, "optional number");
+  } catch {
+    return undefined;
+  }
 }
 
 function optionalString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+/** A transaction version occupies one byte, so at most 256 distinct versions can be listed. */
+const MAX_TX_VERSIONS = 256;
+
+function parseTxVersions(value: unknown): number[] {
+  let previous = -1;
+  return cappedList(value, "transaction versions", MAX_TX_VERSIONS, (each) => {
+    const version = asNumber(each, "transaction version");
+    if (version >= MAX_TX_VERSIONS || version <= previous) {
+      throw new NodeApiError(-32603, "the node's transaction versions must be strictly increasing bytes", value);
+    }
+    previous = version;
+    return version;
+  });
+}
+
 export function parseNetwork(value: unknown): NetworkInfo {
   const record = asRecord(value, "network");
-  const genesisHash = field(record, "genesisHash");
+  const txVersions = parseTxVersions(field(record, "txVersions"));
+  const schemes = networkSchemes(record.schemes);
+  if (schemes === undefined) {
+    throw new NodeApiError(-32603, "expected supported signature scheme names in increasing wire order", record.schemes);
+  }
+  const apiVersion = field(record, "apiVersion");
+  if (typeof apiVersion !== "string") {
+    throw new NodeApiError(-32603, "the node's API version is not a string", apiVersion);
+  }
   return {
-    apiVersion: optionalString(field(record, "apiVersion")),
-    networkId: asNumber(field(record, "networkId"), "network id"),
-    genesisHash: genesisHash === undefined || genesisHash === null ? undefined : asHex(genesisHash, "genesis hash"),
-    scheme: optionalString(field(record, "scheme")) ?? "",
-    txFormat: optionalString(field(record, "txFormat")),
-    blockIntervalSecs: optionalNumber(field(record, "blockIntervalSecs")),
-    maxFutureTimestampSecs: optionalNumber(field(record, "maxFutureTimestampSecs")),
-    fundedAccounts: optionalNumber(field(record, "fundedAccounts")),
+    apiVersion,
+    networkId: asDecimalNumber(field(record, "networkId"), "network id"),
+    genesisHash: asHex(field(record, "genesisHash"), "genesis hash"),
+    schemes,
+    txVersions,
+    blockIntervalSeconds: asDecimalNumber(field(record, "blockIntervalSeconds"), "block interval"),
+    maxFutureTimestampSeconds: asDecimalNumber(field(record, "maxFutureTimestampSeconds"), "future timestamp bound"),
+    fundedAccounts: optionalDecimalNumber(field(record, "fundedAccounts")),
     nodeCommit: optionalString(field(record, "nodeCommit")),
-    transferDelays: parseTransferDelays(field(record, "delayParams")),
-    delayParams: parseDelayParams(field(record, "delayParams")),
+    feeParams: parseFeeParams(field(record, "feeParams")),
   };
 }
 
-/** The config-change rules of a network's `delay_params`, or `undefined` if any is missing or malformed. */
-function parseDelayParams(value: unknown): DelayParams | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return undefined;
+function parseFeeParams(value: unknown): FeeParams {
+  const record = asRecord(value, "fee parameters");
+  const minPrice = asDecimal(field(record, "minPrice"), "minimum gas price");
+  const maxPrice = asDecimal(field(record, "maxPrice"), "maximum gas price");
+  if (BigInt(minPrice) === 0n || BigInt(minPrice) > BigInt(maxPrice)) {
+    throw new NodeApiError(-32603, "Invalid network price bounds.", value);
   }
-  const record = value as Record<string, unknown>;
-  try {
-    // The node's grid is a whole number of seconds above zero (`TimeGrid`): a grid of 0 is no
-    // grid, and the due times built on it would not be numbers.
-    const timeGridSecs = asNumber(field(record, "timeGridSeconds"), "time grid");
-    if (timeGridSecs < 1) return undefined;
+  return { minPrice, maxPrice };
+}
+
+const MAX_FORK_BLOCKS = 64;
+const MAX_FORK_HEIGHTS = 256;
+
+export function parseForks(value: unknown, range?: ForkRange): Forks {
+  const record = asRecord(value, "forks");
+  const head = asRecord(record.head, "forks head");
+  function hash(value: unknown): string {
+    const text = asHex(value, "block hash");
+    if (text.length !== 2 + 2 * DIGEST_BYTES) throw new NodeApiError(-32603, "Incomplete block hash.", value);
+    return text;
+  }
+  if (typeof record.truncated !== "boolean") throw new NodeApiError(-32603, "Missing truncation flag.", value);
+  function readBlock(entry: unknown): ForkBlock {
+    const block = asRecord(entry, "block");
     return {
-      maxOwnerDelaySecs: asNumber(field(record, "maxOwnerDelaySeconds"), "owner delay bound"),
-      maxRecoveryDelaySecs: asNumber(field(record, "maxRecoveryDelaySeconds"), "recovery delay bound"),
-      timeGridSecs,
-      alertDelaysSecs: cappedList(field(record, "alertDelaysSeconds"), "alert delays", MAX_ALERT_STEPS, (each) =>
-        asNumber(each, "alert delays"),
-      ),
-      watchtowers: hexList(field(record, "watchtowers"), "watchtowers", MAX_WHITELISTED_WATCHTOWERS),
-      maxConfigChangeTip: asDecimal(field(record, "maxConfigChangeTip"), "config change tip cap"),
-      maxAlertTip: asDecimal(field(record, "maxAlertTip"), "alert tip cap"),
+      height: asDecimalNumber(block.height, "block height"),
+      hash: hash(block.hash),
+      parentHash: hash(field(block, "parentHash")),
     };
-  } catch {
-    return undefined;
   }
+  const height = asDecimalNumber(head.height, "head height");
+  const headHash = hash(head.hash);
+  const first = range?.fromHeight ?? Math.max(0, height - CHAIN_WINDOW + 1);
+  const last = range?.toHeight ?? Number.MAX_SAFE_INTEGER;
+  const current = cappedList(record.current, "current blocks", MAX_FORK_HEIGHTS, readBlock);
+  const blocks = cappedList(record.blocks, "competing blocks", MAX_FORK_BLOCKS, readBlock);
+  const neighbor = (value: unknown) => value === null ? null : asDecimalNumber(value, "neighboring fork height");
+  const olderHeight = neighbor(field(record, "olderHeight"));
+  const newerHeight = neighbor(field(record, "newerHeight"));
+  if (current.length !== Math.max(0, Math.min(last, height) - first + 1) ||
+      current.some((block, i) => block.height !== first + i ||
+        (i > 0 && block.parentHash !== current[i - 1]!.hash) ||
+        (block.height === height && block.hash !== headHash)) ||
+      new Set(current.map(block => block.hash)).size !== current.length ||
+      blocks.some(block => block.height < first || block.height > last) ||
+      (olderHeight !== null && olderHeight >= first) || (newerHeight !== null && newerHeight <= last)) {
+    throw new NodeApiError(-32603, "Inconsistent fork range.", value);
+  }
+  return { head: { height, hash: headHash }, current, blocks, olderHeight, newerHeight, truncated: record.truncated };
 }
 
-/** The transfer delays of a network's `delay_params`, or `undefined` if it has no whole pair. */
-function parseTransferDelays(value: unknown): TransferDelays | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return undefined;
-  }
-  const record = value as Record<string, unknown>;
-  const minSecs = optionalNumber(field(record, "minTransferDelaySeconds"));
-  const maxSecs = optionalNumber(field(record, "maxTransferDelaySeconds"));
-  return minSecs === undefined || maxSecs === undefined || minSecs > maxSecs ? undefined : { minSecs, maxSecs };
-}
-
-export function parseTip(value: unknown): Tip {
-  const record = asRecord(value, "tip");
+export function parseHead(value: unknown): Head {
+  const record = asRecord(value, "head");
   return {
-    hash: asHex(field(record, "hash"), "tip hash"),
-    height: asNumber(field(record, "height"), "tip height"),
-    timestamp: asNumber(field(record, "timestamp"), "tip timestamp"),
-    nextBasePrice: asDecimal(field(record, "nextBasePrice"), "base price"),
+    hash: asHex(field(record, "hash"), "head hash"),
+    height: asDecimalNumber(field(record, "height"), "head height"),
+    timestamp: asDecimalNumber(field(record, "timestamp"), "head timestamp"),
   };
 }
 
 export function parseAccount(address: string, value: unknown): AccountState {
   const record = asRecord(value, "account");
-  const tip = field(record, "tip");
-  const poolTx = field(record, "poolTx");
+  const head = asRecord(field(record, "head"), "account head");
+  if (record.address !== undefined && asHex(record.address, "account address") !== address.toLowerCase()) {
+    throw new NodeApiError(-32603, "The node returned a different account address.", value);
+  }
+  if (typeof record.exists !== "boolean") throw new NodeApiError(-32603, "Missing account existence flag.", value);
   return {
     address,
-    exists: field(record, "exists") === true,
+    exists: record.exists,
     balance: asDecimal(field(record, "balance"), "balance"),
-    nonce: asNumber(field(record, "nonce"), "nonce"),
-    poolTx: poolTx === undefined || poolTx === null ? undefined : asHex(poolTx, "pool transaction"),
-    tipHeight:
-      typeof tip === "object" && tip !== null ? optionalNumber((tip as Record<string, unknown>).height) : undefined,
-    tipHash:
-      typeof tip === "object" && tip !== null && typeof (tip as Record<string, unknown>).hash === "string"
-        ? asHex((tip as Record<string, unknown>).hash, "tip hash")
-        : undefined,
-    config: parseConfig(field(record, "config")),
+    nonce: asDecimalNumber(field(record, "nonce"), "nonce"),
+    headHeight: asDecimalNumber(head.height, "head height"),
+    headHash: asHex(head.hash, "head hash"),
+    policyState: parsePolicyState(field(record, "policy_state")),
     alert: parseAlert(field(record, "alert")),
   };
 }
 
 function parseAlert(value: unknown): AccountAlert | undefined {
-  if (value === undefined || value === null) {
-    return undefined;
-  }
+  if (value == null) return undefined;
   const record = asRecord(value, "alert");
-  return {
-    level: asNumber(field(record, "level"), "alert level"),
-    raisedAt: asNumber(field(record, "raisedAt"), "alert time"),
-    expiresAt: asNumber(field(record, "expiresAt"), "alert expiry"),
-  };
+  const level = asDelayTag(record.level, "alert level");
+  // An alert lasts from two hours (tag 3) to two weeks (tag 9).
+  if (level < 3 || level > 9) throw new NodeApiError(-32603, "invalid alert level", record.level);
+  return { level, levelSetAt: asDecimalNumber(field(record, "levelSetAt"), "alert start") };
 }
 
-function parseConfig(value: unknown): AccountConfig | undefined {
-  if (value === undefined || value === null) {
-    return undefined;
-  }
-  const record = asRecord(value, "config");
+function parsePolicyState(value: unknown): AccountPolicyState {
+  const record = asRecord(value, "account policy");
+  const inForce = field(record, "inForce");
   const pending = field(record, "pendingChange");
   return {
-    timestamp: asNumber(field(record, "timestamp"), "config timestamp"),
-    inForce: parseDefinition(field(record, "inForce")),
-    cancelCount: asNumber(field(record, "cancelCount"), "cancel count"),
-    pendingChange: pending === undefined || pending === null ? undefined : parsePendingChange(pending),
-    transfersBlocked: field(record, "transfersBlocked") === true,
+    inForce: inForce === null ? initialPolicy() : parsePolicy(inForce),
+    pendingChange: pending == null ? undefined : parsePendingChange(pending),
   };
 }
-
-const SIGNER_SETS: readonly SignerSetName[] = ["owner", "both", "guardian"];
 
 function parsePendingChange(value: unknown): PendingChange {
   const record = asRecord(value, "pending change");
-  const signerSet = field(record, "signerSet");
-  if (typeof signerSet !== "string" || !(SIGNER_SETS as readonly string[]).includes(signerSet)) {
-    throw new NodeApiError(-32603, "the node's pending change names no signer set the wallet knows", signerSet);
-  }
-  const heldUntil = field(record, "heldUntil");
   return {
-    change: parseChange(field(record, "change")),
-    signerSet: signerSet as SignerSetName,
-    requestedAt: asNumber(field(record, "requestedAt"), "request time"),
-    ownDueTime: asNumber(field(record, "ownDueTime"), "due time"),
-    heldUntil: heldUntil === undefined || heldUntil === null ? undefined : asNumber(heldUntil, "hold end"),
-    due: field(record, "due") === true,
+    tripletIndex: asNumber(field(record, "tripletIndex"), "triplet index"),
+    proposedPolicy: parsePolicy(field(record, "proposedPolicy")),
+    requestedAt: asDecimalNumber(field(record, "requestedAt"), "request time"),
+    ownDueAt: asDecimalNumber(field(record, "ownDueAt"), "base due time"),
+    expectedActivationAt: asDecimalNumber(field(record, "expectedActivationAt"), "expected activation"),
   };
+}
+
+/** A public key: the node names its scheme, and the wallet holds the scheme's wire tag. */
+function parseKey(value: unknown): KeySlot {
+  const slot = asRecord(value, "key slot");
+  const scheme = field(slot, "scheme");
+  const schemeType = schemeTag(scheme);
+  if (schemeType === undefined) {
+    throw new NodeApiError(-32603, `the node's signature scheme is not one the wallet knows: ${String(scheme)}`, scheme);
+  }
+  return { schemeType, publicKey: asHex(field(slot, "publicKey"), "public key") };
+}
+
+/** A logical key: the pair of its first public key and its second or `null`, as one or two slots. */
+function parseLogicalKey(value: unknown): PolicyView["keys"][number] {
+  if (!Array.isArray(value) || value.length !== 2) {
+    throw new NodeApiError(-32603, "the node's logical key is not a pair", value);
+  }
+  const [first, second] = value;
+  const firstSlot = parseKey(first);
+  return { slots: second === null ? [firstSlot] : [firstSlot, parseKey(second)] };
 }
 
 /**
- * A change as the node shows it: a field it leaves as it is is absent, and a recovery delay or a
- * guardian of `null` turns recovery off or removes the guardian.
+ * `starknet_pq_ledger_core::Delay` as the node names it, indexed by wire tag as `DELAY_SECONDS` is.
  */
-export function parseChange(value: unknown): ChangeView {
-  const record = asRecord(value, "change");
-  const has = (name: string) => field(record, name) !== undefined;
-  const recovery = field(record, "recoveryDelaySeconds");
-  const guardian = field(record, "guardian");
-  return {
-    keyHashes: has("keyHashes") ? hexList(field(record, "keyHashes"), "key hashes", MAX_KEYS) : null,
-    threshold: has("threshold") ? asNumber(field(record, "threshold"), "threshold") : null,
-    transferDelaySeconds: has("transferDelaySeconds")
-      ? asNumber(field(record, "transferDelaySeconds"), "transfer delay")
-      : null,
-    ownerDelaySeconds: has("ownerDelaySeconds") ? asNumber(field(record, "ownerDelaySeconds"), "owner delay") : null,
-    recoveryDelay: !has("recoveryDelaySeconds")
-      ? null
-      : recovery === null
-        ? "never"
-        : { after: asNumber(recovery, "recovery delay") },
-    watchtowers: has("watchtowers") ? hexList(field(record, "watchtowers"), "watchtowers", MAX_WATCHTOWERS) : null,
-    guardian: !has("guardian") ? null : guardian === null ? "clear" : { set: asHex(guardian, "guardian") },
-  };
+export const DELAY_NAMES = [
+  "zero", "ten_minutes", "thirty_minutes", "two_hours", "six_hours", "one_day",
+  "two_days", "four_days", "one_week", "two_weeks", "four_weeks", "eight_weeks",
+] as const;
+
+/** `value`, a delay as the node names it, as its wire tag. */
+function asDelayTag(value: unknown, what: string): number {
+  return DELAY_NAMES.indexOf(asName(value, DELAY_NAMES, what));
 }
 
-/** A definition as the node gives it, in the signer's shape. */
-export function parseDefinition(value: unknown): DefinitionView {
-  const record = asRecord(value, "definition");
-  const recovery = field(record, "recoveryDelaySeconds");
-  const guardian = field(record, "guardian");
+function parseTriplet(value: unknown): Triplet {
+  const row = asRecord(value, "signing rule");
+  const guardianRequired = field(row, "guardianRequired");
+  const delay = asDelayTag(row.delay, "delay");
+  if (typeof guardianRequired !== "boolean") {
+    throw new NodeApiError(-32603, "invalid signing rule", value);
+  }
+  return { guardianRequired, delay, ownerThreshold: asNumber(field(row, "ownerThreshold"), "owner threshold") };
+}
+
+/**
+ * A stored policy, which always lists its keys. Its thresholds are refused outside the bounds of
+ * the ledger's `AccountPolicy::new`, since the wallet signs with as many keys as they count.
+ */
+export function parsePolicy(value: unknown): PolicyView {
+  const record = asRecord(value, "account policy");
+  const keys = cappedList(record.keys, "keys", MAX_KEYS, parseLogicalKey);
+  const transferTriplets = cappedList(field(record, "transferTriplets"), "transfer rules", MAX_TRIPLETS, parseTriplet);
+  const changePolicyTriplets = cappedList(field(record, "changePolicyTriplets"), "change rules", MAX_TRIPLETS, parseTriplet);
+  if (!keys.length || !transferTriplets.length ||
+      transferTriplets.some((row) => row.delay > 8) || !changePolicyTriplets.length ||
+      [...transferTriplets, ...changePolicyTriplets].some((row) => row.ownerThreshold > keys.length)) {
+    throw new NodeApiError(-32603, "invalid policy keys or signing rules", value);
+  }
+  /** The threshold `name`, `null` when the role is off, refused outside 1 to `max`. */
+  const threshold = (name: string, max: number) => {
+    const value = field(record, name);
+    if (value === null) return null;
+    const n = asNumber(value, name);
+    if (n < 1 || n > max) throw new NodeApiError(-32603, "invalid role threshold", n);
+    return n;
+  };
   return {
-    keyHashes: hexList(field(record, "keyHashes"), "key hashes", MAX_KEYS),
-    threshold: asNumber(field(record, "threshold"), "threshold"),
-    transferDelaySeconds: asNumber(field(record, "transferDelaySeconds"), "transfer delay"),
-    ownerDelaySeconds: asNumber(field(record, "ownerDelaySeconds"), "owner delay"),
-    recoveryDelaySeconds: recovery === null || recovery === undefined ? null : asNumber(recovery, "recovery delay"),
-    watchtowers: hexList(field(record, "watchtowers"), "watchtowers", MAX_WATCHTOWERS),
-    guardian: guardian === null || guardian === undefined ? null : asHex(guardian, "guardian"),
+    keys, transferTriplets, changePolicyTriplets,
+    guardian: record.guardian === null ? null : asHex(record.guardian, "guardian"),
+    watchers: hexList(record.watchers, "watchers", MAX_WATCHERS),
+    thresholdAsGuardian: threshold("thresholdAsGuardian", Math.min(keys.length, MAX_GUARDIAN_SIGNATURES)),
+    thresholdAsWatcher: threshold("thresholdAsWatcher", keys.length),
   };
 }
 
 function parseDelayed(value: unknown): DelayedStatus | undefined {
-  if (value === undefined || value === null) {
-    return undefined;
-  }
+  if (value === null) return undefined;
   const record = asRecord(value, "delayed transfer");
-  const reason = field(record, "reason");
-  const blockHash = field(record, "blockHash");
+  const releaseAt = asDecimalNumber(field(record, "releaseAt"), "release time");
+  const releaseBlock = field(record, "releaseBlock");
+  if (record.outcome === null && record.reason === null && releaseBlock === null) {
+    return { state: "waiting", releaseAt, reason: undefined };
+  }
+  const outcome = asName(record.outcome, RELEASE_OUTCOMES, "release outcome");
+  const block = asRecord(releaseBlock, "release block");
+  if (outcome === "released" && record.reason !== null) {
+    throw new NodeApiError(-32603, "the released transfer has a drop reason", value);
+  }
   return {
-    state: asName(field(record, "state"), ["waiting", "released", "dropped"] as const, "delayed transfer's state"),
-    reason:
-      reason === null || reason === undefined
-        ? undefined
-        : asName(reason, ["canceled", "insufficient_funds"] as const, "reason it was dropped"),
-    releaseTime: asNumber(field(record, "releaseTime"), "release time"),
-    blockHash: blockHash === null || blockHash === undefined ? undefined : asHex(blockHash, "block hash"),
+    state: outcome,
+    reason: outcome === "dropped"
+      ? asName(record.reason, ["canceled", "insufficient_funds"] as const, "drop reason")
+      : undefined,
+    releaseAt,
+    blockHeight: asDecimalNumber(block.height, "release height"),
   };
 }
 
 export function parseSubmit(value: unknown): SubmitOutcome {
   const record = asRecord(value, "submit answer");
   const where = String(field(record, "status") ?? "");
-  if (where !== "pool" && where !== "waiting" && where !== "included") {
+  if (where !== "pool" && where !== "included") {
     throw new NodeApiError(-32603, `the node put the transaction in an unknown place: ${where}`, value);
   }
   return { kind: "accepted", hash: asHex(field(record, "hash"), "transaction hash"), where };
@@ -1058,30 +1113,20 @@ export function parseSubmit(value: unknown): SubmitOutcome {
 
 export function parseStatus(value: unknown): TxStatus {
   const record = asRecord(value, "status");
-  const kind = String(field(record, "status") ?? "");
-  switch (kind) {
-    case "unknown":
-    case "waiting":
-      return { kind };
-    case "pool":
-      return { kind, priceBelowBase: field(record, "priceBelowBase") === true };
-    case "included":
-      return {
-        kind,
-        blockHash: asHex(field(record, "blockHash"), "block hash"),
-        height: asNumber(field(record, "height"), "block height"),
-        position: asNumber(field(record, "position"), "position"),
-        depth: asNumber(field(record, "depth"), "depth"),
-        ...withDelayed(parseDelayed(field(record, "delayed"))),
-      };
-    default:
-      throw new NodeApiError(-32603, `unknown transaction status: ${kind}`, value);
+  if (record.inclusion === null) {
+    const head = asRecord(record.head, "status head");
+    return { kind: "absent", headHash: asHex(head.hash, "head hash") };
   }
-}
-
-/** `{ delayed }` when there is one: an included status without one has no such key. */
-function withDelayed(delayed: DelayedStatus | undefined): { delayed?: DelayedStatus } {
-  return delayed === undefined ? {} : { delayed };
+  const inclusion = asRecord(record.inclusion, "inclusion");
+  const delayed = parseDelayed(record.delayed);
+  return {
+    kind: "included",
+    blockHash: asHex(inclusion.hash, "block hash"),
+    height: asDecimalNumber(inclusion.height, "block height"),
+    position: asNumber(inclusion.position, "position"),
+    depth: asDecimalNumber(inclusion.depth, "depth"),
+    ...(delayed === undefined ? {} : { delayed }),
+  };
 }
 
 function parseTransfer(value: unknown): BlockTransfer {
@@ -1101,65 +1146,70 @@ function asName<Name extends string>(value: unknown, names: readonly Name[], wha
   return name;
 }
 
-/**
- * An action's body as spq_getBlock gives it: its sender, nonce, two prices and what it does, with
- * its transfers. A body missing a required field or carrying transfers in a non-payment is
- * malformed.
- */
+/** Each body belongs to the hash in the same transaction entry. */
 export function parseBlockTx(value: unknown): BlockTx {
-  const record = asRecord(value, "transaction");
-  const transfers = field(record, "transfers") ?? [];
-  if (!Array.isArray(transfers)) {
-    throw new NodeApiError(-32603, "the node's transfers are not a list", value);
+  const entry = asRecord(value, "transaction entry");
+  const record = asRecord(entry.body, "transaction body");
+  const action = asName(record.action, ACTION_NAMES, "action");
+  const transfers = action === "transfer" ? cappedList(record.transfers, "transfers", 16, parseTransfer) : [];
+  if (action !== "transfer" && record.transfers !== undefined) {
+    throw new NodeApiError(-32603, "unexpected transfers on this action", value);
   }
-  const action = asName(field(record, "action"), ACTION_NAMES, "action");
-  if (action !== "transfers" && transfers.length > 0) {
-    throw new NodeApiError(-32603, "the node's transfers are in a transaction that is not a payment", value);
+  const metadata = field(record, "metadata");
+  if (action !== "transfer" && entry.effect !== undefined) {
+    throw new NodeApiError(-32603, "unexpected effect on this action", value);
   }
-  const effect = field(record, "effect");
   return {
-    hash: asHex(field(record, "hash"), "transaction hash"),
+    hash: asHex(field(entry, "txHash"), "transaction hash"),
+    ...(entry.effect === undefined ? {} : { effect: asName(entry.effect, ["paid", "delayed"] as const, "transfer effect") }),
     sender: asHex(field(record, "sender"), "sender"),
-    nonce: asNumber(field(record, "nonce"), "nonce"),
+    nonce: asDecimalNumber(field(record, "nonce"), "nonce"),
     price: asDecimal(field(record, "price"), "price"),
-    priority: asDecimal(field(record, "priority"), "priority"),
     action,
-    transfers: transfers.map(parseTransfer),
-    delayed: effect === null || effect === undefined ? false : asName(effect, ["paid", "delayed"] as const, "transfer effect") === "delayed",
+    transfers,
+    ...(metadata === null || metadata === undefined ? {} : { metadata: asMetadata(metadata) }),
   };
+}
+
+/** A transaction's metadata as the node gives it: exactly 32 bytes of hex. */
+function asMetadata(value: unknown): string {
+  const metadata = asHex(value, "metadata");
+  if (metadata.length !== 2 + 2 * DIGEST_BYTES) {
+    throw new NodeApiError(-32603, `the node's metadata is not ${DIGEST_BYTES} bytes`, metadata);
+  }
+  return metadata;
 }
 
 /** One entry of a block's `releases`. */
 function parseRelease(value: unknown): BlockRelease {
   const record = asRecord(value, "release");
   return {
-    hash: asHex(field(record, "hash"), "released transaction hash"),
-    sender: asHex(field(record, "sender"), "release sender"),
+    hash: asHex(field(record, "tx_hash"), "released transaction hash"),
     outcome: asName(field(record, "outcome"), RELEASE_OUTCOMES, "release outcome"),
   };
 }
 
 export function parseBlock(value: unknown): BlockInfo {
   const record = asRecord(value, "block");
-  const txHashes = field(record, "txHashes");
-  if (!Array.isArray(txHashes)) {
-    throw new NodeApiError(-32603, "the node's transaction hashes are not a list", value);
-  }
-  const transactions = field(record, "transactions");
+  const entries = field(record, "txEntries");
+  if (!Array.isArray(entries)) throw new NodeApiError(-32603, "expected a transaction list", value);
+  const txHashes = entries.map((entry) => asHex(field(asRecord(entry, "entry"), "txHash"), "transaction hash"));
+  const transactions = entries.length > 0 && entries.every((entry) => entry.body === undefined)
+    ? undefined
+    : entries.map((entry) => entry.body == null ? null : parseBlockTx(entry));
   const releases = field(record, "releases");
   if (Array.isArray(releases) && releases.length > MAX_BLOCK_RELEASES) {
     throw new NodeApiError(-32603, `the node lists ${releases.length} releases, above the ${MAX_BLOCK_RELEASES} the wallet reads`, undefined);
   }
   return {
     hash: asHex(field(record, "hash"), "block hash"),
-    height: asNumber(field(record, "height"), "block height"),
+    height: asDecimalNumber(field(record, "height"), "block height"),
     parentHash: asHex(field(record, "parentHash"), "parent hash"),
-    timestamp: asNumber(field(record, "timestamp"), "block timestamp"),
-    gas: asNumber(field(record, "gas"), "block gas"),
-    basePrice: asDecimal(field(record, "basePrice"), "base price"),
+    timestamp: asDecimalNumber(field(record, "timestamp"), "block timestamp"),
+    gas: asDecimalNumber(field(record, "gasUsed"), "block gas"),
     rewardAddress: asHex(field(record, "rewardAddress"), "reward address"),
-    txHashes: txHashes.map((hash) => asHex(hash, "transaction hash")),
-    transactions: Array.isArray(transactions) ? transactions.map(parseBlockTx) : undefined,
+    txHashes,
+    transactions,
     releases: Array.isArray(releases) ? releases.map(parseRelease) : undefined,
   };
 }

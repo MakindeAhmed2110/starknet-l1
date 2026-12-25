@@ -31,11 +31,16 @@
 //! `[a, b, c]` with two entries per leaf, whose last leaf is `[c, c]`, is also a proof of
 //! `[a, b, c, c]`. Every entry of either list is true, which is all the proof claims.
 
+#![expect(
+    clippy::disallowed_types,
+    reason = "a fold's output is the proof system's BLAKE2s, fixed by the proof format, not the ledger hash"
+)]
+
 use std::convert::Infallible;
 
 use blake2::{Blake2s256, Digest as _};
-use ledger_core::{DIGEST_LEN, Digest};
 use starknet_pq_authorization_proof::{AuthorizationEntry, authorization_list_hash};
+use starknet_pq_ledger_core::{DIGEST_BYTES, Digest};
 
 /// `items` cut, in order, into leaves of `leaf_size`, the last one filled by repeating the last
 /// item. Lazy, so a caller builds one leaf at a time; none if `items` is empty.
@@ -174,21 +179,21 @@ impl<Node> TreeBuilder<Node> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TreeHashes {
     pub leaf_signatures: usize,
-    pub leaf_circuit_hash: [u8; DIGEST_LEN],
-    pub leaf_fold_circuit_hash: [u8; DIGEST_LEN],
-    pub fold_circuit_hash: [u8; DIGEST_LEN],
+    pub leaf_circuit_hash: [u8; DIGEST_BYTES],
+    pub leaf_fold_circuit_hash: [u8; DIGEST_BYTES],
+    pub fold_circuit_hash: [u8; DIGEST_BYTES],
 }
 
 /// A node as the verifier sees it: the hash of the circuit that proves it, and its output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NodeOutput {
-    pub circuit_hash: [u8; DIGEST_LEN],
-    pub output: [u8; DIGEST_LEN],
+    pub circuit_hash: [u8; DIGEST_BYTES],
+    pub output: [u8; DIGEST_BYTES],
 }
 
 /// The output of the fold of `left` and `right`: BLAKE2s of `left.circuit_hash || left.output ||
 /// right.circuit_hash || right.output`.
-pub fn fold_output(left: &NodeOutput, right: &NodeOutput) -> [u8; DIGEST_LEN] {
+pub fn fold_output(left: &NodeOutput, right: &NodeOutput) -> [u8; DIGEST_BYTES] {
     let mut hasher = Blake2s256::new();
     for node in [left, right] {
         hasher.update(node.circuit_hash);

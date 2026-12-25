@@ -35,7 +35,7 @@ app.kubernetes.io/instance: {{ .root.Release.Name }}
 
 {{/* This cluster's producer's P2P address by its pod's name, for the nodes of the cluster. */}}
 {{- define "spq.localProducer" -}}
-{{- printf "%s-producer-0.%s-producers:%d" (include "spq.name" .) (include "spq.name" .) (int .Values.ports.p2p) -}}
+{{- printf "%s-producer-0.%s-producers:9000" (include "spq.name" .) (include "spq.name" .) -}}
 {{- end -}}
 
 {{/* The peers of a node of this cluster that is not the producer: the producer here, then
@@ -74,7 +74,7 @@ prometheus.io/port: {{ .Values.ports.metrics | quote }}
 prometheus.io/path: /metrics
 {{- end -}}
 
-{{/* A node's probes: its P2P port opens once it has derived the funded accounts' keys and
+{{/* A node's probes: its P2P port opens once it has derived the two genesis keys and
 read its chain back, which takes minutes on a long chain; after 15 minutes the kubelet
 restarts it. */}}
 {{- define "spq.nodeProbes" -}}

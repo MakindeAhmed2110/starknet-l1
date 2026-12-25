@@ -1,15 +1,17 @@
 //! What JavaScript calls: a key type, and free functions that take and return JSON strings.
 //! Each is a thin wrapper over the crate's Rust functions, which the native tests cover.
 
-use ledger_core::{MAX_DELAY_BOUND_SECONDS, SignatureScheme, Transaction};
+use starknet_pq_ledger_core::{NetworkId, SignatureScheme, Transaction, decode_exact};
 use wasm_bindgen::prelude::*;
 
 use crate::action::{
-    ActionRequest, PreviewContext, SignerSetName, action_body, preview_action, sign_action,
+    ActionRequest, PreviewContext, SignerRole, add_signature, encode_action, preview_action,
+    tx_body, unsigned_transaction,
 };
-use crate::funded_account::FundedDelays;
 use crate::hex_bytes::{from_hex_capped, to_hex};
-use crate::transaction_view::view_transaction;
+use crate::invalid_policy::invalid_policy_bytes;
+use crate::policy_fields::policy_from_view;
+use crate::transaction_view::{PolicyView, policy_view, view_transaction};
 use crate::wallet_account::WalletAccount;
 
 /// A devnet account's signing key with the account it signs for, held in the browser's memory.
@@ -25,43 +27,28 @@ pub struct WalletKey {
 
 #[wasm_bindgen]
 impl WalletKey {
-    /// Funded account `index` of the devnet with network id `network`, under the signature
-    /// scheme its standard names `scheme_name` (for example `SLH-BLAKE2s-128s`), whose blocks
-    /// come every `block_interval_secs` seconds and whose transfer delays run from
-    /// `min_transfer_delay_secs` to `max_transfer_delay_secs` with its requested policy.
+    /// Funded account `index` of the devnet with network id `network` and signature
+    /// schemes in the order reported by the node.
     ///
     /// # Errors
     ///
-    /// An unknown scheme, a shortest transfer delay above the longest, or a longest above
-    /// 365 days, which no network allows.
+    /// Reject an empty, unordered or unknown scheme list.
     pub fn funded(
         network: u64,
         index: u32,
-        scheme_name: &str,
-        block_interval_secs: u64,
-        min_transfer_delay_secs: u64,
-        max_transfer_delay_secs: u64,
+        scheme_names: Vec<String>,
     ) -> Result<WalletKey, JsError> {
-        let scheme = scheme_named(scheme_name)?;
-        if min_transfer_delay_secs > max_transfer_delay_secs {
-            return Err(JsError::new(&format!(
-                "a shortest transfer delay of {min_transfer_delay_secs} s is above the longest, \
-                 {max_transfer_delay_secs} s"
-            )));
+        let schemes = scheme_names
+            .iter()
+            .map(|name| scheme_named(name))
+            .collect::<Result<Vec<_>, _>>()?;
+        if schemes.is_empty() || !schemes.is_sorted_by(|left, right| left.tag() < right.tag()) {
+            return Err(JsError::new(
+                "expected signature schemes in increasing tag order",
+            ));
         }
-        if max_transfer_delay_secs > MAX_DELAY_BOUND_SECONDS {
-            return Err(JsError::new(&format!(
-                "a longest transfer delay of {max_transfer_delay_secs} s is above \
-                 {MAX_DELAY_BOUND_SECONDS} s, the longest any network allows"
-            )));
-        }
-        let delays = FundedDelays {
-            block_interval_secs,
-            min_transfer_delay_secs,
-            max_transfer_delay_secs,
-        };
         Ok(Self {
-            account: WalletAccount::funded(network, u64::from(index), scheme, delays),
+            account: WalletAccount::funded(network, u64::from(index), &schemes),
         })
     }
 
@@ -89,18 +76,10 @@ impl WalletKey {
             .map(|guardian| to_hex(guardian.as_bytes()))
     }
 
-    /// Owner-signed setup for a fresh guarded account, in the changeDefinition wire format.
+    /// Owner-signed setup for a fresh guarded account, in the changePolicy wire format.
     #[wasm_bindgen(js_name = setupChange)]
     pub fn setup_change(&self) -> Result<String, JsError> {
-        let policy = self.account.definition();
-        let change = ledger_core::DefinitionChange {
-            transfer_delay_seconds: Some(policy.transfer_delay_seconds()),
-            owner_delay_seconds: Some(policy.owner_delay_seconds()),
-            recovery_delay: Some(policy.recovery_delay()),
-            guardian: Some(policy.guardian()),
-            ..Default::default()
-        };
-        to_json(&crate::transaction_view::change_view(&change))
+        to_json(&policy_view(self.account.policy()))
     }
 
     /// The public key, `0x` hex.
@@ -115,25 +94,40 @@ impl WalletKey {
         self.account.signing_key().scheme().name().to_owned()
     }
 
-    /// The action `request_json` (an `ActionRequest`) asks for, signed by this key alone: a
-    /// `SignedAction` as JSON. The key signs as the owner of its own account for the signer
-    /// set `owner`, and as the guardian of the request's `sender` for `guardian`, a recovery.
-    /// The set `both` needs the guardian's key too ([`Self::co_sign_action`]).
-    #[wasm_bindgen(js_name = signAction)]
-    pub fn sign_action(&self, request_json: &str) -> Result<String, JsError> {
-        self.signed(request_json, None)
+    /// The action `request_json` (an `ActionRequest`) asks for, with no signature: a
+    /// `SignedAction` as JSON. The body's sender is the request's, or else this key's own
+    /// account. A wallet adds each key's signature to it ([`Self::add_signature`]), or shares
+    /// it with a guardian in another wallet.
+    #[wasm_bindgen(js_name = unsignedAction)]
+    pub fn unsigned_action(&self, request_json: &str) -> Result<String, JsError> {
+        let request = parse_json::<ActionRequest>(request_json)?;
+        let body = tx_body(self.account.address(), &request).map_err(to_js_error)?;
+        let network = NetworkId(request.network);
+        to_json(&encode_action(&unsigned_transaction(body), network))
     }
 
-    /// The action `request_json` asks for, signed by this key as the owner of its own account
-    /// and by `guardian`'s as its guardian: what the signer set `both` carries. A request of
-    /// another set is signed as [`Self::sign_action`] signs it, without `guardian`.
-    #[wasm_bindgen(js_name = coSignAction)]
-    pub fn co_sign_action(
+    /// The transaction `raw_hex` encodes, with this key's signature over its hash on the network
+    /// with id `network` added to the list of `role` (`owner` or `guardian`), in the order the
+    /// ledger requires: a `SignedAction` as JSON. The signatures it carries are kept as they
+    /// are; the page checks an approval it imports before adding to it.
+    #[wasm_bindgen(js_name = addSignature)]
+    pub fn add_signature(
         &self,
-        request_json: &str,
-        guardian: &WalletKey,
+        raw_hex: &str,
+        network: u64,
+        role: &str,
     ) -> Result<String, JsError> {
-        self.signed(request_json, Some(guardian))
+        let role = match role {
+            "owner" => SignerRole::Owner,
+            "guardian" => SignerRole::Guardian,
+            other => return Err(JsError::new(&format!("no signer role is named {other}"))),
+        };
+        let raw = from_hex_capped(raw_hex, Transaction::MAX_ENCODED_BYTES).map_err(to_js_error)?;
+        let transaction = decode_exact::<Transaction>(&raw).map_err(to_js_error)?;
+        let network = NetworkId(network);
+        let signed = add_signature(transaction, network, role, self.account.signing_key())
+            .map_err(to_js_error)?;
+        to_json(&encode_action(&signed, network))
     }
 
     /// The cost of the action `request_json` (an `ActionRequest`) asks for, in the state
@@ -148,35 +142,45 @@ impl WalletKey {
         let request = parse_json::<ActionRequest>(request_json)?;
         let context = parse_json::<PreviewContext>(context_json)?;
         let address = self.account.address();
-        let body = action_body(address, &request).map_err(to_js_error)?;
-        let preview = preview_action(address, &body, &context).map_err(to_js_error)?;
+        let body = tx_body(address, &request).map_err(to_js_error)?;
+        let preview =
+            preview_action(address, &body, request.signing_mode, &context).map_err(to_js_error)?;
         to_json(&preview)
     }
 }
 
-impl WalletKey {
-    fn signed(&self, request_json: &str, guardian: Option<&WalletKey>) -> Result<String, JsError> {
-        let request = parse_json::<ActionRequest>(request_json)?;
-        let body = action_body(self.account.address(), &request).map_err(to_js_error)?;
-        let own_key = self.account.signing_key();
-        let (owner_key, guardian_key) = match request.signer_set {
-            SignerSetName::Owner => (Some(own_key), None),
-            SignerSetName::Both => (
-                Some(own_key),
-                guardian.map(|guardian| guardian.account.signing_key()),
-            ),
-            SignerSetName::Guardian => (None, Some(own_key)),
-        };
-        let signed = sign_action(body, owner_key, guardian_key).map_err(to_js_error)?;
-        to_json(&signed)
-    }
+/// Check a draft with the ledger constructors before building a transaction. Return the reason
+/// a policy cannot be constructed, or `None` for a well-formed policy. Account and network checks
+/// still belong to the node.
+///
+/// # Errors
+///
+/// Returns an error if `policy_json` cannot be read as a wallet policy.
+#[wasm_bindgen(js_name = checkPolicy)]
+pub fn check_policy(policy_json: &str) -> Result<Option<String>, JsError> {
+    let proposal = parse_json::<PolicyView>(policy_json)?;
+    Ok(policy_from_view(&proposal)
+        .err()
+        .map(|error| error.to_string()))
+}
+
+/// An unsigned negative test for the node's policy decoder. No signing key is involved.
+///
+/// # Errors
+///
+/// Rejects a malformed request, a decodable transaction or a failure unrelated to policy decoding.
+#[wasm_bindgen(js_name = encodeInvalidPolicy)]
+pub fn encode_invalid_policy(request_json: &str) -> Result<String, JsError> {
+    let request = parse_json::<ActionRequest>(request_json)?;
+    let (bytes, expected) = invalid_policy_bytes(&request).map_err(to_js_error)?;
+    to_json(&serde_json::json!({ "raw": to_hex(&bytes), "expected": expected }))
 }
 
 /// The transaction `raw_hex` encodes, as a `TransactionView` in JSON.
 #[wasm_bindgen(js_name = decodeTransaction)]
-pub fn decode_transaction_json(raw_hex: &str) -> Result<String, JsError> {
+pub fn decode_transaction_json(raw_hex: &str, network: u64) -> Result<String, JsError> {
     let raw = from_hex_capped(raw_hex, Transaction::MAX_ENCODED_BYTES).map_err(to_js_error)?;
-    let view = view_transaction(&raw).map_err(to_js_error)?;
+    let view = view_transaction(&raw, NetworkId(network)).map_err(to_js_error)?;
     to_json(&view)
 }
 
@@ -187,11 +191,11 @@ pub fn seed_length(scheme_name: &str) -> Result<usize, JsError> {
     Ok(scheme_named(scheme_name)?.seed_bytes())
 }
 
-/// The most gas one block may use (`ledger_core::BLOCK_GAS_LIMIT`): what the chain panel
-/// measures a block's fill against, since the API does not report it.
+/// The most gas one block may use (`starknet_pq_ledger_core::BLOCK_GAS_LIMIT`): what the chain
+/// panel measures a block's fill against, since the API does not report it.
 #[wasm_bindgen(js_name = blockGasLimit)]
 pub fn block_gas_limit() -> u64 {
-    ledger_core::BLOCK_GAS_LIMIT
+    starknet_pq_ledger_core::BLOCK_GAS_LIMIT.0
 }
 
 fn scheme_named(name: &str) -> Result<SignatureScheme, JsError> {

@@ -10,14 +10,14 @@
 
 use core::fmt;
 
-use ledger_core::BoundedVec;
+use starknet_pq_ledger_core::BoundedVec;
 
 use crate::aux_pow::{
     AuxPow, BITCOIN_HEADER_BYTES, CoinbaseTx, MERGED_MINING_MAGIC, MERKLE_ROOT_OFFSET, Sha256dHash,
     find_magic,
 };
 use crate::compact_target::CompactTarget;
-use ledger_core::BlockHash;
+use starknet_pq_ledger_core::BlockHash;
 
 /// Offset of the nonce in a Bitcoin block header: its last four bytes.
 const NONCE_OFFSET: usize = BITCOIN_HEADER_BYTES - 4;

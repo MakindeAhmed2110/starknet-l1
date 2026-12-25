@@ -1,11 +1,14 @@
 "use client";
 
+import { type GuardianWallet, type SigningPlan, prepareSigning } from "@/lib/guardian";
+import { SigningActions } from "./GuardianSigning";
+
 import { errorText } from "@/lib/errorText";
 import { useState } from "react";
 
-import { type ActiveAccount, fundedKeyRef } from "@/lib/accounts";
-import { describeAmountInputError, formatAmount, offeredPrice, parseAmountInput } from "@/lib/amounts";
-import { formatDuration } from "@/lib/duration";
+import { type ActiveAccount, fundedKeyRef, withSender } from "@/lib/accounts";
+import { MAX_AMOUNT, describeAmountInputError, formatAmount, formatCount, parseAmountInput } from "@/lib/amounts";
+import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
 import {
   type Expectation,
   FAULTS,
@@ -13,56 +16,55 @@ import {
   type FaultId,
   applyFault,
   expectAnswer,
-  expectHeld,
+  expectIncluded,
   faultUnavailable,
-  poolStop,
+  PENDING_WARNING,
+  pendingStop,
   tamperRaw,
 } from "@/lib/faults";
-import { longestActiveStep } from "@/lib/alerts";
+import { followedAlertStep } from "@/lib/alerts";
 import {
   type AccountState,
-  type DelayParams,
+  type FeeParams,
   type NodeApi,
   accountIn,
-  type TransferDelays,
+  withOwnerKey,
   type TxStatus,
 } from "@/lib/nodeApi";
+import { describeRule, sameRule } from "@/lib/policyChange";
+import { parseMetadataInput } from "@/lib/metadataInput";
 import { parseRecipient, shortAddress } from "@/lib/recipient";
 import { type SentTransaction, describeSent } from "@/lib/sentLog";
 import {
-  type DefinitionView,
-  type SignerSetName,
+  type SigningMode,
   type TransferPreview,
   type TransferRequest,
+  type Triplet,
   paymentAction,
 } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
-import { MAX_TRANSFERS, type TransferDraft, parseTransferLines, repeatedRecipients, totalOf } from "@/lib/transfers";
+import { MAX_TRANSFERS, type TransferDraft, parseTransferLines, totalOf } from "@/lib/transfers";
 
-import { CopyChip } from "./Copy";
+import { CopyChip, CopyFull } from "./Copy";
 import { FaultPicker } from "./FaultPicker";
 import { Icon } from "./Icons";
 import { NodeAnswer } from "./NodeAnswer";
 
 interface SendSheetProps {
+  guardians?: GuardianWallet | undefined;
   api: NodeApi;
   signer: SignerClient;
   networkId: number;
   scheme: string;
-  /** The network's block interval, in seconds, part of some funded accounts' addresses; `undefined` if the node reports none. */
-  blockIntervalSecs: number | undefined;
-  /** The network's transfer delays, part of some funded accounts' addresses; `undefined` if the node reports none. */
-  transferDelays: TransferDelays | undefined;
-  /** The network's delay parameters, for the alert steps; `undefined` if the node reports none. */
-  delayParams?: DelayParams | undefined;
-  numFundedAccounts: number;
+  schemes: readonly string[];
+
   /** The sending account. */
   me: ActiveAccount;
   /** The sending account as last read. */
   myAccount: AccountState;
-  nextBasePrice: string;
-  /** Why the account cannot send now; `undefined` when it can. With the checks off it is a warning. */
-  blockedReason: string | undefined;
+  /** A submission from this wallet still awaiting inclusion for this account. */
+  submission?: Pick<SentTransaction, "nonce" | "status"> | undefined;
+  feeParams: FeeParams;
   /**
    * Whether the wallet's checks are off: it then sends what it would stop, with a fault put in on
    * purpose if one is picked, and shows the node's answer against the one its rules give.
@@ -81,15 +83,15 @@ interface ReviewedTransfer {
 }
 
 interface Review {
+  plan: SigningPlan;
   transfers: ReviewedTransfer[];
   total: string;
   /** How many of the distinct recipients have no account record yet: each costs gas to create. */
   createdRecords: number;
-  /** The labels of recipients named more than once. */
-  repeated: string[];
+  combined: boolean;
   request: TransferRequest;
-  /** Who signs: the owner, or the owner and the account's guardian. */
-  signerSet: SignerSetName;
+  rule: string | undefined;
+  signingMode: SigningMode;
   /** The transfer delay in force, in seconds. */
   transferDelaySeconds: number | undefined;
   /**
@@ -110,7 +112,7 @@ type Step =
   | { kind: "form"; error: string | undefined; busy: boolean }
   | { kind: "review"; review: Review }
   | { kind: "signing"; review: Review }
-  | { kind: "done"; sent: SentTransaction; expectation: Expectation | undefined };
+  | { kind: "done"; sent: SentTransaction; guardianOnly: boolean; expectation: Expectation | undefined };
 
 const EMPTY_ROW: TransferDraft = { to: "", amount: "" };
 
@@ -119,18 +121,23 @@ export function SendSheet(props: SendSheetProps) {
   const [rows, setRows] = useState<TransferDraft[]>([EMPTY_ROW]);
   const [pasting, setPasting] = useState(false);
   const [pasted, setPasted] = useState("");
+  const [metadataText, setMetadataText] = useState("");
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined, busy: false });
   const [pickedFault, setFault] = useState<FaultId>("none");
   const fault = props.checksOff ? pickedFault : "none";
+  const rules = props.myAccount.policyState.inForce.transferTriplets;
+  const [choice, setChoice] = useState<number>();
+  // A rule asks no more owner keys than the wallet holds for the account.
+  const signable = (row: Triplet) => row.ownerThreshold <= props.me.ownerKeys.length;
+  const index = choice !== undefined && rules[choice] ? choice : Math.max(0, rules.findIndex(signable));
   const polledContext: FaultContext = {
     nonce: props.myAccount.nonce,
     balance: props.myAccount.balance,
-    nextBasePrice: props.nextBasePrice,
-    // The node's pool transaction, as the review reads it: an open transfer of the wallet's may
-    // be lost or waiting, out of the pool.
-    hasPoolTx: props.myAccount.poolTx !== undefined,
-    hasGuardian: props.me.guardian !== undefined,
-    transfersBlocked: props.myAccount.config?.transfersBlocked === true,
+    ...props.feeParams,
+    hasPending: props.submission?.nonce === props.myAccount.nonce,
+    guardianRequired: rules[index]?.guardianRequired === true,
+    hasRecipient: rows.length > 0,
+    transfersBlocked: props.myAccount.policyState.pendingChange !== undefined,
   };
 
   const setRow = (index: number, row: Partial<TransferDraft>) =>
@@ -157,22 +164,24 @@ export function SendSheet(props: SendSheetProps) {
     const checked: { input: ReturnType<typeof parseRecipient>; amount: string }[] = [];
     for (const [index, row] of rows.entries()) {
       const prefix = rows.length > 1 ? `Transfer ${index + 1}: ` : "";
-      const amount = parseAmountInput(row.amount);
+      const amount = parseAmountInput(row.amount, props.checksOff);
       if ("error" in amount) return fail(prefix + describeAmountInputError(amount.error));
-      const input = parseRecipient(row.to, props.numFundedAccounts);
+      const input = parseRecipient(row.to);
       if (input.kind === "invalid") return fail(prefix + input.reason);
       checked.push({ input, amount: amount.amount });
     }
+    const metadataInput = parseMetadataInput(metadataText);
+    if (metadataInput.kind === "invalid") return fail(metadataInput.reason);
     setStep({ kind: "form", error: undefined, busy: true });
     const warnings: string[] = [];
     try {
-      const transfers: ReviewedTransfer[] = [];
+      const byAddress = new Map<string, ReviewedTransfer>();
       for (const [index, { input, amount }] of checked.entries()) {
         let recipient: string;
         let label: string;
         if (input.kind === "index") {
           const key = await props.signer.loadKey(
-            fundedKeyRef(props.networkId, props.scheme, input.index, props.blockIntervalSecs, props.transferDelays),
+            fundedKeyRef(props.networkId, props.schemes, input.index),
           );
           recipient = key.address;
           label = `Account ${input.index}`;
@@ -188,76 +197,81 @@ export function SendSheet(props: SendSheetProps) {
           if (!props.checksOff) return fail(text);
           warnings.push(text);
         }
-        transfers.push({ recipient, label, amount });
+        const previous = byAddress.get(recipient);
+        const combined = BigInt(previous?.amount ?? "0") + BigInt(amount);
+        if (combined > MAX_AMOUNT) return fail("The combined amount for a recipient is too large.");
+        byAddress.set(recipient, { recipient, label: previous?.label ?? label, amount: combined.toString() });
       }
-      const distinct = [...new Set(transfers.map((transfer) => transfer.recipient))];
+      // Fixed-width lowercase hex sorts in address byte order.
+      const recipients = [...byAddress.keys()].sort();
+      const transfers = recipients.map((address) => byAddress.get(address)!);
       // The sender read now, not at the last poll: a transfer that landed since would leave the
       // polled nonce behind, and the same transfer signed at it again is the one already sent.
       const guardian = props.me.guardian;
       const accounts = await props.api.accounts([
         props.me.address,
-        ...distinct,
-        ...(guardian === undefined ? [] : [guardian.address]),
+        ...recipients,
       ]);
       const read = (address: string): AccountState => accountIn(accounts, address);
       const mine = read(props.me.address);
-      const poolError = poolStop(mine, props.checksOff, warnings);
-      if (poolError !== undefined) return fail(poolError);
-      if (mine.config?.transfersBlocked === true) {
+      const hasPending = props.submission?.nonce === mine.nonce;
+      const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
+      if (pendingError !== undefined) return fail(pendingError);
+      if (mine.policyState.pendingChange !== undefined) {
         const text =
-          "A config change of this account waits and is not due: the node refuses its transfers until it is.";
+          "A policy change of this account waits and is not due: the node refuses its transfers until it is.";
         if (!props.checksOff) return fail(text);
         warnings.push(text);
       }
-      if (mine.config && mine.config.inForce.guardian !== (guardian?.address ?? null)) {
+      if (mine.policyState.inForce.guardian !== (guardian?.address ?? null)) {
         return fail("The guardian in force differs from this wallet’s signing keys. Refresh the account.");
       }
-      const signerSet: SignerSetName = guardian !== undefined && fault !== "withoutGuardian" ? "both" : "owner";
-      let guardianDefinition: DefinitionView | undefined;
-      if (signerSet === "both" && guardian !== undefined) {
-        if (guardian.key === undefined) {
-          return fail(`This account's guardian is ${guardian.label}, whose key this wallet cannot derive.`);
-        }
-        guardianDefinition = read(guardian.address).config?.inForce;
-        if (guardianDefinition === undefined) {
-          return fail(`The node did not return a config for ${guardian.label}.`);
-        }
+      const row = mine.policyState.inForce.transferTriplets[index];
+      // A single rule has no choice to invalidate. Always price that one from the fresh read.
+      if (!row || ((rules.length > 1 || mine.policyState.inForce.transferTriplets.length > 1)
+        && (!rules[index] || !sameRule(row, rules[index])))) {
+        return fail("The transfer rule changed. Check the current rules and try again.");
       }
-      // Gas creates a record once per distinct recipient without one, however often it is paid.
-      const newRecipients = distinct.filter((address) => !read(address).exists);
+      const signingMode: SigningMode = !row.guardianRequired || fault === "withoutGuardian"
+        ? "owner" : row.ownerThreshold === 0 ? "guardian" : "both";
+      const newRecipients = recipients.filter((address) => !read(address).exists);
       const createdRecords = newRecipients.length;
       const built: TransferRequest = {
         network: props.networkId,
+        ...(props.checksOff && transfers.some((transfer) => transfer.amount === "0") ? { allowZeroAmounts: true } : {}),
+        ...(byAddress.has(props.me.address) ? { allowSelfTransfer: true } : {}),
         nonce: mine.nonce,
-        price: offeredPrice(props.nextBasePrice),
-        priority: "1",
+        price: props.feeParams.minPrice,
         transfers: transfers.map((transfer) => ({ recipient: transfer.recipient, amount: transfer.amount })),
+        ...(metadataInput.kind === "metadata" ? { metadata: metadataInput.metadata } : {}),
       };
       const context: FaultContext = {
         nonce: mine.nonce,
         balance: mine.balance,
-        nextBasePrice: props.nextBasePrice,
-        hasPoolTx: mine.poolTx !== undefined,
-        hasGuardian: guardian !== undefined,
-        transfersBlocked: mine.config?.transfersBlocked === true,
+        ...props.feeParams,
+        hasPending,
+        guardianRequired: row.guardianRequired,
+        hasRecipient: transfers.length > 0,
+        transfersBlocked: mine.policyState.pendingChange !== undefined,
       };
       const unavailable = faultUnavailable(fault, context);
       if (unavailable !== undefined) return fail(unavailable);
       const request = applyFault(fault, built, context);
       // An active alert of a watchtower the account follows makes its transfers wait, whatever
       // its transfer delay: the signer prices them so. Otherwise the signer reads whether they
-      // wait from the config in force.
-      const alertStepSeconds = await followedAlertStep(props.api, mine, props.delayParams);
-      const preview = await props.signer.previewAction(props.me.key, paymentAction(request, signerSet), {
-        definition: mine.config?.inForce,
-        guardianDefinition,
+      // wait from the policy in force.
+      const alertStepSeconds = await followedAlertStep(props.api, mine);
+      const payment = paymentAction(request, signingMode, index);
+      const action = signingMode === "guardian" ? { ...payment, sender: props.me.address } : withSender(props.me, payment);
+      const plan = await prepareSigning(props, mine, action);
+      const preview = await props.signer.previewAction(props.me.key, action, {
+        policy: withOwnerKey(mine.policyState.inForce, props.me.keySlot),
         newRecipients,
         ...(alertStepSeconds === undefined ? {} : { waits: true }),
-        basePrice: props.nextBasePrice,
         balance: mine.balance,
+        ...plan.counts,
       });
 
-      const labelOf = new Map(transfers.map((transfer) => [transfer.recipient, transfer.label]));
       // The review shows the transfers as signed, the fault's amount included.
       const reviewed = transfers.map((transfer, index) => ({
         ...transfer,
@@ -269,17 +283,17 @@ export function SendSheet(props: SendSheetProps) {
           transfers: reviewed,
           total: totalOf(reviewed.map((transfer) => transfer.amount)).toString(),
           createdRecords,
-          repeated: repeatedRecipients(transfers.map((transfer) => transfer.recipient)).map(
-            (recipient) => labelOf.get(recipient) ?? shortAddress(recipient),
-          ),
+          combined: transfers.length < checked.length,
           request,
-          signerSet,
-          transferDelaySeconds: mine.config?.inForce.transferDelaySeconds,
+          signingMode,
+          plan,
+          rule: rules.length > 1 ? describeRule(row) : undefined,
+          transferDelaySeconds: DELAY_SECONDS[row.delay],
           alertStepSeconds,
           preview,
           fault,
           expectation: props.checksOff
-            ? expectAnswer(fault, request, context, preview.balanceAfter !== null)
+            ? expectAnswer(fault, request, context, preview)
             : undefined,
           warnings,
         },
@@ -289,17 +303,12 @@ export function SendSheet(props: SendSheetProps) {
     }
   }
 
-  async function confirm(review: Review) {
+  async function confirm(review: Review, approval?: string) {
     setStep({ kind: "signing", review });
     try {
-      const signed = await props.signer.signAction(
-        props.me.key,
-        paymentAction(review.request, review.signerSet),
-        review.signerSet === "both" ? props.me.guardian?.key : undefined,
-      );
+      const signed = await review.plan.sign(approval);
       const expectation = await heldExpectation(props.api, review, signed.hash);
-      // A lost answer comes back as unconfirmed; a request no node saw throws, and the form
-      // shows why.
+      // Internal errors and missing replies both leave the submission unconfirmed.
       // Stamped before the request: a block can land, and the poll see it, while it is under way.
       const sentAt = Date.now();
       const answer = await props.api.submitSigned(tamperRaw(review.fault, signed.raw), signed.hash);
@@ -319,10 +328,10 @@ export function SendSheet(props: SendSheetProps) {
         status: undefined,
         fault: review.fault === "none" ? undefined : FAULTS.find((each) => each.id === review.fault)?.label,
         ...(review.preview.waits ? { waits: true } : {}),
-        ...(review.signerSet === "both" ? { coSignedBy: props.me.guardian?.label } : {}),
+        ...(review.signingMode === "both" ? { coSignedBy: review.plan.guardian?.label } : {}),
       };
       props.onSent(sent);
-      setStep({ kind: "done", sent, expectation });
+      setStep({ kind: "done", sent, guardianOnly: review.signingMode === "guardian", expectation });
     } catch (error) {
       setStep({ kind: "form", error: errorText(error), busy: false });
     }
@@ -335,12 +344,20 @@ export function SendSheet(props: SendSheetProps) {
           <>
             <h2 id="send-title">Send</h2>
             <div className="step">Step 1 of 2</div>
-            {props.blockedReason !== undefined && (
+            {polledContext.hasPending && (
               <p className="note">
-                {props.blockedReason}
+                {PENDING_WARNING}
                 {props.checksOff && " The checks are off: you can send anyway."}
               </p>
             )}
+            {rules.length > 1 && <div className="field">
+              <label htmlFor="transfer-rule">Transfer rule</label>
+              <select id="transfer-rule" disabled={step.busy} value={index} onChange={e => setChoice(Number(e.target.value))}>
+                {rules.map((row, i) => <option key={i} value={i} disabled={!signable(row)}>
+                  {i + 1} · {describeRule(row)}
+                </option>)}
+              </select>
+            </div>}
             {pasting ? (
               <div className="field">
                 <label htmlFor="send-paste">Transfers, one per line</label>
@@ -350,13 +367,15 @@ export function SendSheet(props: SendSheetProps) {
                   rows={6}
                   value={pasted}
                   onChange={(event) => setPasted(event.target.value)}
-                  placeholder={"500, 1000\n0x0f94…92d3, 250000"}
+                  placeholder={"500, 0.0000000001\n0x0f94…92d3, 0.0000000002"}
                   spellCheck={false}
                 />
                 <span className="hint">
-                  A funded index or an address, then an amount in base units. Up to {MAX_TRANSFERS} lines.
+                  A demo account number or an address, then an amount in STRK. Up to {MAX_TRANSFERS} lines.
                 </span>
               </div>
+            ) : rows.length === 0 ? (
+              <p className="note">No recipients. Inclusion advances the nonce and charges the fee.</p>
             ) : (
               rows.map((row, index) => (
                 <div key={index} className="transfer-row">
@@ -373,27 +392,29 @@ export function SendSheet(props: SendSheetProps) {
                     />
                   </div>
                   <div className="field">
-                    {index === 0 && <label htmlFor="send-amount-0">Amount</label>}
+                    {index === 0 && <label htmlFor="send-amount-0">Amount (STRK)</label>}
                     <input
                       id={`send-amount-${index}`}
-                      aria-label={index === 0 ? undefined : `Amount, transfer ${index + 1}`}
+                      aria-label={index === 0 ? undefined : `Amount (STRK), transfer ${index + 1}`}
                       value={row.amount}
                       onChange={(event) => setRow(index, { amount: event.target.value })}
-                      placeholder="250,000"
-                      inputMode="numeric"
+                      placeholder="0.0000000001"
+                      inputMode="decimal"
                       autoComplete="off"
                     />
                   </div>
-                  {rows.length > 1 && (
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label={`Remove transfer ${index + 1}`}
-                      onClick={() => setRows((previous) => previous.filter((_, at) => at !== index))}
-                    >
-                      <Icon name="x" size={14} />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={`Remove transfer ${index + 1}`}
+                    onClick={() => {
+                      setRows((previous) => previous.filter((_, at) => at !== index));
+                      setStep({ kind: "form", error: undefined, busy: false });
+                    }}
+                    disabled={step.busy}
+                  >
+                    <Icon name="x" size={14} />
+                  </button>
                 </div>
               ))
             )}
@@ -433,9 +454,25 @@ export function SendSheet(props: SendSheetProps) {
             </div>
             <span className="hint small">
               {rows.length > 1 ? `${rows.length} transfers, ${formatAmount(typedTotal)} in all. ` : ""}
-              In base units. Available: {formatAmount(props.myAccount.balance)}. One transaction holds up to{" "}
+              Available: {formatAmount(props.myAccount.balance)}. One transaction holds up to{" "}
               {MAX_TRANSFERS} transfers.
             </span>
+            {!pasting && (
+              <div className="field">
+                <label htmlFor="send-metadata">Metadata, optional</label>
+                <input
+                  id="send-metadata"
+                  value={metadataText}
+                  onChange={(event) => setMetadataText(event.target.value)}
+                  placeholder="0x and 64 hex digits"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <span className="hint small">
+                  32 bytes no rule of the node reads. Signed, and public in the chain.
+                </span>
+              </div>
+            )}
             {props.checksOff && !pasting && (
               <FaultPicker
                 faults={FAULTS}
@@ -452,7 +489,7 @@ export function SendSheet(props: SendSheetProps) {
               <button
                 className="btn primary big"
                 onClick={review}
-                disabled={step.busy || pasting || (props.blockedReason !== undefined && !props.checksOff)}
+                disabled={step.busy || pasting || (polledContext.hasPending && props.submission?.status === undefined && !props.checksOff)}
               >
                 {step.busy ? "Checking…" : "Review"}
               </button>
@@ -463,12 +500,10 @@ export function SendSheet(props: SendSheetProps) {
         {(step.kind === "review" || step.kind === "signing") && (
           <ReviewStep
             review={step.review}
-            nextBasePrice={props.nextBasePrice}
             signing={step.kind === "signing"}
-            scheme={props.scheme}
-            guardianLabel={props.me.guardian?.label}
+            scheme={step.review.signingMode === "guardian" ? "guardian key" : props.scheme}
             onBack={() => setStep({ kind: "form", error: undefined, busy: false })}
-            onConfirm={() => confirm(step.review)}
+            onConfirm={(approval) => confirm(step.review, approval)}
           />
         )}
 
@@ -476,7 +511,7 @@ export function SendSheet(props: SendSheetProps) {
           <>
             <h2 id="send-title">{step.sent.answer.kind === "refused" ? "Not sent" : "Sent"}</h2>
             <div className="step">
-              Signed in {(step.sent.signingMs / 1000).toFixed(2)} s with {props.scheme}
+              Signed in {(step.sent.signingMs / 1000).toFixed(2)} s with {step.guardianOnly ? "guardian key" : props.scheme}
             </div>
             {step.sent.answer.kind === "accepted" && (
               <p>
@@ -486,8 +521,8 @@ export function SendSheet(props: SendSheetProps) {
             )}
             {step.sent.answer.kind === "unconfirmed" && (
               <p className="note">
-                The node&apos;s answer was lost ({step.sent.answer.reason}), so the node may or may not hold it. The
-                wallet asks for its status, and Activity shows whether it lands.
+                Submission is unconfirmed ({step.sent.answer.reason}). The wallet checks its status, and Activity
+                shows whether it lands.
               </p>
             )}
             {step.sent.answer.kind === "refused" && (
@@ -496,7 +531,7 @@ export function SendSheet(props: SendSheetProps) {
             {step.expectation !== undefined && (
               <NodeAnswer expectation={step.expectation} answer={step.sent.answer} fault={step.sent.fault} />
             )}
-            <p className="small mono">{step.sent.hash}</p>
+            <CopyFull explore="tx" value={step.sent.hash} what="transaction hash" />
             <div className="sheet-actions">
               <button className="btn primary big" onClick={props.onClose}>
                 Done
@@ -510,43 +545,41 @@ export function SendSheet(props: SendSheetProps) {
 }
 
 /**
- * The review's expectation once `hash` is known: a body the node holds already (one sent before,
- * in the pool or a block) is that very transaction, which the node answers with where it is. Read
+ * The review's expectation once `hash` is known: an included body is the same transaction. Read
  * only with the checks off; a failed read leaves the expectation as it was.
  */
 async function heldExpectation(api: NodeApi, review: Review, hash: string): Promise<Expectation | undefined> {
   if (review.expectation === undefined) return undefined;
   const status = (await api.statuses([hash]).catch(() => new Map<string, TxStatus>())).get(hash);
-  return status === undefined || status.kind === "unknown"
-    ? review.expectation
-    : expectHeld(review.fault, review.expectation, status.kind);
+  return status?.kind === "included" ? expectIncluded(review.fault, review.expectation) : review.expectation;
 }
 
 function ReviewStep(props: {
   review: Review;
-  nextBasePrice: string;
   signing: boolean;
   scheme: string;
-  guardianLabel: string | undefined;
   onBack: () => void;
-  onConfirm: () => void;
+  onConfirm: (approval?: string) => void;
 }) {
   const { review } = props;
   const preview = review.preview;
   const covered = preview.balanceAfter !== null;
   const unchecked = review.expectation !== undefined;
   const many = review.transfers.length > 1;
+  const first = review.transfers[0];
   return (
     <>
       <h2 id="send-title">Review</h2>
       <div className="step">Step 2 of 2</div>
       <div className="big-amount">{formatAmount(review.total)}</div>
-      {many ? (
+      {!first ? (
+        <p>No recipients. Inclusion uses nonce {review.request.nonce} and charges the fee.</p>
+      ) : many ? (
         <ul className="review-transfers">
           {review.transfers.map((transfer, index) => (
             <li key={`${transfer.recipient}-${index}`}>
-              <span>{transfer.label}</span>
-              <CopyChip value={transfer.recipient} what={`recipient ${index + 1} address`} />
+              {transfer.label !== shortAddress(transfer.recipient) && <span>{transfer.label}</span>}
+              <CopyChip explore="account" value={transfer.recipient} what={`recipient ${index + 1} address`} />
               <span className="spacer" />
               <span className="num">{formatAmount(transfer.amount)}</span>
             </li>
@@ -554,51 +587,47 @@ function ReviewStep(props: {
         </ul>
       ) : (
         <p>
-          To {review.transfers[0]?.label}{" "}
-          <span className="mono small">{shortAddress(review.transfers[0]?.recipient ?? "")}</span>
+          To {first.label !== shortAddress(first.recipient) && first.label}{" "}
+          <CopyChip explore="account" value={first.recipient} what="recipient address" />
         </p>
       )}
-      {review.repeated.length > 0 && (
-        <p className="note">
-          {review.repeated.join(", ")} {review.repeated.length === 1 ? "appears" : "appear"} more than once. The chain
-          allows it: each transfer is paid on its own.
-        </p>
-      )}
+      {review.combined && <p className="note">Amounts for repeated recipients have been combined.</p>}
+      {review.rule && <p>Transfer rule · {review.rule}</p>}
       <p className="note">{timingText(review, many)}</p>
-      {review.signerSet === "both" && (
-        <p className="note">
-          Signed by this account&apos;s key and co-signed by its guardian, {props.guardianLabel}, whose key this wallet
-          derives: anyone can, on a devnet.
-        </p>
-      )}
       <dl className="facts">
-        <dt>Fee, at most</dt>
+        <dt>Price per gas</dt>
+        <dd>{formatAmount(review.request.price)}</dd>
+        <dt>Estimated fee</dt>
+        <dd>{formatAmount(preview.estimatedFee)}</dd>
+        <dt>Maximum fee</dt>
         <dd>{formatAmount(preview.maxFee)}</dd>
-        {preview.burnedAtBasePrice !== null && preview.tipAtBasePrice !== null && (
-          <>
-            <dt className="small">At base price {props.nextBasePrice}</dt>
-            <dd className="small">
-              {formatAmount(preview.burnedAtBasePrice)} burned, {formatAmount(preview.tipAtBasePrice)} to the producer
-            </dd>
-          </>
-        )}
         <dt className="small">Gas</dt>
         <dd className="small">
-          {formatAmount(String(preview.gas))}
+          {formatCount(preview.gas)}
           {review.createdRecords === 1
             ? ", 20,000 of it for a new account"
             : review.createdRecords > 1
-              ? `, ${formatAmount(String(review.createdRecords * 20_000))} of it for ${review.createdRecords} new accounts`
+              ? `, ${formatCount(review.createdRecords * 20_000)} of it for ${review.createdRecords} new accounts`
               : ""}
         </dd>
-        <dt>Balance after</dt>
+        <dt>{preview.waits ? "Balance after fee" : "Balance after"}</dt>
         <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
+        {review.request.metadata !== undefined && (
+          <>
+            <dt className="small">Metadata</dt>
+            <dd className="small mono">{review.request.metadata}</dd>
+          </>
+        )}
       </dl>
       {!covered && (
         <p className={unchecked ? "note warn" : "error"}>
-          The balance does not cover {formatAmount(preview.totalAmount)} plus a fee of up to{" "}
-          {formatAmount(preview.maxFee)}.
+          {preview.waits
+            ? `The balance does not cover an estimated fee of ${formatAmount(preview.estimatedFee)}.`
+            : `The balance does not cover ${formatAmount(preview.totalAmount)} plus an estimated fee of ${formatAmount(preview.estimatedFee)}.`}
         </p>
+      )}
+      {preview.waits && preview.balanceAfter !== null && BigInt(preview.balanceAfter) < BigInt(preview.totalAmount) && (
+        <p className="note warn">You can send now. Fund the account before release or the payment will fail.</p>
       )}
       {review.warnings.map((warning) => (
         <p key={warning} className="note warn">
@@ -609,32 +638,19 @@ function ReviewStep(props: {
         <dl className="facts unchecked">
           <dt>Fault</dt>
           <dd>{FAULTS.find((fault) => fault.id === review.fault)?.label}</dd>
-          <dt>Nonce, prices</dt>
+          <dt>Nonce</dt>
           <dd className="num">
-            {review.request.nonce} · {review.request.price} · {review.request.priority}
+            {review.request.nonce}
           </dd>
           <dt>Expected</dt>
           <dd>{review.expectation.text}</dd>
         </dl>
       )}
-      <div className="sheet-actions">
-        <button className="btn" onClick={props.onBack} disabled={props.signing}>
-          Back
-        </button>
-        <button
-          className={unchecked ? "btn warn big" : "btn primary big"}
-          onClick={props.onConfirm}
-          disabled={props.signing || (!covered && !unchecked)}
-        >
-          {props.signing
-            ? `Signing with ${props.scheme}…`
-            : unchecked
-              ? "Send unchecked"
-              : review.signerSet === "both"
-                ? "Sign with both keys"
-                : "Confirm"}
-        </button>
-      </div>
+      <SigningActions
+        plan={review.plan} signing={props.signing} unchecked={unchecked}
+        disabled={(!covered && !unchecked)}
+        scheme={props.scheme} onBack={props.onBack} onConfirm={props.onConfirm}
+      />
     </>
   );
 }
@@ -643,6 +659,7 @@ function ReviewStep(props: {
 function timingText(review: Review, many: boolean): string {
   const subject = many ? "These transfers" : "This transfer";
   if (!review.preview.waits) {
+    if (review.transfers.length === 0) return "There is no transfer delay.";
     return `${subject} ${many ? "are" : "is"} paid in the next block, in one transaction: this account has no transfer delay.`;
   }
   // The alert names the wait only when its step is longer than the transfer delay.
@@ -652,22 +669,6 @@ function timingText(review: Review, many: boolean): string {
       : review.transferDelaySeconds === undefined
         ? "its transfer delay"
         : `its transfer delay, ${formatDuration(review.transferDelaySeconds)}`;
-  return `${subject} wait${many ? "" : "s"} out ${delay}, and a block then pays ${many ? "them" : "it"}. The fee is paid now; the balance must cover the amounts now and at the release. A config change before then cancels ${many ? "them" : "it"}.`;
+  if (review.transfers.length === 0) return `The transfer still waits out ${delay}. Release costs nothing extra.`;
+  return `${subject} wait${many ? "" : "s"} out ${delay}. You pay the fee now. The account must cover the payment at release. A policy change before then cancels ${many ? "them" : "it"}.`;
 }
-
-/**
- * The longest step among the alerts, active at the tip `account` was read at, of the watchtowers
- * it follows; `undefined` when none is, or the network reports no delay parameters.
- */
-async function followedAlertStep(
-  api: NodeApi,
-  account: AccountState,
-  delayParams: DelayParams | undefined,
-): Promise<number | undefined> {
-  const config = account.config;
-  if (config === undefined || delayParams === undefined || config.inForce.watchtowers.length === 0) return undefined;
-  const towers = await api.accounts(config.inForce.watchtowers);
-  const alerts = config.inForce.watchtowers.map((address) => accountIn(towers, address).alert);
-  return longestActiveStep(alerts, config.timestamp, delayParams);
-}
-

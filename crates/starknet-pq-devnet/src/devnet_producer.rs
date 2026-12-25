@@ -1,26 +1,26 @@
-//! A development-network process: the real producer composed with the devnet's parameters and
-//! funded accounts; or, in place of producing blocks, the transaction simulator, which pays
-//! from those accounts with a wallet; and the run loop of the binary.
+//! A devnet node, optionally producing blocks, and its run loop, which processes built on the
+//! devnet extend.
 
-use core::fmt;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use starknet_pq_api::api_server::{ApiLimits, ApiServer};
 use starknet_pq_api::aux_calls::{AuxCalls, TargetName};
+use starknet_pq_api::decimal_u64::DecimalU64;
 use starknet_pq_api::mining_counters::MiningCounters;
 use starknet_pq_api::mining_credential::MiningAuth;
 use starknet_pq_api::mining_server::{MiningLimits, MiningServer, serve_mining};
-use starknet_pq_api::network_info::{API_VERSION, DelayParamsInfo, NetworkInfo, TxFormat};
+use starknet_pq_api::network_info::{API_VERSION, NetworkInfo};
 use starknet_pq_api::node_build::NodeBuild;
+use starknet_pq_ledger_core::TransactionVersion;
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_net::unix_clock::now_secs;
+use starknet_pq_p2p::checkpoint_cap::CheckpointCap;
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage};
-use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::Height;
 use starknet_pq_producer::chain_watch::ChainWatch;
 use starknet_pq_producer::runner::{
@@ -28,8 +28,6 @@ use starknet_pq_producer::runner::{
 };
 use starknet_pq_proof_verifier::{FormatVerifier, ProofFormat};
 use starknet_pq_storage::redb_storage::RedbStorage;
-use starknet_pq_wallet::wallet::{Wallet, WalletConfig, WalletStats};
-use starknet_pq_wallet::wallet_loop::{self, Routing, SharedWallet};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{MutexGuard, Semaphore};
@@ -38,26 +36,19 @@ use tracing::{info, warn};
 
 use crate::chain_params::{
     CHAIN_ID, ChainParams, FundedAccounts, MAX_FUTURE_TIMESTAMP_SECS, PROTOCOL_VERSION,
-    network_params, reward_address,
+    network_params,
 };
 use crate::difficulty_adjustment::DifficultyAdjustment;
-use crate::fake_payments::{FakePayments, MIN_PAYMENT_INTERVAL, RECOVERY_NONCE, fake_payment_gas};
 use crate::metrics_endpoint::{
-    ACCEPT_RETRY_DELAY, MAX_CONCURRENT_SCRAPES, MetricsSnapshot, ProcessInfo, Role,
-    TxSimulatorLoad, answer_scrape, next_scrape, render, render_mining_port,
+    ACCEPT_RETRY_DELAY, MAX_CONCURRENT_SCRAPES, MetricsSnapshot, ProcessInfo, Role, answer_scrape,
+    next_scrape, render, render_mining_port,
 };
 use crate::mining_rpc_config::MiningRpcConfig;
 
-/// The transaction simulator announces a transaction again if it is not included after this many
-/// block intervals.
-pub const REBROADCAST_AFTER_INTERVALS: u64 = 6;
-/// The transaction simulator remembers the transactions it sent this many nonces back, for
-/// reorgs.
-pub const TX_SIMULATOR_KEEP_NONCES: u64 = 16;
 /// The database file inside a process's data directory.
 pub const STORAGE_FILE_NAME: &str = "chain.redb";
 
-/// Everything one devnet process takes.
+/// Everything one devnet node takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DevnetConfig {
     pub listen: SocketAddr,
@@ -68,19 +59,10 @@ pub struct DevnetConfig {
     /// Whether the node keeps a transaction pool and peers announce transactions to it. A
     /// producer does; the transaction simulator's node does not.
     pub relay_txs: bool,
-    /// The producer's number, which its reward address is made from; `None` to not produce
-    /// blocks.
-    pub producer_id: Option<u64>,
-    /// The time between two payments the process's transaction simulator sends, from the
-    /// accounts the genesis funds, [`MIN_PAYMENT_INTERVAL`] at least; `None` for no transaction
-    /// simulator.
-    pub payment_interval: Option<Duration>,
-    /// Whether the transaction simulator announces each account's payments to one producer
-    /// only, the accounts dealt out over the producers it is connected to; otherwise to all of
-    /// them.
-    pub split_accounts: bool,
-    /// The seed of the transaction simulator's fabricated payments.
-    pub seed: u64,
+    /// Whether the node produces blocks: it hands a block candidate to each mining call and
+    /// stores the block of a proof of work handed in for one. Every `spq-devnet run` node
+    /// does; the transaction simulator's and the prover's do not.
+    pub produce_blocks: bool,
     /// Where the node keeps its chain, state and pool across runs; `None` keeps them in
     /// memory, so every run starts from genesis.
     pub data_dir: Option<PathBuf>,
@@ -93,10 +75,6 @@ pub struct DevnetConfig {
     /// The port [`run`] serves the mining calls on (design §6.8), and what its callers
     /// present; `None` for no such port.
     pub mining_rpc: Option<MiningRpcConfig>,
-    /// How many of the funded accounts the process's transaction simulator pays between, the
-    /// first ones, 2 at least; `None` for all of them. The others are left to people: the
-    /// simulator neither spends from them nor pays them.
-    pub tx_simulator_accounts: Option<u64>,
     pub status_interval: Duration,
     /// How long [`run`] runs; `None` until interrupted.
     pub run_for: Option<Duration>,
@@ -109,228 +87,19 @@ pub struct DevnetConfig {
     ///
     /// [`NodeConfig::replace_proven_signatures`]: starknet_pq_p2p::config::NodeConfig::replace_proven_signatures
     pub replace_proven_signatures: bool,
+    /// The node's [`NodeConfig::checkpoint_cap`].
+    ///
+    /// [`NodeConfig::checkpoint_cap`]: starknet_pq_p2p::config::NodeConfig::checkpoint_cap
+    pub checkpoint_cap: Option<CheckpointCap>,
 }
 
-/// A launched devnet process: the real producer's node, and the transaction simulator's wallet
-/// if it has one.
+/// A launched devnet node: the real producer's node with the devnet's parameters.
 pub struct DevnetProducer {
     pub producer: RunningProducer,
     /// The accounts the network's genesis funds, with their keys.
     pub accounts: Arc<FundedAccounts>,
-    tx_simulator: Option<(SharedWallet, JoinHandle<()>)>,
     /// The database file, for a process that keeps its chain on disk.
     storage_path: Option<PathBuf>,
-}
-
-/// The node's status, and the transaction simulator's if the process has one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DevnetStatus {
-    pub producer: Status,
-    pub tx_simulator: Option<WalletStats>,
-}
-
-impl fmt::Display for DevnetStatus {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}", self.producer)?;
-        if let Some(tx_simulator) = &self.tx_simulator {
-            write!(formatter, " | tx-simulator: {tx_simulator}")?;
-        }
-        Ok(())
-    }
-}
-
-/// Launches the real producer's node with the devnet's configuration, rules and funded
-/// accounts, and the transaction simulator when payments are asked for.
-///
-/// # Errors
-///
-/// See [`launch_on_storage`]. A transaction simulator limited to fewer than two accounts
-/// (`config.tx_simulator_accounts`) has nobody to pay. With a data directory also: the
-/// directory or its database file could not be created or opened, another process holds the
-/// file, or the file holds the chain of a network with another genesis block, signature
-/// scheme, funded accounts, delay parameters or difficulty adjustment.
-pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
-    let params = config.params;
-    let with_tx_simulator = config.payment_interval.is_some();
-    // Deriving the keys takes a moment under the hash-based schemes.
-    let accounts = tokio::task::spawn_blocking(move || FundedAccounts::new(&params))
-        .await
-        .map_err(|error| RunError::Io(std::io::Error::other(error)))?;
-    let accounts = Arc::new(accounts);
-    // The accounts the transaction simulator pays between: the first ones, all of them unless
-    // told otherwise.
-    let num_tx_simulator_accounts = config
-        .tx_simulator_accounts
-        .and_then(|tx_simulator_accounts| usize::try_from(tx_simulator_accounts).ok())
-        .map_or(accounts.len(), |tx_simulator_accounts| {
-            tx_simulator_accounts.min(accounts.len())
-        });
-    if with_tx_simulator && num_tx_simulator_accounts < 2 {
-        return Err(RunError::Io(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "a transaction simulator needs two accounts to pay between, and has \
-                 {num_tx_simulator_accounts}"
-            ),
-        )));
-    }
-    let payers = with_tx_simulator.then(|| {
-        let mut payers = accounts.wallet_accounts();
-        payers.truncate(num_tx_simulator_accounts);
-        // Where a reader of the chain finds the recovery: the account's address, and the key
-        // its config in force lists once the recovery is.
-        for (account, payer) in payers.iter().enumerate() {
-            if let Some(recovery_key) = payer.recovery_key() {
-                info!(
-                    target: "devnet::tx_simulator",
-                    account,
-                    address = %payer.address(),
-                    recovery_key_hash = %recovery_key.public_key().key_hash(),
-                    nonce = RECOVERY_NONCE,
-                    "the transaction simulator recovers this account by its guardian"
-                );
-            }
-        }
-        payers
-    });
-    let producer = config
-        .producer_id
-        .map(|producer_id| ChainParams::producer_config(reward_address(producer_id)));
-    let mut node_config =
-        config
-            .params
-            .node_config(accounts.genesis_accounts(), config.relay_txs, producer);
-    node_config.replace_proven_signatures = config.replace_proven_signatures;
-    let rules = config.params.rules();
-    let run = RunConfig {
-        listen: config.listen,
-        peers: config.peers.clone(),
-        peer_names: config.peer_names.clone(),
-    };
-    let verifier = config
-        .proof_format
-        .map(|format| Box::new(FormatVerifier::new(format)) as _);
-    let producer = match &config.data_dir {
-        None => launch_on_storage(node_config, MemoryStorage::new(), rules, verifier, &run).await?,
-        Some(data_dir) => {
-            let storage = open_storage(
-                data_dir,
-                &node_config,
-                config.params.difficulty_adjustment(),
-            )?;
-            launch_on_storage(node_config, storage, rules, verifier, &run).await?
-        }
-    };
-    let tx_simulator = payers
-        .zip(config.payment_interval)
-        .map(|(payers, payment_interval)| {
-            let wallet: SharedWallet = Arc::new(Mutex::new(Wallet::new(
-                payers,
-                WalletConfig {
-                    network: params.network,
-                    rebroadcast_after_secs: REBROADCAST_AFTER_INTERVALS
-                        .saturating_mul(params.block_interval_secs),
-                    keep_nonces: TX_SIMULATOR_KEEP_NONCES,
-                },
-            )));
-            let payments = FakePayments::new(
-                Arc::clone(&accounts),
-                num_tx_simulator_accounts,
-                config.seed,
-            );
-            let task = wallet_loop::spawn(
-                producer.handle.clone(),
-                Arc::clone(&wallet),
-                payments,
-                payment_interval.max(MIN_PAYMENT_INTERVAL),
-                if config.split_accounts {
-                    Routing::OnePeerPerAccount
-                } else {
-                    Routing::AllPeers
-                },
-            );
-            (wallet, task)
-        });
-    Ok(DevnetProducer {
-        producer,
-        accounts,
-        tx_simulator,
-        storage_path: config
-            .data_dir
-            .as_ref()
-            .map(|data_dir| data_dir.join(STORAGE_FILE_NAME)),
-    })
-}
-
-/// The build of this crate, which `getnetworkinfo` on the mining port states: the package's
-/// name and version, and the protocol version of a devnet node.
-pub fn devnet_build() -> NodeBuild {
-    let part = |digits: &str| {
-        digits
-            .parse::<u32>()
-            .expect("cargo gives a package's version as three numbers")
-    };
-    NodeBuild::new(
-        env!("CARGO_PKG_NAME"),
-        part(env!("CARGO_PKG_VERSION_MAJOR")),
-        part(env!("CARGO_PKG_VERSION_MINOR")),
-        part(env!("CARGO_PKG_VERSION_PATCH")),
-        PROTOCOL_VERSION,
-    )
-    .expect("this package's minor and patch numbers are below 100, and the flow test of the mining port calls this")
-}
-
-/// Opens the database in `data_dir`, creating the directory and the file on the first run.
-///
-/// # Errors
-///
-/// The directory or the file could not be created or opened, another process holds the file,
-/// or the file holds the chain of a network with another genesis block (another `--network` or
-/// `--difficulty`), signature scheme (`--scheme`), funded accounts (`--funded-accounts`),
-/// difficulty adjustment (`--block-interval-secs` with an adjustment, `--fixed-difficulty`
-/// without) or delay parameters (another build's, or another watchtower whitelist).
-fn open_storage(
-    data_dir: &Path,
-    node_config: &NodeConfig,
-    difficulty_adjustment: Option<DifficultyAdjustment>,
-) -> io::Result<RedbStorage> {
-    std::fs::create_dir_all(data_dir)?;
-    let path = data_dir.join(STORAGE_FILE_NAME);
-    let mut storage = RedbStorage::open(&path)
-        .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?;
-    let genesis_hash = node_config.genesis.hash();
-    match storage.tip() {
-        Some(tip) => info!(
-            target: "devnet::storage",
-            path = %path.display(),
-            height = tip.height.0,
-            "continuing from the stored chain"
-        ),
-        None => info!(target: "devnet::storage", path = %path.display(), "new storage"),
-    }
-    if let Some(stored) = storage.main_chain_at(Height::GENESIS)
-        && stored != genesis_hash
-    {
-        return Err(io::Error::other(format!(
-            "{}: holds the chain of another network (genesis {stored}, this network's is \
-             {genesis_hash})",
-            path.display()
-        )));
-    }
-    // The genesis block does not say which signature scheme the accounts use or which
-    // accounts the state started with.
-    let params = network_params(node_config, difficulty_adjustment);
-    storage
-        .bind_to_network(params.as_bytes())
-        .map_err(|other| {
-            io::Error::other(format!(
-                "{}: holds the chain of a network with other parameters ({}), this run's are \
-                 {params}",
-                path.display(),
-                String::from_utf8_lossy(&other.stored)
-            ))
-        })?;
-    Ok(storage)
 }
 
 impl DevnetProducer {
@@ -338,19 +107,13 @@ impl DevnetProducer {
         &self.producer.handle
     }
 
-    /// The process's figures now.
+    /// The node's figures now.
     ///
     /// # Errors
     ///
     /// The service stopped.
-    pub async fn status(&self) -> Result<DevnetStatus, ServiceStopped> {
-        Ok(DevnetStatus {
-            producer: self.producer.status().await?,
-            tx_simulator: self
-                .tx_simulator
-                .as_ref()
-                .map(|(wallet, _)| wallet_loop::stats(wallet)),
-        })
+    pub async fn status(&self) -> Result<Status, ServiceStopped> {
+        self.producer.status().await
     }
 
     /// The process's figures now, for a scrape of its metrics.
@@ -362,10 +125,9 @@ impl DevnetProducer {
         let status = self.status().await?;
         let handle = self.handle();
         let node = handle.metrics().await?;
-        let waiting_size = handle.waiting_size().await?;
-        // The header of the status's tip, which the chain may have left since.
-        let tip_header = handle
-            .header(status.producer.tip)
+        // The header of the status's head, which the chain may have left since.
+        let head_header = handle
+            .header(status.head)
             .await?
             .map(|stored| stored.header);
         let storage_file_bytes = self
@@ -373,23 +135,17 @@ impl DevnetProducer {
             .as_ref()
             .and_then(|storage_path| std::fs::metadata(storage_path).ok())
             .map(|metadata| metadata.len());
-        let tx_simulator_timings = self
-            .tx_simulator
-            .as_ref()
-            .map(|(wallet, _)| wallet_loop::timings(wallet));
         let chain_watch = self.chain_watch().await;
         Ok(MetricsSnapshot {
             status,
             node,
-            waiting_size,
             blocks_dropped: chain_watch.blocks_dropped(),
             chain_gas: chain_watch.gas_used(),
-            tip_header,
+            head_header,
             block_intervals: chain_watch.block_intervals().clone(),
             messages: handle.message_stats(),
             proof_checks: handle.proof_check_counts(),
             storage_file_bytes,
-            tx_simulator_timings,
         })
     }
 
@@ -403,7 +159,7 @@ impl DevnetProducer {
         starknet_pq_api::api_server::serve(
             listener,
             self.handle().clone(),
-            api_network_info(params),
+            api_network_info(params, &self.accounts),
             ApiLimits::default(),
         )
     }
@@ -443,40 +199,164 @@ impl DevnetProducer {
         self.producer.chain_watch().await
     }
 
-    /// Stops the transaction simulator and the node.
+    /// Stops the node.
     pub async fn shutdown(self) {
-        if let Some((_, tx_simulator_task)) = self.tx_simulator {
-            tx_simulator_task.abort();
-        }
         self.producer.shutdown().await;
     }
+}
+
+/// Launches the real producer's node with the devnet's configuration, rules and funded
+/// accounts.
+///
+/// # Errors
+///
+/// A data directory bound to another network, or a node launch failure.
+pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
+    let params = config.params;
+    let accounts = tokio::task::spawn_blocking(move || FundedAccounts::new(&params))
+        .await
+        .map_err(|error| RunError::Io(io::Error::other(error)))?;
+    let accounts = Arc::new(accounts);
+    let producer = config.produce_blocks.then(ChainParams::producer_config);
+    let mut node_config =
+        config
+            .params
+            .node_config(accounts.genesis_accounts(), config.relay_txs, producer);
+    node_config.replace_proven_signatures = config.replace_proven_signatures;
+    node_config.checkpoint_cap = config.checkpoint_cap;
+    let rules = config.params.rules();
+    let run = RunConfig {
+        listen: config.listen,
+        peers: config.peers.clone(),
+        peer_names: config.peer_names.clone(),
+    };
+    let verifier = config
+        .proof_format
+        .map(|format| Box::new(FormatVerifier::new(format)) as _);
+    let producer = match &config.data_dir {
+        None => launch_on_storage(node_config, MemoryStorage::new(), rules, verifier, &run).await?,
+        Some(data_dir) => {
+            let storage = open_storage(
+                data_dir,
+                &node_config,
+                config.params.difficulty_adjustment(),
+            )?;
+            launch_on_storage(node_config, storage, rules, verifier, &run).await?
+        }
+    };
+    Ok(DevnetProducer {
+        producer,
+        accounts,
+        storage_path: config
+            .data_dir
+            .as_ref()
+            .map(|data_dir| data_dir.join(STORAGE_FILE_NAME)),
+    })
+}
+
+/// The build of this crate, which `getnetworkinfo` on the mining port states: the package's
+/// name and version, and the protocol version of a devnet node.
+pub fn devnet_build() -> NodeBuild {
+    let part = |digits: &str| {
+        digits
+            .parse::<u32>()
+            .expect("cargo gives a package's version as three numbers")
+    };
+    NodeBuild::new(
+        env!("CARGO_PKG_NAME"),
+        part(env!("CARGO_PKG_VERSION_MAJOR")),
+        part(env!("CARGO_PKG_VERSION_MINOR")),
+        part(env!("CARGO_PKG_VERSION_PATCH")),
+        PROTOCOL_VERSION,
+    )
+    .expect("this package's minor and patch numbers are below 100, and the flow test of the mining port calls this")
+}
+
+/// Opens the database in `data_dir`, creating the directory and the file on the first run.
+///
+/// # Errors
+///
+/// The directory or the file could not be created or opened, another process holds the file,
+/// or the file belongs to another chain. The genesis hash covers `--network`, the target
+/// from `--difficulty`, the price bounds, `--scheme`, delay parameters
+/// and block limits. Storage also records the difficulty adjustment (`--block-interval-secs`
+/// with an adjustment, `--fixed-difficulty` without).
+fn open_storage(
+    data_dir: &Path,
+    node_config: &NodeConfig,
+    difficulty_adjustment: Option<DifficultyAdjustment>,
+) -> io::Result<RedbStorage> {
+    std::fs::create_dir_all(data_dir)?;
+    let path = data_dir.join(STORAGE_FILE_NAME);
+    let mut storage = RedbStorage::open(&path)
+        .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?;
+    let genesis_hash = node_config.genesis_header().hash();
+    match storage.head() {
+        Some(head) => info!(
+            target: "devnet::storage",
+            path = %path.display(),
+            height = head.height.0,
+            "continuing from the stored chain"
+        ),
+        None => info!(target: "devnet::storage", path = %path.display(), "new storage"),
+    }
+    if let Some(stored) = storage.main_chain_at(Height::GENESIS)
+        && stored != genesis_hash
+    {
+        return Err(io::Error::other(format!(
+            "{}: holds the chain of another network (genesis {stored}, this network's is \
+             {genesis_hash})",
+            path.display()
+        )));
+    }
+    // The genesis hash does not cover the difficulty adjustment.
+    let params = network_params(node_config, difficulty_adjustment);
+    storage
+        .bind_to_network(params.as_bytes())
+        .map_err(|other| {
+            io::Error::other(format!(
+                "{}: holds the chain of a network with other parameters ({}), this run's are \
+                 {params}",
+                path.display(),
+                String::from_utf8_lossy(&other.stored)
+            ))
+        })?;
+    Ok(storage)
 }
 
 /// The commit the binary was built from, when the build named one in `SPQ_NODE_COMMIT` (the
 /// image build does: see the `Dockerfile`).
 pub const NODE_COMMIT: Option<&str> = option_env!("SPQ_NODE_COMMIT");
 
-/// What the API's `spq_getNetwork` answers for the devnet `params` describe.
-pub fn api_network_info(params: &ChainParams) -> NetworkInfo {
+const TX_VERSIONS: &[u8] = &[TransactionVersion::V1.number()];
+
+/// What the API's `spq_getNetwork` answers for the devnet `params` describe, whose genesis
+/// funds `accounts`.
+pub fn api_network_info(params: &ChainParams, accounts: &FundedAccounts) -> NetworkInfo {
     NetworkInfo {
         api_version: API_VERSION,
-        network_id: params.network.0,
-        genesis_hash: params.genesis().hash(),
-        schemes: params.schemes.iter().map(SignatureScheme::name).collect(),
-        scheme: params.schemes.first().name(),
-        tx_format: TxFormat::ActionV1,
-        block_interval_secs: params.block_interval_secs,
-        max_future_timestamp_secs: MAX_FUTURE_TIMESTAMP_SECS,
-        funded_accounts: Some(params.num_funded_accounts),
+        network_id: params.network,
+        genesis_hash: params.genesis_header(accounts.genesis_accounts()).hash(),
+        schemes: params.schemes.iter().collect(),
+        tx_versions: TX_VERSIONS,
+        block_interval_seconds: DecimalU64(params.block_interval_secs),
+        max_future_timestamp_seconds: DecimalU64(MAX_FUTURE_TIMESTAMP_SECS),
+        funded_accounts: Some(DecimalU64(
+            u64::try_from(accounts.len()).expect("two genesis accounts"),
+        )),
         // An empty value is a build that was given no commit.
         node_commit: NODE_COMMIT.filter(|commit| !commit.is_empty()),
-        delay_params: DelayParamsInfo::new(&params.delay_params()),
+        fee_params: params.fee_params,
+        delay_params: params.delay_params(),
     }
 }
 
 /// Metrics lines a process built on the devnet adds to the endpoint's, in the Prometheus text
 /// format, each with its `# HELP` and `# TYPE` lines.
 pub type ExtraMetrics = Arc<dyn Fn() -> String + Send + Sync>;
+
+/// What a process built on the devnet adds to each status line, after the node's and ` | `.
+pub type ExtraStatus = Arc<dyn Fn() -> String + Send + Sync>;
 
 /// Why a task started by [`OnLaunch`] returned.
 pub type TaskStopped = Box<dyn std::error::Error + Send + Sync>;
@@ -486,12 +366,14 @@ pub type TaskStopped = Box<dyn std::error::Error + Send + Sync>;
 /// panics first the run ends with an error, since the process no longer does its work.
 pub type OnLaunch = Box<dyn FnOnce(NodeHandle) -> JoinHandle<TaskStopped> + Send>;
 
-/// What a process built on the devnet, such as a prover, adds to [`run`].
+/// What a process built on the devnet, such as a prover or the transaction simulator, adds to
+/// [`run`].
 #[derive(Default)]
 pub struct RunExtras {
-    /// The role the metrics name, in place of the one `config` implies.
+    /// The role the metrics name, in place of a node's.
     pub role: Option<Role>,
     pub extra_metrics: Option<ExtraMetrics>,
+    pub extra_status: Option<ExtraStatus>,
     pub on_launch: Option<OnLaunch>,
 }
 
@@ -509,13 +391,13 @@ pub struct RunExtras {
 pub async fn run(
     config: &DevnetConfig,
     out: &mut (impl Write + ?Sized),
-) -> Result<DevnetStatus, RunError> {
+) -> Result<Status, RunError> {
     run_with(config, out, RunExtras::default()).await
 }
 
-/// [`run`] with what `extras` adds: another role and more lines
-/// in the metrics, and a task started with the node's handle and stopped with the node. The
-/// task and the node are stopped however the run ends, an error included.
+/// [`run`] with what `extras` adds: another role and more lines in the metrics, more on each
+/// status line, and a task started with the node's handle and stopped with the node. The task
+/// and the node are stopped however the run ends, an error included.
 ///
 /// # Errors
 ///
@@ -524,7 +406,7 @@ pub async fn run_with(
     config: &DevnetConfig,
     out: &mut (impl Write + ?Sized),
     extras: RunExtras,
-) -> Result<DevnetStatus, RunError> {
+) -> Result<Status, RunError> {
     // Bound before the launch, so a taken metrics port fails before any storage is opened.
     let metrics_listener = match config.metrics_listen {
         Some(metrics_listen) => Some(TcpListener::bind(metrics_listen).await?),
@@ -550,6 +432,11 @@ pub async fn run_with(
         .on_launch
         .map(|on_launch| on_launch(producer.handle().clone()));
     let extra_metrics = extras.extra_metrics;
+    let extra_status = extras.extra_status;
+    let status_line = |status: &Status| match &extra_status {
+        Some(extra_status) => format!("{status} | {}", extra_status()),
+        None => status.to_string(),
+    };
     let api_server = match api_listener {
         Some(api_listener) => match producer.serve_api(&config.params, api_listener) {
             Ok(api_server) => Some(api_server),
@@ -630,7 +517,7 @@ pub async fn run_with(
             tokio::select! {
                 _ = ticker.tick() => {
                     let status = producer.status().await?;
-                    writeln!(out, "{status}")?;
+                    writeln!(out, "{}", status_line(&status))?;
                 }
                 scrape = next_scrape(metrics_listener.as_ref()) => match scrape {
                     Ok(stream) => {
@@ -665,8 +552,8 @@ pub async fn run_with(
             }
         }
         let status = producer.status().await?;
-        writeln!(out, "{status}")?;
-        Ok::<DevnetStatus, RunError>(status)
+        writeln!(out, "{}", status_line(&status))?;
+        Ok::<Status, RunError>(status)
     }
     .await;
     if let Some(extra_task) = extra_task {
@@ -687,27 +574,13 @@ pub async fn run_with(
 
 /// What `config` makes of the process, for its metrics.
 fn process_info(config: &DevnetConfig) -> ProcessInfo {
-    let role = if config.payment_interval.is_some() {
-        Role::TxSimulator
-    } else if config.producer_id.is_some() {
-        Role::Producer
-    } else {
-        Role::Relay
-    };
     ProcessInfo {
         network: config.params.network,
         schemes: config.params.schemes,
-        role,
+        role: Role::Node,
         difficulty: config.params.difficulty,
         block_interval_secs: config.params.block_interval_secs,
         start_time_secs: now_secs(),
-        tx_simulator_load: config
-            .payment_interval
-            .map(|payment_interval| TxSimulatorLoad {
-                // As the wallet loop in `launch` paces them.
-                payment_interval: payment_interval.max(MIN_PAYMENT_INTERVAL),
-                payment_gas: fake_payment_gas(),
-            }),
     }
 }
 

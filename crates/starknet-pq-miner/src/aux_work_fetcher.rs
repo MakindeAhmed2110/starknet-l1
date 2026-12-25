@@ -4,7 +4,7 @@
 //! encoding, which is the AuxPoW bytes the call takes. After a proof is handed in it asks
 //! for work at once, since an accepted block changes the work.
 //!
-//! A call that fails, or does not answer within [`CALL_TIME_LIMIT`], is logged and counted,
+//! A call that fails, or does not answer within [`CALL_TIMEOUT`], is logged and counted,
 //! and not made again: the next poll is. Until a first answer the threads are idle; after
 //! one they stay on the last work answered, through failed polls and while a proof is handed
 //! in.
@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use ledger_core::{Address, Encode as _};
+use starknet_pq_ledger_core::{Address, Encode as _};
 use tokio::sync::mpsc::Receiver;
 use tokio::task::JoinHandle;
 use tokio::time::{MissedTickBehavior, interval, timeout};
@@ -30,7 +30,7 @@ use crate::hashing_thread::AuxWork;
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How long a miner waits for the answer to one call.
-pub const CALL_TIME_LIMIT: Duration = Duration::from_secs(5);
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Answers remembered, the latest last: a proof is handed in for a block of one of them. A
 /// thread takes up new work within a batch, so a proof that is handed in as it is found is
@@ -45,9 +45,9 @@ pub struct FetcherConfig {
     pub reward_address: Address,
     /// The time from one poll to the next, above zero; [`POLL_INTERVAL`] outside tests.
     pub poll_interval: Duration,
-    /// The longest wait for the answer to one call, above zero; [`CALL_TIME_LIMIT`] outside
+    /// The longest wait for the answer to one call, above zero; [`CALL_TIMEOUT`] outside
     /// tests.
-    pub call_time_limit: Duration,
+    pub call_timeout: Duration,
 }
 
 impl FetcherConfig {
@@ -56,7 +56,7 @@ impl FetcherConfig {
         Self {
             reward_address,
             poll_interval: POLL_INTERVAL,
-            call_time_limit: CALL_TIME_LIMIT,
+            call_timeout: CALL_TIMEOUT,
         }
     }
 }
@@ -66,15 +66,15 @@ impl FetcherConfig {
 pub enum FetcherConfigError {
     /// The config's `poll_interval` is zero: the polls would not be apart.
     ZeroPollInterval,
-    /// The config's `call_time_limit` is zero: no call would be answered in time.
-    ZeroCallTimeLimit,
+    /// The config's `call_timeout` is zero: no call would be answered in time.
+    ZeroCallTimeout,
 }
 
 impl fmt::Display for FetcherConfigError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ZeroPollInterval => write!(formatter, "the poll interval is zero"),
-            Self::ZeroCallTimeLimit => write!(formatter, "the time limit of a call is zero"),
+            Self::ZeroCallTimeout => write!(formatter, "the timeout of a call is zero"),
         }
     }
 }
@@ -98,7 +98,7 @@ pub struct FetcherStats {
 /// Why a call gave no answer.
 #[derive(Debug, PartialEq, Eq)]
 enum CallFailure {
-    /// No answer within the config's `call_time_limit`.
+    /// No answer within the config's `call_timeout`.
     TimedOut,
     Rpc(AuxRpcError),
 }
@@ -129,8 +129,8 @@ pub fn spawn(
     if config.poll_interval.is_zero() {
         return Err(FetcherConfigError::ZeroPollInterval);
     }
-    if config.call_time_limit.is_zero() {
-        return Err(FetcherConfigError::ZeroCallTimeLimit);
+    if config.call_timeout.is_zero() {
+        return Err(FetcherConfigError::ZeroCallTimeout);
     }
     Ok(tokio::spawn(async move {
         let mut fetcher = Fetcher {
@@ -179,7 +179,7 @@ impl Fetcher {
     /// Asks for work and gives the pool what the producer answers.
     async fn poll(&mut self) {
         let call = self.client.create_aux_block(&self.config.reward_address);
-        let aux_block = match within(self.config.call_time_limit, call).await {
+        let aux_block = match within(self.config.call_timeout, call).await {
             Ok(aux_block) => aux_block,
             Err(failure) => {
                 self.stats.polls_failed.fetch_add(1, Ordering::Relaxed);
@@ -220,7 +220,7 @@ impl Fetcher {
         // An AuxPoW's encoding is the AuxPoW serialization the call takes.
         let aux_pow_bytes = proof.aux_pow.encode();
         let call = self.client.submit_aux_block(&block_hash, &aux_pow_bytes);
-        match within(self.config.call_time_limit, call).await {
+        match within(self.config.call_timeout, call).await {
             Ok(true) => {
                 self.stats.proofs_accepted.fetch_add(1, Ordering::Relaxed);
                 info!(target: "miner::fetcher", %block_hash, "the producer accepted a proof");
@@ -237,12 +237,12 @@ impl Fetcher {
     }
 }
 
-/// The answer of `call`, if it comes within `time_limit`.
+/// The answer of `call`, if it comes within `call_timeout`.
 async fn within<T>(
-    time_limit: Duration,
+    call_timeout: Duration,
     call: impl Future<Output = Result<T, AuxRpcError>>,
 ) -> Result<T, CallFailure> {
-    match timeout(time_limit, call).await {
+    match timeout(call_timeout, call).await {
         Ok(answer) => answer.map_err(CallFailure::Rpc),
         Err(_) => Err(CallFailure::TimedOut),
     }

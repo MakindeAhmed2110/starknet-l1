@@ -2,6 +2,7 @@
 use std::fmt;
 
 use metrics::{counter, gauge, Counter, Gauge};
+use num_traits::ToPrimitive;
 
 /// Information tracked by [`Discv5`](crate::Discv5).
 #[derive(Debug, Default, Clone)]
@@ -79,7 +80,7 @@ impl fmt::Debug for DiscoveredPeersMetrics {
 impl DiscoveredPeersMetrics {
     /// Sets current total number of peers in [`discv5::Discv5`]'s kbuckets.
     pub fn set_total_kbucket_peers(&self, num: usize) {
-        self.kbucket_peers_raw_total.set(num as f64)
+        self.kbucket_peers_raw_total.set(num.to_f64().expect("a peer count fits the range of f64"))
     }
 
     /// Increments the number of kbucket insertions in [`discv5::Discv5`].
@@ -89,7 +90,7 @@ impl DiscoveredPeersMetrics {
 
     /// Sets current total number of peers connected to [`discv5::Discv5`].
     pub fn set_total_sessions(&self, num: usize) {
-        self.sessions_raw_total.set(num as f64)
+        self.sessions_raw_total.set(num.to_f64().expect("a peer count fits the range of f64"))
     }
 
     /// Increments number of sessions established by [`discv5::Discv5`].

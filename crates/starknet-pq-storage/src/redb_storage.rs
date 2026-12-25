@@ -2,11 +2,8 @@
 //!
 //! One [`Storage::write`] call is one redb write transaction, so it is applied whole or not at
 //! all, also across a crash. A write that changes the chain or the execution state is synced to
-//! disk before the call returns. A write that only changes the transaction pool or the bans, or
-//! holds a transaction, is not: it reaches the disk with the next synced write, and a crash
-//! before that loses it, which costs a pooled transaction its place or a transaction a fetch
-//! again, and nothing else. Any block written later is synced, and with it the rows its
-//! transactions were held in.
+//! disk before the call returns. Bans and recovered signatures can wait until the next synced
+//! write. Unconfirmed pool transactions never need a disk write.
 //!
 //! redb is enough for the demo's load: one writer, tens of writes a second, few deletes. A
 //! production network may want another engine (for example RocksDB, for its write throughput
@@ -19,14 +16,15 @@ use core::fmt;
 use std::net::IpAddr;
 use std::path::Path;
 
-use ledger_core::encoding::{Decode, DecodeError, Encode, Reader, decode_exact};
-use ledger_core::transaction_kinds::Transaction;
-use ledger_core::{
-    AccountConfig, AccountRecord, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer, DelayedTransferKey,
-    TransactionBody,
-};
 use redb::{
-    Database, Durability, MultimapTableDefinition, ReadableDatabase, ReadableTable, TableDefinition,
+    Database, Durability, MultimapTableDefinition, ReadTransaction, ReadableDatabase,
+    ReadableTable, TableDefinition,
+};
+use starknet_pq_ledger_core::encoding::{Decode, DecodeError, Encode, Reader, decode_exact};
+use starknet_pq_ledger_core::transaction::Transaction;
+use starknet_pq_ledger_core::{
+    AccountPolicyState, AccountRecord, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer,
+    DelayedTransferKey, PublicKey, RoleLists, TxBody, WatcherState,
 };
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, RecordSigners, SignerKeys};
 use starknet_pq_p2p::chain_proof::ChainProof;
@@ -34,7 +32,7 @@ use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::proven_range::ProvenRange;
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::storage::{
-    BlockUndo, ChainTip, StateRow, StateStorage, Storage, StoredHeader, WriteOp,
+    BlockBody, BlockUndo, ChainHead, StateRow, StateStorage, Storage, StoredHeader, WriteOp,
 };
 use starknet_pq_p2p::transfer_status::TransferStatusEntry;
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
@@ -44,76 +42,78 @@ use tracing::error;
 
 use crate::table_rows::{
     ban_key, decode_account, decode_block_records, decode_block_releases, decode_block_signer_keys,
-    decode_block_undo, decode_chain_tip, decode_stored_header, decode_tx_list, encode_account,
+    decode_block_undo, decode_chain_head, decode_stored_header, decode_tx_list, encode_account,
     encode_block_records, encode_block_releases, encode_block_signer_keys, encode_block_undo,
-    encode_chain_tip, encode_stored_header, encode_tx_list,
+    encode_chain_head, encode_stored_header, encode_tx_list,
 };
 
 type HashKey = &'static [u8; 32];
 
-const TXS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("txs");
-const POOL_MEMBERS: TableDefinition<HashKey, u64> = TableDefinition::new("pool_members");
-const HEADERS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("headers");
+const TXS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("txs");
+const HEADERS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("headers");
 /// A block's AuxPoW, in its protocol encoding. Genesis has no row.
-const AUX_POWS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("aux_pows");
-/// A block's transaction list, each ID with the key hashes of the block's copy.
-const BLOCK_TXS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("block_txs");
-const TX_BLOCKS: MultimapTableDefinition<HashKey, HashKey> =
+const AUX_POWS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("aux_pows");
+/// A block's transaction list, each hash with the public keys of the block's copy.
+const BLOCK_TXS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("block_txs");
+const TX_BLOCKS: MultimapTableDefinition<'_, HashKey, (HashKey, u32)> =
     MultimapTableDefinition::new("tx_blocks");
-const MAIN_CHAIN: TableDefinition<u64, HashKey> = TableDefinition::new("main_chain");
-const ACCOUNTS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("accounts");
-/// Address → the encoded config row of an account that set a definition: the definition, with
-/// each of its keys as the hash of the key (design §4.2), the cancel count and the pending
-/// change; no row for an account that set none.
-const ACCOUNT_CONFIGS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("account_configs");
+const MAIN_CHAIN: TableDefinition<'_, u64, HashKey> = TableDefinition::new("main_chain");
+const ACCOUNTS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("accounts");
+/// Address → stored policy with tagged public keys, cancellation count and any pending change.
+/// Accounts using the initial rules have no row.
+const ACCOUNT_POLICY_STATES: TableDefinition<'_, HashKey, &[u8]> =
+    TableDefinition::new("account_policy_states");
+/// Watcher address → current level with its bounded history of strict increases.
+const WATCHER_HISTORY: TableDefinition<'_, HashKey, &[u8]> =
+    TableDefinition::new("watcher_history");
 /// The key of a delayed transfer, its release time then its sequence number, each big-endian →
 /// the encoded transfer that waits in the queue (`docs/agents/ACCOUNT_TX_DESIGN.md`, 2.1). The
 /// table's order is the order of its key bytes, which is the queue's.
-const DELAYED_TRANSFERS: TableDefinition<&[u8; DELAYED_TRANSFER_KEY_BYTES], &[u8]> =
+const DELAYED_TRANSFERS: TableDefinition<'_, &[u8; DELAYED_TRANSFER_KEY_BYTES], &[u8]> =
     TableDefinition::new("delayed_transfers");
 /// The one row of the queue's counter, under [`NEXT_SEQUENCE_NUMBER_KEY`]; no row while it is
 /// 0.
-const DELAYED_META: TableDefinition<&str, u64> = TableDefinition::new("delayed_meta");
+const DELAYED_META: TableDefinition<'_, &str, u64> = TableDefinition::new("delayed_meta");
 /// The `delayed_meta` row of the sequence number that the next transfer put in the queue takes.
 const NEXT_SEQUENCE_NUMBER_KEY: &str = "next_sequence_number";
-const BLOCK_UNDO: TableDefinition<HashKey, &[u8]> = TableDefinition::new("block_undo");
-const BANS: TableDefinition<&str, u64> = TableDefinition::new("bans");
-const CHAIN_META: TableDefinition<&str, &[u8]> = TableDefinition::new("chain_meta");
-/// `tx_id` → the block hash a `txs` row without an authorization is marked with; no row for one
+const BLOCK_UNDO: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("block_undo");
+const BANS: TableDefinition<'_, &str, u64> = TableDefinition::new("bans");
+const CHAIN_META: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("chain_meta");
+/// `tx_hash` → the block hash a `txs` row without an authorization is marked with; no row for one
 /// authorized by its signature (design §8.7).
-const PROVEN_TXS: TableDefinition<HashKey, HashKey> = TableDefinition::new("proven_txs");
-/// The keys that signed a transaction held without its authorization, by transaction ID: a
+const PROVEN_TXS: TableDefinition<'_, HashKey, HashKey> = TableDefinition::new("proven_txs");
+/// The keys that signed a transaction held without its authorization, by transaction hash: a
 /// row for each row of `proven_txs`, written and deleted with it.
-const PROVEN_SIGNERS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("proven_signers");
-/// `tx_id` → the encoded body of a `txs` row without an authorization (design §8.7): `txs`
+const PROVEN_SIGNERS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("proven_signers");
+/// `tx_hash` → the encoded body of a `txs` row without an authorization (design §8.7): `txs`
 /// holds the rows with one.
-const TX_BODIES: TableDefinition<HashKey, &[u8]> = TableDefinition::new("tx_bodies");
+const TX_BODIES: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("tx_bodies");
 
 /// `after` → the encoded range of the proven chain that starts after that block (design §8.4).
-const PROVEN_RANGES: TableDefinition<HashKey, &[u8]> = TableDefinition::new("proven_ranges");
+const PROVEN_RANGES: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("proven_ranges");
 /// Block hash → the records of the block's transactions, in block order (design §8.2).
-const BLOCK_RECORDS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("block_records");
+const BLOCK_RECORDS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("block_records");
 /// Block hash → the keys that signed each of the block's transactions
 /// ([`encode_block_signer_keys`]), for a block of the current chain above genesis.
-const BLOCK_SIGNER_KEYS: TableDefinition<HashKey, &[u8]> =
+const BLOCK_SIGNER_KEYS: TableDefinition<'_, HashKey, &[u8]> =
     TableDefinition::new("block_signer_keys");
-/// Block hash → each row the block's release phase examined, with its sender and its outcome
+/// Block hash → each row the block's release phase examined, with its hash and local effect
 /// ([`encode_block_releases`]), for every block of the current chain above genesis. A local
 /// table, not state.
-const BLOCK_RELEASES: TableDefinition<HashKey, &[u8]> = TableDefinition::new("block_releases");
-/// The ID of the transaction that requested a delayed transfer, then the hash of a block of
+const BLOCK_RELEASES: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("block_releases");
+/// The hash of the transaction that requested a delayed transfer, then the hash of a block of
 /// the current chain → what the block did with the transfer, encoded as
 /// [`TransferStatusEntry`] encodes, for every transfer that waits a block of the current chain
 /// requested or examined. The status index
 /// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): a local table, not state.
-const TRANSFER_STATUS: TableDefinition<&[u8; TRANSFER_STATUS_KEY_BYTES], &[u8]> =
+const TRANSFER_STATUS: TableDefinition<'_, &[u8; TRANSFER_STATUS_KEY_BYTES], &[u8]> =
     TableDefinition::new("transfer_status");
-/// The bytes of a `transfer_status` key: a transaction ID and a block hash.
+/// The bytes of a `transfer_status` key: a transaction hash and a block hash.
 const TRANSFER_STATUS_KEY_BYTES: usize = 64;
 /// The height a checkpoint ends at → the encoded chain proof (design §8.4).
-const CHECKPOINTS: TableDefinition<u64, &[u8]> = TableDefinition::new("checkpoints");
+const CHECKPOINTS: TableDefinition<'_, u64, &[u8]> = TableDefinition::new("checkpoints");
 
-const TIP_KEY: &str = "tip";
+const HEAD_KEY: &str = "head";
 /// The `chain_meta` row of the node's latest chain proof (design §8.4); absent while it holds
 /// none.
 const LATEST_CHAIN_PROOF_KEY: &str = "latest_chain_proof";
@@ -145,6 +145,10 @@ impl fmt::Display for OpenError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Database(error) => write!(formatter, "{error}"),
+            Self::Tables(error @ redb::Error::TableTypeMismatch { .. }) => write!(
+                formatter,
+                "{error}, this build requires a fresh data directory for the current storage layout"
+            ),
             Self::Tables(error) => write!(formatter, "{error}"),
             Self::FormatVersion { found } => write!(
                 formatter,
@@ -177,9 +181,6 @@ enum StoredFormat {
 pub struct RedbStorage {
     database: Database,
 }
-
-/// A row of `delayed_transfers` as the file holds it: the key bytes and the row bytes.
-type DelayedTransferRowBytes = ([u8; DELAYED_TRANSFER_KEY_BYTES], Vec<u8>);
 
 impl RedbStorage {
     /// Opens the database file at `path`, creating it with empty tables if it does not exist.
@@ -253,14 +254,14 @@ impl RedbStorage {
         }
         {
             transaction.open_table(TXS)?;
-            transaction.open_table(POOL_MEMBERS)?;
             transaction.open_table(HEADERS)?;
             transaction.open_table(AUX_POWS)?;
             transaction.open_table(BLOCK_TXS)?;
             transaction.open_multimap_table(TX_BLOCKS)?;
             transaction.open_table(MAIN_CHAIN)?;
             transaction.open_table(ACCOUNTS)?;
-            transaction.open_table(ACCOUNT_CONFIGS)?;
+            transaction.open_table(ACCOUNT_POLICY_STATES)?;
+            transaction.open_table(WATCHER_HISTORY)?;
             transaction.open_table(DELAYED_TRANSFERS)?;
             transaction.open_table(DELAYED_META)?;
             transaction.open_table(BLOCK_UNDO)?;
@@ -289,14 +290,14 @@ impl RedbStorage {
         transaction.set_durability(durability)?;
         {
             let mut txs = transaction.open_table(TXS)?;
-            let mut pool_members = transaction.open_table(POOL_MEMBERS)?;
             let mut headers = transaction.open_table(HEADERS)?;
             let mut aux_pows = transaction.open_table(AUX_POWS)?;
             let mut block_txs = transaction.open_table(BLOCK_TXS)?;
             let mut tx_blocks = transaction.open_multimap_table(TX_BLOCKS)?;
             let mut main_chain = transaction.open_table(MAIN_CHAIN)?;
             let mut accounts = transaction.open_table(ACCOUNTS)?;
-            let mut account_configs = transaction.open_table(ACCOUNT_CONFIGS)?;
+            let mut account_policy_states = transaction.open_table(ACCOUNT_POLICY_STATES)?;
+            let mut watchers = transaction.open_table(WATCHER_HISTORY)?;
             let mut delayed_transfers = transaction.open_table(DELAYED_TRANSFERS)?;
             let mut delayed_meta = transaction.open_table(DELAYED_META)?;
             let mut block_undo = transaction.open_table(BLOCK_UNDO)?;
@@ -313,35 +314,25 @@ impl RedbStorage {
             let mut checkpoints = transaction.open_table(CHECKPOINTS)?;
             for op in ops {
                 match op {
-                    WriteOp::PutTx { transaction } => {
-                        let tx_id = transaction.tx_hash();
-                        proven_txs.remove(tx_id.as_bytes())?;
-                        proven_signers.remove(tx_id.as_bytes())?;
-                        tx_bodies.remove(tx_id.as_bytes())?;
-                        txs.insert(tx_id.as_bytes(), transaction.encode().as_slice())?;
+                    WriteOp::PutTx {
+                        transaction,
+                        tx_hash,
+                    } => {
+                        proven_txs.remove(tx_hash.as_bytes())?;
+                        proven_signers.remove(tx_hash.as_bytes())?;
+                        tx_bodies.remove(tx_hash.as_bytes())?;
+                        txs.insert(tx_hash.as_bytes(), transaction.encode().as_slice())?;
                     }
                     WriteOp::PutProvenBody {
+                        tx_hash,
                         body,
                         signers,
                         after,
                     } => {
-                        let tx_id = body.tx_hash();
-                        proven_txs.insert(tx_id.as_bytes(), after.as_bytes())?;
-                        proven_signers.insert(tx_id.as_bytes(), signers.encode().as_slice())?;
-                        txs.remove(tx_id.as_bytes())?;
-                        tx_bodies.insert(tx_id.as_bytes(), body.encode().as_slice())?;
-                    }
-                    WriteOp::DeleteTx { tx_id } => {
-                        txs.remove(tx_id.as_bytes())?;
-                        tx_bodies.remove(tx_id.as_bytes())?;
-                        proven_txs.remove(tx_id.as_bytes())?;
-                        proven_signers.remove(tx_id.as_bytes())?;
-                    }
-                    WriteOp::PutPoolMember { tx_id, first_seen } => {
-                        pool_members.insert(tx_id.as_bytes(), first_seen)?;
-                    }
-                    WriteOp::DeletePoolMember { tx_id } => {
-                        pool_members.remove(tx_id.as_bytes())?;
+                        proven_txs.insert(tx_hash.as_bytes(), after.as_bytes())?;
+                        proven_signers.insert(tx_hash.as_bytes(), signers.encode().as_slice())?;
+                        txs.remove(tx_hash.as_bytes())?;
+                        tx_bodies.insert(tx_hash.as_bytes(), body.encode().as_slice())?;
                     }
                     WriteOp::PutBlock {
                         block_hash,
@@ -349,8 +340,13 @@ impl RedbStorage {
                         aux_pow,
                         tx_list,
                     } => {
-                        for entry in &tx_list {
-                            tx_blocks.insert(entry.tx_id.as_bytes(), block_hash.as_bytes())?;
+                        for (index, entry) in tx_list.iter().enumerate() {
+                            let position =
+                                u32::try_from(index).expect("the block transaction count fits u32");
+                            tx_blocks.insert(
+                                entry.tx_hash.as_bytes(),
+                                (block_hash.as_bytes(), position),
+                            )?;
                         }
                         if let Some(aux_pow) = aux_pow {
                             aux_pows.insert(block_hash.as_bytes(), aux_pow.encode().as_slice())?;
@@ -374,13 +370,13 @@ impl RedbStorage {
                             )?;
                         }
                     }
-                    WriteOp::ConnectTip { tip } => {
-                        main_chain.insert(tip.height.0, tip.hash.as_bytes())?;
-                        chain_meta.insert(TIP_KEY, encode_chain_tip(&tip).as_slice())?;
+                    WriteOp::ConnectHead { head } => {
+                        main_chain.insert(head.height.0, head.hash.as_bytes())?;
+                        chain_meta.insert(HEAD_KEY, encode_chain_head(&head).as_slice())?;
                     }
-                    WriteOp::DisconnectTip { new_tip } => {
-                        main_chain.remove(new_tip.height.0 + 1)?;
-                        chain_meta.insert(TIP_KEY, encode_chain_tip(&new_tip).as_slice())?;
+                    WriteOp::DisconnectHead { new_head } => {
+                        main_chain.remove(new_head.height.0 + 1)?;
+                        chain_meta.insert(HEAD_KEY, encode_chain_head(&new_head).as_slice())?;
                     }
                     WriteOp::PutStateRow(row) => {
                         let absent = row.is_absent();
@@ -394,12 +390,18 @@ impl RedbStorage {
                                     encode_account(&record).as_slice(),
                                 )?;
                             }
-                            StateRow::AccountConfig(address, None) => {
-                                account_configs.remove(address.as_bytes())?;
+                            StateRow::AccountPolicyState(address, None) => {
+                                account_policy_states.remove(address.as_bytes())?;
                             }
-                            StateRow::AccountConfig(address, Some(config)) => {
-                                account_configs
-                                    .insert(address.as_bytes(), config.encode().as_slice())?;
+                            StateRow::AccountPolicyState(address, Some(policy_state)) => {
+                                account_policy_states
+                                    .insert(address.as_bytes(), policy_state.encode().as_slice())?;
+                            }
+                            StateRow::Watcher(address, _) if absent => {
+                                watchers.remove(address.as_bytes())?;
+                            }
+                            StateRow::Watcher(address, watcher) => {
+                                watchers.insert(address.as_bytes(), watcher.encode().as_slice())?;
                             }
                             StateRow::DelayedTransfer(key, None) => {
                                 delayed_transfers.remove(&key.to_bytes())?;
@@ -451,20 +453,26 @@ impl RedbStorage {
                         block_releases.remove(block_hash.as_bytes())?;
                     }
                     WriteOp::PutTransferStatus {
-                        tx_id,
+                        tx_hash,
                         block_hash,
                         entry,
                     } => {
                         transfer_status.insert(
-                            &transfer_status_key(tx_id, block_hash),
+                            &transfer_status_key(tx_hash, block_hash),
                             entry.encode().as_slice(),
                         )?;
                     }
-                    WriteOp::DeleteTransferStatus { tx_id, block_hash } => {
-                        transfer_status.remove(&transfer_status_key(tx_id, block_hash))?;
+                    WriteOp::DeleteTransferStatus {
+                        tx_hash,
+                        block_hash,
+                    } => {
+                        transfer_status.remove(&transfer_status_key(tx_hash, block_hash))?;
                     }
                     WriteOp::PutBan { ip, banned_at } => {
                         bans.insert(ban_key(ip).as_str(), banned_at)?;
+                    }
+                    WriteOp::DeleteBan { ip } => {
+                        bans.remove(ban_key(ip).as_str())?;
                     }
                     WriteOp::PutProvenRange { range } => {
                         proven_ranges.insert(range.after.as_bytes(), range.encode().as_slice())?;
@@ -508,7 +516,7 @@ impl RedbStorage {
     /// The row of `key` in a table of encoded rows, decoded.
     fn row<T, E: From<DecodeError> + fmt::Display>(
         &self,
-        table: TableDefinition<HashKey, &[u8]>,
+        table: TableDefinition<'_, HashKey, &[u8]>,
         name: &'static str,
         key: &[u8; 32],
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, E>,
@@ -518,22 +526,19 @@ impl RedbStorage {
 
     fn try_row(
         &self,
-        table: TableDefinition<HashKey, &[u8]>,
+        table: TableDefinition<'_, HashKey, &[u8]>,
         key: &[u8; 32],
     ) -> Result<Option<Vec<u8>>, redb::Error> {
         let table = self.database.begin_read()?.open_table(table)?;
         Ok(table.get(key)?.map(|row| row.value().to_vec()))
     }
 
-    fn try_rows(
-        &self,
-        table: TableDefinition<HashKey, &[u8]>,
-        keys: impl Iterator<Item = [u8; 32]>,
-    ) -> Result<Vec<Option<Vec<u8>>>, redb::Error> {
-        let table = self.database.begin_read()?.open_table(table)?;
-        let mut rows = Vec::new();
-        for key in keys {
-            rows.push(table.get(&key)?.map(|row| row.value().to_vec()));
+    fn try_txs(&self, tx_hashes: &[TxHash]) -> Result<Vec<Option<Transaction>>, redb::Error> {
+        let table = self.database.begin_read()?.open_table(TXS)?;
+        let mut rows = Vec::with_capacity(tx_hashes.len());
+        for tx_hash in tx_hashes {
+            let row = table.get(tx_hash.as_bytes())?;
+            rows.push(row.map(|bytes| or_abort("txs", decode_exact(bytes.value()))));
         }
         Ok(rows)
     }
@@ -560,53 +565,57 @@ impl RedbStorage {
         Ok(table.get(NEXT_SEQUENCE_NUMBER_KEY)?.map(|row| row.value()))
     }
 
-    /// The body of each of `tx_ids`, from `txs` or from `tx_bodies`, in one read transaction.
-    fn try_tx_bodies(
-        &self,
-        tx_ids: &[TxHash],
-    ) -> Result<Vec<Option<TransactionBody>>, redb::Error> {
-        let read = self.database.begin_read()?;
+    /// The body of each of `tx_hashes`, from `txs` or from `tx_bodies`, in one read transaction.
+    fn try_map_bodies<T>(
+        read: &ReadTransaction,
+        tx_hashes: &[TxHash],
+        map: impl Fn(TxHash, TxBody) -> T,
+    ) -> Result<Vec<Option<T>>, redb::Error> {
         let (txs, tx_bodies) = (read.open_table(TXS)?, read.open_table(TX_BODIES)?);
-        let mut bodies = Vec::with_capacity(tx_ids.len());
-        for tx_id in tx_ids {
-            let body = match txs.get(tx_id.as_bytes())? {
-                Some(row) => {
-                    let transaction: Transaction = or_abort("txs", decode_exact(row.value()));
-                    Some(transaction.into_body())
-                }
+        let mut bodies = Vec::with_capacity(tx_hashes.len());
+        for tx_hash in tx_hashes {
+            let body = match txs.get(tx_hash.as_bytes())? {
+                // A signed copy starts with the body. Leave the entire authorization unread.
+                Some(row) => Some(or_abort(
+                    "txs",
+                    TxBody::decode_from(&mut Reader::new(row.value())),
+                )),
                 None => tx_bodies
-                    .get(tx_id.as_bytes())?
+                    .get(tx_hash.as_bytes())?
                     .map(|row| or_abort("tx_bodies", decode_exact(row.value()))),
             };
-            bodies.push(body);
+            bodies.push(body.map(|body| map(*tx_hash, body)));
         }
         Ok(bodies)
     }
 
-    /// The body of each of `tx_ids` and the keys that signed it, in one read transaction:
+    /// The body of each of `tx_hashes` and the keys that signed it, in one read transaction:
     /// from `txs`, or from `tx_bodies` and `proven_signers`.
     fn try_signed_bodies(
         &self,
-        tx_ids: &[TxHash],
-    ) -> Result<Vec<Option<(TransactionBody, RecordSigners)>>, redb::Error> {
+        tx_hashes: &[TxHash],
+    ) -> Result<Vec<Option<(TxBody, RecordSigners)>>, redb::Error> {
         let read = self.database.begin_read()?;
         let (txs, tx_bodies) = (read.open_table(TXS)?, read.open_table(TX_BODIES)?);
         let proven_signers = read.open_table(PROVEN_SIGNERS)?;
-        let mut signed_bodies = Vec::with_capacity(tx_ids.len());
-        for tx_id in tx_ids {
-            if let Some(row) = txs.get(tx_id.as_bytes())? {
-                let transaction: Transaction = or_abort("txs", decode_exact(row.value()));
-                let signers = RecordSigners::of_transaction(&transaction);
-                signed_bodies.push(Some((transaction.into_body(), signers)));
+        let mut signed_bodies = Vec::with_capacity(tx_hashes.len());
+        for tx_hash in tx_hashes {
+            if let Some(row) = txs.get(tx_hash.as_bytes())? {
+                let signed = decoded("txs", row.value(), |reader| {
+                    let body = TxBody::decode_from(reader)?;
+                    let signers = RoleLists::<StoredSigner>::decode_from(reader)?;
+                    Ok::<_, DecodeError>((body, RecordSigners::of_signatures(&signers)))
+                });
+                signed_bodies.push(Some(signed));
                 continue;
             }
-            let Some(body_row) = tx_bodies.get(tx_id.as_bytes())? else {
+            let Some(body_row) = tx_bodies.get(tx_hash.as_bytes())? else {
                 signed_bodies.push(None);
                 continue;
             };
             let body = or_abort("tx_bodies", decode_exact(body_row.value()));
             let signers_row = proven_signers
-                .get(tx_id.as_bytes())?
+                .get(tx_hash.as_bytes())?
                 .expect("a row without an authorization is written with the keys that signed");
             let signers = or_abort("proven_signers", decode_exact(signers_row.value()));
             signed_bodies.push(Some((body, signers)));
@@ -614,52 +623,37 @@ impl RedbStorage {
         Ok(signed_bodies)
     }
 
-    fn try_has_tx(&self, tx_id: TxHash) -> Result<bool, redb::Error> {
+    fn try_has_tx(&self, tx_hash: TxHash) -> Result<bool, redb::Error> {
         let read = self.database.begin_read()?;
-        Ok(read.open_table(TXS)?.get(tx_id.as_bytes())?.is_some()
-            || read.open_table(TX_BODIES)?.get(tx_id.as_bytes())?.is_some())
+        Ok(read.open_table(TXS)?.get(tx_hash.as_bytes())?.is_some()
+            || read
+                .open_table(TX_BODIES)?
+                .get(tx_hash.as_bytes())?
+                .is_some())
     }
 
-    fn try_headers(&self) -> Result<Vec<(BlockHash, Vec<u8>)>, redb::Error> {
+    fn try_headers(&self) -> Result<Vec<(BlockHash, StoredHeader)>, redb::Error> {
         let table = self.database.begin_read()?.open_table(HEADERS)?;
         let mut rows = Vec::new();
         for row in table.iter()? {
             let (block_hash, stored) = row?;
             rows.push((
                 BlockHash::from(*block_hash.value()),
-                stored.value().to_vec(),
+                decoded("headers", stored.value(), decode_stored_header),
             ));
         }
         Ok(rows)
     }
 
-    fn try_tx_ids(&self) -> Result<Vec<TxHash>, redb::Error> {
-        let read = self.database.begin_read()?;
-        let mut tx_ids = Vec::new();
-        for table in [TXS, TX_BODIES] {
-            for row in read.open_table(table)?.iter()? {
-                tx_ids.push(TxHash::from(*row?.0.value()));
-            }
-        }
-        Ok(tx_ids)
-    }
-
-    fn try_pool_members(&self) -> Result<Vec<(TxHash, u64)>, redb::Error> {
-        let table = self.database.begin_read()?.open_table(POOL_MEMBERS)?;
-        let mut members = Vec::new();
-        for row in table.iter()? {
-            let (tx_id, first_seen) = row?;
-            members.push((TxHash::from(*tx_id.value()), first_seen.value()));
-        }
-        Ok(members)
-    }
-
-    /// Each entry of `transfer_status` of `tx_id`, with its block's hash and its bytes, in
+    /// Each entry of `transfer_status` of `tx_hash`, with its block's hash and its bytes, in
     /// the order of the hashes.
-    fn try_transfer_status(&self, tx_id: TxHash) -> Result<Vec<(BlockHash, Vec<u8>)>, redb::Error> {
+    fn try_transfer_status(
+        &self,
+        tx_hash: TxHash,
+    ) -> Result<Vec<(BlockHash, Vec<u8>)>, redb::Error> {
         let table = self.database.begin_read()?.open_table(TRANSFER_STATUS)?;
-        let first = transfer_status_key(tx_id, BlockHash::from([0; 32]));
-        let last = transfer_status_key(tx_id, BlockHash::from([0xff; 32]));
+        let first = transfer_status_key(tx_hash, BlockHash::from([0; 32]));
+        let last = transfer_status_key(tx_hash, BlockHash::from([0xff; 32]));
         let mut entries = Vec::new();
         for row in table.range::<&[u8; TRANSFER_STATUS_KEY_BYTES]>(&first..=&last)? {
             let (key, entry) = row?;
@@ -672,11 +666,13 @@ impl RedbStorage {
         Ok(entries)
     }
 
-    fn try_blocks_including(&self, tx_id: TxHash) -> Result<Vec<BlockHash>, redb::Error> {
+    fn try_blocks_including(&self, tx_hash: TxHash) -> Result<Vec<(BlockHash, u32)>, redb::Error> {
         let table = self.database.begin_read()?.open_multimap_table(TX_BLOCKS)?;
         let mut blocks = Vec::new();
-        for block_hash in table.get(tx_id.as_bytes())? {
-            blocks.push(BlockHash::from(*block_hash?.value()));
+        for inclusion in table.get(tx_hash.as_bytes())? {
+            let inclusion = inclusion?;
+            let (hash, position) = inclusion.value();
+            blocks.push((BlockHash::from(*hash), position));
         }
         Ok(blocks)
     }
@@ -688,15 +684,15 @@ impl RedbStorage {
             .map(|row| BlockHash::from(*row.value())))
     }
 
-    fn try_tip(&self) -> Result<Option<Vec<u8>>, redb::Error> {
+    fn try_head(&self) -> Result<Option<Vec<u8>>, redb::Error> {
         let table = self.database.begin_read()?.open_table(CHAIN_META)?;
-        Ok(table.get(TIP_KEY)?.map(|row| row.value().to_vec()))
+        Ok(table.get(HEAD_KEY)?.map(|row| row.value().to_vec()))
     }
 
-    fn try_proven_by(&self, tx_id: TxHash) -> Result<Option<BlockHash>, redb::Error> {
+    fn try_proven_by(&self, tx_hash: TxHash) -> Result<Option<BlockHash>, redb::Error> {
         let table = self.database.begin_read()?.open_table(PROVEN_TXS)?;
         Ok(table
-            .get(tx_id.as_bytes())?
+            .get(tx_hash.as_bytes())?
             .map(|after| BlockHash::from(*after.value())))
     }
 
@@ -733,88 +729,29 @@ impl RedbStorage {
     }
 }
 
-/// Whether a write holding the op is synced to disk before it returns: one that changes the
-/// chain or the execution state, or what the node holds of the proven chain, which is written
-/// with the state it authorizes (design §8.5 step 6) and dropped with the blocks it covers. The
-/// pool, the bans and a held transaction cost only a fetch when lost.
-const fn must_survive_a_crash(op: &WriteOp) -> bool {
-    match op {
-        WriteOp::PutTx { .. }
-        | WriteOp::PutProvenBody { .. }
-        | WriteOp::DeleteTx { .. }
-        | WriteOp::PutPoolMember { .. }
-        | WriteOp::DeletePoolMember { .. }
-        | WriteOp::PutBan { .. } => false,
-        WriteOp::PutBlock { .. }
-        | WriteOp::SetBlockStatus { .. }
-        | WriteOp::ConnectTip { .. }
-        | WriteOp::DisconnectTip { .. }
-        | WriteOp::PutStateRow(_)
-        | WriteOp::PutBlockUndo { .. }
-        | WriteOp::DeleteBlockUndo { .. }
-        | WriteOp::PutBlockSignerKeys { .. }
-        | WriteOp::DeleteBlockSignerKeys { .. }
-        | WriteOp::PutBlockReleases { .. }
-        | WriteOp::DeleteBlockReleases { .. }
-        | WriteOp::PutTransferStatus { .. }
-        | WriteOp::DeleteTransferStatus { .. }
-        | WriteOp::PutProvenRange { .. }
-        | WriteOp::DeleteProvenRange { .. }
-        | WriteOp::PutBlockRecords { .. }
-        | WriteOp::DeleteBlockRecords { .. }
-        | WriteOp::PutCheckpoint { .. }
-        | WriteOp::DeleteCheckpoint { .. }
-        | WriteOp::PutChainProof { .. }
-        | WriteOp::DeleteChainProof => true,
-    }
-}
-
-fn or_abort<T, E: fmt::Display>(doing: &str, result: Result<T, E>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(error) => {
-            error!(target: "storage", %error, "storage failed on {doing}; aborting");
-            std::process::abort()
-        }
-    }
-}
-
-/// The `transfer_status` key of the entry of block `block_hash` for the transfer `tx_id`
-/// requested: the ID, then the hash, so that one transfer's entries are one range.
-fn transfer_status_key(tx_id: TxHash, block_hash: BlockHash) -> [u8; TRANSFER_STATUS_KEY_BYTES] {
-    let mut key = [0; TRANSFER_STATUS_KEY_BYTES];
-    key[..32].copy_from_slice(tx_id.as_bytes());
-    key[32..].copy_from_slice(block_hash.as_bytes());
-    key
-}
-
-/// A whole row, decoded.
-fn decoded<T, E: From<DecodeError> + fmt::Display>(
-    table: &str,
-    bytes: &[u8],
-    decode: impl FnOnce(&mut Reader<'_>) -> Result<T, E>,
-) -> T {
-    let mut reader = Reader::new(bytes);
-    let row = decode(&mut reader).and_then(|row| match reader.remaining_len() {
-        0 => Ok(row),
-        num_bytes => Err(DecodeError::TrailingBytes { num_bytes }.into()),
-    });
-    or_abort(table, row)
-}
-
 impl StateStorage for RedbStorage {
     fn account(&self, address: Address) -> AccountRecord {
         self.row(ACCOUNTS, "accounts", address.as_bytes(), decode_account)
             .unwrap_or_default()
     }
 
-    fn account_config(&self, address: Address) -> Option<AccountConfig> {
+    fn account_policy_state(&self, address: Address) -> Option<AccountPolicyState> {
         self.row(
-            ACCOUNT_CONFIGS,
-            "account_configs",
+            ACCOUNT_POLICY_STATES,
+            "account_policy_states",
             address.as_bytes(),
-            AccountConfig::decode_from,
+            AccountPolicyState::decode_from,
         )
+    }
+
+    fn watcher(&self, address: Address) -> WatcherState {
+        self.row(
+            WATCHER_HISTORY,
+            "watcher_history",
+            address.as_bytes(),
+            WatcherState::decode_from,
+        )
+        .unwrap_or_default()
     }
 
     fn first_delayed_transfer(
@@ -841,64 +778,83 @@ impl Storage for RedbStorage {
         or_abort("a write", self.try_write(ops));
     }
 
-    fn tx(&self, tx_id: TxHash) -> Option<Transaction> {
-        or_abort("txs", self.try_row(TXS, tx_id.as_bytes()))
+    fn tx(&self, tx_hash: TxHash) -> Option<Transaction> {
+        or_abort("txs", self.try_row(TXS, tx_hash.as_bytes()))
             .map(|bytes| or_abort("txs", decode_exact(&bytes)))
     }
 
-    /// One read transaction for all of `tx_ids`. Rows without an authorization are in
+    /// One read transaction for all of `tx_hashes`. Rows without an authorization are in
     /// `tx_bodies`, so they read `None` here.
-    fn txs(&self, tx_ids: &[TxHash]) -> Vec<Option<Transaction>> {
+    fn txs(&self, tx_hashes: &[TxHash]) -> Vec<Option<Transaction>> {
+        or_abort("txs", self.try_txs(tx_hashes))
+    }
+
+    /// One read transaction over both tables.
+    fn tx_body(&self, tx_hash: TxHash) -> Option<TxBody> {
+        self.tx_bodies(&[tx_hash]).pop().flatten()
+    }
+
+    /// One read transaction for all of `tx_hashes`.
+    fn tx_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<TxBody>> {
+        let read = or_abort("reading bodies", self.database.begin_read());
         or_abort(
-            "txs",
-            self.try_rows(TXS, tx_ids.iter().map(|tx_id| *tx_id.as_bytes())),
+            "txs and tx_bodies",
+            Self::try_map_bodies(&read, tx_hashes, |_, body| body),
         )
-        .into_iter()
-        .map(|row| row.map(|bytes| or_abort("txs", decode_exact(&bytes))))
-        .collect()
+    }
+
+    fn block_bodies(
+        &self,
+        tx_hashes: &[TxHash],
+        canonical: Option<BlockHash>,
+    ) -> Vec<Option<BlockBody>> {
+        let read = or_abort("reading block bodies", self.database.begin_read());
+        let status =
+            canonical.map(|_| or_abort("transfer_status", read.open_table(TRANSFER_STATUS)));
+        let bodies = Self::try_map_bodies(&read, tx_hashes, |tx_hash, body| {
+            BlockBody::new(body, canonical, |hash| {
+                let table = status
+                    .as_ref()
+                    .expect("canonical read opens transfer_status");
+                let key = transfer_status_key(tx_hash, hash);
+                or_abort("transfer_status", table.get(&key)).is_some_and(|row| {
+                    matches!(
+                        decoded(
+                            "transfer_status",
+                            row.value(),
+                            TransferStatusEntry::decode_from
+                        ),
+                        TransferStatusEntry::Requested { .. }
+                    )
+                })
+            })
+        });
+        or_abort("txs and tx_bodies", bodies)
     }
 
     /// One read transaction over both tables.
-    fn tx_body(&self, tx_id: TxHash) -> Option<TransactionBody> {
-        self.tx_bodies(&[tx_id]).pop().flatten()
+    fn has_tx(&self, tx_hash: TxHash) -> bool {
+        or_abort("txs and tx_bodies", self.try_has_tx(tx_hash))
     }
 
-    /// One read transaction for all of `tx_ids`.
-    fn tx_bodies(&self, tx_ids: &[TxHash]) -> Vec<Option<TransactionBody>> {
-        or_abort("txs and tx_bodies", self.try_tx_bodies(tx_ids))
+    fn proven_by(&self, tx_hash: TxHash) -> Option<BlockHash> {
+        or_abort("proven_txs", self.try_proven_by(tx_hash))
     }
 
-    /// One read transaction over both tables.
-    fn has_tx(&self, tx_id: TxHash) -> bool {
-        or_abort("txs and tx_bodies", self.try_has_tx(tx_id))
-    }
-
-    fn proven_by(&self, tx_id: TxHash) -> Option<BlockHash> {
-        or_abort("proven_txs", self.try_proven_by(tx_id))
-    }
-
-    fn proven_signers(&self, tx_id: TxHash) -> Option<RecordSigners> {
+    fn proven_signers(&self, tx_hash: TxHash) -> Option<RecordSigners> {
         or_abort(
             "proven_signers",
-            self.try_row(PROVEN_SIGNERS, tx_id.as_bytes()),
+            self.try_row(PROVEN_SIGNERS, tx_hash.as_bytes()),
         )
         .map(|bytes| or_abort("proven_signers", decode_exact(&bytes)))
     }
 
-    /// One read transaction for all of `tx_ids`, over the three tables.
-    fn signed_bodies(&self, tx_ids: &[TxHash]) -> Vec<Option<(TransactionBody, RecordSigners)>> {
+    /// One read transaction for all of `tx_hashes`, over the three tables.
+    fn signed_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<(TxBody, RecordSigners)>> {
         or_abort(
             "txs, tx_bodies and proven_signers",
-            self.try_signed_bodies(tx_ids),
+            self.try_signed_bodies(tx_hashes),
         )
-    }
-
-    fn pool_members(&self) -> Vec<(TxHash, u64)> {
-        or_abort("pool_members", self.try_pool_members())
-    }
-
-    fn tx_ids(&self) -> Vec<TxHash> {
-        or_abort("txs", self.try_tx_ids())
     }
 
     fn header(&self, block_hash: BlockHash) -> Option<StoredHeader> {
@@ -921,11 +877,6 @@ impl Storage for RedbStorage {
 
     fn headers(&self) -> Vec<(BlockHash, StoredHeader)> {
         or_abort("headers", self.try_headers())
-            .into_iter()
-            .map(|(block_hash, bytes)| {
-                (block_hash, decoded("headers", &bytes, decode_stored_header))
-            })
-            .collect()
     }
 
     fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>> {
@@ -937,17 +888,26 @@ impl Storage for RedbStorage {
         )
     }
 
-    fn blocks_including(&self, tx_id: TxHash) -> Vec<BlockHash> {
-        or_abort("tx_blocks", self.try_blocks_including(tx_id))
+    fn blocks_including(&self, tx_hash: TxHash) -> Vec<(BlockHash, u32)> {
+        or_abort("tx_blocks", self.try_blocks_including(tx_hash))
+    }
+
+    fn main_chain(&self) -> impl Iterator<Item = (Height, BlockHash)> {
+        let read = or_abort("main_chain", self.database.begin_read());
+        let table = or_abort("main_chain", read.open_table(MAIN_CHAIN));
+        or_abort("main_chain", table.range::<u64>(..)).map(|row| {
+            let (height, hash) = or_abort("main_chain", row);
+            (Height(height.value()), BlockHash::from(*hash.value()))
+        })
     }
 
     fn main_chain_at(&self, height: Height) -> Option<BlockHash> {
         or_abort("main_chain", self.try_main_chain_at(height))
     }
 
-    fn tip(&self) -> Option<ChainTip> {
-        or_abort("chain_meta", self.try_tip())
-            .map(|bytes| decoded("chain_meta", &bytes, decode_chain_tip))
+    fn head(&self) -> Option<ChainHead> {
+        or_abort("chain_meta", self.try_head())
+            .map(|bytes| decoded("chain_meta", &bytes, decode_chain_head))
     }
 
     fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo> {
@@ -977,8 +937,8 @@ impl Storage for RedbStorage {
         )
     }
 
-    fn transfer_status(&self, tx_id: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
-        or_abort("transfer_status", self.try_transfer_status(tx_id))
+    fn transfer_status(&self, tx_hash: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
+        or_abort("transfer_status", self.try_transfer_status(tx_hash))
             .into_iter()
             .map(|(block_hash, bytes)| {
                 (
@@ -1029,6 +989,95 @@ impl Storage for RedbStorage {
     }
 }
 
+/// A row of `delayed_transfers` as the file holds it: the key bytes and the row bytes.
+type DelayedTransferRowBytes = ([u8; DELAYED_TRANSFER_KEY_BYTES], Vec<u8>);
+
+/// Whether a write holding the op is synced to disk before it returns: one that changes the
+/// chain or the execution state, or what the node holds of the proven chain, which is written
+/// with the state it authorizes (design §8.5 step 6) and dropped with the blocks it covers. The
+/// node can recover lost signatures from peers.
+const fn must_survive_a_crash(op: &WriteOp) -> bool {
+    match op {
+        WriteOp::PutTx { .. }
+        | WriteOp::PutProvenBody { .. }
+        | WriteOp::PutBan { .. }
+        | WriteOp::DeleteBan { .. } => false,
+        WriteOp::PutBlock { .. }
+        | WriteOp::SetBlockStatus { .. }
+        | WriteOp::ConnectHead { .. }
+        | WriteOp::DisconnectHead { .. }
+        | WriteOp::PutStateRow(_)
+        | WriteOp::PutBlockUndo { .. }
+        | WriteOp::DeleteBlockUndo { .. }
+        | WriteOp::PutBlockSignerKeys { .. }
+        | WriteOp::DeleteBlockSignerKeys { .. }
+        | WriteOp::PutBlockReleases { .. }
+        | WriteOp::DeleteBlockReleases { .. }
+        | WriteOp::PutTransferStatus { .. }
+        | WriteOp::DeleteTransferStatus { .. }
+        | WriteOp::PutProvenRange { .. }
+        | WriteOp::DeleteProvenRange { .. }
+        | WriteOp::PutBlockRecords { .. }
+        | WriteOp::DeleteBlockRecords { .. }
+        | WriteOp::PutCheckpoint { .. }
+        | WriteOp::DeleteCheckpoint { .. }
+        | WriteOp::PutChainProof { .. }
+        | WriteOp::DeleteChainProof => true,
+    }
+}
+
+/// A signer read from a stored authorization. Keep the key and consume its signature
+/// without allocating or copying the signature bytes.
+struct StoredSigner(PublicKey);
+
+impl Decode for StoredSigner {
+    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let key = PublicKey::decode_from(reader)?;
+        reader.take(key.scheme().signature_bytes())?;
+        Ok(Self(key))
+    }
+}
+
+impl AsRef<PublicKey> for StoredSigner {
+    fn as_ref(&self) -> &PublicKey {
+        &self.0
+    }
+}
+
+fn or_abort<T, E: fmt::Display>(doing: &str, result: Result<T, E>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => {
+            error!(target: "storage", %error, "storage failed on {doing}; aborting");
+            std::process::abort()
+        }
+    }
+}
+
+/// The `transfer_status` key of the entry of block `block_hash` for the transfer `tx_hash`
+/// requested: the transaction's hash, then the block's hash, so that one transfer's entries are one
+/// range.
+fn transfer_status_key(tx_hash: TxHash, block_hash: BlockHash) -> [u8; TRANSFER_STATUS_KEY_BYTES] {
+    let mut key = [0; TRANSFER_STATUS_KEY_BYTES];
+    key[..32].copy_from_slice(tx_hash.as_bytes());
+    key[32..].copy_from_slice(block_hash.as_bytes());
+    key
+}
+
+/// A whole row, decoded.
+fn decoded<T, E: From<DecodeError> + fmt::Display>(
+    table: &str,
+    bytes: &[u8],
+    decode: impl FnOnce(&mut Reader<'_>) -> Result<T, E>,
+) -> T {
+    let mut reader = Reader::new(bytes);
+    let row = decode(&mut reader).and_then(|row| match reader.remaining_len() {
+        0 => Ok(row),
+        num_bytes => Err(DecodeError::TrailingBytes { num_bytes }.into()),
+    });
+    or_abort(table, row)
+}
+
 #[cfg(test)]
 #[path = "redb_storage_test.rs"]
-mod tests;
+mod redb_storage_test;

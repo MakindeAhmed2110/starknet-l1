@@ -3,13 +3,9 @@
 
 use core::fmt;
 
-use ledger_core::lower_hex_digit_value;
-use serde::Serializer;
 use serde::de::{Deserialize, Deserializer, Error as _};
-use starknet_pq_p2p::hash::{Address, BlockHash, DIGEST_LEN, Digest, TxHash};
-
-/// The prefix of every hex string.
-pub const HEX_PREFIX: &str = "0x";
+use starknet_pq_ledger_core::{HEX_PREFIX, lower_hex_digit_value};
+use starknet_pq_p2p::hash::{Address, BlockHash, DIGEST_BYTES, Digest, TxHash};
 
 /// Why a string is not the hex of some bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,18 +42,6 @@ impl fmt::Display for HexError {
 }
 
 impl std::error::Error for HexError {}
-
-/// `bytes` as `0x` and lowercase hex.
-pub fn to_hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut hex = String::with_capacity(HEX_PREFIX.len() + 2 * bytes.len());
-    hex.push_str(HEX_PREFIX);
-    for byte in bytes {
-        hex.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        hex.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
-    }
-    hex
-}
 
 /// The bytes `hex` encodes, at most `max_bytes` of them. The length is checked before any
 /// byte is decoded, so a long string costs nothing.
@@ -102,28 +86,16 @@ pub fn digest_from_hex(hex: &str) -> Result<Digest, HexError> {
     if digits.len() % 2 != 0 {
         return Err(HexError::OddLength);
     }
-    if digits.len() != 2 * DIGEST_LEN {
+    if digits.len() != 2 * DIGEST_BYTES {
         return Err(HexError::WrongLength {
-            expected: DIGEST_LEN,
+            expected: DIGEST_BYTES,
             found: digits.len() / 2,
         });
     }
-    let bytes = from_hex(hex, DIGEST_LEN)?;
-    let mut digest = [0u8; DIGEST_LEN];
+    let bytes = from_hex(hex, DIGEST_BYTES)?;
+    let mut digest = [0u8; DIGEST_BYTES];
     digest.copy_from_slice(&bytes);
     Ok(Digest(digest))
-}
-
-/// Writes a block hash as its hex, for a `serialize_with`.
-///
-/// # Errors
-///
-/// The serializer's.
-pub fn serialize_block_hash<S: Serializer>(
-    block_hash: &BlockHash,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(&to_hex(block_hash.as_bytes()))
 }
 
 /// A hash or an address as a method's parameter: 32 bytes, read from their hex.

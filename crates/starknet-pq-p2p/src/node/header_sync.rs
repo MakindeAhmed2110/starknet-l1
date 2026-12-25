@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use crate::block::{BlockHeader, HeaderWithAuxPow, RelayedBlock};
 use crate::hash::{BlockHash, TxHash};
 use crate::message::{
-    BlockTxIds, BlockTxIdsReply, GetHeaders, MAX_BLOCKS_PER_TX_IDS_REQUEST, Message,
+    BlockTxHashes, BlockTxHashesReply, GetHeaders, MAX_BLOCKS_PER_TX_HASHES_REQUEST, Message,
 };
 use crate::pending::BlockOrigin;
 use crate::rules::ConsensusRules;
@@ -15,14 +15,11 @@ use crate::tx_list_entry::TxListEntry;
 use crate::units::PeerId;
 use starknet_pq_pow::aux_pow::AuxPow;
 
-use crate::node::{BlockOutcome, DisconnectReason, HeaderRefusal, Node, check_timestamp};
+use crate::node::{
+    BlockOutcome, DisconnectReason, HeaderRefusal, Node, check_height, check_timestamp,
+};
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
-    /// When a `GetHeaders` or `GetBlockTxIds` sent at `now` is given up on.
-    pub(super) const fn sync_reply_deadline(&self, now: u64) -> u64 {
-        now.saturating_add(self.config.request_timeout_secs)
-    }
-
     pub(super) fn request_headers(&mut self, peer: PeerId, now: u64) {
         // The peer an interval is being synced from is asked for that interval's headers
         // alone: a second request would be answered on the same connection, and its page
@@ -34,7 +31,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         {
             return;
         }
-        let deadline = self.sync_reply_deadline(now);
+        let deadline = self.config.sync_reply_deadline(now);
         let Some(state) = self.peers.get_mut(&peer) else {
             return;
         };
@@ -52,6 +49,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 stop_hash: None,
             }),
         );
+        // Pause mining as soon as header sync begins (design §3.7).
+        if self.template().is_some() {
+            self.rebuild_template(now, false);
+        }
     }
 
     /// Design §3.3.
@@ -82,8 +83,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Design §2.4: the transaction list of every requested block the node stores or holds as
     /// pending.
-    pub(super) fn on_get_block_tx_ids(&mut self, peer: PeerId, block_hashes: &[BlockHash]) {
-        let mut reply = BlockTxIdsReply::default();
+    pub(super) fn on_get_block_tx_hashes(&mut self, peer: PeerId, block_hashes: &[BlockHash]) {
+        let mut reply = BlockTxHashesReply::default();
         for block_hash in block_hashes {
             let tx_list = self.storage.block_txs(*block_hash).or_else(|| {
                 self.pending
@@ -91,33 +92,19 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     .map(|pending| pending.tx_list.clone())
             });
             match tx_list {
-                Some(tx_list) => reply.blocks.push(BlockTxIds {
+                Some(tx_list) => reply.blocks.push(BlockTxHashes {
                     block_hash: *block_hash,
                     tx_list,
                 }),
                 None => reply.not_found.push(*block_hash),
             }
         }
-        self.send(peer, Message::BlockTxIds(reply));
+        self.send(peer, Message::BlockTxHashes(reply));
     }
 
-    /// The checks of a header that need its parent and nothing of its transactions: the
-    /// target its ancestors prescribe, `aux_pow` as that target's worth of work on the header, and
-    /// the base price (design §4.5 step 3, §3.5 step 1). The block hash does not cover the
-    /// AuxPoW, so an AuxPoW that fails says nothing about the block: the caller must not mark the
-    /// block invalid for it. `ancestor` resolves the headers before
-    /// `parent`, for a difficulty rule that looks at several blocks. A failure is a
-    /// [`HeaderRefusal`]. One function for a relayed block and for a header of a sync, so that
-    /// the two cannot come to disagree.
-    ///
-    /// Last of them, the timestamp must be after the parent's (design §6.3). Whether it is too
-    /// far ahead of the clock is not checked here: that is no refusal of the header
-    /// ([`Self::is_too_new`]).
-    ///
-    /// A target the rule cannot give ([`HeaderRefusal::UnknownAncestor`]) is reported last: the
-    /// AuxPoW is checked against the target the header carries, and the base price and the
-    /// timestamp against the parent's, none of which needs the missing ancestor, so a header
-    /// that fails any of them is a violation all the same.
+    /// Applies the same target, proof of work, height and timestamp rules to relayed
+    /// blocks and synced headers. A failed AuxPoW does not invalidate the block.
+    /// Returns [`HeaderRefusal::UnknownAncestor`] only if the other checks pass.
     pub(super) fn check_header(
         &self,
         header: &BlockHeader,
@@ -141,16 +128,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 DisconnectReason::InvalidProofOfWork,
             ));
         }
-        self.check_base_price(header, parent)?;
+        check_height(header, parent)?;
         check_timestamp(header, parent)?;
         target_check
-    }
-
-    /// Whether `header` is stamped further ahead of the local clock than the node accepts.
-    /// Unlike the other header checks this one depends on when it is made, so it marks nothing
-    /// invalid and penalizes nobody: clocks disagree, and the same header passes later.
-    pub(super) const fn is_too_new(&self, header: &BlockHeader, now: u64) -> bool {
-        header.timestamp > now.saturating_add(self.config.max_future_timestamp_secs)
     }
 
     fn check_target(
@@ -168,28 +148,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         Ok(())
     }
 
-    fn check_base_price(
-        &self,
-        header: &BlockHeader,
-        parent: &StoredHeader,
-    ) -> Result<(), HeaderRefusal> {
-        if header.base_price != self.rules.next_base_price(&parent.header) {
-            return Err(HeaderRefusal::Violation(DisconnectReason::WrongBasePrice));
-        }
-        Ok(())
-    }
-
     /// Headers a peer's sync holds: queued, awaiting their transaction lists, or pending blocks.
     fn sync_backlog(&self, peer: PeerId) -> usize {
         let queued = self.peers.get(&peer).map_or(0, |state| {
-            state.header_queue.len() + state.tx_ids_in_flight.len()
+            state.header_queue.len() + state.tx_hashes_in_flight.len()
         });
         queued + self.pending.count_from(peer)
     }
 
     /// Design §3.5 steps 1–3: the headers must chain from a block we know, and each must
-    /// pass [`Self::check_header`]: the prescribed target, the proof of work against it, the
-    /// base price its parent prescribes and a timestamp after its parent's. They are queued
+    /// pass [`Self::check_header`]: the prescribed target, the proof of work against it and a timestamp after its parent's. They are queued
     /// until their transaction lists are fetched (step 4). A header stamped too far ahead of
     /// the clock ends the listing there, with no penalty (design §6.3).
     pub(super) fn on_headers(&mut self, peer: PeerId, headers: Vec<HeaderWithAuxPow>, now: u64) {
@@ -208,7 +176,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             let views = state
                 .header_queue
                 .iter()
-                .chain(&state.tx_ids_in_flight)
+                .chain(&state.tx_hashes_in_flight)
                 .chain(&state.last_header)
                 .map(|stored| (stored.header.hash(), *stored))
                 .collect();
@@ -262,7 +230,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     return;
                 }
             }
-            if self.is_too_new(&header, now) {
+            if self.config.is_too_new(header.timestamp, now) {
                 // Its descendants are stamped later still.
                 too_new = true;
                 break;
@@ -311,7 +279,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         } else if full && let Some(last) = last_received {
             if self.sync_backlog(peer) < cap {
                 let locator = self.chain.locator_from(last.header.hash());
-                let deadline = self.sync_reply_deadline(now);
+                let deadline = self.config.sync_reply_deadline(now);
                 let state = self.peers.get_mut(&peer).expect("still connected");
                 state.headers_in_flight = true;
                 state.headers_deadline = deadline;
@@ -329,10 +297,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     .headers_paused = true;
             }
         } else {
-            // The peer's tip is reached: its header chain must hold the work it claimed
+            // The peer's head is reached: its header chain must hold the work it claimed
             // (design §3.8).
             state.headers_synced = true;
-            let best = state.best_header_work.max(self.chain.tip().total_work);
+            let best = state.best_header_work.max(self.chain.head().total_work);
             if state.claimed_work > best {
                 let claimed = state.claimed_work;
                 self.disconnect(
@@ -348,13 +316,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Design §3.5 step 4, first half: the transaction lists of synced headers. Each block
     /// is then handled like an announced one, in chain order.
-    pub(super) fn on_block_tx_ids(&mut self, peer: PeerId, reply: BlockTxIdsReply, now: u64) {
-        if self.on_interval_block_tx_ids(peer, &reply, now) {
+    pub(super) fn on_block_tx_hashes(&mut self, peer: PeerId, reply: BlockTxHashesReply, now: u64) {
+        if self.on_interval_block_tx_hashes(peer, &reply, now) {
             return;
         }
         let mut expected = {
             let state = self.peers.get_mut(&peer).expect("checked by caller");
-            std::mem::take(&mut state.tx_ids_in_flight)
+            std::mem::take(&mut state.tx_hashes_in_flight)
         };
         if expected.is_empty() {
             return;
@@ -440,11 +408,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Forgets the headers queued from a peer's sync.
     fn abandon_header_queue(&mut self, peer: PeerId) {
         if let Some(state) = self.peers.get_mut(&peer) {
-            state.header_queue.clear();
-            state.tx_ids_in_flight.clear();
-            state.queued_aux_pows.clear();
-            state.headers_paused = false;
-            state.last_header = None;
+            state.abandon_header_queue();
         }
     }
 
@@ -462,16 +426,17 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let count = state
             .header_queue
             .iter()
-            .take(MAX_BLOCKS_PER_TX_IDS_REQUEST)
+            .take(MAX_BLOCKS_PER_TX_HASHES_REQUEST)
             .count();
-        if state.tx_ids_in_flight.is_empty() && count > 0 && self.pending.count_from(peer) < cap {
-            let deadline = self.sync_reply_deadline(now);
+        if state.tx_hashes_in_flight.is_empty() && count > 0 && self.pending.count_from(peer) < cap
+        {
+            let deadline = self.config.sync_reply_deadline(now);
             let state = self.peers.get_mut(&peer).expect("checked above");
             let batch: Vec<StoredHeader> = state.header_queue.drain(..count).collect();
             let block_hashes = batch.iter().map(|queued| queued.header.hash()).collect();
-            state.tx_ids_in_flight.extend(batch);
-            state.tx_ids_deadline = deadline;
-            self.send(peer, Message::GetBlockTxIds(block_hashes));
+            state.tx_hashes_in_flight.extend(batch);
+            state.tx_hashes_deadline = deadline;
+            self.send(peer, Message::GetBlockTxHashes(block_hashes));
         }
 
         // Transactions, block by block. One pass asks for at most `max_sync_txs_per_pass`
@@ -510,7 +475,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .is_some_and(|state| state.headers_paused)
             && self.sync_backlog(peer) < cap
         {
-            let deadline = self.sync_reply_deadline(now);
+            let deadline = self.config.sync_reply_deadline(now);
             let state = self.peers.get_mut(&peer).expect("checked above");
             state.headers_paused = false;
             let locator = state.last_header.map_or_else(
@@ -533,7 +498,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         };
         if !state.is_syncing() {
             if self.is_synced() {
-                self.announce_tip_once();
+                self.announce_head_once();
             }
             self.rebuild_template(now, true);
         }

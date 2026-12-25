@@ -5,11 +5,14 @@ kind: Kustomization
 resources:
   - config.yaml
   - producers.yaml
-  - miner.yaml
   - tx-simulator.yaml
-  - api.yaml
 images:
-  # Point at the pushed image: `kustomize edit set image spq-devnet=<registry>/spq-devnet:<tag>`.
+  # Point at the pushed images: `kustomize edit set image spq-devnet=<registry>/spq-devnet:<tag>`,
+  # the node's, and the same for spq-devnet-tools, which the miners (in the producers' pods)
+  # and the simulator run.
   - name: spq-devnet
     newName: spq-devnet
+    newTag: latest
+  - name: spq-devnet-tools
+    newName: spq-devnet-tools
     newTag: latest

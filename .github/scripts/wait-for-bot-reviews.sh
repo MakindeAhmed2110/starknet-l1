@@ -3,6 +3,12 @@
 set -euo pipefail
 : "${HEAD_SHA:?PR head SHA required}"
 : "${PR_NUMBER:?PR number required}"
+# Set by GitHub Actions. Both go into the regular expression that picks Starky's check runs.
+: "${GITHUB_REPOSITORY_ID:?repository ID required}"
+if [[ ! $PR_NUMBER =~ ^[1-9][0-9]*$ || ! $GITHUB_REPOSITORY_ID =~ ^[1-9][0-9]*$ ]]; then
+  echo "::error::Unexpected PR number $PR_NUMBER or repository ID $GITHUB_REPOSITORY_ID."
+  exit 1
+fi
 
 check_runs_file=$(mktemp)
 reviews_file=$(mktemp)
@@ -28,13 +34,16 @@ while :; do
     continue
   fi
   failed_polls=0
-  states=$(jq -rn --arg sha "$HEAD_SHA" \
+  states=$(jq -rn --arg sha "$HEAD_SHA" --arg pr "$PR_NUMBER" --arg repo "$GITHUB_REPOSITORY_ID" \
     --slurpfile runs "$check_runs_file" --slurpfile reviews "$reviews_file" '
-    # The newest check run of an app on this commit: "waiting" until it completes, "reviewed" when
-    # it succeeded or was neutral with the completion message, or was skipped or neutral with a
-    # summary matching $skip, and "blocked" otherwise.
-    def check($name; $app; $message; $skip):
-      ($runs | map(select(.head_sha == $sha and .name == $name and .app.id == $app)) | max_by(.id))
+    # The newest check run of an app on this commit, of those whose external_id matches $key when
+    # it is not null: "waiting" until it completes, "reviewed" when it succeeded or was neutral
+    # with the completion message, or was skipped or neutral with a summary matching $skip, and
+    # "blocked" otherwise.
+    def check($name; $app; $key; $message; $skip):
+      ($runs | map(select(.head_sha == $sha and .name == $name and .app.id == $app
+                          and ($key == null or ((.external_id // "") | test($key)))))
+        | max_by(.id))
         as $run
       | if $run == null or $run.status != "completed" then "waiting"
         elif (($run.conclusion == "success" or $run.conclusion == "neutral")
@@ -44,17 +53,21 @@ while :; do
         else "blocked" end;
     # Starky (app 5132634, starky-lib-bot) does not always post its check run, but it always
     # submits a PR review on the commit it read. It skips a commit whose changes it has already
-    # reviewed, which leaves that earlier review standing.
+    # reviewed, which leaves that earlier review standing. Its check run names the repository,
+    # the PR and the commit in its external_id, a re-run adding ":rerun:<id>", so a run another
+    # PR on the same commit got does not count for this one.
     (if any($reviews[]; .user.login == "starky-lib-bot[bot]" and .commit_id == $sha)
      then "reviewed"
-     else check("Starky"; 5132634; "^Starky posted its review of this commit\\.$";
+     else check("Starky"; 5132634;
+                "^github-pr-review:v1:\($repo):\($pr):\($sha)(:rerun:[0-9]+)?$";
+                "^Starky posted its review of this commit\\.$";
                 "^Starky did not review this commit \\(`no_new_changes`\\)\\.$") end) as $starky
     # Both apps can report neutral for findings. Bugbot also reports neutral for skips. The one
     # skip that counts is of a commit that changes no file since the last review Bugbot gave the
     # PR, as after a rebase: that review stands, and its unresolved findings still block. Match
     # the messages; unknown formats require inspection.
     | [$starky,
-       check("Cursor Bugbot"; 1210556;
+       check("Cursor Bugbot"; 1210556; null;
              "(?:^|\n)\\*\\*Final Result:\\*\\* Bugbot completed review\\b";
              "(?:^|\n)\\*\\*Final Result:\\*\\* Bugbot skipped this commit because no file changed since the last review\\.(?:\n|$)")]
     | @tsv')

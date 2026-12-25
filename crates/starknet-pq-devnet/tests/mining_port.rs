@@ -15,11 +15,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ledger_core::Encode as _;
 use starknet_pq_api::aux_calls::TargetName;
-use starknet_pq_devnet::chain_params::{BLOCK_REWARD, CHAIN_ID, ChainParams, reward_address};
+use starknet_pq_devnet::chain_params::{
+    BLOCK_REWARD, CHAIN_ID, ChainParams, DEFAULT_FEE_PARAMS, reward_address,
+};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch, run};
 use starknet_pq_devnet::mining_rpc_config::MiningRpcConfig;
+use starknet_pq_ledger_core::Encode as _;
 use starknet_pq_miner::aux_block::AuxBlock;
 use starknet_pq_miner::aux_rpc_client::{AuxRpcClient, AuxRpcError};
 use starknet_pq_miner::aux_rpc_credentials::AuxRpcCredentials;
@@ -45,26 +47,23 @@ fn config(data_dir: Option<PathBuf>, mining_rpc: MiningRpcConfig) -> DevnetConfi
         params: ChainParams {
             network: NetworkId(46),
             difficulty: 100_000,
+            fee_params: DEFAULT_FEE_PARAMS,
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-            num_funded_accounts: 2,
             block_interval_secs: 10,
             difficulty_period_blocks: None,
         },
         relay_txs: true,
-        producer_id: None,
-        payment_interval: None,
-        split_accounts: false,
-        seed: 1,
+        produce_blocks: false,
         status_interval: Duration::from_secs(1),
         run_for: Some(Duration::from_secs(4)),
         data_dir,
         metrics_listen: None,
         api_listen: None,
         mining_rpc: Some(mining_rpc),
-        tx_simulator_accounts: None,
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
+        checkpoint_cap: None,
     }
 }
 
@@ -228,7 +227,7 @@ fn aux_pow_for(aux_block: &AuxBlock) -> AuxPow {
 async fn a_producer_hands_out_a_candidate_and_stores_the_block_of_its_proof() {
     let data_dir = TempDir::new().unwrap();
     let mut config = config(Some(data_dir.path().to_path_buf()), cookie_port());
-    config.producer_id = Some(1);
+    config.produce_blocks = true;
     config.params.difficulty = 16;
     // Long enough for a slow machine: the test stops the node itself when it is done.
     config.run_for = Some(WAIT);
@@ -298,7 +297,7 @@ async fn a_producer_hands_out_a_candidate_and_stores_the_block_of_its_proof() {
     let next = client.create_aux_block(&pool_address).await.unwrap();
     assert_eq!(next.previous_block_hash, first.block_hash);
     assert_eq!(next.height.0, 2);
-    // The candidates of the old tip are gone with it.
+    // The candidates of the old head are gone with it.
     assert_eq!(
         client
             .submit_aux_block(&first.block_hash, &aux_pow_bytes)
@@ -339,7 +338,7 @@ async fn a_port_told_the_name_answers_the_full_target_as_underscore_target() {
             ..cookie_port()
         },
     );
-    config.producer_id = Some(1);
+    config.produce_blocks = true;
     config.run_for = Some(WAIT);
     let printed = Printed::default();
     let mut out = printed.clone();

@@ -1,10 +1,10 @@
 //! What stands in front of the methods on the HTTP port: the paths, the health check, and the
 //! CORS headers that let a web page of any origin call the API.
 //!
-//! - `POST /v0`: JSON-RPC, passed on to the methods.
-//! - `GET /health`: 200 while no sync from a peer is under way and the tip is the best block
-//!   the node stores, 503 otherwise, and 503 from a node that is shutting down.
-//! - `OPTIONS` on either: the answer to a browser's CORS preflight.
+//! - `POST /v0` and `POST /v0/submit`: JSON-RPC, passed on to the methods with the path they
+//!   came on, whose rules ([`crate::path_rules`]) say which methods each serves.
+//! - `GET /health`: 200 when the API is ready for traffic, 503 otherwise.
+//! - `OPTIONS` on any of the three: the answer to a browser's CORS preflight.
 //!
 //! Any origin is allowed: the API has no cookies and no credentials, so a page gains nothing
 //! by calling it that it could not get by any other client.
@@ -22,44 +22,42 @@ use jsonrpsee::core::BoxError;
 use jsonrpsee::server::{HttpBody, HttpRequest, HttpResponse};
 use serde::Serialize;
 use starknet_pq_net::service::{NodeHandle, SyncState};
+use starknet_pq_p2p::units::Height;
 use tower::{Layer, Service};
 
-/// The path of the JSON-RPC methods. Its number is the API's major version.
-pub const RPC_PATH: &str = "/v0";
+use crate::path_rules::{RPC_PATH, RpcPath, SUBMIT_PATH};
+
 /// The path of the health check.
-pub const HEALTH_PATH: &str = "/health";
+const HEALTH_PATH: &str = "/health";
 /// How long a browser may reuse a preflight's answer, in seconds.
 const PREFLIGHT_MAX_AGE_SECS: &str = "86400";
 const ANY_ORIGIN: HeaderValue = HeaderValue::from_static("*");
 const JSON: HeaderValue = HeaderValue::from_static("application/json; charset=utf-8");
 
-/// Whether a node in `state` is healthy: no header sync or block download from a peer is under
-/// way, which is what a producer waits for before it produces, and the tip is the best block
-/// the node stores, which it is not for a while after a start that found a stored block it
-/// had not connected. A node with no peer at all can be healthy: it knows of nothing to catch
-/// up with.
+/// Whether the node is caught up and has a peer to announce submitted transactions to.
 pub const fn is_healthy(state: &SyncState) -> bool {
-    state.synced && state.tip_is_best_stored_block
+    state.synced && state.head_is_best_stored_block && state.has_pool_peer
 }
 
 /// The health check's status when the node is healthy.
 pub const STATUS_OK: &str = "ok";
 /// Its status while a header sync or a block download from a peer is under way.
 pub const STATUS_SYNCING: &str = "syncing";
-/// Its status while no sync runs and the tip is behind a block the node stores.
-pub const STATUS_TIP_BEHIND: &str = "tip_behind";
+/// Its status while no sync runs and the head is behind a block the node stores.
+pub const STATUS_HEAD_BEHIND: &str = "head_behind";
+/// The node is caught up but has no peer accepting transaction announcements.
+pub const STATUS_NO_POOL_PEER: &str = "no_pool_peer";
 
 /// The whole body of a 503 from a node whose service has stopped, as it shuts down: there is
-/// no tip or peer count left to read.
-pub const STOPPED_BODY: &str = "{\"status\":\"stopped\"}";
+/// no head or peer count left to read.
+const STOPPED_BODY: &str = "{\"status\":\"stopped\"}";
 
 /// The body of the health check's answer from a running node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct HealthBody {
-    /// [`STATUS_OK`] with a 200; with a 503, [`STATUS_SYNCING`] or [`STATUS_TIP_BEHIND`]. A
-    /// sync is named first: a node in both states is syncing.
+    /// The first unmet readiness condition or [`STATUS_OK`].
     pub status: &'static str,
-    pub tip_height: u64,
+    pub head_height: Height,
     pub peers: usize,
 }
 
@@ -69,14 +67,16 @@ impl HealthBody {
     pub const fn new(state: &SyncState) -> Self {
         let status = if !state.synced {
             STATUS_SYNCING
-        } else if !state.tip_is_best_stored_block {
-            STATUS_TIP_BEHIND
+        } else if !state.head_is_best_stored_block {
+            STATUS_HEAD_BEHIND
+        } else if !state.has_pool_peer {
+            STATUS_NO_POOL_PEER
         } else {
             STATUS_OK
         };
         Self {
             status,
-            tip_height: state.tip_height.0,
+            head_height: state.head_height,
             peers: state.num_peers,
         }
     }
@@ -113,6 +113,58 @@ pub struct ApiHttp<S> {
     node: NodeHandle,
 }
 
+impl<S> Service<HttpRequest> for ApiHttp<S>
+where
+    S: Service<HttpRequest, Response = HttpResponse, Error = BoxError>,
+    S::Future: Send + 'static,
+{
+    type Response = HttpResponse;
+    type Error = BoxError;
+    type Future = Pin<Box<dyn Future<Output = Result<HttpResponse, BoxError>> + Send + 'static>>;
+
+    fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(context)
+    }
+
+    fn call(&mut self, mut request: HttpRequest) -> Self::Future {
+        let rpc_path = match request.uri().path() {
+            RPC_PATH => Some(RpcPath::Methods),
+            SUBMIT_PATH => Some(RpcPath::Submit),
+            _ => None,
+        };
+        let is_health = request.uri().path() == HEALTH_PATH;
+        if rpc_path.is_none() && !is_health {
+            let not_found = response(StatusCode::NOT_FOUND, HttpBody::empty());
+            return Box::pin(async move { Ok(not_found) });
+        }
+        if request.method() == Method::OPTIONS {
+            return Box::pin(async move { Ok(preflight()) });
+        }
+        if is_health {
+            if request.method() != Method::GET {
+                return Box::pin(async move { Ok(method_not_allowed("GET, OPTIONS")) });
+            }
+            let node = self.node.clone();
+            return Box::pin(async move { Ok(health(node).await) });
+        }
+        if request.method() != Method::POST {
+            return Box::pin(async move { Ok(method_not_allowed("POST, OPTIONS")) });
+        }
+        // Every request passed on carries its path, which the methods' rules read.
+        if let Some(path) = rpc_path {
+            request.extensions_mut().insert(path);
+        }
+        let answered = self.inner.call(request);
+        Box::pin(async move {
+            let mut response = answered.await?;
+            response
+                .headers_mut()
+                .insert(ACCESS_CONTROL_ALLOW_ORIGIN, ANY_ORIGIN);
+            Ok(response)
+        })
+    }
+}
+
 fn response(status: StatusCode, body: HttpBody) -> HttpResponse {
     let mut response = HttpResponse::new(body);
     *response.status_mut() = status;
@@ -142,50 +194,6 @@ async fn health(node: NodeHandle) -> HttpResponse {
             json_response(status, body)
         }
         Err(_stopped) => json_response(StatusCode::SERVICE_UNAVAILABLE, STOPPED_BODY.to_string()),
-    }
-}
-
-impl<S> Service<HttpRequest> for ApiHttp<S>
-where
-    S: Service<HttpRequest, Response = HttpResponse, Error = BoxError>,
-    S::Future: Send + 'static,
-{
-    type Response = HttpResponse;
-    type Error = BoxError;
-    type Future = Pin<Box<dyn Future<Output = Result<HttpResponse, BoxError>> + Send + 'static>>;
-
-    fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.inner.poll_ready(context)
-    }
-
-    fn call(&mut self, request: HttpRequest) -> Self::Future {
-        let is_rpc = request.uri().path() == RPC_PATH;
-        let is_health = request.uri().path() == HEALTH_PATH;
-        if !is_rpc && !is_health {
-            let not_found = response(StatusCode::NOT_FOUND, HttpBody::empty());
-            return Box::pin(async move { Ok(not_found) });
-        }
-        if request.method() == Method::OPTIONS {
-            return Box::pin(async move { Ok(preflight()) });
-        }
-        if is_health {
-            if request.method() != Method::GET {
-                return Box::pin(async move { Ok(method_not_allowed("GET, OPTIONS")) });
-            }
-            let node = self.node.clone();
-            return Box::pin(async move { Ok(health(node).await) });
-        }
-        if request.method() != Method::POST {
-            return Box::pin(async move { Ok(method_not_allowed("POST, OPTIONS")) });
-        }
-        let answered = self.inner.call(request);
-        Box::pin(async move {
-            let mut response = answered.await?;
-            response
-                .headers_mut()
-                .insert(ACCESS_CONTROL_ALLOW_ORIGIN, ANY_ORIGIN);
-            Ok(response)
-        })
     }
 }
 

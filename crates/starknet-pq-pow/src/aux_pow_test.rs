@@ -1,6 +1,6 @@
 use crate::compact_target::{CompactTarget, FullTarget};
-use ledger_core::decode_exact;
 use proptest::prelude::*;
+use starknet_pq_ledger_core::decode_exact;
 
 use super::*;
 
@@ -944,13 +944,13 @@ pub(crate) fn arbitrary_coinbase() -> impl Strategy<Value = CoinbaseTx> {
             bytes.push(1);
             bytes.extend_from_slice(&[0u8; 32]);
             bytes.extend_from_slice(&u32::MAX.to_le_bytes());
-            write_compact_size(&mut bytes, input_script.len() as u64);
+            write_compact_size(&mut bytes, u64::try_from(input_script.len()).unwrap());
             bytes.extend_from_slice(&input_script);
             bytes.extend_from_slice(&sequence.to_le_bytes());
-            write_compact_size(&mut bytes, outputs.len() as u64);
+            write_compact_size(&mut bytes, u64::try_from(outputs.len()).unwrap());
             for (value, output_script) in outputs {
                 bytes.extend_from_slice(&value.to_le_bytes());
-                write_compact_size(&mut bytes, output_script.len() as u64);
+                write_compact_size(&mut bytes, u64::try_from(output_script.len()).unwrap());
                 bytes.extend_from_slice(&output_script);
             }
             bytes.extend_from_slice(&lock_time.to_le_bytes());

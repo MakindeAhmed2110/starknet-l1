@@ -8,7 +8,6 @@ import {
   isOpen,
   utcTime,
   mergeSentLogs,
-  normalizeSentLog,
   recipientsOf,
   sentState,
   withSent,
@@ -36,38 +35,11 @@ function sent(hash: string, { to, ...overrides }: Partial<SentTransaction> & { t
 }
 
 describe("isOpen", () => {
-  it("keeps asking until a block includes it or the node no longer knows it", () => {
+  it("keeps tracking an absent transaction and stops once an immediate transfer is included", () => {
     expect(isOpen(sent("0x1"))).toBe(true);
-    expect(isOpen(sent("0x1", { status: { kind: "pool", priceBelowBase: false } }))).toBe(true);
-    expect(isOpen(sent("0x1", { status: { kind: "waiting" } }))).toBe(true);
-    // Dropped from the pool, or a devnet that started over: it no longer holds the next one back.
-    expect(isOpen(sent("0x1", { status: { kind: "unknown" } }))).toBe(false);
-    expect(
-      isOpen(
-        sent("0x1", {
-          status: { kind: "included", blockHash: "0xff", height: 12, position: 0, depth: 1 },
-        }),
-      ),
-    ).toBe(false);
-  });
-
-  it("asks about a delayed transfer until its release or drop, and its block's height, are read", () => {
-    const included = (delayed: object) =>
-      sent("0x1", {
-        status: {
-          kind: "included",
-          blockHash: "0xff",
-          height: 12,
-          position: 0,
-          depth: 1,
-          delayed: { state: "released", reason: undefined, releaseTime: 1_000, blockHash: "0xee", ...delayed },
-        },
-      });
-    expect(isOpen(included({ state: "waiting", blockHash: undefined }))).toBe(true);
-    // Released, and the read of its block's height failed: asked again.
-    expect(isOpen(included({}))).toBe(true);
-    expect(isOpen(included({ blockHeight: 30 }))).toBe(false);
-    expect(isOpen(included({ state: "dropped", reason: "canceled", blockHeight: 30 }))).toBe(false);
+    expect(isOpen(sent("0x1", { status: { kind: "absent", headHash: "0xaa" } }))).toBe(true);
+    const included = { kind: "included", blockHash: "0xff", height: 12, position: 0, depth: 1 } as const;
+    expect(isOpen(sent("0x1", { status: included }))).toBe(false);
   });
 
   it("gives a time past the range of a date as its seconds, rather than throwing", () => {
@@ -82,24 +54,26 @@ describe("isOpen", () => {
     const lost = { kind: "unconfirmed", hash: "0x1", reason: "Failed to fetch" } as const;
     expect(isOpen(sent("0x1", { answer: lost }))).toBe(true);
     expect(describeSent(sent("0x1", { answer: lost }))).toBe(
-      "Sent, but the node's answer was lost (Failed to fetch). Asking for its status",
+      "Submission is unconfirmed (Failed to fetch). Asking for its status",
     );
-    expect(isOpen(sent("0x1", { answer: lost, status: { kind: "unknown" } }))).toBe(false);
+    expect(isOpen(sent("0x1", { answer: lost, status: { kind: "absent", headHash: "0xaa" } }))).toBe(true);
   });
 
-  it("keeps asking about a transaction in a block while its transfers wait, and no longer holds the nonce", () => {
+  it("polls absent and waiting sends but holds the nonce only before the first status", () => {
     const included = { kind: "included", blockHash: "0xff", height: 12, position: 0, depth: 1 } as const;
     const delayed = (state: "waiting" | "released" | "dropped") =>
       sent("0x1", {
-        status: { ...included, delayed: { state, reason: undefined, releaseTime: 1_000, blockHash: undefined } },
+        status: { ...included, delayed: { state, reason: undefined, releaseAt: 1_000 } },
       });
     expect(isOpen(delayed("waiting"))).toBe(true);
     expect(holdsNonce(delayed("waiting"))).toBe(false);
     expect(isOpen(delayed("released"))).toBe(false);
     expect(isOpen(delayed("dropped"))).toBe(false);
-    // Not in a block yet: it holds the next transaction back.
+    // Keep polling after a miss, but allow a retry.
     expect(holdsNonce(sent("0x1"))).toBe(true);
-    expect(holdsNonce(sent("0x1", { status: { kind: "unknown" } }))).toBe(false);
+    const absent = sent("0x1", { status: { kind: "absent", headHash: "0xaa" } });
+    expect(isOpen(absent)).toBe(true);
+    expect(holdsNonce(absent)).toBe(false);
   });
 
   it("never asks about a refused transaction", () => {
@@ -112,9 +86,9 @@ describe("isOpen", () => {
 describe("withStatuses", () => {
   it("applies statuses by hash and leaves the rest", () => {
     const log = [sent("0x1"), sent("0x2")];
-    const updated = withStatuses(log, new Map([["0x2", { kind: "waiting" } as const]]));
+    const updated = withStatuses(log, new Map([["0x2", { kind: "absent", headHash: "0xaa" } as const]]));
     expect(updated[0]?.status).toBeUndefined();
-    expect(updated[1]?.status).toEqual({ kind: "waiting" });
+    expect(updated[1]?.status).toEqual({ kind: "absent", headHash: "0xaa" });
   });
 });
 
@@ -141,18 +115,18 @@ describe("withSent", () => {
     expect(holdsNonce(merged[1] as SentTransaction)).toBe(false);
     expect(isOpen(merged[1] as SentTransaction)).toBe(false);
     // A status the resend brings wins over the stored one.
-    const pool = { kind: "pool", priceBelowBase: false } as const;
-    expect(withSent([first], { ...again, status: pool })[0]?.status).toEqual(pool);
+    const absent = { kind: "absent", headHash: "0xaa" } as const;
+    expect(withSent([first], { ...again, status: absent })[0]?.status).toEqual(absent);
   });
 
   it("keeps an accepted send's answer and status when its second send is lost", () => {
-    const first = sent("0x1", { sentAt: 10, status: { kind: "pool", priceBelowBase: false } });
+    const first = sent("0x1", { sentAt: 10, status: { kind: "absent", headHash: "0xaa" } });
     const lost = sent("0x1", { sentAt: 30, answer: { kind: "unconfirmed", hash: "0x1", reason: "Failed to fetch" } });
     expect(withSent([first], lost)).toEqual([first]);
   });
 
   it("keeps an accepted send's answer and status when its second send is refused", () => {
-    const first = sent("0x1", { sentAt: 10, status: { kind: "pool", priceBelowBase: false } });
+    const first = sent("0x1", { sentAt: 10, status: { kind: "absent", headHash: "0xaa" } });
     const refused = sent("0x1", {
       sentAt: 30,
       answer: { kind: "refused", reason: "the pool is full (POOL_FULL)", code: "POOL_FULL" },
@@ -160,13 +134,13 @@ describe("withSent", () => {
     expect(withSent([first], refused)).toEqual([first]);
   });
 
-  it("opens a send the poll had closed when its resend is accepted or lost", () => {
-    // Dropped from the pool, then sent again and accepted.
-    const dropped = sent("0x1", { sentAt: 10, status: { kind: "unknown" } });
+  it("clears the old status and uses the new answer after an accepted or unconfirmed retry", () => {
+    // Still absent, then sent again and accepted.
+    const absent = sent("0x1", { sentAt: 10, status: { kind: "absent", headHash: "0xaa" } });
     const accepted = sent("0x1", { sentAt: 30 });
-    const [reopened] = withSent([dropped], accepted);
-    expect(reopened).toEqual({ ...dropped, status: undefined });
-    expect(isOpen(reopened as SentTransaction)).toBe(true);
+    const [resent] = withSent([absent], accepted);
+    expect(resent).toEqual({ ...absent, status: undefined });
+    expect(isOpen(resent as SentTransaction)).toBe(true);
 
     // Refused, then sent again and its answer lost: the node may hold it.
     const refused = sent("0x1", {
@@ -197,9 +171,7 @@ describe("withSent", () => {
 describe("describeSent", () => {
   it("says where the transaction is, in words", () => {
     expect(describeSent(sent("0x1"))).toBe("In the pool, waiting for a block");
-    expect(describeSent(sent("0x1", { status: { kind: "pool", priceBelowBase: true } }))).toBe(
-      "In the pool; its price is below the next base price, so it waits for the base price to fall",
-    );
+    expect(describeSent(sent("0x1", { status: { kind: "absent", headHash: "0xaa" } }))).toBe("Awaiting inclusion");
     expect(
       describeSent(
         sent("0x1", { status: { kind: "included", blockHash: "0xff", height: 18442, position: 3, depth: 1 } }),
@@ -211,7 +183,7 @@ describe("describeSent", () => {
       ),
     ).toBe("In block 18,442, 4 deep");
     expect(
-      describeSent(sent("0x1", { answer: { kind: "refused", reason: "nonce 6 is expired", code: "NONCE_EXPIRED" } })),
+      describeSent(sent("0x1", { answer: { kind: "refused", reason: "nonce 6 is expired", code: "NONCE_TOO_LOW" } })),
     ).toBe("Refused: nonce 6 is expired");
   });
 });
@@ -246,7 +218,7 @@ describe("mergeSentLogs", () => {
       sentAt: 10,
       answer: { kind: "refused", reason: "the pool is full (POOL_FULL)", code: "POOL_FULL" },
     });
-    const accepted = sent("0x1", { sentAt: 30, status: { kind: "pool", priceBelowBase: false } });
+    const accepted = sent("0x1", { sentAt: 30, status: { kind: "absent", headHash: "0xaa" } });
     // Stored newest first, as `withSent` used to write it: the refused copy comes last.
     expect(mergeSentLogs([accepted, refused], [])).toEqual([{ ...accepted, sentAt: 10 }]);
   });
@@ -264,9 +236,6 @@ describe("mergeSentLogs", () => {
 describe("describeSent before the first status read", () => {
   it("says where the node put an accepted transaction", () => {
     expect(describeSent(sent("0x1"))).toBe("In the pool, waiting for a block");
-    expect(describeSent(sent("0x1", { answer: { kind: "accepted", hash: "0x1", where: "waiting" } }))).toBe(
-      "Held by the node, not in the pool",
-    );
     expect(describeSent(sent("0x1", { answer: { kind: "accepted", hash: "0x1", where: "included" } }))).toBe(
       "In a block",
     );
@@ -277,18 +246,17 @@ describe("sentState", () => {
   const included = { kind: "included", blockHash: "0xff", height: 18442, position: 3, depth: 2 } as const;
 
   it("names the pill and the place for each status", () => {
-    expect(sentState(sent("0x1", { status: included }), 4)).toEqual({
+    expect(sentState(sent("0x1", { status: included }), { nonce: 4, headHash: "0xaa" })).toEqual({
       pill: "Included",
       inFlight: false,
       where: "block 18,442",
       note: undefined,
     });
-    expect(sentState(sent("0x1"), 3)).toEqual({ pill: "Pending", inFlight: true, where: "in the pool", note: undefined });
-    expect(sentState(sent("0x1", { status: { kind: "pool", priceBelowBase: true } }), 3).note).toBe(
-      "Its price is below the next base price, so it waits for the base price to fall.",
-    );
-    expect(sentState(sent("0x1", { status: { kind: "waiting" } }), 3).pill).toBe("Waiting");
-    expect(sentState(sent("0x1", { answer: { kind: "accepted", hash: "0x1", where: "included" } }), 3)).toEqual({
+    expect(sentState(sent("0x1"), { nonce: 3, headHash: "0xaa" })).toEqual({ pill: "Pending", inFlight: true, where: "in the pool", note: undefined });
+    expect(sentState(sent("0x1", { status: { kind: "absent", headHash: "0xaa" } }), { nonce: 3, headHash: "0xaa" })).toEqual({
+      pill: "Pending", inFlight: true, where: "awaiting inclusion", note: undefined,
+    });
+    expect(sentState(sent("0x1", { answer: { kind: "accepted", hash: "0x1", where: "included" } }), { nonce: 3, headHash: "0xaa" })).toEqual({
       pill: "Included",
       inFlight: false,
       where: "in a block",
@@ -300,67 +268,51 @@ describe("sentState", () => {
     // 1_796_972_178 is 2026-12-11 06:56:18 UTC.
     const delayed = (state: "waiting" | "released" | "dropped", reason?: "canceled" | "insufficient_funds") =>
       sent("0x1", {
-        status: { ...included, delayed: { state, reason, releaseTime: 1_796_972_178, blockHash: undefined } },
+        status: { ...included, delayed: { state, reason, releaseAt: 1_796_972_178 } },
       });
-    expect(sentState(delayed("waiting"), 4)).toEqual({
+    expect(sentState(delayed("waiting"), { nonce: 4, headHash: "0xaa" })).toEqual({
       pill: "Delayed",
       inFlight: true,
       where: "block 18,442, releases at 06:56:18 UTC",
-      note: "The fee is paid. Its transfers wait for their release: the first block stamped 06:56:18 UTC or later pays them. A config change of this account before then cancels them.",
+      note: "The fee is paid. This transfer is eligible for release at 06:56:18 UTC. A policy change before release cancels it.",
     });
-    expect(sentState(delayed("released"), 4)).toMatchObject({ pill: "Released", inFlight: false, where: "block 18,442" });
-    expect(sentState(delayed("dropped", "canceled"), 4)).toMatchObject({
+    expect(sentState(delayed("released"), { nonce: 4, headHash: "0xaa" })).toMatchObject({ pill: "Released", inFlight: false, where: "block 18,442" });
+    expect(sentState(delayed("dropped", "canceled"), { nonce: 4, headHash: "0xaa" })).toMatchObject({
       pill: "Dropped",
       inFlight: false,
-      note: "A config change of this account canceled its transfers. The fee was paid; the amounts never left.",
+      note: "A policy change canceled this transfer. Only the fee was charged.",
     });
-    expect(sentState(delayed("dropped", "insufficient_funds"), 4).note).toBe(
+    expect(sentState(delayed("dropped", "insufficient_funds"), { nonce: 4, headHash: "0xaa" }).note).toBe(
       "At its release the balance did not cover the amounts, so the transfers were dropped. The fee was paid; the amounts never left.",
     );
   });
 
-  it("is Replaced once the sender's nonce passed it, and Unknown before", () => {
-    const unknown = sent("0x1", { nonce: 3, status: { kind: "unknown" } });
-    expect(sentState(unknown, 4)).toEqual({
+  it("is Replaced once the sender's nonce passed it, and Pending before", () => {
+    const absent = sent("0x1", { nonce: 3, status: { kind: "absent", headHash: "0xaa" } });
+    expect(sentState(absent, { nonce: 4, headHash: "0xaa" })).toEqual({
       pill: "Replaced",
       inFlight: false,
       where: "not included",
       note: "Nonce 3 went to another transaction, so this one can never be included. Nothing was charged for it.",
     });
-    expect(sentState(unknown, 3).pill).toBe("Unknown");
-    expect(sentState(unknown, undefined).pill).toBe("Unknown");
+    expect(sentState(absent, { nonce: 3, headHash: "0xaa" }).pill).toBe("Pending");
+    expect(sentState(absent, { nonce: 4, headHash: "0xbb" }).pill).toBe("Pending");
+    expect(sentState(absent).pill).toBe("Pending");
   });
 
   it("says a refusal and a lost answer", () => {
     expect(
-      sentState(sent("0x1", { answer: { kind: "refused", reason: "the pool is full (POOL_FULL)", code: "POOL_FULL" } }), 3),
+      sentState(sent("0x1", { answer: { kind: "refused", reason: "the pool is full (POOL_FULL)", code: "POOL_FULL" } }), { nonce: 3, headHash: "0xaa" }),
     ).toEqual({ pill: "Refused", inFlight: false, where: "refused", note: "The node refused it: the pool is full (POOL_FULL)." });
     const lost = sent("0x1", { answer: { kind: "unconfirmed", hash: "0x1", reason: "Failed to fetch" } });
-    expect(sentState(lost, 3)).toEqual({
+    expect(sentState(lost, { nonce: 3, headHash: "0xaa" })).toEqual({
       pill: "Unconfirmed",
       inFlight: true,
-      where: "answer lost",
-      note: "The node's answer was lost (Failed to fetch). The wallet asks for its status at each block.",
+      where: "unconfirmed",
+      note: "Submission is unconfirmed (Failed to fetch). The wallet asks for its status at each block.",
     });
     // Once a status is read, the lost answer no longer matters.
-    expect(sentState({ ...lost, status: included }, 4).pill).toBe("Included");
-  });
-});
-
-describe("normalizeSentLog", () => {
-  it("turns an entry stored with one recipient into its one transfer, and keeps a new one as it is", () => {
-    const { transfers: _transfers, ...withoutTransfers } = sent("0x1", { amount: "250000" });
-    const old = { ...withoutTransfers, to: "0xbb" };
-    const current = sent("0x2", { transfers: [{ to: "0xcc", amount: "1" }, { to: "0xdd", amount: "2" }], amount: "3" });
-    expect(normalizeSentLog([old, current])).toEqual([
-      { ...withoutTransfers, transfers: [{ to: "0xbb", amount: "250000" }] },
-      current,
-    ]);
-  });
-
-  it("reads anything that is not a list as an empty log", () => {
-    expect(normalizeSentLog(undefined)).toEqual([]);
-    expect(normalizeSentLog({ hash: "0x1" })).toEqual([]);
+    expect(sentState({ ...lost, status: included }, { nonce: 4, headHash: "0xaa" }).pill).toBe("Included");
   });
 });
 

@@ -1,8 +1,9 @@
 apiVersion: v2
 name: starknet-l1
 description: >-
-  One cluster's part of a Starknet L1 devnet spread over several clusters: a block producer,
-  a miner on it, an API node, optionally the transaction simulator and the prover.
+  One cluster's part of a Starknet L1 devnet spread over several clusters: a block producer
+  that serves the API, with a miner beside it, optionally the transaction simulator and the
+  prover.
 type: application
 version: 0.1.0
 appVersion: "0.1.0"

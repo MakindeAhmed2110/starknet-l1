@@ -35,6 +35,9 @@ Removed (Ethereum or reth specific):
 
 Changed:
 
+- Discovery port selection uses `map_or` to satisfy the workspace Clippy lint.
+- The test module's `#![allow(deprecated)]` is removed: nothing there is deprecated any more, and the workspace
+  lint refuses `allow`.
 - The node key is `enr::CombinedKey` instead of a secp256k1 `SecretKey`, but `Discv5::start` accepts only its
   secp256k1 variant (`Error::UnsupportedNodeKey`): sigp/discv5 sessions use secp256k1 ECDH and ECDSA, so an Ed25519
   node could sign its record but never open a session.
@@ -42,6 +45,7 @@ Changed:
   ENR without a TCP port is unreachable (`Error::TransportPortMissing`).
 - Building an oversized local ENR returns `Error::LocalEnr` instead of panicking.
 - Metrics use the `metrics` crate directly (names `discv5_<field>`) instead of `reth-metrics`' derive.
+  Peer counts use `num_traits::ToPrimitive` for gauge values.
 - "RLPx" (Ethereum's transport) is renamed to the transport / TCP socket in names and docs.
 - `bootstrap` is a plain `fn`: with only signed ENRs there is nothing to request over the network.
 

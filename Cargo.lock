@@ -633,14 +633,12 @@ dependencies = [
 [[package]]
 name = "circuit-common"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=3a396f51036e91f17d694a5523bc064782dd9ddf#3a396f51036e91f17d694a5523bc064782dd9ddf"
+source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
 dependencies = [
  "circuits",
  "circuits-stark-verifier",
  "itertools 0.12.1",
- "rand_chacha 0.3.1",
  "stwo",
- "stwo-cairo-common",
  "stwo-cairo-utils",
  "stwo-constraint-framework",
 ]
@@ -648,7 +646,7 @@ dependencies = [
 [[package]]
 name = "circuit-serialize"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=3a396f51036e91f17d694a5523bc064782dd9ddf#3a396f51036e91f17d694a5523bc064782dd9ddf"
+source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
 dependencies = [
  "circuits",
  "circuits-stark-verifier",
@@ -658,14 +656,14 @@ dependencies = [
 [[package]]
 name = "circuit-verifier"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=3a396f51036e91f17d694a5523bc064782dd9ddf#3a396f51036e91f17d694a5523bc064782dd9ddf"
+source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
 dependencies = [
  "circuit-common",
  "circuits",
  "circuits-stark-verifier",
- "indexmap 2.14.2",
  "itertools 0.12.1",
  "num-traits",
+ "rand_chacha 0.3.1",
  "stwo",
  "stwo-constraint-framework",
 ]
@@ -673,7 +671,7 @@ dependencies = [
 [[package]]
 name = "circuits"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=3a396f51036e91f17d694a5523bc064782dd9ddf#3a396f51036e91f17d694a5523bc064782dd9ddf"
+source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
 dependencies = [
  "blake2",
  "hashbrown 0.17.1",
@@ -687,7 +685,7 @@ dependencies = [
 [[package]]
 name = "circuits-stark-verifier"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=3a396f51036e91f17d694a5523bc064782dd9ddf#3a396f51036e91f17d694a5523bc064782dd9ddf"
+source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
 dependencies = [
  "circuits",
  "hashbrown 0.17.1",
@@ -1220,13 +1218,6 @@ checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
  "windows-sys",
-]
-
-[[package]]
-name = "fakes"
-version = "0.1.0"
-dependencies = [
- "ledger_core",
 ]
 
 [[package]]
@@ -2034,18 +2025,6 @@ name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
-
-[[package]]
-name = "ledger_core"
-version = "0.1.0"
-dependencies = [
- "blake2",
- "proptest",
- "sha2 0.11.1",
- "sha3 0.11.0",
- "slh-dsa",
- "zeroize",
-]
 
 [[package]]
 name = "libc"
@@ -3090,9 +3069,9 @@ dependencies = [
 
 [[package]]
 name = "starknet-crypto"
-version = "0.6.2"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e2c30c01e8eb0fc913c4ee3cf676389fffc1d1182bfe5bb9670e4e72e968064"
+checksum = "1004a16c25dc6113c19d4f9d0c19ff97d85804829894bba22c0d0e9e7b249812"
 dependencies = [
  "crypto-bigint 0.5.5",
  "hex",
@@ -3102,30 +3081,9 @@ dependencies = [
  "num-traits",
  "rfc6979 0.4.0",
  "sha2 0.10.9",
- "starknet-crypto-codegen",
- "starknet-curve 0.4.2",
- "starknet-ff",
+ "starknet-curve",
+ "starknet-types-core",
  "zeroize",
-]
-
-[[package]]
-name = "starknet-crypto-codegen"
-version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbc159a1934c7be9761c237333a57febe060ace2bc9e3b337a59a37af206d19f"
-dependencies = [
- "starknet-curve 0.4.2",
- "starknet-ff",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "starknet-curve"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1c383518bb312751e4be80f53e8644034aa99a0afb29d7ac41b89a997db875b"
-dependencies = [
- "starknet-ff",
 ]
 
 [[package]]
@@ -3163,11 +3121,11 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonrpsee",
- "ledger_core",
  "proptest",
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "starknet-pq-ledger-core",
  "starknet-pq-net",
  "starknet-pq-p2p",
  "starknet-pq-pow",
@@ -3184,17 +3142,19 @@ name = "starknet-pq-authorization-proof"
 version = "0.1.0"
 dependencies = [
  "blake2",
- "ledger_core",
+ "starknet-pq-ledger-core",
 ]
 
 [[package]]
 name = "starknet-pq-devnet"
 version = "0.1.0"
 dependencies = [
- "ledger_core",
+ "num-traits",
  "redb",
  "serde_json",
  "starknet-pq-api",
+ "starknet-pq-devnet-accounts",
+ "starknet-pq-ledger-core",
  "starknet-pq-metrics",
  "starknet-pq-miner",
  "starknet-pq-net",
@@ -3203,12 +3163,18 @@ dependencies = [
  "starknet-pq-producer",
  "starknet-pq-proof-verifier",
  "starknet-pq-storage",
- "starknet-pq-wallet",
  "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "zeroize",
+]
+
+[[package]]
+name = "starknet-pq-devnet-accounts"
+version = "0.1.0"
+dependencies = [
+ "starknet-pq-ledger-core",
 ]
 
 [[package]]
@@ -3221,10 +3187,25 @@ dependencies = [
  "enr",
  "itertools 0.14.0",
  "metrics",
+ "num-traits",
  "rand 0.10.3",
  "thiserror",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "starknet-pq-ledger-core"
+version = "0.1.0"
+dependencies = [
+ "blake2",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "sha3 0.11.0",
+ "slh-dsa",
+ "zeroize",
 ]
 
 [[package]]
@@ -3240,10 +3221,11 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "ledger_core",
  "proptest",
  "serde_json",
+ "starknet-pq-ledger-core",
  "starknet-pq-pow",
+ "tempfile",
  "tokio",
  "tracing",
  "zeroize",
@@ -3253,9 +3235,9 @@ dependencies = [
 name = "starknet-pq-net"
 version = "0.1.0"
 dependencies = [
- "ledger_core",
  "socket2",
  "starknet-pq-authorization-proof",
+ "starknet-pq-ledger-core",
  "starknet-pq-p2p",
  "starknet-pq-pow",
  "tokio",
@@ -3266,22 +3248,24 @@ dependencies = [
 name = "starknet-pq-p2p"
 version = "0.1.0"
 dependencies = [
- "blake2",
- "fakes",
- "ledger_core",
+ "hashlink",
  "proptest",
  "starknet-pq-authorization-proof",
+ "starknet-pq-ledger-core",
  "starknet-pq-pow",
+ "starknet-pq-test-utils",
+ "tracing",
 ]
 
 [[package]]
 name = "starknet-pq-pow"
 version = "0.1.0"
 dependencies = [
- "ledger_core",
  "proptest",
  "ruint",
+ "serde",
  "sha2 0.11.1",
+ "starknet-pq-ledger-core",
 ]
 
 [[package]]
@@ -3308,9 +3292,9 @@ dependencies = [
  "circuit-verifier",
  "circuits",
  "circuits-stark-verifier",
- "fakes",
- "ledger_core",
  "starknet-pq-authorization-proof",
+ "starknet-pq-ledger-core",
+ "starknet-pq-test-utils",
  "stwo",
  "stwo-constraint-framework",
 ]
@@ -3319,10 +3303,10 @@ dependencies = [
 name = "starknet-pq-storage"
 version = "0.1.0"
 dependencies = [
- "ledger_core",
  "proptest",
  "redb",
  "starknet-pq-authorization-proof",
+ "starknet-pq-ledger-core",
  "starknet-pq-p2p",
  "starknet-pq-pow",
  "tempfile",
@@ -3330,13 +3314,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "starknet-pq-wallet"
+name = "starknet-pq-test-utils"
 version = "0.1.0"
 dependencies = [
- "ledger_core",
+ "starknet-pq-ledger-core",
+]
+
+[[package]]
+name = "starknet-pq-tx-simulator"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "starknet-pq-devnet",
+ "starknet-pq-devnet-accounts",
+ "starknet-pq-ledger-core",
  "starknet-pq-metrics",
  "starknet-pq-net",
  "starknet-pq-p2p",
+ "starknet-pq-producer",
+ "starknet-pq-proof-verifier",
+ "tempfile",
  "tokio",
  "tracing",
 ]
@@ -3369,7 +3367,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 [[package]]
 name = "stwo"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=3a396f51036e91f17d694a5523bc064782dd9ddf#3a396f51036e91f17d694a5523bc064782dd9ddf"
+source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
 dependencies = [
  "blake2",
  "blake3",
@@ -3387,7 +3385,7 @@ dependencies = [
  "serde",
  "sha3 0.11.0",
  "starknet-crypto",
- "starknet-ff",
+ "starknet-types-core",
  "stwo-std-shims",
  "thiserror",
  "tracing",
@@ -3397,7 +3395,7 @@ dependencies = [
 [[package]]
 name = "stwo-cairo-common"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=3a396f51036e91f17d694a5523bc064782dd9ddf#3a396f51036e91f17d694a5523bc064782dd9ddf"
+source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
 dependencies = [
  "bytemuck",
  "itertools 0.12.1",
@@ -3405,7 +3403,7 @@ dependencies = [
  "ruint",
  "serde",
  "serde_arrays",
- "starknet-curve 0.6.0",
+ "starknet-curve",
  "starknet-ff",
  "starknet-types-core",
  "stwo",
@@ -3416,9 +3414,9 @@ dependencies = [
 [[package]]
 name = "stwo-cairo-serialize"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=3a396f51036e91f17d694a5523bc064782dd9ddf#3a396f51036e91f17d694a5523bc064782dd9ddf"
+source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
 dependencies = [
- "starknet-ff",
+ "starknet-types-core",
  "stwo",
  "stwo-cairo-serialize-derive",
 ]
@@ -3426,7 +3424,7 @@ dependencies = [
 [[package]]
 name = "stwo-cairo-serialize-derive"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=3a396f51036e91f17d694a5523bc064782dd9ddf#3a396f51036e91f17d694a5523bc064782dd9ddf"
+source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
 dependencies = [
  "quote",
  "syn 2.0.119",
@@ -3435,7 +3433,7 @@ dependencies = [
 [[package]]
 name = "stwo-cairo-utils"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=3a396f51036e91f17d694a5523bc064782dd9ddf#3a396f51036e91f17d694a5523bc064782dd9ddf"
+source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
 dependencies = [
  "env_logger",
  "log",
@@ -3446,7 +3444,7 @@ dependencies = [
 [[package]]
 name = "stwo-constraint-framework"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=3a396f51036e91f17d694a5523bc064782dd9ddf#3a396f51036e91f17d694a5523bc064782dd9ddf"
+source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
 dependencies = [
  "hashbrown 0.17.1",
  "itertools 0.12.1",
@@ -3521,7 +3519,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys",

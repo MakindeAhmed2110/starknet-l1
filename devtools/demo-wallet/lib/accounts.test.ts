@@ -2,15 +2,17 @@ import { describe, expect, it } from "vitest";
 
 import {
   type OwnAccount,
-  UNREPORTED_TRANSFER_DELAYS,
+  type ReplacementKey,
   fundedKeyRef,
   keyName,
   mergeOwnAccounts,
+  mergeReplacementKeys,
   nextOwnLabel,
+  usableReplacementKeys,
+  withImportedAccounts,
+  withImportedKeys,
   randomSeedHex,
-  movedWatched,
-  staleAddresses,
-  staleWatched,
+  withSender,
   withWatched,
 } from "./accounts";
 
@@ -37,52 +39,19 @@ describe("nextOwnLabel", () => {
 });
 
 describe("fundedKeyRef", () => {
-  const standard = { minSecs: 180, maxSecs: 172_800 };
-
-  it("needs the block interval only for an account whose delay depends on it", () => {
-    expect(fundedKeyRef(1, "SLH-BLAKE2s-128s", 510, undefined, standard)).toEqual({
-      kind: "funded",
-      network: 1,
-      scheme: "SLH-BLAKE2s-128s",
-      index: 510,
-      blockIntervalSecs: 0,
-      minTransferDelaySecs: 180,
-      maxTransferDelaySecs: 172_800,
-    });
-    expect(fundedKeyRef(1, "SLH-BLAKE2s-128s", 509, undefined, standard)).toMatchObject({ blockIntervalSecs: 0 });
-    expect(() => fundedKeyRef(1, "SLH-BLAKE2s-128s", 511, undefined, standard)).toThrow(
-      "the node reports no block interval, which account 511's setup delay depends on",
-    );
-    expect(fundedKeyRef(1, "SLH-BLAKE2s-128s", 511, 60, standard)).toMatchObject({ blockIntervalSecs: 60 });
+  it("keeps the complete scheme order and index", () => {
+    const schemes = ["SLH-BLAKE2s-128s", "SLH-BLAKE2s-128f"];
+    expect(fundedKeyRef(1, schemes, 511)).toEqual({ kind: "funded", network: 1, schemes, index: 511 });
   });
 
-  it("takes the delays of a devnet built before its node reported them from a node that reports none", () => {
-    expect(UNREPORTED_TRANSFER_DELAYS).toEqual({ minSecs: 2, maxSecs: 604_800 });
-    expect(fundedKeyRef(1, "SLH-BLAKE2s-128s", 509, 60, undefined)).toMatchObject({
-      minTransferDelaySecs: 2,
-      maxTransferDelaySecs: 604_800,
-    });
-    expect(fundedKeyRef(1, "SLH-BLAKE2s-128s", 509, 60, standard)).toMatchObject({
-      minTransferDelaySecs: 180,
-      maxTransferDelaySecs: 172_800,
-    });
+  it("keeps cache entries separate by network and funded index", () => {
+    const name = (network: number, index: number) => keyName(fundedKeyRef(network, ["SLH-BLAKE2s-128s"], index));
+    expect(name(1, 509)).not.toBe(name(1, 511));
+    expect(name(2, 509)).not.toBe(name(1, 509));
   });
-});
 
-describe("keyName", () => {
-  it("names funded and seed keys apart", () => {
-    const standard = { minSecs: 180, maxSecs: 172_800 };
-    expect(keyName(fundedKeyRef(1, "SLH-BLAKE2s-128s", 511, 60, standard))).toBe(
-      "funded/1/SLH-BLAKE2s-128s/60/180/172800/511",
-    );
-    // The interval and the delays are part of the name: account 511 has another address at
-    // another interval, and account 509 under other delays.
-    expect(keyName(fundedKeyRef(1, "SLH-BLAKE2s-128s", 511, 10, standard))).toBe(
-      "funded/1/SLH-BLAKE2s-128s/10/180/172800/511",
-    );
-    expect(keyName(fundedKeyRef(1, "SLH-BLAKE2s-128s", 509, 60, { minSecs: 2, maxSecs: 172_800 }))).toBe(
-      "funded/1/SLH-BLAKE2s-128s/60/2/172800/509",
-    );
+  it("keys the worker cache by scheme and key source", () => {
+    expect(keyName(fundedKeyRef(1, ["SLH-BLAKE2s-128s"], 511))).toBe("funded/1/SLH-BLAKE2s-128s/511");
     expect(keyName({ kind: "seed", scheme: "SLH-DSA-SHA2-128s", seed: "0xab" })).toBe("seed/SLH-DSA-SHA2-128s/0xab");
   });
 });
@@ -123,122 +92,6 @@ describe("mergeOwnAccounts", () => {
   });
 });
 
-describe("staleAddresses", () => {
-  const account = (address: string, seed: string): OwnAccount => ({
-    label: "My account 1",
-    scheme: "SLH-BLAKE2s-128s",
-    seed,
-    address,
-    createdAt: 1,
-  });
-
-  it("gives the derived address of each account stored under another one, and of no other", async () => {
-    const derivedBySeed: Record<string, string> = { "0x0a": "0xa1", "0x0b": "0xb1", "0x0c": "0xc1" };
-    const addressOf = async (own: OwnAccount) => derivedBySeed[own.seed] ?? "";
-    const accounts = [account("0xa0", "0x0a"), account("0xb1", "0x0b"), account("0xc0", "0x0c")];
-    expect(await staleAddresses(accounts, addressOf)).toEqual(
-      new Map([
-        ["0xa0", "0xa1"],
-        ["0xc0", "0xc1"],
-      ]),
-    );
-    expect(await staleAddresses([account("0xb1", "0x0b")], addressOf)).toEqual(new Map());
-    expect(await staleAddresses([], addressOf)).toEqual(new Map());
-  });
-
-  it("fails when an address cannot be derived", async () => {
-    const failing = async () => {
-      throw new Error("the signer stopped");
-    };
-    await expect(staleAddresses([account("0xa0", "0x0a")], failing)).rejects.toThrow("the signer stopped");
-  });
-});
-
-describe("staleWatched", () => {
-  it("names the indexes whose address the derivation moved, once each, and leaves entries added by address", async () => {
-    const now: Record<number, string> = { 504: "0x504new", 506: "0x506", 509: "0x509new" };
-    const asked: number[] = [];
-    const derived = await staleWatched(
-      [
-        { address: "0x504old", index: 504 },
-        { address: "0x506", index: 506 },
-        { address: "0x509old", index: 509 },
-        { address: "0x509old", index: 509 },
-        { address: "0xabc", index: undefined },
-      ],
-      async (index) => {
-        asked.push(index);
-        return now[index] ?? "";
-      },
-    );
-    expect(derived).toEqual(
-      new Map([
-        [504, "0x504new"],
-        [509, "0x509new"],
-      ]),
-    );
-    // 509 twice is derived once; the entry added by address is not derived at all.
-    expect(asked).toEqual([504, 506, 509]);
-  });
-
-  it("leaves an index whose derivation fails, and moves the others", async () => {
-    const derived = await staleWatched(
-      [
-        { address: "0x511old", index: 511 },
-        { address: "0x504old", index: 504 },
-      ],
-      async (index) => {
-        if (index === 511) throw new Error("the node reports no block interval, which account 511's setup delay depends on");
-        return "0x504new";
-      },
-    );
-    expect(derived).toEqual(new Map([[504, "0x504new"]]));
-  });
-});
-
-describe("movedWatched", () => {
-  it("moves the entries added by index and keeps the others where they are", () => {
-    expect(
-      movedWatched(
-        [
-          { address: "0x504old", index: 504 },
-          { address: "0xabc", index: undefined },
-          { address: "0x506", index: 506 },
-        ],
-        new Map([[504, "0x504new"]]),
-      ),
-    ).toEqual([
-      { address: "0x504new", index: 504 },
-      { address: "0xabc", index: undefined },
-      { address: "0x506", index: 506 },
-    ]);
-  });
-
-  it("keeps the entry with the index where one moves onto an address watched by address", () => {
-    // Watched by address first, then the index moves onto it: the index's entry stays, so it
-    // keeps following its index.
-    expect(
-      movedWatched(
-        [
-          { address: "0x504new", index: undefined },
-          { address: "0x504old", index: 504 },
-        ],
-        new Map([[504, "0x504new"]]),
-      ),
-    ).toEqual([{ address: "0x504new", index: 504 }]);
-    // Two by address at one place keep the first.
-    expect(
-      movedWatched(
-        [
-          { address: "0xabc", index: undefined },
-          { address: "0xabc", index: undefined },
-        ],
-        new Map(),
-      ),
-    ).toEqual([{ address: "0xabc", index: undefined }]);
-  });
-});
-
 describe("withWatched", () => {
   type Watch = { address: string; index: number | undefined };
   const byAddress: Watch = { address: "0x504", index: undefined };
@@ -264,5 +117,70 @@ describe("withWatched", () => {
     expect(withWatched(indexed, byAddress)).toBe(indexed);
     const addressed = [byAddress];
     expect(withWatched(addressed, byAddress)).toBe(addressed);
+  });
+});
+
+describe("mergeReplacementKeys", () => {
+  const key = (seed: string, createdAt: number): ReplacementKey => ({
+    address: "0x" + "05".repeat(32),
+    scheme: "SLH-BLAKE2s-128s",
+    seed,
+    createdAt,
+  });
+
+  it("keeps every seed once, oldest first, whichever tab holds it", () => {
+    const first = key("0x0a", 1);
+    const second = key("0x0b", 2);
+    expect(mergeReplacementKeys([second], [first])).toEqual([first, second]);
+    expect(mergeReplacementKeys([first, second], [second])).toEqual([first, second]);
+    expect(mergeReplacementKeys([], [])).toEqual([]);
+  });
+
+  it("keeps a refused key refused, though another tab still holds it unmarked, and never offers it", () => {
+    const first = key("0x0a", 1);
+    const refused = { ...first, refused: true as const };
+    expect(mergeReplacementKeys([refused], [first])).toEqual([refused]);
+    expect(mergeReplacementKeys([first], [refused])).toEqual([refused]);
+    const second = key("0x0b", 2);
+    expect(usableReplacementKeys(mergeReplacementKeys([refused], [first, second]))).toEqual([second]);
+  });
+});
+
+describe("withSender", () => {
+  it("names the account a recovery key signs for, and leaves a key's own account's request as it is", () => {
+    const request = { nonce: 1 };
+    expect(withSender({ sender: "0x05" }, request)).toEqual({ nonce: 1, sender: "0x05" });
+    expect(withSender({}, request)).toBe(request);
+  });
+});
+
+describe("withImportedAccounts", () => {
+  const account = (label: string, seed: string, createdAt: number) => ({
+    label, scheme: "SLH-BLAKE2s-128s", seed, address: "0x" + seed.slice(2, 4).repeat(32), createdAt,
+  });
+
+  it("adds the accounts it lacks, keeps those it holds, and relabels one whose label is taken", () => {
+    const mine = account("My account 1", "0x0a", 1);
+    const sameSeed = { ...mine, label: "Alice" };
+    const clash = account("My account 1", "0x0b", 2);
+    const named = account("Bob", "0x0c", 3);
+    expect(withImportedAccounts([mine], [sameSeed, clash, named])).toEqual([mine, { ...clash, label: "My account 2" }, named]);
+    expect(withImportedAccounts([mine], [])).toEqual([mine]);
+    // An imported account older than the held ones comes first.
+    const older = account("Carol", "0x0d", 0);
+    expect(withImportedAccounts([mine], [older])).toEqual([older, mine]);
+  });
+});
+
+describe("withImportedKeys", () => {
+  const key = (seed: string, createdAt: number): ReplacementKey => ({
+    address: "0x" + "05".repeat(32), scheme: "SLH-BLAKE2s-128s", seed, createdAt,
+  });
+
+  it("adds the keys of seeds it lacks, and keeps a held key as it is whatever the file says of its seed", () => {
+    const held = key("0x0a", 1);
+    const marked = { ...held, address: "0x" + "06".repeat(32), refused: true as const };
+    const fresh = { ...key("0x0b", 2), refused: true as const };
+    expect(withImportedKeys([held], [marked, fresh])).toEqual([held, fresh]);
   });
 });

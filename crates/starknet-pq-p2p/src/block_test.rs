@@ -1,6 +1,6 @@
 use crate::hash::TxHash;
-use ledger_core::decode_exact;
 use proptest::prelude::*;
+use starknet_pq_ledger_core::decode_exact;
 use starknet_pq_pow::compact_target::CompactTarget;
 
 use super::test_support::{aux_pow, aux_pow_with_extra_nonce, header, with_aux_pow};
@@ -14,9 +14,8 @@ fn header_encoding_has_fixed_size_and_hash_covers_every_field() {
     assert_eq!(base.encode().len(), BlockHeader::ENCODED_BYTES);
     assert_eq!(decode_exact::<BlockHeader>(&base.encode()), Ok(base));
     let variants = [
-        BlockHeader { gas: 1, ..base },
         BlockHeader {
-            base_price: 2,
+            gas_used: GasAmount(1),
             ..base
         },
         BlockHeader {
@@ -40,6 +39,10 @@ fn header_encoding_has_fixed_size_and_hash_covers_every_field() {
             ..base
         },
         BlockHeader {
+            height: Height(2),
+            ..base
+        },
+        BlockHeader {
             reward_address: Address::from([1; 32]),
             ..base
         },
@@ -53,10 +56,10 @@ fn header_encoding_has_fixed_size_and_hash_covers_every_field() {
 fn test_header_encoding_and_hash_are_pinned_to_exact_bytes() {
     let block_header = BlockHeader {
         parent_hash: BlockHash::from([0x11; 32]),
+        height: Height(0x3132_3334_3536_3738),
         tx_list_commitment: Digest([0x22; 32]),
         release_commitment: Digest([0x33; 32]),
-        gas: 0x0102_0304_0506_0708,
-        base_price: 0x1112_1314_1516_1718,
+        gas_used: GasAmount(0x0102_0304_0506_0708),
         reward_address: Address::from([0x44; 32]),
         timestamp: 0x2122_2324_2526_2728,
         difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
@@ -64,10 +67,10 @@ fn test_header_encoding_and_hash_are_pinned_to_exact_bytes() {
     // Fields in order, integers little-endian.
     let mut expected = Vec::new();
     expected.extend([0x11; 32]);
+    expected.extend([0x38, 0x37, 0x36, 0x35, 0x34, 0x33, 0x32, 0x31]);
     expected.extend([0x22; 32]);
     expected.extend([0x33; 32]);
     expected.extend([0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]);
-    expected.extend([0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11]);
     expected.extend([0x44; 32]);
     expected.extend([0x28, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21]);
     // The compact target as in a Bitcoin header: Bitcoin's genesis block ends its own with
@@ -79,9 +82,9 @@ fn test_header_encoding_and_hash_are_pinned_to_exact_bytes() {
     assert_eq!(
         block_header.hash(),
         BlockHash::from([
-            0x90, 0x2c, 0x23, 0xda, 0xf8, 0x29, 0x39, 0x01, 0x5a, 0xff, 0x92, 0x41, 0x6a, 0xa6,
-            0x1b, 0xe1, 0x13, 0x97, 0x4a, 0x7f, 0x3d, 0x38, 0x09, 0xf4, 0x6d, 0x01, 0xa1, 0x22,
-            0xb1, 0x3c, 0xad, 0xe0
+            0xf1, 0x7a, 0x91, 0xa6, 0xdc, 0x80, 0x81, 0x53, 0x4c, 0x20, 0x4e, 0x3b, 0x05, 0x03,
+            0x13, 0x34, 0xe4, 0x66, 0x4b, 0x27, 0x2c, 0xf9, 0x53, 0x0f, 0x58, 0xf1, 0x76, 0xd5,
+            0x92, 0x38, 0x40, 0x2b
         ])
     );
 }
@@ -91,12 +94,12 @@ fn relayed_block_rejects_more_transactions_than_the_wire_cap() {
     let block_header = header(BlockHash::default(), 0);
     let mut bytes = block_header.encode();
     aux_pow(&block_header).encode_to(&mut bytes);
-    (MAX_TXS_PER_BLOCK_WIRE as u32 + 1).encode_to(&mut bytes);
+    (u32::try_from(MAX_TXS_PER_BLOCK_WIRE).unwrap() + 1).encode_to(&mut bytes);
     assert_eq!(
         decode_exact::<RelayedBlock>(&bytes),
         Err(DecodeError::LengthOverCap {
             type_name: "RelayedBlock.tx_list",
-            len: (MAX_TXS_PER_BLOCK_WIRE + 1) as u64,
+            len: u64::try_from(MAX_TXS_PER_BLOCK_WIRE + 1).unwrap(),
             cap: MAX_TXS_PER_BLOCK_WIRE,
         })
     );
@@ -131,7 +134,7 @@ fn a_header_with_aux_pow_is_the_header_then_the_aux_pow() {
         BlockHeader::ENCODED_BYTES + AuxPow::MAX_ENCODED_BYTES
     );
     // Cut inside the header, and inside the AuxPoW after its coinbase transaction.
-    for len in [0, 155, expected.len() - 1] {
+    for len in [0, BlockHeader::ENCODED_BYTES - 1, expected.len() - 1] {
         assert!(
             matches!(
                 decode_exact::<HeaderWithAuxPow>(&expected[..len]),
@@ -141,7 +144,7 @@ fn a_header_with_aux_pow_is_the_header_then_the_aux_pow() {
         );
     }
     // Cut inside the AuxPoW's coinbase transaction, which gives its own length.
-    for len in [156, 157] {
+    for len in [BlockHeader::ENCODED_BYTES, BlockHeader::ENCODED_BYTES + 1] {
         assert_eq!(
             decode_exact::<HeaderWithAuxPow>(&expected[..len]),
             Err(DecodeError::Invalid {
@@ -205,20 +208,20 @@ proptest! {
     #[test]
     fn test_header_round_trips_with_every_field(
         parent_hash in any::<[u8; 32]>(),
+        height in any::<u64>(),
         tx_list_commitment in any::<[u8; 32]>(),
         release_commitment in any::<[u8; 32]>(),
         gas in any::<u64>(),
-        base_price in any::<u64>(),
         reward_address in any::<[u8; 32]>(),
         timestamp in any::<u64>(),
         difficulty_target in compact_target(),
     ) {
         let block_header = BlockHeader {
             parent_hash: BlockHash::from(parent_hash),
+            height: Height(height),
             tx_list_commitment: Digest(tx_list_commitment),
             release_commitment: Digest(release_commitment),
-            gas,
-            base_price,
+            gas_used: GasAmount(gas),
             reward_address: Address::from(reward_address),
             timestamp,
             difficulty_target,
@@ -238,14 +241,14 @@ proptest! {
             0..8,
         ),
     ) {
-        let block_header = BlockHeader { gas, ..header(BlockHash::default(), salt) };
+        let block_header = BlockHeader { gas_used: GasAmount(gas), ..header(BlockHash::default(), salt) };
         let block = RelayedBlock {
             header: block_header,
             aux_pow: Box::new(aux_pow_with_extra_nonce(&block_header, extra_nonce)),
             tx_list: entries
                 .into_iter()
-                .map(|(tx_id, keys)| TxListEntry {
-                    tx_id: TxHash::from(tx_id),
+                .map(|(tx_hash, keys)| TxListEntry {
+                    tx_hash: TxHash::from(tx_hash),
                     keys,
                 })
                 .collect(),

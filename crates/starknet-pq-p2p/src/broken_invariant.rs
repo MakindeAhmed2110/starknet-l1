@@ -1,9 +1,7 @@
 //! The rules of the state that execution relies on and finds broken.
 
-use ledger_core::{AlertRecordError, ConfigRowError};
-
 pub use crate::delayed_queue_in_block::DelayedQueueError;
-use crate::hash::{Address, TxHash};
+use crate::hash::TxHash;
 
 /// A rule of the state that a row breaks, found while executing a transaction or releasing a
 /// delayed transfer. No transaction causes one and no transaction can avoid one: the node's
@@ -17,23 +15,12 @@ use crate::hash::{Address, TxHash};
 /// can avoid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrokenInvariant {
-    /// The config row of `account` gives no config in force.
-    ConfigRow {
-        account: Address,
-        error: ConfigRowError,
-    },
-    /// The record of `watchtower`, which a config in force names, holds an alert that no
-    /// alert action writes.
-    AlertRecord {
-        watchtower: Address,
-        error: AlertRecordError,
-    },
     /// The queue of delayed transfers refused a write: a broken rule of the queue, or every
     /// sequence number given out ([`DelayedQueueError::SequenceNumbersExhausted`]).
     DelayedQueue(DelayedQueueError),
-    /// The release phase read the delayed transfer `tx_id`, whose sender has no config row: a
+    /// The release phase read the delayed transfer `tx_hash`, whose sender has no policy row: a
     /// transfer waits only once its account has one.
-    DelayedTransferSenderHasNoConfig { tx_id: TxHash },
+    DelayedTransferSenderHasNoPolicy { tx_hash: TxHash },
     /// The amounts of a delayed transfer do not sum to a `u128`: a transfer whose amounts do
     /// not is refused at its request.
     DelayedAmountsOverflow,

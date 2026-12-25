@@ -1,4 +1,4 @@
-//! The producer's main chain as seen from its tip changes: which blocks each switch dropped and
+//! The producer's main chain as seen from its head changes: which blocks each switch dropped and
 //! added, how deep the reorgs went, and whose blocks survived. These are the propagation
 //! figures the design wants from a test network (design §7.1).
 
@@ -9,18 +9,21 @@ use std::collections::hash_map::Entry;
 use starknet_pq_metrics::histogram::Histogram;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::{Address, BlockHash};
-use starknet_pq_p2p::storage::{ChainTip, StoredHeader};
-use starknet_pq_p2p::units::Height;
+use starknet_pq_p2p::storage::{ChainHead, StoredHeader};
+use starknet_pq_p2p::units::{GasAmount, Height};
 
 /// What the watch keeps per main-chain block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainBlock {
     pub hash: BlockHash,
     pub reward_address: Address,
-    /// The header's gas: zero for a block without transactions.
-    pub gas: u64,
+    /// The header's `gas_used`: zero for a block without transactions.
+    pub gas_used: GasAmount,
     /// The header's timestamp, in seconds since the Unix epoch.
     pub timestamp: u64,
+    /// Whether this node stored the block from a proof handed in to it (`submitauxblock`):
+    /// one of its own blocks.
+    pub own: bool,
 }
 
 /// The buckets of [`ChainWatch::block_intervals`], in milliseconds: 1 second to 10 minutes.
@@ -29,16 +32,16 @@ pub const BLOCK_INTERVAL_BOUNDS_MS: &[u64] = &[
     300_000, 600_000,
 ];
 
-/// What one tip change did to the main chain.
+/// What one head change did to the main chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TipSwitch {
+pub struct HeadSwitch {
     pub height: Height,
     /// Blocks of the old main chain no longer on it; zero for a plain extension.
     pub dropped: u64,
     pub added: u64,
 }
 
-/// The tip's ancestry could not be walked back to the known chain.
+/// The head's ancestry could not be walked back to the known chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChainWatchError {
     /// The producer has no stored header for this block.
@@ -74,6 +77,7 @@ pub struct ChainWatch {
     /// block that joins or leaves, so that reading one does not walk the chain.
     gas_used: u128,
     num_blocks_with_txs: u64,
+    num_own_blocks: u64,
     /// Blocks per reward address. An address with no block on the chain has no entry.
     num_blocks_by: HashMap<Address, u64>,
     num_reorgs: u64,
@@ -87,8 +91,9 @@ impl ChainWatch {
         Self::on_genesis(ChainBlock {
             hash: genesis.hash(),
             reward_address: genesis.reward_address,
-            gas: genesis.gas,
+            gas_used: genesis.gas_used,
             timestamp: genesis.timestamp,
+            own: false,
         })
     }
 
@@ -98,7 +103,7 @@ impl ChainWatch {
     /// # Panics
     ///
     /// If `main_chain` is empty: a chain has at least its genesis block.
-    pub fn from_main_chain(main_chain: Vec<ChainBlock>) -> Self {
+    pub fn from_main_chain(main_chain: impl IntoIterator<Item = ChainBlock>) -> Self {
         let mut blocks = main_chain.into_iter();
         let genesis = blocks.next().expect("a chain has a genesis block");
         let mut chain_watch = Self::on_genesis(genesis);
@@ -113,6 +118,7 @@ impl ChainWatch {
             main_chain: vec![genesis],
             gas_used: 0,
             num_blocks_with_txs: 0,
+            num_own_blocks: 0,
             num_blocks_by: HashMap::new(),
             num_reorgs: 0,
             max_reorg_depth: 0,
@@ -121,30 +127,31 @@ impl ChainWatch {
         }
     }
 
-    /// Walks from `tip` back to the first block already on the watched chain, through
-    /// `header` (the producer's validated headers), and replaces everything above it.
-    /// `tip.height` is the height of `tip.hash`, as in the producer's own tip record. The work
+    /// Walks from `head` back to the first block already on the watched chain, through
+    /// `header` (the producer's validated headers, each with whether it is one of the node's
+    /// own blocks), and replaces everything above it.
+    /// `head.height` is the height of `head.hash`, as in the producer's own head record. The work
     /// is in proportion to the blocks that leave and join, not to the length of the chain.
     ///
     /// # Errors
     ///
     /// A block on the way has no validated header, or the walk ended at another genesis.
-    pub async fn tip_changed<Fut>(
+    pub async fn head_changed<Fut>(
         &mut self,
-        tip: ChainTip,
+        head: ChainHead,
         header: impl Fn(BlockHash) -> Fut,
-    ) -> Result<TipSwitch, ChainWatchError>
+    ) -> Result<HeadSwitch, ChainWatchError>
     where
-        Fut: Future<Output = Option<StoredHeader>>,
+        Fut: Future<Output = Option<(StoredHeader, bool)>>,
     {
         let mut new_blocks = Vec::new();
-        let mut current = tip.hash;
-        let mut current_height = tip.height;
+        let mut current = head.hash;
+        let mut current_height = head.height;
         let fork_height = loop {
             if let Some(height) = self.index_at(current, current_height) {
                 break height;
             }
-            let Some(stored) = header(current).await else {
+            let Some((stored, own)) = header(current).await else {
                 return Err(ChainWatchError::MissingHeader(current));
             };
             if stored.height == Height::GENESIS {
@@ -153,8 +160,9 @@ impl ChainWatch {
             new_blocks.push(ChainBlock {
                 hash: current,
                 reward_address: stored.header.reward_address,
-                gas: stored.header.gas,
+                gas_used: stored.header.gas_used,
                 timestamp: stored.header.timestamp,
+                own,
             });
             current = stored.header.parent_hash;
             current_height = stored
@@ -174,7 +182,7 @@ impl ChainWatch {
             // The genesis timestamp is a constant of the network, not when mining began: the
             // gap to the first block says nothing about the block interval.
             if self.height() > Height::GENESIS {
-                let parent_timestamp = self.tip().timestamp;
+                let parent_timestamp = self.head().timestamp;
                 let interval_secs = block.timestamp.saturating_sub(parent_timestamp);
                 self.block_intervals
                     .observe_ms(interval_secs.saturating_mul(1_000));
@@ -187,7 +195,7 @@ impl ChainWatch {
             self.max_reorg_depth = self.max_reorg_depth.max(dropped);
             self.blocks_dropped += dropped;
         }
-        Ok(TipSwitch {
+        Ok(HeadSwitch {
             height: self.height(),
             dropped,
             added: u64::try_from(added).expect("a chain length fits in a u64"),
@@ -215,9 +223,12 @@ impl ChainWatch {
 
     /// Puts `block` on top of the chain and counts it in the totals.
     fn push(&mut self, block: ChainBlock) {
-        self.gas_used += u128::from(block.gas);
-        if block.gas > 0 {
+        self.gas_used += u128::from(block.gas_used.0);
+        if block.gas_used > GasAmount(0) {
             self.num_blocks_with_txs += 1;
+        }
+        if block.own {
+            self.num_own_blocks += 1;
         }
         *self.num_blocks_by.entry(block.reward_address).or_insert(0) += 1;
         self.main_chain.push(block);
@@ -225,9 +236,12 @@ impl ChainWatch {
 
     /// Takes `block`, which has just left the chain, out of the totals.
     fn remove_from_totals(&mut self, block: &ChainBlock) {
-        self.gas_used -= u128::from(block.gas);
-        if block.gas > 0 {
+        self.gas_used -= u128::from(block.gas_used.0);
+        if block.gas_used > GasAmount(0) {
             self.num_blocks_with_txs -= 1;
+        }
+        if block.own {
+            self.num_own_blocks -= 1;
         }
         if let Entry::Occupied(mut num_blocks) = self.num_blocks_by.entry(block.reward_address) {
             *num_blocks.get_mut() -= 1;
@@ -241,7 +255,7 @@ impl ChainWatch {
         Height(u64::try_from(self.main_chain.len() - 1).expect("a chain length fits in a u64"))
     }
 
-    pub fn tip(&self) -> ChainBlock {
+    pub fn head(&self) -> ChainBlock {
         *self
             .main_chain
             .last()
@@ -263,11 +277,22 @@ impl ChainWatch {
         num_blocks
     }
 
+    /// Main-chain blocks this node stored from proofs handed in to it, as far as it remembers
+    /// (`Node::is_own_block`): none of those from before it started.
+    pub fn own_blocks(&self) -> u64 {
+        debug_assert_eq!(
+            self.num_own_blocks,
+            self.count(|block| block.own),
+            "the count kept of own blocks is the count on the chain",
+        );
+        self.num_own_blocks
+    }
+
     /// Main-chain blocks with at least one transaction.
     pub fn blocks_with_txs(&self) -> u64 {
         debug_assert_eq!(
             self.num_blocks_with_txs,
-            self.count(|block| block.gas > 0),
+            self.count(|block| block.gas_used > GasAmount(0)),
             "the count kept of blocks with transactions is the count on the chain",
         );
         self.num_blocks_with_txs
@@ -279,7 +304,7 @@ impl ChainWatch {
             self.gas_used,
             self.main_chain[1..]
                 .iter()
-                .map(|block| u128::from(block.gas))
+                .map(|block| u128::from(block.gas_used.0))
                 .sum::<u128>(),
             "the gas kept is the gas of the chain's blocks",
         );

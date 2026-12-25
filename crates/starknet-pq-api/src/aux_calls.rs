@@ -13,12 +13,15 @@
 
 use std::sync::Arc;
 
-use ledger_core::UNIT_DECIMALS;
 use serde_json::{Value, json};
+use starknet_pq_ledger_core::UNIT_DECIMALS;
 use starknet_pq_net::service::NodeHandle;
-use starknet_pq_p2p::hash::{Address, BlockHash, DIGEST_LEN, Digest};
+use starknet_pq_p2p::hash::{Address, BlockHash, DIGEST_BYTES, Digest};
 use starknet_pq_p2p::node::{AddressCandidate, AuxProofRefusal, CandidateRefusal};
 use starknet_pq_pow::aux_pow::ChainId;
+use starknet_pq_pow::mining_error_codes::{
+    INVALID_ADDRESS, NO_WORK, TYPE_ERROR, UNDECODABLE_PROOF, UNKNOWN_BLOCK, WRONG_PARAMS,
+};
 use starknet_pq_pow::submitted_aux_pow::MAX_SUBMITTED_AUX_POW_BYTES;
 use tracing::warn;
 
@@ -30,22 +33,6 @@ use crate::mining_call_service::{CallFuture, MiningCalls, method_not_found};
 use crate::mining_counters::{CalledMethod, MiningCounters, SubmissionOutcome};
 use crate::node_build::{NodeBuild, network_info};
 
-/// The call has another number of parameters than its method takes (Bitcoin Core's
-/// `RPC_MISC_ERROR`, which it answers with the method's usage).
-const WRONG_PARAMS: i32 = -1;
-/// A parameter is not a string (`RPC_TYPE_ERROR`).
-const TYPE_ERROR: i32 = -3;
-/// The address is not one (`RPC_INVALID_ADDRESS_OR_KEY`).
-const INVALID_ADDRESS: i32 = -5;
-/// The hash is malformed, or of no candidate this producer holds (`RPC_INVALID_PARAMETER`).
-const UNKNOWN_BLOCK: i32 = -8;
-/// `createauxblock`: the node has no candidate, since it is syncing, produces no blocks, or
-/// its block production is stopped. `submitauxblock`: the node is syncing
-/// (`RPC_CLIENT_IN_INITIAL_DOWNLOAD`).
-const NO_WORK: i32 = -10;
-/// The proof is not hex, or not one proof as pool software serializes it
-/// (`RPC_DESERIALIZATION_ERROR`).
-const UNDECODABLE_PROOF: i32 = -22;
 /// The node could not answer: its service stopped, or an invariant is broken, as by a
 /// candidate that credits more than the answer can say (`RPC_INTERNAL_ERROR`).
 const INTERNAL_ERROR: i32 = -32_603;
@@ -325,7 +312,7 @@ fn aux_block(
 /// [`MAX_SUBMITTED_AUX_POW_BYTES`].
 fn proof_params(params: &[Value]) -> Result<(BlockHash, Vec<u8>), CallError> {
     let [hash, aux_pow] = string_params::<2>(params, "submitauxblock \"hash\" \"auxpow\"")?;
-    let mut hash_bytes: [u8; DIGEST_LEN] = bytes_from_bare_hex(hash, DIGEST_LEN)
+    let mut hash_bytes: [u8; DIGEST_BYTES] = bytes_from_bare_hex(hash, DIGEST_BYTES)
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(|| CallError::new(UNKNOWN_BLOCK, "the hash is not 64 hex digits"))?;
     hash_bytes.reverse();
@@ -341,8 +328,8 @@ fn proof_params(params: &[Value]) -> Result<(BlockHash, Vec<u8>), CallError> {
 
 /// What became of a `submitauxblock` for the candidate `block_hash`, from what the node made
 /// of the proof. The call answers `true` for [`SubmissionOutcome::Stored`], when the block
-/// is the new tip, and `false` for the others: the proof fails, or passes and the block did
-/// not become the tip, which is logged here since the caller is told no reason.
+/// is the new head, and `false` for the others: the proof fails, or passes and the block did
+/// not become the head, which is logged here since the caller is told no reason.
 ///
 /// # Errors
 ///
@@ -360,7 +347,7 @@ fn proof_outcome(
         )),
         Err(AuxProofRefusal::UnknownCandidate) => Err(CallError::new(
             UNKNOWN_BLOCK,
-            "no candidate of this hash on the current tip",
+            "no candidate of this hash on the current head",
         )),
         Err(AuxProofRefusal::Undecodable(error)) => Err(CallError::new(
             UNDECODABLE_PROOF,
@@ -375,7 +362,7 @@ fn proof_outcome(
                 target: "api",
                 %block_hash,
                 ?refusal,
-                "a submitted proof passes, and its block did not become the tip"
+                "a submitted proof passes, and its block did not become the head"
             );
             Ok(if matches!(refusal, AuxProofRefusal::TransactionGone) {
                 SubmissionOutcome::TransactionGone

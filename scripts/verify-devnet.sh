@@ -6,9 +6,9 @@
 # Starts two block producers, a miner on the first one's mining calls and the transaction simulator
 # on localhost, in memory, and checks from the nodes' metrics endpoints and the miner's status lines
 # that the chain grows, the miner's proofs made its blocks and they pay its producer, the
-# simulator's payments are included and its delayed ones wait, both producers are on the same tip,
+# simulator's payments are included and its delayed ones wait, both producers are on the same head,
 # and no process judged a signature or a block invalid; and from the second producer's JSON-RPC API
-# that it answers its health check and names a tip at that height, and that the account the
+# that it answers its health check and names a head at that height, and that the account the
 # simulator has its guardian recover has that recovery pending. A devnet's delays are minutes, so
 # the run sees no delay out: the executor's tests follow delayed transfers to their release, cancel
 # or drop, and a recovery into force. Prints one line per step, so a failure names the step that
@@ -32,12 +32,14 @@ run_secs=$((step_timeout_secs * 6))
 cd "$(dirname "$0")/.."
 # Cargo says where it put the binary: the target directory and a build target (CARGO_TARGET_DIR,
 # CARGO_BUILD_TARGET or a config file) both move it. Compiler messages still go to the terminal.
-build_messages=$(cargo build --release -p starknet-pq-devnet --message-format=json-render-diagnostics)
+build_messages=$(cargo build --release -p starknet-pq-devnet -p starknet-pq-tx-simulator --message-format=json-render-diagnostics)
 node_bin=$(sed -n 's/.*"executable":"\([^"]*spq-devnet\)".*/\1/p' <<<"$build_messages" | tail -n 1)
 miner_bin=$(sed -n 's/.*"executable":"\([^"]*spq-miner\)".*/\1/p' <<<"$build_messages" | tail -n 1)
-for binary in "$node_bin" "$miner_bin"; do
+tx_simulator_bin=$(sed -n 's/.*"executable":"\([^"]*spq-tx-simulator\)".*/\1/p' <<<"$build_messages" | tail -n 1)
+for binary in "$node_bin" "$miner_bin" "$tx_simulator_bin"; do
     if [ ! -x "$binary" ]; then
-        echo "FAIL  the build reported no spq-devnet or no spq-miner binary (got '$node_bin', '$miner_bin')"
+        echo "FAIL  the build reported no spq-devnet, spq-miner or spq-tx-simulator binary" \
+            "(got '$node_bin', '$miner_bin', '$tx_simulator_bin')"
         exit 1
     fi
 done
@@ -56,7 +58,7 @@ trap 'exit 143' TERM
 # about 9 million hashes a second; the difficulty adjustment is off so the pace does not change
 # during the run.
 common=(--network 4242 --difficulty 9000000 --fixed-difficulty --block-interval-secs 1
-    --funded-accounts 16 --status-secs 2 --run-secs "$run_secs")
+    --status-secs 2 --run-secs "$run_secs")
 names=(producer-0 producer-1 tx-simulator miner)
 metrics_ports=("$((base_port + 100))" "$((base_port + 101))" "$((base_port + 199))")
 api_port=$((base_port + 150))
@@ -66,22 +68,23 @@ cookie_file=$log_dir/producer-0.cookie
 # no node and whose figures are read from the status lines it prints.
 num_with_metrics=3
 
-"$node_bin" run --listen "127.0.0.1:$base_port" --producer 1 \
+"$node_bin" run --listen "127.0.0.1:$base_port" \
     --mining-listen "127.0.0.1:$mining_port" --mining-cookie-file "$cookie_file" \
     --metrics-listen "127.0.0.1:${metrics_ports[0]}" "${common[@]}" \
     >"$log_dir/producer-0.log" 2>&1 &
 pids+=($!)
-"$node_bin" run --listen "127.0.0.1:$((base_port + 1))" --producer 2 \
+"$node_bin" run --listen "127.0.0.1:$((base_port + 1))" \
     --peer "127.0.0.1:$base_port" --api-listen "127.0.0.1:$api_port" \
     --metrics-listen "127.0.0.1:${metrics_ports[1]}" "${common[@]}" \
     >"$log_dir/producer-1.log" 2>&1 &
 pids+=($!)
-"$node_bin" tx-simulator --listen "127.0.0.1:$((base_port + 99))" --peer "127.0.0.1:$base_port" \
-    --txs-per-block 4 \
+"$tx_simulator_bin" --listen "127.0.0.1:$((base_port + 99))" --peer "127.0.0.1:$base_port" \
+    --tx-simulator-accounts 16 --txs-per-block 4 \
     --metrics-listen "127.0.0.1:${metrics_ports[2]}" "${common[@]}" \
     >"$log_dir/tx-simulator.log" 2>&1 &
 pids+=($!)
-# The miner reads the cookie once, when it starts: wait for the producer to write it.
+# The miner reads the cookie before every call, so it may start first, but each of its calls
+# fails until the producer writes the cookie: start it once the file is there.
 cookie_deadline=$((SECONDS + step_timeout_secs))
 until [ -s "$cookie_file" ]; do
     if ! kill -0 "${pids[0]}" 2>/dev/null || [ "$SECONDS" -ge "$cookie_deadline" ]; then
@@ -93,7 +96,7 @@ until [ -s "$cookie_file" ]; do
     fi
     sleep 1
 done
-# One thread. Its blocks pay the reward address of the producer it mines on, number 1.
+# One thread. Its blocks pay the reward address numbered 1.
 "$miner_bin" --mining-rpc "http://127.0.0.1:$mining_port/" \
     --mining-cookie-file "$cookie_file" --reward-address "$(printf '%064x' 1)" \
     --threads 1 --status-secs 2 --run-secs "$run_secs" \
@@ -171,8 +174,8 @@ chain_grows() {
 
 # The miner on the mining calls, by the last status line it printed:
 # `miner: hashes H | proofs accepted A refused R failed F | polls failed P`. Every block
-# needed one of its proofs, and none was refused; the blocks pay the first producer's reward
-# address, which the miner named, so that producer counts them as its own.
+# needed one of its proofs, and none was refused; the miner hands them in to the first producer,
+# which counts the blocks it stored from them as its own.
 miner_proofs_accepted() {
     local status accepted refused own_blocks
     status=$(grep '^miner: hashes ' "$log_dir/miner.log" | tail -n 1 || true)
@@ -192,7 +195,7 @@ payments_included() {
     [ "${confirmed:-0}" -ge "$target_confirmed_payments" ]
 }
 
-# Every other funded account's payments wait at least 3 minutes, longer than the run: the
+# Every other worker account's payments wait at least 10 minutes, longer than the run: the
 # transaction simulator saw one included and waiting for its release.
 delayed_payments_wait() {
     local waiting
@@ -201,48 +204,47 @@ delayed_payments_wait() {
     [ "${waiting:-0}" -ge 1 ]
 }
 
-# One funded account has recovery on: at the nonce after setup the transaction simulator sends a
+# One worker account has recovery on: at the nonce after setup the transaction simulator sends a
 # recovery its guardian signs alone, which makes the account's recovery key its one key at its
-# block's time plus 3 minutes, rounded up to the 60-second grid: up to 4 minutes after it. The
-# simulator logs the account's address, the key's hash and the recovery's nonce when it starts. The
+# block's timestamp plus exactly 10 minutes. The
+# simulator logs the account's address, the public key and the recovery's nonce when it starts. The
 # second producer's API shows the account at the nonce past the recovery's, a key other than the
 # recovery key in force, and the recovery pending: a change its guardian signed alone, not due yet.
 recovery_line=""
 recovery_pending() {
-    local address key_hash recovery_nonce account nonce in_force signer_set due
+    local address public_key recovery_nonce account nonce in_force proposed triplet_index
     [ -n "$recovery_line" ] \
         || recovery_line=$(grep 'the transaction simulator recovers this account' \
             "$log_dir/tx-simulator.log" || true)
     address=$(printf '%s' "$recovery_line" | sed -n 's/.* address=\([0-9a-f]*\).*/\1/p')
-    key_hash=$(printf '%s' "$recovery_line" | sed -n 's/.* recovery_key_hash=\([0-9a-f]*\).*/\1/p')
+    public_key=$(printf '%s' "$recovery_line" | sed -n 's/.* recovery_public_key=\([0-9a-f]*\).*/\1/p')
     recovery_nonce=$(printf '%s' "$recovery_line" | sed -n 's/.* nonce=\([0-9][0-9]*\).*/\1/p')
-    if [ -z "$address" ] || [ -z "$key_hash" ] || [ -z "$recovery_nonce" ]; then
+    if [ -z "$address" ] || [ -z "$public_key" ] || [ -z "$recovery_nonce" ]; then
         seen="the transaction simulator logged no account it recovers"
         return 1
     fi
     account=$(curl --silent --max-time 2 --noproxy '*' --header 'Content-Type: application/json' \
         --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"spq_getAccount\",\"params\":{\"address\":\"0x$address\"}}" \
         "http://127.0.0.1:$api_port/v0" || true)
-    nonce=$(printf '%s' "$account" | grep -o '"nonce":[0-9]*' | head -n 1 | cut -d: -f2 || true)
-    in_force=$(printf '%s' "$account" | sed -n 's/.*"in_force":{"key_hashes":\[\([^]]*\)\].*/\1/p')
-    signer_set=$(printf '%s' "$account" | sed -n 's/.*"signer_set":"\([a-z]*\)".*/\1/p')
-    due=$(printf '%s' "$account" | sed -n 's/.*"due":\([a-z]*\).*/\1/p')
-    seen="account 0x$address, recovery key 0x$key_hash at nonce $recovery_nonce: nonce=${nonce:-?}"
-    seen+=" keys in force=${in_force:-?} last change signed by ${signer_set:-none} due=${due:-?}"
-    [ -n "$in_force" ] && [ "$in_force" != "\"0x$key_hash\"" ] && [ "$signer_set" = guardian ] \
-        && [ "$due" = false ] && [ "${nonce:-0}" -eq $((recovery_nonce + 1)) ]
+    nonce=$(printf '%s' "$account" | grep -o '"nonce":"[0-9]*"' | head -n 1 | cut -d'"' -f4 || true)
+    in_force=$(printf '%s' "$account" | sed -n 's/.*"in_force":{"keys":\[\[{"scheme":"[a-z0-9_]*","public_key":"0x\([0-9a-f]*\)".*/\1/p')
+    proposed=$(printf '%s' "$account" | sed -n 's/.*"proposed_policy":{"keys":\[\[{"scheme":"[a-z0-9_]*","public_key":"0x\([0-9a-f]*\)".*/\1/p')
+    triplet_index=$(printf '%s' "$account" | sed -n 's/.*"pending_change":{"triplet_index":\([0-9]*\).*/\1/p')
+    seen="account 0x$address, recovery at nonce $recovery_nonce, nonce=$nonce, pending triplet=$triplet_index"
+    [ -n "$in_force" ] && [ "$in_force" != "$public_key" ] && [ "$proposed" = "$public_key" ] \
+        && [ "$triplet_index" = 1 ] && [ "$nonce" = "$((recovery_nonce + 1))" ]
 }
 
-# Two samples of one producer are not atomic, so the tip is read as (height, hash prefix) and
+# Two samples of one producer are not atomic, so the head is read as (height, hash prefix) and
 # compared only when both producers report the same height.
 producers_agree() {
-    local height_0 height_1 tip_0 tip_1
+    local height_0 height_1 head_0 head_1
     height_0=$(metric 0 spq_chain_height)
-    tip_0=$(metric 0 spq_chain_tip_hash_prefix)
+    head_0=$(metric 0 spq_chain_head_hash_prefix)
     height_1=$(metric 1 spq_chain_height)
-    tip_1=$(metric 1 spq_chain_tip_hash_prefix)
-    seen="producer-0 height=${height_0:-?} tip=${tip_0:-?}, producer-1 height=${height_1:-?} tip=${tip_1:-?}"
-    [ -n "$tip_0" ] && [ "$height_0" = "$height_1" ] && [ "$tip_0" = "$tip_1" ]
+    head_1=$(metric 1 spq_chain_head_hash_prefix)
+    seen="producer-0 height=${height_0:-?} head=${head_0:-?}, producer-1 height=${height_1:-?} head=${head_1:-?}"
+    [ -n "$head_0" ] && [ "$height_0" = "$height_1" ] && [ "$head_0" = "$head_1" ]
 }
 
 nothing_invalid() {
@@ -264,30 +266,30 @@ nothing_invalid() {
     [ "$total" -eq 0 ]
 }
 
-# The second producer's API: the health check passes, and spq_getTip names a tip at the target
+# The second producer's API: the health check passes, and spq_getHead names a head at the target
 # height or above.
 api_answers() {
-    local health tip height
+    local health head height
     health=$(curl --silent --max-time 2 --noproxy '*' --output /dev/null \
         --write-out '%{http_code}' "http://127.0.0.1:$api_port/health" || true)
-    tip=$(curl --silent --max-time 2 --noproxy '*' --header 'Content-Type: application/json' \
-        --data '{"jsonrpc":"2.0","id":1,"method":"spq_getTip"}' \
+    head=$(curl --silent --max-time 2 --noproxy '*' --header 'Content-Type: application/json' \
+        --data '{"jsonrpc":"2.0","id":1,"method":"spq_getHead"}' \
         "http://127.0.0.1:$api_port/v0" || true)
-    height=$(printf '%s' "$tip" | sed -n 's/.*"height":\([0-9][0-9]*\).*/\1/p')
-    seen="health check: HTTP ${health:-no answer}; spq_getTip: ${tip:-no answer}"
+    height=$(printf '%s' "$head" | sed -n 's/.*"height":"\([0-9][0-9]*\)".*/\1/p')
+    seen="health check: HTTP ${health:-no answer}; spq_getHead: ${head:-no answer}"
     [ "$health" = 200 ] && [ -n "$height" ] && [ "$height" -ge "$target_height" ]
 }
 
 step "every process answers on its metrics endpoint" all_answer
 step "the chain reaches height $target_height on every process" chain_grows
-step "the second producer's API passes its health check and names the tip" api_answers
+step "the second producer's API passes its health check and names the head" api_answers
 step "the miner's proofs were accepted for the chain's blocks, which pay its producer" \
     miner_proofs_accepted
 step "the transaction simulator's payments are included in blocks" payments_included
 step "the transaction simulator's delayed payments wait for their release" delayed_payments_wait
 step "the transaction simulator's recovery is pending, signed by the guardian, and its key not yet in force" \
     recovery_pending
-step "both producers are on the same tip" producers_agree
+step "both producers are on the same head" producers_agree
 step "no signature or block was judged invalid" nothing_invalid
 
 rm -rf "$log_dir"

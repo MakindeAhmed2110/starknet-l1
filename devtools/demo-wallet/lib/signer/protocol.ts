@@ -1,7 +1,7 @@
 /**
- * The messages between the page and the signer worker, which runs `ledger_core` compiled to
- * WebAssembly off the main thread: an SLH-BLAKE2s-128s signature takes about a quarter of a
- * second, too long to block the page.
+ * The messages between the page and the signer worker, which runs `starknet-pq-ledger-core`
+ * compiled to WebAssembly off the main thread: an SLH-BLAKE2s-128s signature takes about a quarter
+ * of a second, too long to block the page.
  */
 
 import type { KeyRef } from "../accounts";
@@ -13,28 +13,30 @@ export interface TransferRequest {
   /** The nonce the sender is at. */
   nonce: number;
   price: string;
-  priority: string;
   transfers: { recipient: string; amount: string }[];
-  /**
-   * Whether a transfer may move nothing; absent means no. The node never includes such a
-   * transaction, so the wallet sets it only to send one on purpose, with its checks off.
-   */
+  /** Exercise the node's rejection of a zero amount with checks off. */
   allowZeroAmounts?: boolean;
+  /** Exercise node rejection with checks off. */
+  allowSelfTransfer?: boolean;
+  /** The transaction's metadata, `0x` and 64 hex digits; absent for none. */
+  metadata?: string;
 }
 
-/** Who signs an action, as the node API names it. */
-export type SignerSetName = "owner" | "both" | "guardian";
+/** Which roles sign: the owner's keys, the owner's and the guardian's, or the guardian's alone. */
+export type SigningMode = "owner" | "both" | "guardian";
 
 /** What an action does (the signer crate's `ActionKindRequest`). */
 export type ActionKindRequest =
   | {
       kind: "transfers";
+      tripletIndex: number;
       transfers: { recipient: string; amount: string }[];
-      /** Whether a transfer may move nothing; absent means no. */
+      /** Exercise the node's rejection of a zero amount with checks off. */
       allowZeroAmounts?: boolean;
+      allowSelfTransfer?: boolean;
     }
-  | { kind: "changeDefinition"; change: Partial<ChangeView> }
-  /** Sets the sender's alert level, 0 to 3: what a watchtower sends. */
+  | { kind: "changePolicy"; tripletIndex: number; proposedPolicy: PolicyView }
+  /** Sets the sender's alert level, 0 or 3 to 9: what a watchtower sends. */
   | { kind: "alert"; level: number };
 
 /** What the wallet asks an account to do (the signer crate's `ActionRequest`). */
@@ -43,47 +45,50 @@ export interface ActionRequest {
   /** The sender's nonce. */
   nonce: number;
   price: string;
-  priority: string;
-  signerSet: SignerSetName;
+  signingMode: SigningMode;
   /**
    * The account that sends; absent for the key's own account. A recovery, which the guardian
    * signs alone, names the account it recovers.
    */
   sender?: string;
   action: ActionKindRequest;
+  /** The transaction's metadata, `0x` and 64 hex digits; absent for none. */
+  metadata?: string;
 }
 
 /** What an action's gas depends on beyond its body (the signer crate's `PreviewContext`). */
 export interface PreviewContext {
-  /** The sender's config in force; defaults to the initial policy for the signing account. */
-  definition?: DefinitionView;
-  /** The guardian's own config in force: needed when the guardian signs. */
-  guardianDefinition?: DefinitionView;
+  /** The sender's policy in force; defaults to the initial policy for the signing account. */
+  policy?: PolicyView;
   /** The recipients with no account record yet: each costs gas to create. */
   newRecipients?: string[];
   /**
    * Whether the transfers wait, and pay for their row of the queue: the account's transfer delay
-   * or an active alert of one of its watchtowers. Absent: whether its definition has a transfer
+   * or an active alert of one of its watchtowers. Absent: whether its policy has a transfer
    * delay.
    */
   waits?: boolean;
-  basePrice: string;
   balance: string;
+  /** How many owner keys sign, 1 to 12; absent for one. Counted only when the owner signs. */
+  numOwnerSignatures?: number;
+  /** How many guardian keys sign, 1 to 6; absent for one. Counted only when the guardian signs. */
+  numGuardianSignatures?: number;
 }
 
 /**
- * The action of `request`: a payment from the key's own account, signed by `signerSet`, the
- * owner alone or, on an account with a guardian, the owner and the guardian.
+ * Build a payment under the selected transfer rule. Guardian-only payments also need a sender.
  */
-export function paymentAction(request: TransferRequest, signerSet: SignerSetName = "owner"): ActionRequest {
-  const { transfers, allowZeroAmounts, ...rest } = request;
+export function paymentAction(request: TransferRequest, signingMode: SigningMode = "owner", tripletIndex = 0): ActionRequest {
+  const { transfers, allowZeroAmounts, allowSelfTransfer, ...rest } = request;
   return {
     ...rest,
-    signerSet,
+    signingMode,
     action: {
       kind: "transfers",
+      tripletIndex,
       transfers,
       ...(allowZeroAmounts === undefined ? {} : { allowZeroAmounts }),
+      ...(allowSelfTransfer === undefined ? {} : { allowSelfTransfer }),
     },
   };
 }
@@ -96,7 +101,8 @@ export interface KeyInfo {
   scheme: string;
   /** The requested guardian for a funded account. */
   guardian: string | null;
-  setup: ChangeView | null;
+  setup: PolicyView | null;
+  keySlot: KeySlot;
   /** How long deriving the key took, in milliseconds; 0 when the worker already held it. */
   loadMs: number;
 }
@@ -107,8 +113,14 @@ export interface SignedAction {
   raw: string;
   bodyBytes: number;
   transactionBytes: number;
-  /** How long the signature took, in milliseconds. */
+  /** How long the signatures took together, in milliseconds. */
   signingMs: number;
+}
+
+/** The keys that sign an action, by role. A role the signing mode leaves out has none. */
+export interface SigningKeys {
+  owners: KeyRef[];
+  guardians: KeyRef[];
 }
 
 /** What an action costs (the signer crate's `ActionPreview`). */
@@ -120,14 +132,12 @@ export interface ActionPreview {
   gas: number;
   /** The least gas any state charges. */
   leastGas: number;
-  /** The most gas any state charges, at the signatures the signer set counts. */
+  /** The most gas any state charges for this signature count. */
   maxGas: number;
   /** The sum of the amounts; "0" for an action that is not one of transfers. */
   totalAmount: string;
   maxFee: string;
-  feeAtBasePrice: string | null;
-  burnedAtBasePrice: string | null;
-  tipAtBasePrice: string | null;
+  estimatedFee: string;
   balanceAfter: string | null;
 }
 
@@ -141,63 +151,52 @@ export type TransferPreview = ActionPreview;
 export interface SignerView {
   scheme: string;
   publicKey: string;
-  /** The key's hash: what an account's definition lists. */
+  /** The account address derived from this key. */
   keyHash: string;
   signatureBytes: number;
 }
 
-/**
- * A definition's fields (the signer crate's `DefinitionView`): the keys and their threshold, the
- * three delays, the watchtowers and the guardian.
- */
-export interface DefinitionView {
-  keyHashes: string[];
-  threshold: number;
-  /** How long a transfer waits, in seconds; 0 for none. */
-  transferDelaySeconds: number;
-  /** How long a change the owner alone signs waits, in seconds. */
-  ownerDelaySeconds: number;
-  /** How long a change the guardian alone signs waits, in seconds; `null` for never. */
-  recoveryDelaySeconds: number | null;
-  watchtowers: string[];
-  guardian: string | null;
+export interface KeySlot {
+  schemeType: number;
+  publicKey: string;
 }
 
-/**
- * The fields a definition change sets (the signer crate's `ChangeView`); `null` is a field it
- * leaves as it is.
- */
-export interface ChangeView {
-  keyHashes: string[] | null;
-  threshold: number | null;
-  transferDelaySeconds: number | null;
-  ownerDelaySeconds: number | null;
-  /** The recovery delay it sets: `{ after: seconds }`, or `"never"`, which turns recovery off. */
-  recoveryDelay: { after: number } | "never" | null;
-  watchtowers: string[] | null;
-  /** What it does to the guardian: `{ set: address }`, or `"clear"`. */
-  guardian: { set: string } | "clear" | null;
+export interface Triplet {
+  guardianRequired: boolean;
+  ownerThreshold: number;
+  delay: number;
+}
+
+export interface PolicyView {
+  keys: { slots: KeySlot[] }[];
+  transferTriplets: Triplet[];
+  changePolicyTriplets: Triplet[];
+  guardian: string | null;
+  watchers: string[];
+  thresholdAsGuardian: number | null;
+  thresholdAsWatcher: number | null;
 }
 
 /** A decoded action (the signer crate's `TransactionView`); `null` is what its action does not carry. */
 export interface TransactionView {
   hash: string;
   version: number;
-  network: number;
   sender: string;
   nonce: number;
   price: string;
-  priority: string;
   /** Who signs: `owner`, `both` (the owner and the guardian) or `guardian`. */
-  signerSet: "owner" | "both" | "guardian";
-  action: "transfers" | "change_definition" | "alert";
+  tripletIndex: number | null;
+  action: "transfer" | "change_policy" | "alert";
   transfers: { recipient: string; amount: string }[];
-  change: ChangeView | null;
-  /** The level an alert sets, 0 to 3. */
+  proposedPolicy: PolicyView | null;
+  /** Delay tag for an alert. Zero clears it and tags 3 through 9 set a positive level. */
   alertLevel: number | null;
-  /** The owner's signature; null for a recovery, which the guardian signs alone. */
-  owner: SignerView | null;
-  custody: SignerView | null;
+  /** The body's metadata, 32 bytes as `0x` hex; null for none. */
+  metadata: string | null;
+  /** The owner keys' signatures; none for a recovery, which the guardian signs alone. */
+  senderSigners: SignerView[];
+  /** The guardian keys' signatures; none when the rule asks no guardian. */
+  guardianSigners: SignerView[];
   /** Whether the signatures are good as far as the transaction alone says. */
   signaturesVerify: boolean;
   bodyBytes: number;
@@ -209,13 +208,21 @@ export type SignerRequest =
   | {
       id: number;
       op: "signAction";
+      /** The key whose account sends when the request names no sender. */
       key: KeyRef;
       request: ActionRequest;
-      /** The guardian's key, which signs beside the owner's for the signer set `both`. */
-      guardian?: KeyRef;
+      signers: SigningKeys;
+      /**
+       * A transaction a guardian in another wallet signed, which the page checked against
+       * `request`: the owner keys add their signatures to it.
+       */
+      approval?: string;
     }
+  | { id: number; op: "unsignedAction"; key: KeyRef; request: ActionRequest }
+  | { id: number; op: "encodeInvalidPolicy"; request: ActionRequest }
+  | { id: number; op: "checkPolicy"; policy: PolicyView }
   | { id: number; op: "previewAction"; key: KeyRef; request: ActionRequest; context: PreviewContext }
-  | { id: number; op: "decodeTransaction"; raw: string }
+  | { id: number; op: "decodeTransaction"; raw: string; network: number }
   | { id: number; op: "seedLength"; scheme: string }
   | { id: number; op: "blockGasLimit" };
 

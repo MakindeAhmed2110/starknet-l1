@@ -22,6 +22,12 @@
   accepted, and the first past it gets the typed error and changes nothing. A broken invariant
   is tested on a state seeded to break it, asserting the typed error. No test pins a substitute
   value for an input the code calls impossible.
+- Use the smallest fixture that reproduces the behavior. Keep the steps that make a regression
+  observable, including any required setup and failure checks.
+- Name a test for the condition and expected outcome. For example,
+  `rejects_truncated_header` distinguishes a short header from other decoding failures.
+- Assert only what the fixture guarantees. If a test needs a record, seed it explicitly and
+  check the exact result. An empty result must never let the assertions pass without running.
 - Assertions must check exact values. `assert_ne!` or "is not empty" gives false confidence.
 - For serialization and encoding, add round-trip tests, ideally property-based.
 
@@ -34,13 +40,13 @@ they apply.
   library look for a counterexample. The properties this ledger has:
   - round trip: decoding an encoding gives back the value, and every other byte string is
     rejected or decodes to a value that encodes to the same bytes;
-  - invariants: executing a block changes the total supply by exactly the reward minus the
-    burned fees; a nonce never decreases; a valid block has no transaction that fails;
+  - invariants: executing a block changes the total supply by exactly the block subsidy; a nonce never decreases; a valid block has no transaction that fails;
   - undo: applying a block and undoing it leaves the state exactly as it was.
 - **Differential tests**: run two implementations of one thing on the same generated inputs and
   compare. Where this repo has two: a signature scheme of ours against the dependency's or the
   circuit's, and the in-memory `Storage` against the one on disk.
-- **Flows on the running system**: `crates/starknet-pq-devnet/tests` and the `verify` skill
+- **Flows on the running system**: `crates/starknet-pq-devnet/tests`,
+  `crates/starknet-pq-tx-simulator/tests` and the `verify` skill
   (`.claude/skills/verify/SKILL.md`). A unit test can pass while the node is broken.
 
 ## Flaky and slow tests
@@ -59,8 +65,9 @@ they apply.
 
 - A module's own tests live in `src/<module>_test.rs`, next to `src/<module>.rs`, wired with
   `#[cfg(test)] #[path = "<module>_test.rs"] mod <module>_test;`. They may use private items.
+  CI checks this (`.github/scripts/test_modules.py`), outside `third_party/`.
 - `tests/` holds only flows run through the public API, each file named after the flow it drives
   (`three_producers.rs`, `restart_on_disk.rs`), never after a module, so no module has tests in
   two places.
 - A test double stays in the test that uses it; fake accounts and signed transactions live in
-  `fakes`.
+  `starknet-pq-test-utils`.

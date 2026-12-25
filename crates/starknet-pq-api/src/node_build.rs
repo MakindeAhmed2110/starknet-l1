@@ -16,12 +16,9 @@ use core::fmt;
 use serde_json::{Value, json};
 use starknet_pq_p2p::peer::PeerCounts;
 use starknet_pq_p2p::units::ProtocolVersion;
+use starknet_pq_pow::mining_error_codes::WRONG_PARAMS;
 
 use crate::mining_call::CallError;
-
-/// The call has parameters, and `getnetworkinfo` takes none (Bitcoin Core's
-/// `RPC_MISC_ERROR`, which it answers with the method's usage).
-const WRONG_PARAMS: i32 = -1;
 
 /// The usage line of `getnetworkinfo`.
 pub const GET_NETWORK_INFO_USAGE: &str = "getnetworkinfo";
@@ -37,32 +34,6 @@ pub struct NodeBuild {
     subversion: String,
     protocol_version: ProtocolVersion,
 }
-
-/// Why a version is no [`NodeBuild`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NodeBuildError {
-    /// The minor or the patch number is above [`MAX_VERSION_PART`], or the major number is
-    /// too large for the one number the answer gives the version as.
-    VersionOutOfRange { major: u32, minor: u32, patch: u32 },
-}
-
-impl fmt::Display for NodeBuildError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::VersionOutOfRange {
-                major,
-                minor,
-                patch,
-            } => write!(
-                formatter,
-                "the version {major}.{minor}.{patch} is not written as one number: a minor or \
-                 patch number is above {MAX_VERSION_PART}, or the major number is too large"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for NodeBuildError {}
 
 impl NodeBuild {
     /// The build named `name` at the version `major.minor.patch`, whose node speaks
@@ -101,6 +72,32 @@ impl NodeBuild {
         })
     }
 }
+
+/// Why a version is no [`NodeBuild`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeBuildError {
+    /// The minor or the patch number is above [`MAX_VERSION_PART`], or the major number is
+    /// too large for the one number the answer gives the version as.
+    VersionOutOfRange { major: u32, minor: u32, patch: u32 },
+}
+
+impl fmt::Display for NodeBuildError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::VersionOutOfRange {
+                major,
+                minor,
+                patch,
+            } => write!(
+                formatter,
+                "the version {major}.{minor}.{patch} is not written as one number: a minor or \
+                 patch number is above {MAX_VERSION_PART}, or the major number is too large"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for NodeBuildError {}
 
 /// The answer to `getnetworkinfo` with `params` by a node of `build` that has `peer_counts`
 /// connections to peers, whether or not their handshake is done, as Bitcoin Core counts its

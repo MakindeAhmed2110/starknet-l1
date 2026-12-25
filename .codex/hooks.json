@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -c 'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:], timeout=1800))' \"$(git rev-parse --show-toplevel)/scripts/pre-push.sh\" --hook || exit 2",
+            "timeout": 1830,
+            "statusMessage": "Pre-push checks, on a command that pushes (scripts/pre-push.sh)"
+          }
+        ]
+      }
+    ]
+  }
+}

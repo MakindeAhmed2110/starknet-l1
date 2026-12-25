@@ -1,10 +1,10 @@
-use ledger_core::{SignatureScheme, SigningKey};
+use starknet_pq_ledger_core::{SignatureScheme, SigningKey};
 
 use super::{SeedKeyError, key_from_seed_hex};
 use crate::hex_bytes::{HexError, to_hex};
 
 #[test]
-fn test_gives_the_key_ledger_core_gives_for_the_same_seed() {
+fn test_gives_the_key_starknet_pq_ledger_core_gives_for_the_same_seed() {
     for scheme in SignatureScheme::ALL {
         let seed = vec![9u8; scheme.seed_bytes()];
         let key = key_from_seed_hex(scheme, &to_hex(&seed)).unwrap();

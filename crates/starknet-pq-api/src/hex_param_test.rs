@@ -1,12 +1,7 @@
 use proptest::prelude::*;
+use starknet_pq_ledger_core::to_prefixed_hex;
 
 use super::*;
-
-#[test]
-fn bytes_are_written_as_0x_and_lowercase_hex() {
-    assert_eq!(to_hex(&[]), "0x");
-    assert_eq!(to_hex(&[0x00, 0x0f, 0xa0, 0xff]), "0x000fa0ff");
-}
 
 #[test]
 fn hex_is_read_only_in_the_form_it_is_written_in() {
@@ -135,14 +130,14 @@ proptest! {
     /// Writing bytes and reading them back gives the bytes.
     #[test]
     fn hex_round_trips(bytes in proptest::collection::vec(any::<u8>(), 0..200)) {
-        prop_assert_eq!(from_hex(&to_hex(&bytes), bytes.len()), Ok(bytes));
+        prop_assert_eq!(from_hex(&to_prefixed_hex(&bytes), bytes.len()), Ok(bytes));
     }
 
     /// Any string that is read encodes back to itself: no two strings name the same bytes.
     #[test]
     fn a_string_that_is_read_is_the_one_that_is_written(text in "(0x)?[0-9a-fA-Fx ]{0,40}") {
         if let Ok(bytes) = from_hex(&text, 64) {
-            prop_assert_eq!(to_hex(&bytes), text);
+            prop_assert_eq!(to_prefixed_hex(&bytes), text);
         }
     }
 }

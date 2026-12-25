@@ -2,46 +2,50 @@
 # the operator's values file (values.example.yaml shows one): nothing here names a real one.
 # Values marked "required" fail the render when left empty.
 
-# The image of each role, {repository, tag}, all required. Today the producer, the miner, the
-# simulator and the API node run the devnet image (`spq-devnet` and `spq-miner`, the root
-# Dockerfile), and the prover and its workers the prover image (prover/Dockerfile).
+# The image of each role, {repository, tag}, all required. The producer, which serves the API
+# too, runs the node image (`spq-devnet`, the root Dockerfile's target `node`), the miner and the
+# simulator the devnet tools image (`spq-miner` and `spq-tx-simulator`, its target
+# `devnet-tools`), and the prover and its workers the prover image (prover/Dockerfile).
 images:
+  # Also the image of the syncer (prover.syncer), a node like the producer.
   producer: {repository: "", tag: ""}
   miner: {repository: "", tag: ""}
   simulator: {repository: "", tag: ""}
-  # Also the image of the syncer (prover.syncer), a node like the API node.
-  api: {repository: "", tag: ""}
   # Required only with prover.enabled.
   prover: {repository: "", tag: ""}
   pullPolicy: IfNotPresent
 
 # The network's parameters, in the ConfigMap every pod reads. They MUST be identical in the
-# values of every cluster of the network: a node with another one is on another chain. A change
-# to id, scheme, blockIntervalSecs, difficulty or fundedAccounts makes another chain, which the
-# volumes of the old one refuse (deploy/k8s/README.md, "Start over").
+# values of every cluster of the network: a node with another one is on another chain.
 network:
-  id: "1"
-  scheme: SLH-BLAKE2s-128s
+  # The network itself is the node's defaults, the testnet's: these values. For a network of
+  # other values set any of them; a change makes another chain, which the volumes of the old
+  # one refuse (deploy/k8s/README.md, "Start over").
+  # id: "1"
+  # scheme: SLH-BLAKE2s-128s
+  # blockIntervalSecs: 20
+  # # Expected hashes per block at the start; the difficulty adjustment corrects it.
+  # difficulty: "36000000"
+  # # Bid bounds in base units per gas. Alerts have no maximum.
+  # minPrice: "10000000000"
+  # maxPrice: "200000000000000"
   # Number of producers in the whole network, one per cluster. Each cluster's producer.number
   # is one of 1 to producers.
   producers: 3
-  blockIntervalSecs: 60
-  # Expected hashes per block at the start; the difficulty adjustment corrects it.
-  difficulty: "36000000"
-  fundedAccounts: 512
   # standard, insecure-test or none. Every node and the prover must agree.
   proofs: standard
-  # Nodes but producer 1 drop the signatures a verified proof covers.
-  replaceSignatures: true
+  # Nodes but producer 1 drop the signatures a verified proof covers, as a node does by
+  # default; false keeps them on every node.
+  # replaceSignatures: false
   statusSecs: 30
 
-# The ports every pod listens on. Identical in every cluster: the producers dial each other on
-# p2p.
+# The ports every pod listens on. Identical in every cluster. The nodes listen for peers, and
+# the producers dial each other, on port 9000.
 ports:
-  p2p: 9000
   metrics: 9464
+  # The miner's metrics, in the producer's pod beside the producer's on `metrics`.
+  minerMetrics: 9465
   api: 9545
-  mining: 9550
   proverWorkers: 9100
 
 # The P2P addresses of the producers in the other clusters, IPv4:port each, such as the
@@ -67,17 +71,11 @@ producer:
     requests: {cpu: "1", memory: 512Mi}
     limits: {memory: 2Gi}
 
-# The mining calls of the producer: a Secret the operator creates beforehand, never values.
-# Its `auth` key is `user:salt$hash` (the producer's --mining-auth), its `cookie` key
-# `user:password` (the miner's credential); deploy/k8s/README.md, "The mining credential".
-mining:
-  # Required.
-  existingSecret: ""
-
+# The miner, a container in the producer's pod that mines on it with the cookie the producer
+# writes; no credential to give.
 miner:
   enabled: true
-  replicas: 1
-  # Hashing threads of each miner; the CPU request should be a core for each.
+  # Hashing threads; the CPU request should be a core for each. More hash rate is more threads.
   threads: 1
   # The address its blocks pay, 64 hex digits. Empty: the reward address of this cluster's
   # producer, its number in 64 hex digits, which the producer counts as its own blocks.
@@ -86,18 +84,14 @@ miner:
     requests: {cpu: "1", memory: 64Mi}
     limits: {memory: 256Mi}
 
-# The transaction simulator, which signs payments between the funded accounts. Run it in ONE
-# cluster of the network only: two sign different transactions for the same accounts and
-# nonces, and refuse each other's.
+# Each simulator derives its own workers from the producer number and pod ordinal.
 simulator:
   enabled: true
-  # Payments per block interval.
-  txsPerBlock: 141
-  # Each account's payments go to one producer.
-  splitAccounts: true
-  # Pay only between the first accounts funded accounts and leave the others to people.
-  # Empty: all of them.
+  # Changes to accounts, targetTps or signingWorkers reach the running simulator through its mounted file.
   accounts: 500
+  targetTps: 2
+  signingWorkers: 1
+  splitAccounts: true
   storage:
     size: 20Gi
     className: ""
@@ -105,16 +99,8 @@ simulator:
     requests: {cpu: "1", memory: 512Mi}
     limits: {memory: 2Gi}
 
-# A node that serves the JSON-RPC API, behind a GKE Ingress.
+# The producer's JSON-RPC API outside the cluster, behind a GKE Ingress.
 api:
-  enabled: true
-  replicas: 1
-  storage:
-    size: 20Gi
-    className: ""
-  resources:
-    requests: {cpu: "1", memory: 512Mi}
-    limits: {memory: 2Gi}
   ingress:
     enabled: true
   # The name of a reserved GLOBAL static IP address of the project, which the Ingress's load
@@ -147,9 +133,13 @@ prover:
   rangesInFlight: ""
   reorgDepth: ""
   workers:
-    # As deploy/k8s/prover: the default 141 payments a minute keep about 3.3 workers busy, and
-    # the fourth catches up after a slow stretch.
+    # At the default 120 payments a minute, about 2.7 workers are busy and the fourth
+    # catches up after a slow stretch. Three simulators target 360 payments a minute
+    # together, keeping about 8 workers busy.
     replicas: 4
+    # Run the workers on spot machines. A worker taken back costs only the range it was
+    # proving, which the prover gives to another; no block waits for a proof.
+    spot: false
     resources:
       # As deploy/k8s/prover: a worker peaks near 93 GiB under the standard format, so it needs a
       # machine of 32 vCPUs and 128 GB to itself.

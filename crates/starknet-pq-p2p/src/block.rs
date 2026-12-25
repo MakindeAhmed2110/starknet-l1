@@ -1,37 +1,38 @@
 //! Block headers and blocks as relayed (design §6.1, §2.0).
 
-use crate::hash::{Address, BlockHash, Digest, DomainTag, ledger_hash};
+use crate::hash::{Address, BlockHash, Digest};
 use crate::tx_list_entry::TxListEntry;
-use ledger_core::{Decode, DecodeError, Encode, Reader, decode_list, encode_list};
+use starknet_pq_ledger_core::domain_tags::BLOCK_HASH_TAG;
+use starknet_pq_ledger_core::hash_encoded;
+use starknet_pq_ledger_core::{
+    Decode, DecodeError, Encode, GasAmount, Height, Reader, decode_list, encode_list,
+};
 use starknet_pq_pow::aux_pow::AuxPow;
 use starknet_pq_pow::compact_target::CompactTarget;
 
-/// Domain tag of the block hash.
-pub const BLOCK_HASH_TAG: DomainTag = DomainTag::new("SNPQ/BLOCK/v0");
-
-/// Most transactions one block may list on the wire. A network's gas limit keeps real blocks
-/// far below it.
-pub const MAX_TXS_PER_BLOCK_WIRE: usize = 16_384;
+/// Largest transaction list on the wire. A network may set a lower block limit.
+pub const MAX_TXS_PER_BLOCK_WIRE: usize = 8_192;
 
 /// A block header (design §6.1). Its proof of work is an [`AuxPow`] that commits to its hash and
-/// travels beside it. There is no state root: of the state it commits only to what the release
-/// phase did with the delayed transfers that were due (`release_commitment`).
+/// travels beside it. The header has no state root. Its `release_commitment` covers only
+/// the final outcomes for delayed transfers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BlockHeader {
     pub parent_hash: BlockHash,
-    /// Merkle root of the block's ordered transaction list, each transaction's ID with the
-    /// hashes of the keys that signed it ([`crate::merkle::tx_list_root`]).
+    /// The number of blocks between this one and genesis, which is at height 0: the parent's
+    /// height plus one (design §6.1). The block hash covers it, so a header states its own
+    /// place in the chain.
+    pub height: Height,
+    /// Merkle root of the block's ordered transaction list, each transaction hash paired
+    /// with its signer-list digest ([`crate::merkle::tx_list_root`]).
     pub tx_list_commitment: Digest,
-    /// Merkle root of what the block's release phase did with each delayed transfer it
-    /// examined, in order ([`crate::release_outcome::release_commitment`]). The body carries
-    /// none of it: every node derives the outcomes, and a block whose field is not what the
-    /// node's own release phase gives is invalid.
+    /// Merkle root of final releases in order ([`crate::release_outcome::release_commitment`]).
+    /// Each node derives them from state and rejects any mismatch with the header.
     pub release_commitment: Digest,
     /// Gas of the block's transactions. Every one of them executes, so it is also the paid gas.
-    pub gas: u64,
-    /// The base price in force for this block, computed from the parent's base price and gas.
-    pub base_price: u64,
-    /// The account the block reward is minted into (design §6.4).
+    pub gas_used: GasAmount,
+    /// Receives the block subsidy and all transaction fees (design §6.4).
+    /// At genesis this field holds the configuration digest.
     pub reward_address: Address,
     /// Seconds since the Unix epoch.
     pub timestamp: u64,
@@ -40,22 +41,22 @@ pub struct BlockHeader {
 
 impl BlockHeader {
     /// Encoded size, in bytes.
-    pub const ENCODED_BYTES: usize = 32 + 32 + 32 + 8 + 8 + 32 + 8 + 4;
+    pub const ENCODED_BYTES: usize = 32 + 8 + 32 + 32 + 8 + 32 + 8 + 4;
 
     /// The block hash: `H(BLOCK_HASH_TAG, encoding)`. It does not cover the AuxPoW, so a block is
     /// the same block under any AuxPoW.
     pub fn hash(&self) -> BlockHash {
-        BlockHash(ledger_hash(BLOCK_HASH_TAG, &[&self.encode()]))
+        BlockHash(hash_encoded(BLOCK_HASH_TAG, self))
     }
 }
 
 impl Encode for BlockHeader {
     fn encode_to(&self, out: &mut Vec<u8>) {
         self.parent_hash.encode_to(out);
+        self.height.encode_to(out);
         self.tx_list_commitment.encode_to(out);
         self.release_commitment.encode_to(out);
-        self.gas.encode_to(out);
-        self.base_price.encode_to(out);
+        self.gas_used.encode_to(out);
         self.reward_address.encode_to(out);
         self.timestamp.encode_to(out);
         self.difficulty_target.encode_to(out);
@@ -66,10 +67,10 @@ impl Decode for BlockHeader {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             parent_hash: BlockHash::decode_from(reader)?,
+            height: Height::decode_from(reader)?,
             tx_list_commitment: Digest::decode_from(reader)?,
             release_commitment: Digest::decode_from(reader)?,
-            gas: reader.read_u64()?,
-            base_price: reader.read_u64()?,
+            gas_used: GasAmount::decode_from(reader)?,
             reward_address: Address::decode_from(reader)?,
             timestamp: reader.read_u64()?,
             difficulty_target: CompactTarget::decode_from(reader)?,
@@ -110,7 +111,7 @@ impl Decode for HeaderWithAuxPow {
 }
 
 /// A block as relayed: its header, its AuxPoW and its ordered transaction list, each
-/// transaction's ID with the hashes of the keys of the copy the block holds, whose payloads
+/// transaction's hash with the public keys of the copy the block holds, whose payloads
 /// travel separately (design §2.0).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RelayedBlock {
@@ -145,62 +146,9 @@ impl Decode for RelayedBlock {
 }
 
 #[cfg(test)]
-pub(crate) mod test_support {
-    use super::*;
-    use crate::merkle::tx_list_root;
-    use crate::release_outcome::release_commitment;
-    use starknet_pq_pow::bitcoin_job::BitcoinJob;
-
-    /// A header on `parent_hash` with an empty transaction list, no release, base price 1 and
-    /// the easiest target; `salt` tells siblings apart, through the reward address.
-    pub fn header(parent_hash: BlockHash, salt: u64) -> BlockHeader {
-        let mut reward_address = [0u8; 32];
-        reward_address[..8].copy_from_slice(&salt.to_le_bytes());
-        BlockHeader {
-            parent_hash,
-            tx_list_commitment: tx_list_root(&[]),
-            release_commitment: release_commitment(&[]),
-            gas: 0,
-            base_price: 1,
-            reward_address: Address::from(reward_address),
-            timestamp: 1_700_000_000,
-            difficulty_target: CompactTarget::EASIEST,
-        }
-    }
-
-    /// An AuxPoW of `header` that meets the easiest target; `extra_nonce` tells AuxPoWs of one
-    /// header apart.
-    pub fn aux_pow_with_extra_nonce(header: &BlockHeader, extra_nonce: u64) -> AuxPow {
-        BitcoinJob::new(&header.hash(), extra_nonce)
-            .expect("a block hash without the magic")
-            .grind(CompactTarget::EASIEST, 0, u32::MAX)
-            .aux_pow
-            .expect("about half of all nonces meet the easiest target")
-    }
-
-    /// An AuxPoW of `header` that meets the easiest target.
-    pub fn aux_pow(header: &BlockHeader) -> AuxPow {
-        aux_pow_with_extra_nonce(header, 0)
-    }
-
-    /// `header` with [`aux_pow`].
-    pub fn with_aux_pow(header: BlockHeader) -> HeaderWithAuxPow {
-        HeaderWithAuxPow {
-            header,
-            aux_pow: aux_pow(&header),
-        }
-    }
-
-    /// The block of `header` and `tx_list` as relayed, with [`aux_pow`].
-    pub fn relayed(header: BlockHeader, tx_list: Vec<TxListEntry>) -> RelayedBlock {
-        RelayedBlock {
-            header,
-            aux_pow: Box::new(aux_pow(&header)),
-            tx_list,
-        }
-    }
-}
+#[path = "block_test_support.rs"]
+pub(crate) mod test_support;
 
 #[cfg(test)]
 #[path = "block_test.rs"]
-mod tests;
+mod block_test;

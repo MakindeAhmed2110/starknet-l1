@@ -4,11 +4,11 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
-description = "The demo wallet's signer: ledger_core compiled to WebAssembly. For development and testing on devnets only."
+description = "The demo wallet's signer: starknet-pq-ledger-core compiled to WebAssembly. For development and testing on devnets only."
 
 # A workspace of its own, as `prover/` is: wasm-bindgen stays out of the node's lockfile, and the
-# root CI never needs the WebAssembly target. It builds against `ledger_core` on the same commit,
-# by path.
+# root CI never needs the WebAssembly target. It builds against `starknet-pq-ledger-core` on the
+# same commit, by path.
 [workspace]
 
 # The repository's ban on unsafe code holds here too. rustc does not report the lint inside code
@@ -16,6 +16,33 @@ description = "The demo wallet's signer: ledger_core compiled to WebAssembly. Fo
 # checked.
 [lints.rust]
 unsafe_code = "forbid"
+# Groups that are not all on by default: lifetimes hidden in a type are written (`Table<'_>`),
+# and what a later compiler will refuse is refused now.
+rust_2018_idioms = { level = "deny", priority = -1 }
+future_incompatible = { level = "deny", priority = -1 }
+# `pub` means part of the crate's API: an item nothing outside the crate can reach is `pub(crate)`.
+unreachable_pub = "deny"
+
+# Tests may unwrap (`clippy.toml`); other code returns a typed error or names the guarantee in
+# an `expect`.
+[lints.clippy]
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+cast_precision_loss = "deny"
+cast_lossless = "deny"
+unwrap_used = "deny"
+map_unwrap_or = "deny"
+# A lint is silenced with `#[expect(.., reason = "..")]`, which fails once the lint no longer
+# fires, so no suppression outlives its cause.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+uninlined_format_args = "deny"
+# Rules of `.claude/rules/code-style.md` and `.claude/rules/testing.md` that clippy can check.
+manual_let_else = "deny"
+ignore_without_reason = "deny"
+trivially_copy_pass_by_ref = "deny"
+implicit_clone = "deny"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -24,10 +51,11 @@ crate-type = ["cdylib", "rlib"]
 # HMAC-SHA512, of the mnemonic accounts' key derivation (docs/WALLET_KEY_DERIVATION.md). Both are
 # in the lockfile already, under `slh-dsa`.
 hmac = "0.13"
-ledger_core = { path = "../../../crates/ledger_core" }
+starknet-pq-ledger-core = { path = "../../../crates/starknet-pq-ledger-core" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"
+starknet-pq-devnet-accounts = { path = "../../../crates/starknet-pq-devnet-accounts" }
 wasm-bindgen = "=0.2.130"
 # `SigningKey::from_seed` leaves wiping the seed to its caller.
 zeroize = "1.8"

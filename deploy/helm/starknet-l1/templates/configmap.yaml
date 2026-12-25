@@ -7,17 +7,20 @@ metadata:
   labels:
     {{- include "spq.labels" . | nindent 4 }}
 data:
-  NETWORK: {{ .Values.network.id | quote }}
-  SCHEME: {{ .Values.network.scheme | quote }}
+  {{- /* Each of these that is unset or null is the node's default, the testnet's. A value
+  that is set is passed as it is, 0 included, which `with` would drop. */}}
+  {{- range $variable, $key := dict "NETWORK" "id" "SCHEME" "scheme" "BLOCK_INTERVAL_SECS" "blockIntervalSecs" "DIFFICULTY" "difficulty" "MIN_PRICE" "minPrice" "MAX_PRICE" "maxPrice" }}
+  {{- $value := index $.Values.network $key }}
+  {{- if not (kindIs "invalid" $value) }}
+  {{ $variable }}: {{ $value | quote }}
+  {{- end }}
+  {{- end }}
   PRODUCERS: {{ .Values.network.producers | quote }}
-  BLOCK_INTERVAL_SECS: {{ .Values.network.blockIntervalSecs | quote }}
-  DIFFICULTY: {{ .Values.network.difficulty | quote }}
-  FUNDED_ACCOUNTS: {{ .Values.network.fundedAccounts | quote }}
   PROOFS: {{ .Values.network.proofs | quote }}
+  {{- if not (kindIs "invalid" .Values.network.replaceSignatures) }}
   REPLACE_SIGNATURES: {{ .Values.network.replaceSignatures | quote }}
+  {{- end }}
   STATUS_SECS: {{ .Values.network.statusSecs | quote }}
-  PORT: {{ .Values.ports.p2p | quote }}
   METRICS_PORT: {{ .Values.ports.metrics | quote }}
   API_PORT: {{ .Values.ports.api | quote }}
-  MINING_PORT: {{ .Values.ports.mining | quote }}
   PROVER_WORKERS_PORT: {{ .Values.ports.proverWorkers | quote }}

@@ -1,17 +1,14 @@
 name: Demo wallet
 
-# The demo wallet (devtools/demo-wallet), a dev and testing tool outside the Rust workspace. It
-# runs when the wallet changes, and when crates/ledger_core does, since its signer builds
-# against ledger_core by path: a ledger change that breaks the wallet fails here, in its own
-# pull request. The signer depends on no other crate of the repository.
-# It also runs when the wallets' key derivation vectors change (docs), which the signer's tests
-# read.
+# The WebAssembly signer builds starknet-pq-ledger-core and the devnet's funded accounts
+# (starknet-pq-devnet-accounts) by path. The signer's tests also read the devnet addresses and
+# derivation vectors.
 on:
   push:
     branches: [main]
-    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/ledger_core/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml"]
+    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/starknet-pq-ledger-core/**", "crates/starknet-pq-devnet-accounts/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml", ".github/scripts/production_clippy.py"]
   pull_request:
-    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/ledger_core/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml"]
+    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/starknet-pq-ledger-core/**", "crates/starknet-pq-devnet-accounts/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml", ".github/scripts/production_clippy.py"]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'PR' || github.sha }}
@@ -48,6 +45,7 @@ jobs:
         run: |
           cargo fmt --check
           cargo clippy --all-targets --locked -- -D warnings
+          python3 ../../../.github/scripts/production_clippy.py
           cargo test --locked
           cargo deny --config ../../../deny.toml --locked check
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1

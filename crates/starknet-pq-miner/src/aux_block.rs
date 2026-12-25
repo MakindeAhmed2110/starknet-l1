@@ -9,8 +9,8 @@
 
 use core::fmt;
 
-use ledger_core::{BlockHash, DIGEST_LEN, Digest, Height, lower_hex_digit_value};
 use serde_json::{Map, Value};
+use starknet_pq_ledger_core::{BlockHash, DIGEST_BYTES, Digest, Height, lower_hex_digit_value};
 use starknet_pq_pow::aux_pow::ChainId;
 use starknet_pq_pow::compact_target::{CompactTarget, CompactTargetError, FullTarget};
 
@@ -35,36 +35,6 @@ pub struct AuxBlock {
     /// 256-bit number. It is not compared with `bits`.
     pub full_target: FullTarget,
 }
-
-/// Why a JSON value is not the answer to `createauxblock`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AuxBlockError {
-    /// The answer is not a JSON object.
-    NotAnObject,
-    /// The field `name` is missing.
-    MissingField { name: &'static str },
-    /// The field `name` has another JSON type, another length, a digit that is not lowercase
-    /// hex, or a number out of the field's range.
-    InvalidField { name: &'static str },
-    /// The answer has both `target` and `_target`.
-    TwoFullTargets,
-    /// `bits` is eight hex digits that are not the compact target of a header.
-    Bits(CompactTargetError),
-}
-
-impl fmt::Display for AuxBlockError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotAnObject => write!(formatter, "the answer is not an object"),
-            Self::MissingField { name } => write!(formatter, "the field {name} is missing"),
-            Self::InvalidField { name } => write!(formatter, "the field {name} is invalid"),
-            Self::TwoFullTargets => write!(formatter, "both target and _target are present"),
-            Self::Bits(error) => write!(formatter, "the field bits is invalid: {error}"),
-        }
-    }
-}
-
-impl std::error::Error for AuxBlockError {}
 
 impl AuxBlock {
     /// The answer `answer` holds. Fields other than the seven are not read.
@@ -98,6 +68,36 @@ impl AuxBlock {
         })
     }
 }
+
+/// Why a JSON value is not the answer to `createauxblock`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuxBlockError {
+    /// The answer is not a JSON object.
+    NotAnObject,
+    /// The field `name` is missing.
+    MissingField { name: &'static str },
+    /// The field `name` has another JSON type, another length, a digit that is not lowercase
+    /// hex, or a number out of the field's range.
+    InvalidField { name: &'static str },
+    /// The answer has both `target` and `_target`.
+    TwoFullTargets,
+    /// `bits` is eight hex digits that are not the compact target of a header.
+    Bits(CompactTargetError),
+}
+
+impl fmt::Display for AuxBlockError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAnObject => write!(formatter, "the answer is not an object"),
+            Self::MissingField { name } => write!(formatter, "the field {name} is missing"),
+            Self::InvalidField { name } => write!(formatter, "the field {name} is invalid"),
+            Self::TwoFullTargets => write!(formatter, "both target and _target are present"),
+            Self::Bits(error) => write!(formatter, "the field bits is invalid: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for AuxBlockError {}
 
 /// `block_hash` as `uint256::GetHex` writes it: the hex of its bytes in reversed order.
 pub fn block_hash_to_get_hex(block_hash: &BlockHash) -> String {
@@ -142,7 +142,7 @@ fn hex_field<const NUM_BYTES: usize>(
 
 /// The block hash the field `name` writes as `uint256::GetHex` does.
 fn hash_field(fields: &Map<String, Value>, name: &'static str) -> Result<BlockHash, AuxBlockError> {
-    let mut hash_bytes = hex_field::<DIGEST_LEN>(fields, name)?;
+    let mut hash_bytes = hex_field::<DIGEST_BYTES>(fields, name)?;
     hash_bytes.reverse();
     Ok(BlockHash(Digest(hash_bytes)))
 }

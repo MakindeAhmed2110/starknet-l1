@@ -1,9 +1,7 @@
-//! A producer whose difficulty starts far too easy for its block interval mines several
-//! adjustment periods: every block carries the target the rule gives it from the headers
-//! before it, and the difficulty rises. Stopped and started again on its data directory, it
-//! continues the same chain under the same rule, through adjustments that follow the time its
-//! blocks' timestamps span. The blocks come faster than one a second, so each is stamped a
-//! second after its parent (P2P design §6.3) and a period spans a second per block. A node that joins later validates the whole chain under the rule and
+//! Check each period's target against the timestamps of the blocks actually mined. A busy
+//! machine can mine more slowly than the configured interval even at low difficulty.
+//! The producer restarts on the same data directory and continues adjusting the same chain.
+//! A node that joins later validates the whole chain under the rule and
 //! follows it, and a node that takes the difficulty for fixed refuses the chain and drops the
 //! peer that offers it.
 
@@ -17,7 +15,7 @@ use std::net::SocketAddr;
 use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
-use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
+use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::difficulty_adjustment::DifficultyAdjustment;
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -27,6 +25,7 @@ use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::StoredHeader;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
+use starknet_pq_pow::compact_target::FullTarget;
 
 const WAIT: Duration = Duration::from_secs(120);
 /// Blocks per adjustment: short, so that a test sees several.
@@ -39,38 +38,35 @@ const PARAMS: ChainParams = ChainParams {
     // A few milliseconds a block where two seconds are asked for. Tests run unoptimized, where
     // a thread hashes a few hundred thousand headers per second.
     difficulty: 500,
+    fee_params: DEFAULT_FEE_PARAMS,
     // The scheme the devnet runs by default.
     schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-    num_funded_accounts: 2,
     // Above a second: timestamps a second apart are the fastest a chain can show, and the
     // difficulty rises only if that is faster than asked for.
     block_interval_secs: 2,
     difficulty_period_blocks: Some(PERIOD_BLOCKS),
 };
 
-/// A node of `params`' network that keeps a pool, in memory; a producer when `producer_id` is
-/// given.
-fn config(params: ChainParams, peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
+/// A node of `params`' network that keeps a pool, in memory; a producer when
+/// `produce_blocks`.
+fn config(params: ChainParams, peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers,
         peer_names: vec![],
         params,
         relay_txs: true,
-        producer_id,
-        payment_interval: None,
-        split_accounts: false,
-        seed: 1,
+        produce_blocks,
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        tx_simulator_accounts: None,
         status_interval: Duration::from_secs(1),
         run_for: None,
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
+        checkpoint_cap: None,
     }
 }
 
@@ -88,17 +84,17 @@ where
 }
 
 async fn height(node: &DevnetProducer) -> Height {
-    node.handle().tip().await.unwrap().height
+    node.handle().head().await.unwrap().height
 }
 
-/// The headers of `node`'s chain from `tip` down to genesis, by hash and by height.
+/// The headers of `node`'s chain from `head` down to genesis, by hash and by height.
 async fn chain(
     node: &DevnetProducer,
-    tip: BlockHash,
+    head: BlockHash,
 ) -> (HashMap<BlockHash, StoredHeader>, Vec<StoredHeader>) {
     let mut by_hash = HashMap::new();
     let mut by_height = Vec::new();
-    let mut block_hash = tip;
+    let mut block_hash = head;
     loop {
         let stored = node
             .handle()
@@ -122,13 +118,13 @@ async fn chain(
 /// seconds, more than 2 seconds and less than 32.
 fn num_measured_adjustments(by_height: &[StoredHeader]) -> usize {
     let expected_secs = PERIOD_BLOCKS * PARAMS.block_interval_secs;
-    let timestamp = |height: u64| by_height[height as usize].header.timestamp;
-    let tip_height = by_height.len() as u64 - 1;
-    (2 * PERIOD_BLOCKS..=tip_height)
-        .step_by(PERIOD_BLOCKS as usize)
+    let period = usize::try_from(PERIOD_BLOCKS).unwrap();
+    let timestamp = |height: usize| by_height[height].header.timestamp;
+    let head_height = by_height.len() - 1;
+    (2 * period..=head_height)
+        .step_by(period)
         .filter(|period_end| {
-            let took_secs =
-                timestamp(*period_end).saturating_sub(timestamp(period_end - PERIOD_BLOCKS));
+            let took_secs = timestamp(*period_end).saturating_sub(timestamp(period_end - period));
             took_secs > expected_secs / 4 && took_secs < expected_secs * 4
         })
         .count()
@@ -157,7 +153,7 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
     let data_dir = tempfile::TempDir::new().unwrap();
     let producer_config = DevnetConfig {
         data_dir: Some(data_dir.path().to_path_buf()),
-        ..config(PARAMS, vec![], Some(1))
+        ..config(PARAMS, vec![], true)
     };
     let producer = launch(&producer_config).await.unwrap();
     let miner = LocalMiner::launch(&producer, reward_address(1))
@@ -169,8 +165,8 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
     .await;
 
     // The chain up to the first block of the fifth period, read back from the producer.
-    let tip = producer.handle().tip().await.unwrap();
-    let (by_hash, by_height) = chain(&producer, tip.hash).await;
+    let head = producer.handle().head().await.unwrap();
+    let (by_hash, by_height) = chain(&producer, head.hash).await;
     let adjustment = DifficultyAdjustment {
         block_interval_secs: PARAMS.block_interval_secs,
         period_blocks: PERIOD_BLOCKS,
@@ -179,60 +175,44 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
     assert_eq!(genesis_target, PARAMS.target());
     assert_every_target_follows_the_rule(&adjustment, &by_hash, &by_height);
     // The first period is mined at the genesis target, and a period has one target.
-    let target_at = |height: u64| by_height[height as usize].header.difficulty_target;
-    for period_start in [1, 5, 9, 13] {
-        for height in period_start..period_start + PERIOD_BLOCKS {
+    let target_at = |height: u64| {
+        by_height[usize::try_from(height).unwrap()]
+            .header
+            .difficulty_target
+    };
+    let timestamp_at = |height: u64| by_height[usize::try_from(height).unwrap()].header.timestamp;
+    assert_eq!(target_at(1), genesis_target);
+    for period in 1..=4 {
+        let last = period * PERIOD_BLOCKS;
+        let period_start = last - PERIOD_BLOCKS + 1;
+        for height in period_start..=last {
             assert_eq!(
                 target_at(height),
                 target_at(period_start),
                 "at height {height}"
             );
         }
-    }
-    assert_eq!(target_at(1), genesis_target);
-    // The first period is measured over the three intervals from its first block to its last.
-    // Its target is the genesis target scaled by the seconds those timestamps span over the
-    // six asked for, within the factor of four. The blocks come milliseconds apart and are
-    // stamped a second apart, so the span is three seconds, or more on a machine so loaded
-    // that a block takes over a second: the test reads the span instead of assuming it.
-    let timestamp_at = |height: u64| by_height[height as usize].header.timestamp;
-    let first_period_span_secs = timestamp_at(PERIOD_BLOCKS).saturating_sub(timestamp_at(1));
-    let first_period_expected_secs = (PERIOD_BLOCKS - 1) * PARAMS.block_interval_secs;
-    let first_period_secs = first_period_span_secs.clamp(
-        first_period_expected_secs.div_ceil(4),
-        first_period_expected_secs * 4,
-    );
-    assert_eq!(
-        target_at(5),
-        genesis_target
+        // Measure from the preceding period's last block. For the first period,
+        // exclude the fixed genesis time. Check the boundary independently of next_target.
+        let first = (period_start - 1).max(1);
+        let span_secs = timestamp_at(last).saturating_sub(timestamp_at(first));
+        let expected_secs = (last - first) * PARAMS.block_interval_secs;
+        let counted_secs = span_secs.clamp(expected_secs.div_ceil(4), expected_secs * 4);
+        // At starting difficulty 500 even four fourfold target increases fit 256 bits.
+        let scaled = target_at(last)
             .full()
-            .mul_div(
-                first_period_secs,
-                NonZeroU64::new(first_period_expected_secs).unwrap()
-            )
-            .unwrap()
+            .mul_div(counted_secs, NonZeroU64::new(expected_secs).unwrap())
+            .unwrap();
+        let expected = scaled
+            .min(FullTarget::EASIEST)
             .to_compact_rounded_down()
-            .unwrap(),
-        "the first period's timestamps span {first_period_span_secs} s, counted as \
-         {first_period_secs} s"
-    );
-    for period_start in [5, 9, 13, 17] {
-        let before = target_at(period_start - 1).full();
-        let after = target_at(period_start).full();
-        // A quarter rounded down to the compact form is below the exact quarter by less than
-        // one part in 2^15: a fifth is a bound that holds.
-        let fifth = before.mul_div(1, NonZeroU64::new(5).unwrap()).unwrap();
-        let four_times = before
-            .mul_div(4, NonZeroU64::MIN)
-            .expect("a target this hard times four fits 256 bits");
-        assert!(after >= fifth && after <= four_times, "at {period_start}");
+            .unwrap();
+        assert_eq!(
+            target_at(last + 1),
+            expected,
+            "blocks {first} to {last} span {span_secs} s, counted as {counted_secs} s"
+        );
     }
-    // Four periods on, the chain is harder than it started.
-    assert!(
-        target_at(17).full() < target_at(5).full(),
-        "{:?}",
-        target_at(17)
-    );
 
     // Stopped and started again, the producer continues its chain from its data directory:
     // the headers the rule reads are the stored ones. It mines on through an adjustment that
@@ -244,16 +224,16 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
     let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
         .unwrap();
-    let stored_tip = producer.handle().tip().await.unwrap();
-    assert!(stored_tip.height >= TARGET_HEIGHT);
+    let stored_head = producer.handle().head().await.unwrap();
+    assert!(stored_head.height >= TARGET_HEIGHT);
     assert_eq!(
-        producer.handle().header(tip.hash).await.unwrap(),
-        Some(by_hash[&tip.hash])
+        producer.handle().header(head.hash).await.unwrap(),
+        Some(by_hash[&head.hash])
     );
-    let continued_height = Height(stored_tip.height.0 + 2 * PERIOD_BLOCKS);
+    let continued_height = Height(stored_head.height.0 + 2 * PERIOD_BLOCKS);
     let mut continued = (by_hash, by_height);
     let started = Instant::now();
-    while continued.1.len() as u64 <= continued_height.0
+    while u64::try_from(continued.1.len()).unwrap() <= continued_height.0
         || num_measured_adjustments(&continued.1) == 0
     {
         assert!(
@@ -262,30 +242,35 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
             continued.1.len()
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let tip = producer.handle().tip().await.unwrap();
-        continued = chain(&producer, tip.hash).await;
+        let head = producer.handle().head().await.unwrap();
+        continued = chain(&producer, head.hash).await;
     }
     let (by_hash, by_height) = continued;
     // The chain mined before the restart is the start of the one mined after it.
-    assert_eq!(by_height[tip.height.0 as usize].header.hash(), tip.hash);
+    assert_eq!(
+        by_height[usize::try_from(head.height.0).unwrap()]
+            .header
+            .hash(),
+        head.hash
+    );
     assert_every_target_follows_the_rule(&adjustment, &by_hash, &by_height);
 
     // A node that joins now validates every header's target under the same rule and follows
     // the chain.
-    let joiner = launch(&config(PARAMS, vec![producer_addr], None))
+    let joiner = launch(&config(PARAMS, vec![producer_addr], false))
         .await
         .unwrap();
-    let continued_tip = *by_height.last().expect("the chain has a tip");
+    let continued_head = *by_height.last().expect("the chain has a head");
     wait_for("the joiner to sync", || async {
-        height(&joiner).await >= continued_tip.height
+        height(&joiner).await >= continued_head.height
     })
     .await;
     let joined = joiner
         .handle()
-        .header(continued_tip.header.hash())
+        .header(continued_head.header.hash())
         .await
         .unwrap();
-    assert_eq!(joined, Some(continued_tip));
+    assert_eq!(joined, Some(continued_head));
 
     // A node that takes the difficulty for fixed shares the genesis block and nothing else:
     // the headers it is sent hold a target its rule does not give, so it drops the peer that
@@ -294,8 +279,11 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
         difficulty_period_blocks: None,
         ..PARAMS
     };
-    assert_eq!(fixed_params.genesis(), PARAMS.genesis());
-    let fixed = launch(&config(fixed_params, vec![], None)).await.unwrap();
+    assert_eq!(
+        fixed_params.genesis_header(Vec::new()),
+        PARAMS.genesis_header(Vec::new())
+    );
+    let fixed = launch(&config(fixed_params, vec![], false)).await.unwrap();
     let mut events = fixed.handle().subscribe();
     fixed.handle().add_static_peer(producer_addr).await.unwrap();
     let dropped = async {

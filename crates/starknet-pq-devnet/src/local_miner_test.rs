@@ -6,14 +6,14 @@ use starknet_pq_p2p::units::{Height, NetworkId};
 use tokio::net::TcpStream;
 
 use super::*;
-use crate::chain_params::{BLOCK_REWARD, ChainParams, reward_address};
+use crate::chain_params::{BLOCK_REWARD, ChainParams, DEFAULT_FEE_PARAMS, reward_address};
 use crate::devnet_producer::{DevnetConfig, launch};
 
 const WAIT: Duration = Duration::from_secs(60);
 const TARGET_HEIGHT: Height = Height(3);
 
-/// A node in memory of a network of its own: a producer when `producer_id` is given.
-fn config(producer_id: Option<u64>) -> DevnetConfig {
+/// A node in memory of a network of its own: a producer when `produce_blocks`.
+fn config(produce_blocks: bool) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers: vec![],
@@ -22,26 +22,23 @@ fn config(producer_id: Option<u64>) -> DevnetConfig {
             network: NetworkId(51),
             // A block in the miner's first batch of hashes, all but surely.
             difficulty: 16,
+            fee_params: DEFAULT_FEE_PARAMS,
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-            num_funded_accounts: 2,
             block_interval_secs: 10,
             difficulty_period_blocks: None,
         },
         relay_txs: true,
-        producer_id,
-        payment_interval: None,
-        split_accounts: false,
-        seed: 1,
+        produce_blocks,
         status_interval: Duration::from_secs(1),
         run_for: None,
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        tx_simulator_accounts: None,
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
+        checkpoint_cap: None,
     }
 }
 
@@ -63,13 +60,13 @@ where
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_local_miner_makes_a_producer_s_blocks_and_is_paid_for_them() {
-    let producer = launch(&config(Some(1))).await.unwrap();
+    let producer = launch(&config(true)).await.unwrap();
     let miner_address = reward_address(77);
     let miner = LocalMiner::launch(&producer, miner_address).await.unwrap();
     assert!(miner.mining_addr().ip().is_loopback());
 
     wait_for("the chain at the target height", || async {
-        let height = producer.handle().tip().await.unwrap().height;
+        let height = producer.handle().head().await.unwrap().height;
         let status = miner.status();
         (height < TARGET_HEIGHT || status.proofs_accepted < TARGET_HEIGHT.0)
             .then(|| format!("height {}, the miner: {status}", height.0))
@@ -84,14 +81,14 @@ async fn a_local_miner_makes_a_producer_s_blocks_and_is_paid_for_them() {
     let mining_addr = miner.mining_addr();
     miner.shutdown().await;
     assert!(TcpStream::connect(mining_addr).await.is_err());
-    let at_tip = producer
+    let at_head = producer
         .handle()
-        .account_at_tip(miner_address)
+        .account_at_head(miner_address)
         .await
         .unwrap();
     assert_eq!(
-        *at_tip.record.balance,
-        BLOCK_REWARD * u128::from(at_tip.tip.height.0)
+        *at_head.record.balance,
+        *BLOCK_REWARD * u128::from(at_head.head.height.0)
     );
     let producer_s_own = producer.handle().account(reward_address(1)).await.unwrap();
     assert_eq!(*producer_s_own.balance, 0);
@@ -100,7 +97,7 @@ async fn a_local_miner_makes_a_producer_s_blocks_and_is_paid_for_them() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_local_miner_on_a_node_that_produces_nothing_is_given_no_work() {
-    let node = launch(&config(None)).await.unwrap();
+    let node = launch(&config(false)).await.unwrap();
     let miner = LocalMiner::launch(&node, reward_address(77)).await.unwrap();
     wait_for("the miner's first call refused", || async {
         let status = miner.status();
@@ -110,7 +107,7 @@ async fn a_local_miner_on_a_node_that_produces_nothing_is_given_no_work() {
     let status = miner.status();
     assert_eq!(status.hashes, 0, "{status}");
     assert_eq!(status.proofs_accepted, 0, "{status}");
-    assert_eq!(node.handle().tip().await.unwrap().height, Height::GENESIS);
+    assert_eq!(node.handle().head().await.unwrap().height, Height::GENESIS);
     miner.shutdown().await;
     node.shutdown().await;
 }

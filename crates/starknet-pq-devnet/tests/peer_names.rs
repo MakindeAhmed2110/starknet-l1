@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
+use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::scheme_set::SchemeSet;
@@ -12,7 +12,7 @@ use starknet_pq_p2p::units::{Height, NetworkId};
 
 const WAIT: Duration = Duration::from_secs(120);
 
-fn config(producer_id: Option<u64>, peer_names: Vec<String>) -> DevnetConfig {
+fn config(produce_blocks: bool, peer_names: Vec<String>) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers: vec![],
@@ -20,34 +20,29 @@ fn config(producer_id: Option<u64>, peer_names: Vec<String>) -> DevnetConfig {
         params: ChainParams {
             network: NetworkId(47),
             difficulty: 100_000,
+            fee_params: DEFAULT_FEE_PARAMS,
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-            // The fewest a network may fund: nothing here pays, and every process derives the
-            // funded accounts' keys when it starts.
-            num_funded_accounts: 2,
             block_interval_secs: 10,
             difficulty_period_blocks: None,
         },
         relay_txs: true,
-        producer_id,
-        payment_interval: None,
-        split_accounts: false,
-        seed: 1,
+        produce_blocks,
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        tx_simulator_accounts: None,
         status_interval: Duration::from_secs(1),
         run_for: None,
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
+        checkpoint_cap: None,
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_peer_given_by_name_is_resolved_and_dialed() {
-    let producer = launch(&config(Some(1), vec![])).await.unwrap();
+    let producer = launch(&config(true, vec![])).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
     let port = producer_addr.port();
     let miner = LocalMiner::launch(&producer, reward_address(1))
@@ -59,11 +54,11 @@ async fn a_peer_given_by_name_is_resolved_and_dialed() {
         format!("localhost:{port}"),
         "no-such-host.invalid:9000".to_string(),
     ];
-    let follower = launch(&config(None, names)).await.unwrap();
+    let follower = launch(&config(false, names)).await.unwrap();
     let started = Instant::now();
     loop {
         let synced = follower.handle().num_peers().await.unwrap() == 1
-            && follower.handle().tip().await.unwrap().height >= Height(3);
+            && follower.handle().head().await.unwrap().height >= Height(3);
         if synced {
             break;
         }

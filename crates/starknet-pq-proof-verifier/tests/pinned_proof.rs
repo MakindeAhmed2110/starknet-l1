@@ -4,31 +4,23 @@
 //! The proof is committed (`tests/vectors/insecure_test_two_signatures.proof`): the prover
 //! workspace made it of two fake signatures under the insecure test format, and a test there
 //! checks that it still makes the same bytes
-//! (`test_the_committed_proof_vector_is_the_proof_of_its_signatures`). The entries are derived
-//! here from the same seed.
+//! (`test_the_committed_proof_vector_is_the_proof_of_its_signatures`). Both workspaces use
+//! the same fixed hashes and fake accounts, independent of the current transaction encoding.
 
-use fakes::FakeTxGenerator;
-use ledger_core::{Digest, KeyHash, SignatureScheme};
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
+use starknet_pq_ledger_core::{Digest, KeyHash};
 use starknet_pq_proof_verifier::{AuthorizationVerifier, FormatVerifier, ProofFormat, VerifyError};
+use starknet_pq_test_utils::proof_vector_inputs;
 
-/// The seed of the vector's signatures in the prover workspace's test.
-const VECTOR_SEED: u64 = 41;
 const VECTOR: &[u8] = include_bytes!("vectors/insecure_test_two_signatures.proof");
 
-/// The entries of the vector's two signatures: each a fresh account's key on an action of its
-/// own. The generator is drawn from as `FakeTxGenerator::action_transaction` draws, which the
-/// prover workspace's test calls: the account, then its action.
 fn vector_entries() -> Vec<AuthorizationEntry> {
-    let mut generator = FakeTxGenerator::with_scheme(VECTOR_SEED, SignatureScheme::SlhBlake2s128s);
-    (0..2)
-        .map(|_| {
-            let account = generator.account();
-            AuthorizationEntry {
-                tx_id: generator.action_body(&account).action_hash(),
-                key_hash: account.signing_key().public_key().key_hash(),
-            }
+    proof_vector_inputs()
+        .into_iter()
+        .map(|(tx_hash, key)| AuthorizationEntry {
+            tx_hash,
+            key_hash: key.public_key().key_hash(),
         })
         .collect()
 }
@@ -37,7 +29,7 @@ fn vector_entries() -> Vec<AuthorizationEntry> {
 fn the_pinned_keys_verify_a_proof_of_the_prover_for_its_entries_only() {
     let verifier = AuthorizationVerifier::of_format(ProofFormat::InsecureTest);
     let entries = vector_entries();
-    assert_eq!(VECTOR.len(), 33_056);
+    assert_eq!(VECTOR.len(), 33_032);
     assert_eq!(verifier.verify(VECTOR, &entries), Ok(()));
     // By its output, as a node checks a chain proof.
     let output = verifier.list_output(&entries).expect("two entries");

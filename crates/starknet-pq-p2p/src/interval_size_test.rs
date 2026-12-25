@@ -12,8 +12,8 @@ const fn size(num_ranges: u64, num_records: u64, num_entries: u64) -> IntervalSi
 
 #[test]
 fn an_interval_fits_one_reply_up_to_each_cap_and_not_past_it() {
-    let max_ranges = MAX_PROVEN_RANGES_PER_REPLY as u64;
-    let max_records = MAX_RECORDS_PER_REPLY as u64;
+    let max_ranges = u64::try_from(MAX_PROVEN_RANGES_PER_REPLY).unwrap();
+    let max_records = u64::try_from(MAX_RECORDS_PER_REPLY).unwrap();
     assert!(IntervalSize::EMPTY.fits_one_reply());
     assert!(size(max_ranges, max_records, CHECKPOINT_ENTRIES).fits_one_reply());
     assert!(!size(max_ranges + 1, max_records, CHECKPOINT_ENTRIES).fits_one_reply());
@@ -33,9 +33,13 @@ fn a_checkpoint_is_the_last_range_end_that_keeps_the_interval_within_a_reply() {
     // One entry more would pass the number: the interval ends at a checkpoint first.
     assert!(interval.ends_at_checkpoint_before(size(1, 97, 97)));
     // The caps on ranges and on records end an interval as the entries do.
-    let many_ranges = size(MAX_PROVEN_RANGES_PER_REPLY as u64, 9_000, 9_000);
+    let many_ranges = size(
+        u64::try_from(MAX_PROVEN_RANGES_PER_REPLY).unwrap(),
+        9_000,
+        9_000,
+    );
     assert!(many_ranges.ends_at_checkpoint_before(size(1, 1, 1)));
-    let many_records = size(10, MAX_RECORDS_PER_REPLY as u64, 9_000);
+    let many_records = size(10, u64::try_from(MAX_RECORDS_PER_REPLY).unwrap(), 9_000);
     assert!(many_records.ends_at_checkpoint_before(size(1, 1, 1)));
 }
 

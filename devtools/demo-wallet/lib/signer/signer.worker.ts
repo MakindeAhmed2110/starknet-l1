@@ -11,11 +11,13 @@
 import init, {
   WalletKey,
   blockGasLimit,
+  checkPolicy,
   decodeTransaction,
+  encodeInvalidPolicy,
   seedLength,
 } from "../../signer-pkg/demo_wallet_signer.js";
 import { type KeyRef, keyName } from "../accounts";
-import type { KeyInfo, SignerRequest, SignerResponse } from "./protocol";
+import type { KeyInfo, PolicyView, SignedAction, SignerRequest, SignerResponse, TransactionView } from "./protocol";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 const ready = init({ module_or_path: "/signer/demo_wallet_signer_bg.wasm" });
@@ -30,14 +32,7 @@ function loadKey(ref: KeyRef): { key: WalletKey; loadMs: number } {
   const started = performance.now();
   const key =
     ref.kind === "funded"
-      ? WalletKey.funded(
-          BigInt(ref.network),
-          ref.index,
-          ref.scheme,
-          BigInt(ref.blockIntervalSecs),
-          BigInt(ref.minTransferDelaySecs),
-          BigInt(ref.maxTransferDelaySecs),
-        )
+      ? WalletKey.funded(BigInt(ref.network), ref.index, [...ref.schemes])
       : WalletKey.fromSeed(ref.scheme, ref.seed);
   const loadMs = performance.now() - started;
   keys.set(name, key);
@@ -48,30 +43,53 @@ function handle(request: SignerRequest): unknown {
   switch (request.op) {
     case "loadKey": {
       const { key, loadMs } = loadKey(request.key);
+      const policy: PolicyView = JSON.parse(key.setupChange());
       const info: KeyInfo = {
         address: key.address,
         publicKey: key.publicKey,
         scheme: key.scheme,
         guardian: key.guardian ?? null,
-        setup: key.guardian === undefined ? null : JSON.parse(key.setupChange()),
+        setup: key.guardian === undefined ? null : policy,
+        keySlot: policy.keys[0]!.slots[0]!,
         loadMs,
       };
       return info;
     }
+    case "unsignedAction":
+      return JSON.parse(loadKey(request.key).key.unsignedAction(JSON.stringify(request.request)));
     case "signAction": {
-      const { key } = loadKey(request.key);
-      const guardian = request.guardian === undefined ? undefined : loadKey(request.guardian).key;
-      const json = JSON.stringify(request.request);
+      const { owners, guardians } = request.signers;
+      // Every key is derived before the clock starts: signingMs is the signatures alone.
+      const signers = [
+        ...owners.map((ref) => ({ key: loadKey(ref).key, role: "owner" })),
+        ...guardians.map((ref) => ({ key: loadKey(ref).key, role: "guardian" })),
+      ];
+      const network = BigInt(request.request.network);
+      let signed: Omit<SignedAction, "signingMs">;
+      if (request.approval === undefined) {
+        if (signers.length === 0) throw new Error("no key signs this action");
+        signed = JSON.parse(loadKey(request.key).key.unsignedAction(JSON.stringify(request.request)));
+      } else {
+        // A guardian's approval of an action it signs alone is the action, signed.
+        const { hash, bodyBytes, transactionBytes }: TransactionView = JSON.parse(decodeTransaction(request.approval, network));
+        signed = { hash, raw: request.approval, bodyBytes, transactionBytes };
+      }
       const started = performance.now();
-      const signed = JSON.parse(guardian === undefined ? key.signAction(json) : key.coSignAction(json, guardian));
+      for (const { key, role } of signers) {
+        signed = JSON.parse(key.addSignature(signed.raw, network, role));
+      }
       return { ...signed, signingMs: performance.now() - started };
     }
+    case "encodeInvalidPolicy":
+      return JSON.parse(encodeInvalidPolicy(JSON.stringify(request.request)));
+    case "checkPolicy":
+      return checkPolicy(JSON.stringify(request.policy)) ?? null;
     case "previewAction": {
       const { key } = loadKey(request.key);
       return JSON.parse(key.previewAction(JSON.stringify(request.request), JSON.stringify(request.context)));
     }
     case "decodeTransaction":
-      return JSON.parse(decodeTransaction(request.raw));
+      return JSON.parse(decodeTransaction(request.raw, BigInt(request.network)));
     case "seedLength":
       return seedLength(request.scheme);
     case "blockGasLimit":

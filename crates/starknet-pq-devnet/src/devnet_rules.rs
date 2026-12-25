@@ -1,9 +1,10 @@
 //! The consensus rules of a development network: the devnet's chain ID, a target that is
-//! fixed or adjusted, a constant base price and a constant block reward.
+//! fixed or adjusted and a constant block reward.
 
+use starknet_pq_ledger_core::Amount;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::BlockHash;
-use starknet_pq_p2p::rules::{BasePriceRule, ConsensusRules};
+use starknet_pq_p2p::rules::ConsensusRules;
 use starknet_pq_p2p::storage::StoredHeader;
 use starknet_pq_pow::aux_pow::ChainId;
 use starknet_pq_pow::compact_target::CompactTarget;
@@ -18,9 +19,8 @@ pub struct DevnetRules {
     pub start_target: CompactTarget,
     /// How the target follows the block times; `None` keeps every block at `start_target`.
     pub difficulty_adjustment: Option<DifficultyAdjustment>,
-    pub base_price: BasePriceRule,
     /// The reward minted per block: constant.
-    pub reward: u128,
+    pub reward: Amount,
 }
 
 impl ConsensusRules for DevnetRules {
@@ -39,11 +39,7 @@ impl ConsensusRules for DevnetRules {
         }
     }
 
-    fn next_base_price(&self, parent: &BlockHeader) -> u64 {
-        self.base_price.next(parent.gas, parent.base_price)
-    }
-
-    fn block_reward(&self, _header: &BlockHeader) -> u128 {
+    fn block_reward(&self, _header: &BlockHeader) -> Amount {
         self.reward
     }
 }

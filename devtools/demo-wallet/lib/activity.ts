@@ -21,7 +21,7 @@ export type ActivityItem =
       besideMyTransfer: boolean;
     }
   | { kind: "elsewhere"; at: number; change: BalanceChange }
-  /** A change from a block that replaced the tip block at the same height: shown as it is. */
+  /** A change from a block that replaced the head block at the same height: shown as it is. */
   | { kind: "replaced"; at: number; change: BalanceChange };
 
 /**
@@ -29,7 +29,7 @@ export type ActivityItem =
  *
  * - A mint shows once, as a mint, and not again as an amount received in its block.
  * - A change that moved the account's nonce is its own transaction when this browser sent one at
- *   that nonce that the node neither refused nor lost track of. Otherwise it was sent from
+ *   that nonce that the chain includes or whose status has not been read. Otherwise it was sent from
  *   somewhere else: the wallet points it out, since two people on one account race each other's
  *   nonces.
  * - What else a change paid in shows as received. Beside this browser's transfers, the change is
@@ -40,20 +40,18 @@ export type ActivityItem =
  *   height the wallet read for it, took them, and what else it paid in shows beside them. Until
  *   that height is read, what the change paid in is netted against the release.
  * - A change that moved the nonce back, as undoing a block does, is none of these.
- * - A change from a block that replaced the tip block at the same height shows as such, with no
+ * - A change from a block that replaced the head block at the same height shows as such, with no
  *   reading of what it holds: balances alone cannot tell what the old block and the new one each
  *   held, so the wallet does not guess.
  */
 export function activityOf(address: string, sent: SentTransaction[], changes: BalanceChange[]): ActivityItem[] {
-  // A config change, guardian setup included, moves the nonce as a transfer does, and pays no one.
+  // A policy change, guardian setup included, moves the nonce as a transfer does, and pays no one.
   const mine = sent.filter((entry) => entry.kind !== "mint" && entry.from === address);
   const mints = sent.filter((entry) => entry.kind === "mint" && paysTo(entry, address));
-  // A transfer the node refused, or no longer knows (dropped from the pool, or a devnet that
-  // started over), used no nonce: someone else's transaction at that nonce is not ours. Of two
-  // sends at one nonce, the newer is the one that can have used it.
+  // An absent transaction cannot explain a nonce change on the current chain.
   const myTransfers = new Map<number, SentTransaction>();
   for (const entry of mine) {
-    if (entry.answer.kind === "refused" || entry.status?.kind === "unknown") continue;
+    if (entry.answer.kind === "refused" || entry.status?.kind === "absent") continue;
     const held = myTransfers.get(entry.nonce);
     if (held === undefined || entry.sentAt > held.sentAt) myTransfers.set(entry.nonce, entry);
   }
@@ -80,7 +78,7 @@ export function activityOf(address: string, sent: SentTransaction[], changes: Ba
   const releasedIn = new Map<BalanceChange, bigint>();
   for (const entry of mine) {
     const delayed = entry.status?.kind === "included" ? entry.status.delayed : undefined;
-    if (entry.waits !== true || delayed?.state !== "released" || delayed.blockHeight === undefined) continue;
+    if (delayed?.state !== "released" || delayed.blockHeight === undefined) continue;
     const height = delayed.blockHeight;
     const change = oldestFirst.find((candidate) => candidate.seenAt >= entry.sentAt && holdsBlock(candidate, height));
     if (change !== undefined) {
@@ -106,9 +104,12 @@ export function activityOf(address: string, sent: SentTransaction[], changes: Ba
         items.push({ kind: "elsewhere", at: change.seenAt, change });
         continue;
       }
-      const netIn =
-        othersIn +
-        transfers.reduce((total, transfer) => total + (transfer.waits === true ? 0n : BigInt(transfer.amount)), 0n);
+      let netIn = othersIn;
+      for (const transfer of transfers) {
+        const { status } = transfer;
+        const waits = status?.kind === "included" ? status.delayed !== undefined : transfer.waits;
+        if (!waits) netIn += BigInt(transfer.amount);
+      }
       if (netIn > 0n) {
         items.push({ kind: "received", at: change.seenAt, change, amount: netIn.toString(), besideMyTransfer: true });
       }
@@ -145,7 +146,7 @@ function myTransfersFrom(
 
 /**
  * Whether `change` holds block `height`: the blocks after the read before it, up to its own
- * height. A change from a replaced tip block holds none, since what it holds is not known.
+ * height. A change from a replaced head block holds none, since what it holds is not known.
  */
 function holdsBlock(change: BalanceChange, height: number): boolean {
   return change.heightBefore < height && height <= change.height;

@@ -1,14 +1,15 @@
-//! The reply to `GetProvenRanges` (design §8.5): the ranges of the proven chain from where the
+//! The reply to `GetProvenRanges` (design §8.5): the ranges of the proven chain from the
 //! asker's end, up to the replier's next checkpoint or its latest chain proof, with the records
-//! of their transactions, and that proof.
+//! of their transactions, and that proof; or, where one reply does not hold them all, as many
+//! of them as it does, without the proof.
 
 use core::fmt;
 
-use ledger_core::{Decode, DecodeError, Encode, Reader, encode_len};
+use starknet_pq_ledger_core::{Decode, DecodeError, Encode, Reader, encode_len};
 
 use crate::authorization_record::AuthorizationRecord;
 use crate::hash::BlockHash;
-use starknet_pq_authorization_proof::{CHECKPOINT_ENTRIES, ProofBytes};
+use starknet_pq_authorization_proof::{CHECKPOINT_CAPACITY, ProofBytes};
 
 /// Most ranges in one reply. A range holds at least one entry, so the entries of an interval
 /// allow as many ranges as entries; the ranges have a lower cap of their own. Provisional
@@ -18,7 +19,7 @@ pub const MAX_PROVEN_RANGES_PER_REPLY: usize = 8_192;
 /// Most records in one reply, over all its ranges: one per transaction, and a transaction may
 /// add no entry (one the proof does not cover), so the records need a cap of their
 /// own, here twice the entries of an interval. Provisional (design §8.11).
-pub const MAX_RECORDS_PER_REPLY: usize = 2 * CHECKPOINT_ENTRIES as usize;
+pub const MAX_RECORDS_PER_REPLY: usize = 2 * CHECKPOINT_CAPACITY;
 
 /// One range as a reply lists it: where it ends, and the record of each transaction of its
 /// blocks, in chain order and block order. It starts after the range listed before it, and the
@@ -32,10 +33,10 @@ pub struct ListedRange {
     pub records: Vec<AuthorizationRecord>,
 }
 
-/// Why ranges and a proof do not make a listing.
+/// Why ranges are not those of one reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListingError {
-    /// No range: a proof covers at least one.
+    /// No range: a reply that lists ranges lists at least one.
     NoRanges,
     /// More ranges than [`MAX_PROVEN_RANGES_PER_REPLY`].
     TooManyRanges { num_ranges: usize },
@@ -61,11 +62,42 @@ impl fmt::Display for ListingError {
 
 impl std::error::Error for ListingError {}
 
-/// The ranges a reply lists, with the chain proof that ends at the last of them: at least one
-/// range, within the caps of a reply.
+/// The ranges one reply lists, in chain order: at least one, within the caps of a reply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedRanges(Vec<ListedRange>);
+
+impl ListedRanges {
+    /// `ranges`, in chain order, as the ranges of one reply.
+    ///
+    /// # Errors
+    ///
+    /// [`ListingError`] for no range, or more ranges or records than a reply holds.
+    pub fn new(ranges: Vec<ListedRange>) -> Result<Self, ListingError> {
+        if ranges.is_empty() {
+            return Err(ListingError::NoRanges);
+        }
+        if ranges.len() > MAX_PROVEN_RANGES_PER_REPLY {
+            return Err(ListingError::TooManyRanges {
+                num_ranges: ranges.len(),
+            });
+        }
+        let num_records: usize = ranges.iter().map(|range| range.records.len()).sum();
+        if num_records > MAX_RECORDS_PER_REPLY {
+            return Err(ListingError::TooManyRecords { num_records });
+        }
+        Ok(Self(ranges))
+    }
+
+    /// The ranges, in chain order; never empty.
+    pub fn as_slice(&self) -> &[ListedRange] {
+        &self.0
+    }
+}
+
+/// The ranges a reply lists, with the chain proof that ends at the last of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RangeListing {
-    ranges: Vec<ListedRange>,
+    ranges: ListedRanges,
     format: u8,
     proof: ProofBytes,
 }
@@ -82,20 +114,8 @@ impl RangeListing {
         format: u8,
         proof: ProofBytes,
     ) -> Result<Self, ListingError> {
-        if ranges.is_empty() {
-            return Err(ListingError::NoRanges);
-        }
-        if ranges.len() > MAX_PROVEN_RANGES_PER_REPLY {
-            return Err(ListingError::TooManyRanges {
-                num_ranges: ranges.len(),
-            });
-        }
-        let num_records: usize = ranges.iter().map(|range| range.records.len()).sum();
-        if num_records > MAX_RECORDS_PER_REPLY {
-            return Err(ListingError::TooManyRecords { num_records });
-        }
         Ok(Self {
-            ranges,
+            ranges: ListedRanges::new(ranges)?,
             format,
             proof,
         })
@@ -103,7 +123,7 @@ impl RangeListing {
 
     /// The ranges, in chain order; never empty.
     pub fn ranges(&self) -> &[ListedRange] {
-        &self.ranges
+        self.ranges.as_slice()
     }
 
     /// The format tag of the proof (design §8.1).
@@ -120,35 +140,58 @@ impl RangeListing {
 /// The reply to `GetProvenRanges(after)`.
 ///
 /// Encoded as a `u32` count of ranges, and for a count above zero: each range as its last
-/// block's hash and its `u32`-counted records, then the proof's format byte and its bytes with
-/// their length. Decoding enforces [`MAX_PROVEN_RANGES_PER_REPLY`], [`MAX_RECORDS_PER_REPLY`]
+/// block's hash and its `u32`-counted records, then one byte, 1 for ranges with their proof
+/// and 0 for ranges without it, and with a proof its format byte and its bytes with their
+/// length. Decoding enforces [`MAX_PROVEN_RANGES_PER_REPLY`], [`MAX_RECORDS_PER_REPLY`]
 /// over all the ranges, and what [`ProofBytes`] asks: at least one byte, at most its cap.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProvenRangesReply {
     /// The replier lists nothing after the block asked from: it holds no range that starts
-    /// there on its current chain, or cannot serve what follows within a reply.
+    /// there on its current chain, or no proof that ends past it.
     Nothing,
     /// The ranges from the block asked from to the replier's next checkpoint, or to its latest
     /// chain proof if no checkpoint lies ahead, and that proof.
     Ranges(RangeListing),
+    /// The first ranges from the block asked from, as many as one reply holds, where the
+    /// replier's next proof ends past them: it dropped the checkpoints between (design §8.7),
+    /// or never held them. The proof is the one a `RangeDigests` reply carries, with the
+    /// digest of every range up to its end.
+    WithoutProof(ListedRanges),
+}
+
+impl ProvenRangesReply {
+    /// The byte after the ranges of a reply that carries no proof.
+    const NO_PROOF_MARK: u8 = 0;
+    /// The byte after the ranges of a reply whose proof follows.
+    const PROOF_MARK: u8 = 1;
 }
 
 impl Encode for ProvenRangesReply {
     fn encode_to(&self, out: &mut Vec<u8>) {
-        let Self::Ranges(listing) = self else {
-            encode_len(0, out);
-            return;
+        let (ranges, proof) = match self {
+            Self::Nothing => {
+                encode_len(0, out);
+                return;
+            }
+            Self::Ranges(listing) => (&listing.ranges, Some((listing.format, &listing.proof))),
+            Self::WithoutProof(ranges) => (ranges, None),
         };
-        encode_len(listing.ranges.len(), out);
-        for range in &listing.ranges {
+        encode_len(ranges.0.len(), out);
+        for range in &ranges.0 {
             range.last.encode_to(out);
             encode_len(range.records.len(), out);
             for record in &range.records {
                 record.encode_to(out);
             }
         }
-        out.push(listing.format);
-        listing.proof.encode_to(out);
+        match proof {
+            None => out.push(Self::NO_PROOF_MARK),
+            Some((format, proof)) => {
+                out.push(Self::PROOF_MARK);
+                out.push(format);
+                proof.encode_to(out);
+            }
+        }
     }
 }
 
@@ -172,13 +215,19 @@ impl Decode for ProvenRangesReply {
             }
             ranges.push(ListedRange { last, records });
         }
-        let format = reader.read_u8()?;
-        let proof = ProofBytes::decode_named(reader, "ProvenRanges.proof")?;
-        Ok(Self::Ranges(RangeListing {
-            ranges,
-            format,
-            proof,
-        }))
+        let ranges = ListedRanges(ranges);
+        match reader.read_u8()? {
+            Self::NO_PROOF_MARK => Ok(Self::WithoutProof(ranges)),
+            Self::PROOF_MARK => Ok(Self::Ranges(RangeListing {
+                ranges,
+                format: reader.read_u8()?,
+                proof: ProofBytes::decode_named(reader, "ProvenRanges.proof")?,
+            })),
+            tag => Err(DecodeError::UnknownTag {
+                type_name: "ProvenRanges.proof",
+                tag,
+            }),
+        }
     }
 }
 

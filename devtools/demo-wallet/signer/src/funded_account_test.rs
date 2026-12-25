@@ -1,22 +1,12 @@
-use ledger_core::SignatureScheme;
+use starknet_pq_ledger_core::{Delay, PolicyRef, SignatureScheme};
 
-use super::{FundedDelays, funded_seed};
 use crate::wallet_account::WalletAccount;
+use starknet_pq_devnet_accounts::funded_seed;
 
 const SLH_SHA2: SignatureScheme = SignatureScheme::SlhDsaSha2_128s;
 const SLH_SHA2_128F: SignatureScheme = SignatureScheme::SlhDsaSha2_128f;
 const SLH_BLAKE2S: SignatureScheme = SignatureScheme::SlhBlake2s128s;
 const SLH_BLAKE2S_128F: SignatureScheme = SignatureScheme::SlhBlake2s128f;
-
-/// The delays of a devnet, 3 minutes to 2 days, whose blocks come every `block_interval_secs`:
-/// the one place the signer's tests name them.
-pub(crate) const fn devnet_delays(block_interval_secs: u64) -> FundedDelays {
-    FundedDelays {
-        block_interval_secs,
-        min_transfer_delay_secs: 180,
-        max_transfer_delay_secs: 172_800,
-    }
-}
 
 /// Shared with the devnet genesis tests to catch drift in either implementation.
 const PINNED_FUNDED_ADDRESSES: &[(u64, SignatureScheme, u64, &str)] =
@@ -26,7 +16,7 @@ const PINNED_FUNDED_ADDRESSES: &[(u64, SignatureScheme, u64, &str)] =
 fn test_gives_the_devnet_s_pinned_addresses() {
     for &(network, scheme, index, address_hex) in PINNED_FUNDED_ADDRESSES {
         // `Display`: 64 lowercase hex digits, no `0x`.
-        let hex = WalletAccount::funded(network, index, scheme, devnet_delays(10))
+        let hex = WalletAccount::funded(network, index, &[scheme])
             .address()
             .to_string();
         assert_eq!(
@@ -39,20 +29,21 @@ fn test_gives_the_devnet_s_pinned_addresses() {
 }
 
 #[test]
-fn test_the_long_delay_is_ten_block_intervals_within_the_transfer_delays() {
-    let long_delay = |block_interval_secs, min_transfer_delay_secs| {
-        FundedDelays {
-            block_interval_secs,
-            min_transfer_delay_secs,
-            max_transfer_delay_secs: 172_800,
-        }
-        .long_delay_secs()
-    };
-    assert_eq!(long_delay(10, 2), 100);
-    assert_eq!(long_delay(10, 180), 180);
-    assert_eq!(long_delay(60, 180), 600);
-    assert_eq!(long_delay(17_281, 2), 172_800);
-    assert_eq!(long_delay(u64::MAX, 2), 172_800);
+fn test_funded_accounts_use_the_devnet_rows() {
+    for (index, delay) in [
+        (1, Delay::TenMinutes),
+        (3, Delay::ThirtyMinutes),
+        (5, Delay::TenMinutes),
+    ] {
+        let account = WalletAccount::funded(1, index, &[SLH_BLAKE2S]);
+        let policy = PolicyRef::Stored(account.policy());
+        assert_eq!(policy.transfer_triplets()[0].delay(), delay);
+        assert_eq!(policy.change_policy_triplets()[0].delay(), delay);
+        assert_eq!(
+            policy.change_policy_triplets().len(),
+            if index == 5 { 2 } else { 1 }
+        );
+    }
 }
 
 #[test]

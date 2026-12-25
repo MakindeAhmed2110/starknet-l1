@@ -1,7 +1,7 @@
 //! The verifier of each format: it refuses an empty list, and bytes that are not a proof in its
 //! layout.
 
-use ledger_core::{Digest, KeyHash, TxHash};
+use starknet_pq_ledger_core::{Digest, KeyHash, TxHash};
 
 use crate::authorization_verifier::{
     AuthorizationVerifier, MAX_AUTHORIZATION_PROOF_BYTES, NoLeafSignaturesError, VerifyError,
@@ -30,7 +30,7 @@ fn test_empty_list_has_no_proof_and_short_bytes_are_malformed() {
 
 fn entry(byte: u8) -> AuthorizationEntry {
     AuthorizationEntry {
-        tx_id: TxHash(Digest([byte; 32])),
+        tx_hash: TxHash(Digest([byte; 32])),
         key_hash: KeyHash(Digest([byte; 32])),
     }
 }

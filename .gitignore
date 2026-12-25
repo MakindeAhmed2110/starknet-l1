@@ -1,3 +1,4 @@
 /target
 /prover/target
 devnet-logs/
+__pycache__/

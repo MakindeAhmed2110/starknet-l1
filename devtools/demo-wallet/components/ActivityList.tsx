@@ -1,14 +1,17 @@
 "use client";
 
-import { type ReactNode, useState } from "react";
+import { Fragment, type ReactNode, useState } from "react";
 
 import type { ActivityItem } from "@/lib/activity";
 import { formatAmount, formatDelta } from "@/lib/amounts";
 import type { BalanceChange } from "@/lib/balanceHistory";
 import { BLOCKS_PER_LOOKUP, type IncomingLookup, type IncomingTransfer } from "@/lib/chain";
+import type { AccountState, BlockInfo } from "@/lib/nodeApi";
 import { type SentPill, type SentTransaction, recipientsOf, sentState } from "@/lib/sentLog";
 import { timeAgo } from "@/lib/timeAgo";
 
+import { Countdown } from "./Countdown";
+import { BlockLink, ExplorerLink } from "./ExplorerLink";
 import { CopyChip, CopyFull } from "./Copy";
 import { Icon, type IconName } from "./Icons";
 
@@ -25,10 +28,8 @@ const FILTERS: { key: Filter; label: string }[] = [
 const PILL_CLASS: Record<SentPill, string> = {
   Included: "now",
   Pending: "pool",
-  Waiting: "wait",
   Unconfirmed: "wait",
   Replaced: "can",
-  Unknown: "can",
   Refused: "bad",
   Delayed: "wait",
   Released: "now",
@@ -37,27 +38,52 @@ const PILL_CLASS: Record<SentPill, string> = {
 
 interface ActivityListProps {
   items: ActivityItem[];
-  /** The account's nonce as last read; `undefined` before the first read. */
-  senderNonce: number | undefined;
-  /** The tip's height, for how deep a block is. */
-  tipHeight: number | undefined;
+  labelOf: (address: string) => string;
+  held: ReadonlyMap<number, Pick<BlockInfo, "timestamp" | "hash">>;
+  /** Last height where no shared balance was available after a chain change. */
+  incompleteThrough?: number;
+  /** The nonce and the head at which the account was read. */
+  sender: Pick<AccountState, "nonce" | "headHash"> | undefined;
+  /** The head's height, for how deep a block is. */
+  headHeight: number | undefined;
   now: number;
   /**
    * The transfers into the account in a change's blocks, found in their bodies; "reading" until
    * those blocks are read, "too old" for a change older than the blocks the wallet reads.
    */
   incoming: (change: BalanceChange) => IncomingLookup;
-  /** Opens the chain panel at block `height`. */
-  onOpenBlock: (height: number) => void;
 }
 
 /** The account's activity: one row per transaction or change, each with its details. */
 export function ActivityList(props: ActivityListProps) {
   const [filter, setFilter] = useState<Filter>("all");
   const [expanded, setExpanded] = useState<string>();
-  const shown = props.items.filter((item) => matches(item, filter));
+  const ongoing: ActivityRow[] = [];
+  const history: ActivityRow[] = [];
+  for (const item of props.items) {
+    if (!matches(item, filter)) continue;
+    const view = rowView({ ...props, item });
+    const groupRows = view.inFlight ? ongoing : history;
+    groupRows.push({ ...view, key: activityKey(item) });
+  }
+  function group(title: string, rows: ActivityRow[]) {
+    if (rows.length === 0) return null;
+    return (
+      <>
+        <h3>{title}</h3>
+        <ul className="rows">
+          {rows.map((view) => (
+            <li key={view.key}>
+              <Row view={view} now={props.now} labelOf={props.labelOf} expanded={expanded === view.key}
+                onToggle={() => setExpanded(expanded === view.key ? undefined : view.key)} />
+            </li>
+          ))}
+        </ul>
+      </>
+    );
+  }
   return (
-    <section className="card activity" aria-label="Activity">
+    <section className="activity" aria-label="Activity">
       <div className="card-head">
         <h2>Activity</h2>
         <div className="seg" role="group" aria-label="Show">
@@ -68,29 +94,20 @@ export function ActivityList(props: ActivityListProps) {
           ))}
         </div>
       </div>
-      {shown.length === 0 ? (
+      {props.incompleteThrough !== undefined && (
+        <p className="empty">
+          Activity is incomplete through block <BlockLink height={props.incompleteThrough} />. No shared balance was available after the chain changed.
+        </p>
+      )}
+      {!ongoing.length && !history.length && props.incompleteThrough === undefined && (
         <p className="empty">
           {props.items.length === 0
-            ? "Nothing yet. Mints, transfers you send and transfers you receive show here."
-            : "Nothing of this kind yet."}
+            ? "No activity yet."
+            : "No matching activity."}
         </p>
-      ) : (
-        <ul className="rows">
-          {shown.map((item) => {
-            const key = activityKey(item);
-            return (
-              <li key={key}>
-                <Row
-                  item={item}
-                  {...props}
-                  expanded={expanded === key}
-                  onToggle={() => setExpanded((open) => (open === key ? undefined : key))}
-                />
-              </li>
-            );
-          })}
-        </ul>
       )}
+      {group("In progress", ongoing)}
+      {group(history.every((row) => row.pill === "Included" || row.pill === "Released") ? "Completed" : "History", history)}
     </section>
   );
 }
@@ -127,53 +144,58 @@ function activityKey(item: ActivityItem): string {
 interface RowView {
   icon: IconName;
   tone: "out" | "in" | "mint" | "pending" | "replaced" | "refused";
-  title: string;
+  title: ReactNode;
   party: { value: string; what: string } | undefined;
   /** How many more distinct counterparties than the chip shows. */
   more: number;
   hash: string | undefined;
-  where: string;
+  where: ReactNode;
+  releaseAt?: number | undefined;
+  includedAt?: number | undefined;
   at: number;
   amount: string;
   amountClass: string;
-  pill: string;
-  pillClass: string;
+  pill: SentPill;
+  inFlight: boolean;
   note: string | undefined;
   details: ReactNode;
 }
 
-function Row(
-  props: ActivityListProps & { item: ActivityItem; expanded: boolean; onToggle: () => void },
-) {
-  const view = rowView(props);
+type ActivityRow = RowView & { key: string };
+
+function Row(props: Pick<ActivityListProps, "now" | "labelOf"> & {
+  view: RowView;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const { view, now } = props;
   return (
     <>
       <div className="row-grid">
-        <span className={`kind-icon ${view.tone}`} aria-hidden="true">
+        <span className={`kind-icon ${view.releaseAt === undefined ? view.tone : "delayed"}`} aria-hidden="true">
           <Icon name={view.icon} />
         </span>
         <div className="row-main">
           <div className="row-title">
             <span>{view.title}</span>
-            {view.party !== undefined && <CopyChip value={view.party.value} what={view.party.what} />}
+            {view.party !== undefined && (
+              <CopyChip {...view.party} explore="account" label={props.labelOf(view.party.value)} plain />
+            )}
             {view.more > 0 && <span className="label">+{view.more} more</span>}
           </div>
           <div className="row-meta label">
             {view.hash !== undefined && (
-              <>
-                <span>Tx</span>
-                <CopyChip value={view.hash} what="transaction hash" plain />
-                <span>·</span>
-              </>
+              <CopyChip explore="tx" value={view.hash} what="transaction hash" plain />
             )}
-            <span>
-              {view.where} · {timeAgo(view.at, props.now)}
-            </span>
+            {view.pill === "Pending" ? <span>{timeAgo(view.at, now)}</span> :
+              <span>{view.where} · {timeAgo(view.at, now)}</span>}
           </div>
         </div>
         <div className="row-end">
-          <span className={`amount ${view.amountClass}`}>{view.amount}</span>
-          <span className={`pill ${view.pillClass}`}>{view.pill}</span>
+          {view.amount && <span className={`amount ${view.amountClass}`}>{view.amount}</span>}
+          <span className={`activity-status ${PILL_CLASS[view.pill]}`}>
+            {view.pill === "Pending" ? "Awaiting block" : view.pill}
+          </span>
         </div>
         <button
           type="button"
@@ -185,8 +207,18 @@ function Row(
           <Icon name="down" className={props.expanded ? "chevron open" : "chevron"} />
         </button>
       </div>
+      {view.releaseAt !== undefined && (
+        <div className="delay-progress">
+          {view.includedAt !== undefined && view.releaseAt > view.includedAt && (
+            <progress aria-label="Elapsed transfer delay" max={view.releaseAt - view.includedAt}
+              value={Math.max(0, Math.min(view.releaseAt, Math.floor(now / 1000)) - view.includedAt)} />
+          )}
+          <Countdown at={view.releaseAt} now={now} />
+        </div>
+      )}
       {props.expanded && (
         <div className="details">
+          {view.pill === "Pending" && <Cell label="Status">{view.where}</Cell>}
           {view.note !== undefined && <div className="note-text">{view.note}</div>}
           {view.details}
         </div>
@@ -216,15 +248,15 @@ function rowView(props: ActivityListProps & { item: ActivityItem }): RowView {
         amount: formatDelta(BigInt(item.change.delta)),
         amountClass: "",
         pill: "Included",
-        pillClass: "now",
+        inFlight: false,
         note: `The nonce went from ${item.change.nonceBefore} to ${item.change.nonceAfter} without a transaction this browser sent. Is someone else using this account?`,
-        details: <BlockCell height={item.change.height} {...props} />,
+        details: <BlockCell height={item.change.height} />,
       };
     case "replaced":
       return {
         icon: "undo",
         tone: "replaced",
-        title: `Block ${item.change.height.toLocaleString("en-US")} was replaced`,
+        title: <>Block <BlockLink height={item.change.height} /> was replaced</>,
         party: undefined,
         more: 0,
         hash: undefined,
@@ -233,7 +265,7 @@ function rowView(props: ActivityListProps & { item: ActivityItem }): RowView {
         amount: formatDelta(BigInt(item.change.delta)),
         amountClass: "",
         pill: "Replaced",
-        pillClass: "can",
+        inFlight: false,
         note: `Another block at that height changed the balance${
           item.change.nonceAfter === item.change.nonceBefore
             ? ""
@@ -246,49 +278,57 @@ function rowView(props: ActivityListProps & { item: ActivityItem }): RowView {
 
 function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProps): RowView {
   // A mint's sender is the faucet, whose nonce the wallet does not read.
-  const state = sentState(entry, mint ? undefined : props.senderNonce);
+  const state = sentState(entry, mint ? undefined : props.sender);
   const setup = entry.kind === "setup";
   const sign = mint ? "+" : "−";
   const void_ =
-    state.pill === "Replaced" || state.pill === "Refused" || state.pill === "Unknown" || state.pill === "Dropped";
+    state.pill === "Replaced" || state.pill === "Refused" || state.pill === "Dropped";
   const status = entry.status?.kind === "included" ? entry.status : undefined;
+  const block = status && props.held.get(status.height);
+  // Only measure elapsed time from the block on the receipt, even across a fork.
+  const includedAt = block && block.hash === status?.blockHash ? block.timestamp : undefined;
   const recipients = recipientsOf(entry);
-  const first = recipients[0] ?? "";
+  const first = recipients[0];
   const whom = recipients.length > 1 ? ` ${recipients.length} accounts` : "";
   if (entry.kind === "change" || entry.kind === "alert") return actionView(entry, state, void_, status, props);
   return {
     icon: state.pill === "Refused" ? "x" : void_ ? "undo" : state.inFlight ? "clock" : mint ? "plus" : "out",
     tone: state.pill === "Refused" ? "refused" : void_ ? "replaced" : state.inFlight ? "pending" : mint ? "mint" : "out",
-    title: setup ? "Guardian setup" : mint
-      ? state.pill === "Refused"
+    title: setup ? "Guardian setup" : first === undefined ? "Transfer without recipients" : mint
+      ? <ExplorerLink kind="account" value={entry.from}>{state.pill === "Refused"
         ? "Mint refused"
         : void_
           ? "Mint not included"
           : state.inFlight
             ? "Minting from the faucet"
-            : "Minted from the faucet"
+            : "Minted from the faucet"}</ExplorerLink>
+      : !void_ && recipients.length === 1 ? "To"
       : `${state.pill === "Refused" ? "Not sent to" : state.inFlight ? "Sending to" : "Sent to"}${whom}`,
-    party: setup ? undefined : mint ? { value: entry.from, what: "faucet address" } : { value: first, what: "recipient address" },
-    more: mint || setup ? 0 : recipients.length - 1,
+    party: mint || first === undefined ? undefined : { value: first, what: "recipient address" },
+    more: recipients.length > 1 ? recipients.length - 1 : 0,
     hash: entry.hash,
-    where: state.where,
+    where: status ? blockWhere(status.height) : state.where,
+    includedAt,
+    releaseAt: status?.delayed?.state === "waiting" ? status.delayed.releaseAt : undefined,
     at: entry.sentAt,
-    amount: setup ? "" : `${sign}${formatAmount(entry.amount)}`,
+    amount: first === undefined ? "" : `${sign}${formatAmount(entry.amount)}`,
     amountClass: void_ ? "void" : mint ? "plus" : "",
     pill: state.pill,
-    pillClass: PILL_CLASS[state.pill],
-    note: state.note,
+    inFlight: state.inFlight,
+    note: state.pill === "Pending" && entry.kind === "transfer"
+      ? "If a delay applies, the countdown starts when a block includes the transfer."
+      : state.note,
     details: (
       <>
         <Cell wide label="Transaction">
-          <CopyFull value={entry.hash} what="transaction hash" />
+          <CopyFull explore="tx" value={entry.hash} what="transaction hash" />
         </Cell>
         <Cell wide label={mint ? `From the faucet (${entry.fromLabel.replace(/^Faucet \((.*)\)$/, "$1")})` : "From"}>
-          <CopyFull value={entry.from} what={mint ? "faucet address" : "sender address"} />
+          <CopyFull explore="account" value={entry.from} what={mint ? "faucet address" : "sender address"} />
         </Cell>
-        {entry.transfers.length === 1 ? (
+        {entry.transfers.length === 1 && first !== undefined ? (
           <Cell wide label="To">
-            <CopyFull value={first} what="recipient address" />
+            <CopyFull explore="account" value={first} what="recipient address" />
           </Cell>
         ) : (
           entry.transfers.map((transfer, index) => (
@@ -297,7 +337,7 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
               wide
               label={`Transfer ${index + 1} of ${entry.transfers.length} · ${formatAmount(transfer.amount)}`}
             >
-              <CopyFull value={transfer.to} what={`recipient ${index + 1} address`} />
+              <CopyFull explore="account" value={transfer.to} what={`recipient ${index + 1} address`} />
             </Cell>
           ))
         )}
@@ -309,17 +349,12 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
         </Cell>
         {status !== undefined && (
           <Cell label="Block">
-            <BlockLink
-              height={status.height}
-              // From the tip: the wallet stops reading a status once it is included. None past the
-              // tip, as after a devnet restart to a shorter chain.
-              text={`${status.height.toLocaleString("en-US")} · position ${status.position}${depthText(
-                status.height,
-                props.tipHeight,
-                status.depth,
-              )}`}
-              onOpenBlock={props.onOpenBlock}
-            />
+            <PositionLink height={status.height} position={status.position} head={props.headHeight} depth={status.depth} />
+          </Cell>
+        )}
+        {status?.delayed?.blockHeight !== undefined && (
+          <Cell label={status.delayed.state === "dropped" ? "Dropped in block" : "Released in block"}>
+            <BlockLink height={status.delayed.blockHeight} />
           </Cell>
         )}
         <Cell label="Signed in">
@@ -332,7 +367,7 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
   };
 }
 
-/** A config change or an alert this browser sent: it pays no one, and moves the account's nonce. */
+/** A policy change or an alert this browser sent: it pays no one, and moves the account's nonce. */
 function actionView(
   entry: SentTransaction,
   state: ReturnType<typeof sentState>,
@@ -341,7 +376,7 @@ function actionView(
   props: ActivityListProps,
 ): RowView {
   const alert = entry.kind === "alert";
-  const what = alert ? `Raise the alert to level ${entry.alertLevel ?? "?"}` : (entry.change ?? []).join(". ");
+  const what = alert ? (entry.alertLevel === 0 ? "Clear alert" : `Set alert to level ${entry.alertLevel ?? "?"}`) : (entry.change ?? []).join(". ");
   return {
     icon: state.pill === "Refused" ? "x" : void_ ? "undo" : state.inFlight ? "clock" : "out",
     tone: state.pill === "Refused" ? "refused" : void_ ? "replaced" : state.inFlight ? "pending" : "out",
@@ -349,32 +384,32 @@ function actionView(
       state.pill === "Refused"
         ? alert
           ? "Alert refused"
-          : "Config change refused"
+          : "Policy change refused"
         : void_
           ? alert
             ? "Alert not included"
-            : "Config change not included"
+            : "Policy change not included"
           : state.inFlight
             ? alert
               ? "Raising an alert"
-              : "Changing the config"
+              : "Changing the policy"
             : alert
               ? "Raised an alert"
-              : "Changed the config",
+              : "Changed the policy",
     party: undefined,
     more: 0,
     hash: entry.hash,
-    where: state.where,
+    where: status ? blockWhere(status.height) : state.where,
     at: entry.sentAt,
     amount: "",
     amountClass: "",
     pill: state.pill,
-    pillClass: PILL_CLASS[state.pill],
-    note: state.pill === "Included" ? what : state.note,
+    inFlight: state.inFlight,
+    note: state.note,
     details: (
       <>
         <Cell wide label="Transaction">
-          <CopyFull value={entry.hash} what="transaction hash" />
+          <CopyFull explore="tx" value={entry.hash} what="transaction hash" />
         </Cell>
         <Cell wide label={alert ? "Alert" : "Change"}>
           {what}
@@ -387,15 +422,7 @@ function actionView(
         </Cell>
         {status !== undefined && (
           <Cell label="Block">
-            <BlockLink
-              height={status.height}
-              text={`${status.height.toLocaleString("en-US")} · position ${status.position}${depthText(
-                status.height,
-                props.tipHeight,
-                status.depth,
-              )}`}
-              onOpenBlock={props.onOpenBlock}
-            />
+            <PositionLink height={status.height} position={status.position} head={props.headHeight} depth={status.depth} />
           </Cell>
         )}
         <Cell label="Signed in">
@@ -414,12 +441,15 @@ function receivedView(
   besideMyTransfer: boolean,
   props: ActivityListProps,
 ): RowView {
-  const lookup = props.incoming(change);
+  const result = props.incoming(change);
+  const incomplete = typeof result === "object" && "partial" in result;
+  const lookup = incomplete ? result.partial : result;
   const transfers = Array.isArray(lookup) ? lookup : undefined;
   const senders = new Set(transfers?.map((transfer) => transfer.sender));
-  const only = transfers?.length === 1 ? transfers[0] : undefined;
-  const oneSender = transfers !== undefined && transfers.length > 0 && senders.size === 1 ? transfers[0]?.sender : undefined;
+  const only = !incomplete && transfers?.length === 1 ? transfers[0] : undefined;
+  const oneSender = !incomplete && transfers !== undefined && transfers.length > 0 && senders.size === 1 ? transfers[0]?.sender : undefined;
   const notes: string[] = [];
+  if (incomplete) notes.push("Some transaction bodies are unavailable. Only known transfers are shown.");
   switch (lookup) {
     case "reading":
       notes.push("Reading the block for who sent it…");
@@ -429,7 +459,7 @@ function receivedView(
       break;
     case "too wide":
       notes.push(
-        `It came in one of blocks ${(change.heightBefore + 1).toLocaleString("en-US")} to ${change.height.toLocaleString("en-US")}, while the wallet was not reading this account. The wallet names senders only for a change over at most ${BLOCKS_PER_LOOKUP} blocks.`,
+        `The wallet identifies senders only for changes spanning at most ${BLOCKS_PER_LOOKUP} blocks.`,
       );
       break;
     case "unavailable":
@@ -439,7 +469,7 @@ function receivedView(
       notes.push("A reorganization replaced its block since the wallet saw it, so who sent it is not shown.");
       break;
     case "no bodies":
-      notes.push("The node does not hold its block's transactions, so who sent it is not shown.");
+      notes.push("Some transaction bodies are unavailable, so the wallet could not identify the sender.");
       break;
     default:
       if (lookup.length === 0) {
@@ -453,7 +483,7 @@ function receivedView(
     icon: "in",
     tone: "in",
     title:
-      transfers !== undefined && transfers.length > 1
+      !incomplete && transfers !== undefined && transfers.length > 1
         ? `Received ${transfers.length} transfers${oneSender === undefined ? "" : " from"}`
         : oneSender === undefined
           ? "Received"
@@ -461,16 +491,16 @@ function receivedView(
     party: oneSender === undefined ? undefined : { value: oneSender, what: "sender address" },
     more: 0,
     hash: only?.txHash,
-    where: receivedWhere(change, transfers),
+    where: receivedWhere(change, incomplete ? undefined : transfers),
     at: change.seenAt,
     amount: formatDelta(BigInt(amount)),
     amountClass: "plus",
     pill: "Included",
-    pillClass: "now",
+    inFlight: false,
     note: notes.length === 0 ? undefined : notes.join(" "),
     details:
       transfers === undefined || transfers.length === 0 ? (
-        <BlockCell height={change.height} {...props} />
+        <BlockCell height={change.height} />
       ) : (
         transfers.map((transfer, index) => (
           <TransferCells key={`${transfer.txHash}-${index}`} transfer={transfer} {...props} />
@@ -484,50 +514,44 @@ function TransferCells(props: ActivityListProps & { transfer: IncomingTransfer }
   return (
     <>
       <Cell wide label="Transaction">
-        <CopyFull value={transfer.txHash} what="transaction hash" />
+        <CopyFull explore="tx" value={transfer.txHash} what="transaction hash" />
       </Cell>
       <Cell wide label="From">
-        <CopyFull value={transfer.sender} what="sender address" />
+        <CopyFull explore="account" value={transfer.sender} what="sender address" />
       </Cell>
       <Cell label="Amount">
         <span className="num">{formatAmount(transfer.amount)}</span>
       </Cell>
       <Cell label={transfer.releasedAt === undefined ? "Block" : "Included in block"}>
-        <BlockLink
-          height={transfer.height}
-          text={`${transfer.height.toLocaleString("en-US")} · position ${transfer.position}${depthText(
-            transfer.height,
-            props.tipHeight,
-          )}`}
-          onOpenBlock={props.onOpenBlock}
-        />
+        <PositionLink height={transfer.height} position={transfer.position} head={props.headHeight} />
       </Cell>
       {transfer.releasedAt !== undefined && (
         <Cell label="Released in block">
-          <BlockLink
-            height={transfer.releasedAt}
-            text={`${transfer.releasedAt.toLocaleString("en-US")}${depthText(transfer.releasedAt, props.tipHeight)}`}
-            onOpenBlock={props.onOpenBlock}
-          />
+          <BlockLink height={transfer.releasedAt}>{`${transfer.releasedAt.toLocaleString("en-US")}${depthText(transfer.releasedAt, props.headHeight)}`}</BlockLink>
         </Cell>
       )}
     </>
   );
 }
 
-function BlockCell(props: ActivityListProps & { height: number }) {
+function PositionLink({ height, position, head, depth }: {
+  height: number;
+  position: number;
+  head: number | undefined;
+  depth?: number;
+}) {
   return (
-    <Cell label="Block">
-      <BlockLink height={props.height} text={props.height.toLocaleString("en-US")} onOpenBlock={props.onOpenBlock} />
-    </Cell>
+    <BlockLink height={height}>
+      {height.toLocaleString("en-US")} · position {position}{depthText(height, head, depth)}
+    </BlockLink>
   );
 }
 
-function BlockLink(props: { height: number; text: string; onOpenBlock: (height: number) => void }) {
+function BlockCell(props: { height: number }) {
   return (
-    <button type="button" className="textlink num" onClick={() => props.onOpenBlock(props.height)}>
-      {props.text}
-    </button>
+    <Cell label="Block">
+      <BlockLink height={props.height} />
+    </Cell>
   );
 }
 
@@ -545,24 +569,28 @@ function Cell(props: { label: string; wide?: boolean; children: ReactNode }) {
  * that released a transfer that waited), else its block, or the blocks it may have come in when
  * the wallet read the account across several.
  */
-function receivedWhere(change: BalanceChange, transfers: IncomingTransfer[] | undefined): string {
+function receivedWhere(change: BalanceChange, transfers: IncomingTransfer[] | undefined): ReactNode {
   const heights = [...new Set(transfers?.map((transfer) => transfer.releasedAt ?? transfer.height))];
   if (heights.length === 1 && heights[0] !== undefined) return blockWhere(heights[0]);
-  if (heights.length > 1) return `blocks ${heights.map((height) => height.toLocaleString("en-US")).join(", ")}`;
+  if (heights.length > 1) {
+    return <>blocks {heights.map((height, i) => (
+      <Fragment key={height}>{i > 0 && ", "}<BlockLink height={height} /></Fragment>
+    ))}</>;
+  }
   return change.height - change.heightBefore > 1
-    ? `blocks ${(change.heightBefore + 1).toLocaleString("en-US")}–${change.height.toLocaleString("en-US")}`
+    ? <>blocks <BlockLink height={change.heightBefore + 1} />–<BlockLink height={change.height} /></>
     : blockWhere(change.height);
 }
 
 /**
- * " · N deep" for a block at `height` under a tip at `tipHeight` (1 is the tip), or `fallback`
- * without a tip; nothing for a block above the tip, which the current chain does not have.
+ * " · N deep" for a block at `height` under a head at `headHeight` (1 is the head), or `fallback`
+ * without a head; nothing for a block above the head, which the current chain does not have.
  */
-function depthText(height: number, tipHeight: number | undefined, fallback?: number): string {
-  if (tipHeight === undefined) return fallback === undefined ? "" : ` · ${fallback} deep`;
-  return height > tipHeight ? "" : ` · ${tipHeight - height + 1} deep`;
+function depthText(height: number, headHeight: number | undefined, fallback?: number): string {
+  if (headHeight === undefined) return fallback === undefined ? "" : ` · ${fallback} deep`;
+  return height > headHeight ? "" : ` · ${headHeight - height + 1} deep`;
 }
 
-function blockWhere(height: number): string {
-  return `block ${height.toLocaleString("en-US")}`;
+function blockWhere(height: number) {
+  return <BlockLink height={height}>block {height.toLocaleString("en-US")}</BlockLink>;
 }

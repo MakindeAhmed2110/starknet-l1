@@ -10,8 +10,8 @@ ignore = [
     # crypto-bigint 0.5, via starknet-crypto in stwo. Timing leaks matter for secrets; a
     # verifier reads a proof and public entries only.
     { id = "RUSTSEC-2026-0387", reason = "timing variability, via starknet-crypto; a verifier holds no secret" },
-    # Unmaintained, with no known vulnerability: procedural macros of ark-ff, which
-    # starknet-crypto brings in.
+    # Unmaintained, with no known vulnerability: procedural macros of ark-ff, which starknet-ff
+    # brings in through stwo-cairo-common.
     { id = "RUSTSEC-2024-0388", reason = "derivative unmaintained, a proc macro via ark-ff" },
     { id = "RUSTSEC-2024-0436", reason = "paste unmaintained, a proc macro via ark-ff" },
 ]

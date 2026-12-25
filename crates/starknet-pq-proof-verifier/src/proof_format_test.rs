@@ -21,9 +21,9 @@ fn test_the_standard_format_is_the_standard_config() {
 fn test_the_insecure_test_format_is_one_signature_per_leaf_and_four_queries() {
     let config = ProofFormat::InsecureTest.config();
     assert_eq!(config.leaf_signatures, 1);
-    assert_eq!(config.fri_config.n_queries, 4);
-    assert_eq!(config.fri_config.pow_bits, 10);
-    assert_eq!(config.fri_config.log_blowup_factor, 1);
+    assert_eq!(config.fri_params.n_queries, 4);
+    assert_eq!(config.fri_params.pow_bits, 10);
+    assert_eq!(config.fri_params.log_blowup_factor, 1);
     // The leaf on a 2^19-row trace, the folds on 2^18.
     assert_eq!(config.leaf_target_sizes.blake_g_gate, 1 << 19);
     assert_eq!(config.fold_target_sizes.blake_g_gate, 1 << 18);
@@ -47,14 +47,14 @@ fn test_each_format_pins_keys_of_its_own() {
     // that they are the circuits' is the prover workspace's test.
     let standard = ProofFormat::Standard.circuit_keys();
     assert_eq!(standard.leaf_circuit_hash[..2], [0x64, 0x2d]);
-    assert_eq!(standard.leaf_fold_circuit_hash[..2], [0x7c, 0xf9]);
-    assert_eq!(standard.fold_circuit_hash[..2], [0xb7, 0xf0]);
-    assert_eq!(standard.fold_root[..2], [0x90, 0x78]);
+    assert_eq!(standard.leaf_fold_circuit_hash[..2], [0x01, 0x63]);
+    assert_eq!(standard.fold_circuit_hash[..2], [0x29, 0xb7]);
+    assert_eq!(standard.fold_root[..2], [0x44, 0x8d]);
     let insecure_test = ProofFormat::InsecureTest.circuit_keys();
     assert_eq!(insecure_test.leaf_circuit_hash[..2], [0xc2, 0x18]);
-    assert_eq!(insecure_test.leaf_fold_circuit_hash[..2], [0x77, 0x7d]);
-    assert_eq!(insecure_test.fold_circuit_hash[..2], [0xd0, 0x5c]);
-    assert_eq!(insecure_test.fold_root[..2], [0x9e, 0xdc]);
+    assert_eq!(insecure_test.leaf_fold_circuit_hash[..2], [0x4c, 0x90]);
+    assert_eq!(insecure_test.fold_circuit_hash[..2], [0xfe, 0xb1]);
+    assert_eq!(insecure_test.fold_root[..2], [0x39, 0x59]);
     assert_eq!(
         ProofFormat::ALL,
         [ProofFormat::Standard, ProofFormat::InsecureTest]

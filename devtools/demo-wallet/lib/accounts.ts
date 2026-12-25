@@ -1,23 +1,15 @@
 /** The accounts a wallet acts for, and the keys behind them. */
 
-import type { ChangeView } from "./signer/protocol";
-import type { TransferDelays } from "./nodeApi";
+import type { SubmitOutcome } from "./nodeApi";
+import type { PolicyView, KeySlot } from "./signer/protocol";
 
 /** Which key signs: a devnet's funded account, or a seed this browser drew. */
 export type KeyRef =
   | {
       kind: "funded";
       network: number;
-      scheme: string;
+      schemes: readonly string[];
       index: number;
-      /**
-       * The network's block interval, in seconds: a funded account of index 3 modulo 4 waits ten
-       * of them, held within the transfer delays.
-       */
-      blockIntervalSecs: number;
-      /** The network's shortest transfer delay, which an account of index 1 modulo 4 waits. */
-      minTransferDelaySecs: number;
-      maxTransferDelaySecs: number;
     }
   | { kind: "seed"; scheme: string; seed: string };
 
@@ -29,19 +21,54 @@ export interface OwnAccount {
   scheme: string;
   /** The key's seed, 0x hex of the scheme's seed length. */
   seed: string;
-  /**
-   * The last address derived from the seed. See `staleAddresses`.
-   */
+  /** The address the seed gives. */
   address: string;
   /** When it was made, in milliseconds since the Unix epoch. */
   createdAt: number;
 }
 
 /**
+ * A key this browser made for the account at `address`, by a recovery, a key rotation or a change
+ * that adds keys beside the account's: once that change is in force, the account's policy names
+ * this key, and it signs for the account. For devnet use only.
+ */
+export interface ReplacementKey {
+  /** The account's address, which the key does not give. */
+  address: string;
+  scheme: string;
+  /** The key's seed, 0x hex of the scheme's seed length. */
+  seed: string;
+  /** When the change that installs it was sent, in milliseconds since the Unix epoch. */
+  createdAt: number;
+  /**
+   * Set once the change that installs it was refused, so the wallet never signs with the key. The entry stays
+   * as a mark, not deleted: another open tab still holds the key and writes it back.
+   */
+  refused?: true;
+}
+
+/**
+ * The keys in `stored` and in `held`, each seed once, oldest first: as `mergeOwnAccounts`, since
+ * a replacement key may be the only key of its account. A key refused in either stays refused.
+ */
+export function mergeReplacementKeys(stored: ReplacementKey[], held: ReplacementKey[]): ReplacementKey[] {
+  const bySeed = new Map<string, ReplacementKey>();
+  for (const key of [...stored, ...held]) {
+    const identity = `${key.scheme}/${key.seed}`;
+    const refused = key.refused ?? bySeed.get(identity)?.refused;
+    bySeed.set(identity, refused ? { ...key, refused } : key);
+  }
+  return [...bySeed.values()].sort((first, second) => first.createdAt - second.createdAt);
+}
+
+/** The keys of `keys` whose change was not refused, which the wallet may sign with. */
+export const usableReplacementKeys = (keys: ReplacementKey[]): ReplacementKey[] => keys.filter((key) => !key.refused);
+
+/**
  * The accounts in `stored` and in `held`, each once, oldest first. A tab writes its accounts
  * through this, so one that loaded before another tab made an account never erases it: an
  * account's seed may have no other copy. An account is its key, so two entries of one seed are
- * one account, and the held one is kept: its address is the one derived last.
+ * one account, and the held one is kept.
  */
 export function mergeOwnAccounts(stored: OwnAccount[], held: OwnAccount[]): OwnAccount[] {
   const bySeed = new Map<string, OwnAccount>();
@@ -54,75 +81,9 @@ export function mergeOwnAccounts(stored: OwnAccount[], held: OwnAccount[]): OwnA
 }
 
 /**
- * The stored addresses of `accounts` that are not what `addressOf` derives from the account's
- * seed now, each with the derived one. Earlier wallets stored declaration hashes.
- */
-export async function staleAddresses(
-  accounts: readonly OwnAccount[],
-  addressOf: (account: OwnAccount) => Promise<string>,
-): Promise<Map<string, string>> {
-  const derived = new Map<string, string>();
-  for (const account of accounts) {
-    const address = await addressOf(account);
-    if (address !== account.address) derived.set(account.address, address);
-  }
-  return derived;
-}
-
-/**
- * The funded indexes among `entries` whose stored address is not what `addressOf` derives for
- * the index now, each with the derived address. A watch entry added by index keeps the address
- * of the derivation it was added under; when the derivation changes, as it did when funded
- * accounts moved to key hashes, the index names another address. An
- * entry added by address names that address, whatever derives it, and is left out, and so is an
- * index whose derivation fails (such as one whose address needs a block interval the node does
- * not report): it keeps its address, and the others move all the same.
- */
-export async function staleWatched(
-  entries: readonly { address: string; index: number | undefined }[],
-  addressOf: (index: number) => Promise<string>,
-): Promise<Map<number, string>> {
-  const derived = new Map<number, string>();
-  for (const entry of entries) {
-    if (entry.index === undefined || derived.has(entry.index)) continue;
-    let address: string;
-    try {
-      address = await addressOf(entry.index);
-    } catch {
-      continue;
-    }
-    if (address !== entry.address) derived.set(entry.index, address);
-  }
-  return derived;
-}
-
-/**
- * `entries` with each one added by an index in `derived` at its derived address. Where two end
- * up at one address, one is kept: the one that carries an index, so that it keeps following its
- * index, else the first.
- */
-export function movedWatched<Entry extends { address: string; index: number | undefined }>(
-  entries: readonly Entry[],
-  derived: ReadonlyMap<number, string>,
-): Entry[] {
-  const moved = entries.map((entry) =>
-    entry.index === undefined ? entry : { ...entry, address: derived.get(entry.index) ?? entry.address },
-  );
-  const kept = new Map<string, Entry>();
-  for (const entry of moved) {
-    const held = kept.get(entry.address);
-    if (held === undefined || (held.index === undefined && entry.index !== undefined)) {
-      kept.set(entry.address, entry);
-    }
-  }
-  // In the order of the entries kept.
-  return moved.filter((entry) => kept.get(entry.address) === entry);
-}
-
-/**
  * `entries` with `address` watched, added by `index` when that is set. An address already
- * watched stays one entry; an index given for it is kept on it, so that it follows the index
- * from then on, but one it already carries is not replaced. When that changes nothing, it is
+ * watched stays one entry; an index given for it is kept on it, so that the entry is shown
+ * under that index, but one it already carries is not replaced. When that changes nothing, it is
  * `entries` itself, so that React keeps the list it has.
  */
 export function withWatched<Entry extends { address: string; index: number | undefined }>(
@@ -144,60 +105,64 @@ export interface ActiveAccount {
   /** One to three characters for the avatar. */
   badge: string;
   address: string;
+  /**
+   * The first of `ownerKeys`, which prices the account's actions. Its own account sends unless
+   * `sender` names another.
+   */
   key: KeyRef;
+  /**
+   * The keys this wallet holds that sign as the account's owner under its policy in force, as
+   * last read, `key` first: as many of them sign as a rule asks.
+   */
+  ownerKeys: KeyRef[];
   /** Its guardian, which co-signs its transfers; `undefined` for an account with none. */
   guardian?: Guardian;
-  setup?: ChangeView;
+  setup?: PolicyView;
+  keySlot: KeySlot;
+  /**
+   * The account the key signs for when it is not the key's own: `address`, for an account a
+   * change made in this browser gave this key (a `ReplacementKey`). Every action of the account
+   * names it as its sender.
+   */
+  sender?: string;
 }
 
-/** An account's guardian: its address, and the key the wallet co-signs with, when it has it. */
+/** `request` with `me`'s sender, when its key signs for an account not its own. */
+export function withSender<Request extends object>(me: Pick<ActiveAccount, "sender">, request: Request): Request & { sender?: string } {
+  return me.sender === undefined ? request : { ...request, sender: me.sender };
+}
+
+/** An account's guardian: its address, and the keys the wallet co-signs with, when it has them. */
 export interface Guardian {
   address: string;
   label: string;
-  /** `undefined` when the wallet cannot derive the guardian's key: it then cannot co-sign. */
-  key: KeyRef | undefined;
+  /**
+   * The guardian's keys the wallet signs with, as many as it approves with. Empty when the wallet
+   * does not hold that many: another wallet then approves.
+   */
+  keys: KeyRef[];
 }
 
-/**
- * The transfer delays of a devnet whose node reports none, built before it did: 2 seconds to 7
- * days. A node that reports them is taken at its word.
- */
-export const UNREPORTED_TRANSFER_DELAYS: TransferDelays = { minSecs: 2, maxSecs: 604_800 };
+/** Whether the wallet signs for `guardian` with a funded devnet key, which anyone can derive. */
+export function signsWithDevnetKey(guardian: Guardian): boolean {
+  return guardian.keys.some((key) => key.kind === "funded");
+}
 
-/**
- * The key of funded account `index` of network `network` under `scheme`, on a network whose
- * blocks come every `blockIntervalSecs` seconds and whose transfer delays are `transferDelays`,
- * as the node reports them. The address is the key's alone; the delays set what an account of
- * odd index's guardian setup requests: the shortest transfer delay, or at index 3 modulo 4 ten
- * block intervals held within the transfer delays. Unreported delays are
- * `UNREPORTED_TRANSFER_DELAYS`.
- */
-export function fundedKeyRef(
-  network: number,
-  scheme: string,
-  index: number,
-  blockIntervalSecs: number | undefined,
-  transferDelays: TransferDelays | undefined,
-): KeyRef {
-  if (blockIntervalSecs === undefined && index % 4 === 3) {
-    throw new Error(`the node reports no block interval, which account ${index}'s setup delay depends on`);
-  }
-  const delays = transferDelays ?? UNREPORTED_TRANSFER_DELAYS;
-  return {
-    kind: "funded",
-    network,
-    scheme,
-    index,
-    blockIntervalSecs: blockIntervalSecs ?? 0,
-    minTransferDelaySecs: delays.minSecs,
-    maxTransferDelaySecs: delays.maxSecs,
-  };
+/** A guardian as its policy in force reads. */
+export interface ResolvedGuardian extends Guardian {
+  /** How many signatures it approves with: its threshold as a guardian. */
+  threshold: number;
+}
+
+/** The funded key depends only on the network, enabled schemes and account index. */
+export function fundedKeyRef(network: number, schemes: readonly string[], index: number): KeyRef {
+  return { kind: "funded", network, schemes, index };
 }
 
 /** The map key of a key in the signer worker. */
 export function keyName(ref: KeyRef): string {
   return ref.kind === "funded"
-    ? `funded/${ref.network}/${ref.scheme}/${ref.blockIntervalSecs}/${ref.minTransferDelaySecs}/${ref.maxTransferDelaySecs}/${ref.index}`
+    ? `funded/${ref.network}/${ref.schemes.join(",")}/${ref.index}`
     : `seed/${ref.scheme}/${ref.seed}`;
 }
 
@@ -221,4 +186,51 @@ export function nextOwnLabel(accounts: OwnAccount[]): string {
     number++;
   }
   return `My account ${number}`;
+}
+
+/**
+ * `held` with the accounts of `imported` it lacks, oldest first. An account already held keeps
+ * its entry; one added under a label already taken gets the next free label instead.
+ */
+export function withImportedAccounts(held: OwnAccount[], imported: OwnAccount[]): OwnAccount[] {
+  let accounts = held;
+  for (const account of imported) {
+    if (accounts.some((each) => each.scheme === account.scheme && each.seed === account.seed)) continue;
+    const label = accounts.some((each) => each.label === account.label) ? nextOwnLabel(accounts) : account.label;
+    accounts = [...accounts, { ...account, label }];
+  }
+  return mergeOwnAccounts(accounts, []);
+}
+
+/**
+ * `held` with the keys of `imported` whose seed it lacks. A key already held keeps its entry,
+ * its address and whether it was refused, whatever the imported entry of its seed says.
+ */
+export function withImportedKeys(held: ReplacementKey[], imported: ReplacementKey[]): ReplacementKey[] {
+  const fresh = imported.filter((key) => !held.some((each) => each.scheme === key.scheme && each.seed === key.seed));
+  return mergeReplacementKeys(held, fresh);
+}
+
+/**
+ * Submits by `submit` a change that installs `keys`, keeping each key by `keep` before the node
+ * answers, and through an unconfirmed answer: the change may be in the pool, and once in force
+ * these keys may be the only ones the wallet holds for the account. Only a refusal, by the node
+ * or by the network before any node saw it (`submit` throws), marks them refused by `drop`.
+ */
+export async function submitKeepingKeys(
+  submit: () => Promise<SubmitOutcome>,
+  keys: ReplacementKey[],
+  keep: (key: ReplacementKey) => void,
+  drop: (key: ReplacementKey) => void,
+): Promise<SubmitOutcome> {
+  for (const key of keys) keep(key);
+  let answer;
+  try {
+    answer = await submit();
+  } catch (error) {
+    for (const key of keys) drop(key);
+    throw error;
+  }
+  if (answer.kind === "refused") for (const key of keys) drop(key);
+  return answer;
 }

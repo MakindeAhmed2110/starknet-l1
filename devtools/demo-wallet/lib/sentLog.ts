@@ -3,7 +3,7 @@
  * keeps no record of what it refused.
  */
 
-import type { SubmitOutcome, TxStatus } from "./nodeApi";
+import type { AccountState, SubmitOutcome, TxStatus } from "./nodeApi";
 
 /** One transfer of a sent transaction. */
 export interface SentTransfer {
@@ -15,9 +15,9 @@ export interface SentTransfer {
 /** One transaction this browser sent. */
 export interface SentTransaction {
   /**
-   * A transaction from the person's account, paying one or more recipients; a mint: one
+   * A transaction from the person's account, paying up to 16 recipients; a mint: one
    * transfer from the faucet to them; a guardian setup, the owner-signed change at nonce 0 that
-   * installs the account's guardian and delays; another change of the account's config; or a
+   * installs the account's guardian and delays; another change of the account's policy; or a
    * watchtower's alert. The last three pay no one.
    */
   kind: "transfer" | "mint" | "setup" | "change" | "alert";
@@ -29,8 +29,8 @@ export interface SentTransaction {
   /** The sender's nonce the transaction used. */
   nonce: number;
   /**
-   * Its transfers in body order, 1 to `MAX_TRANSFERS`; a recipient may appear more than once.
-   * None for a guardian setup, a config change or an alert.
+   * Its transfers in strictly increasing address order, one per recipient.
+   * None for a guardian setup, a policy change or an alert.
    */
   transfers: SentTransfer[];
   /** The sum of the transfers' amounts, a decimal string. */
@@ -50,12 +50,9 @@ export interface SentTransaction {
    * picker names it; absent for a transaction sent as built.
    */
   fault?: string | undefined;
-  /**
-   * Whether its transfers wait for their release, as the signer priced it: the block that
-   * includes it takes the fee alone, and a later block the amounts. Absent: paid in its block.
-   */
+  /** The signer's preview of a delay. Once included, the receipt determines when amounts move. */
   waits?: boolean;
-  /** What a config change sets, one line per field, as the wallet described it when it was sent. */
+  /** What a policy change sets, one line per field, as the wallet described it when it was sent. */
   change?: string[];
   /** The level an alert raises the watchtower's alert to. */
   alertLevel?: number;
@@ -68,32 +65,15 @@ export interface SentTransaction {
 /** How many sent transactions the wallet keeps. */
 export const MAX_SENT_KEPT = 100;
 
-/**
- * Whether the wallet still asks the node about `sent`: accepted (or sent with its answer lost),
- * and neither in a block nor unknown to the node, or in a block with transfers that wait for
- * their release. A transaction the node no longer knows, after its pool dropped it or a devnet
- * started over, is closed: it no longer holds the account's next transaction back.
- */
+/** Absence from the chain says nothing about eviction. Poll until inclusion and any release. */
 export function isOpen(sent: SentTransaction): boolean {
-  if (sent.answer.kind === "refused") {
-    return false;
-  }
-  const status = sent.status;
-  if (status?.kind === "included") {
-    // A delayed transfer is read until its release or drop, and then until the height of the
-    // block that did it is read, which Activity places its amounts by.
-    const delayed = status.delayed;
-    return delayed?.state === "waiting" || (delayed?.blockHash !== undefined && delayed.blockHeight === undefined);
-  }
-  return status?.kind !== "unknown";
+  if (sent.answer.kind === "refused") return false;
+  return sent.status?.kind !== "included" || sent.status.delayed?.state === "waiting";
 }
 
-/**
- * Whether `sent` holds its account's next transaction back: open, and not in a block. One in a
- * block whose transfers wait has used its nonce.
- */
+/** Hold the nonce only until the first status read. An absent transaction might have been evicted. */
 export function holdsNonce(sent: SentTransaction): boolean {
-  return isOpen(sent) && sent.status?.kind !== "included";
+  return sent.answer.kind !== "refused" && sent.status === undefined;
 }
 
 /** How much an answer says the node may hold the transaction: a refusal least. */
@@ -103,8 +83,8 @@ const ANSWER_RANK: Record<SubmitOutcome["kind"], number> = { refused: 0, unconfi
  * One transaction sent twice, `older` then `newer`, as one entry. A transaction's hash covers
  * its body and not its signature, so the same transfer at the same nonce, sent again, has the
  * same hash. The entry takes the answer that says most that the node may hold it (accepted over
- * lost over refused), the newer of equals. When that is `newer`'s, so is the status, and an
- * entry the poll had closed (refused, unknown to the node) is asked about again; one `older`
+ * unconfirmed over refused), the newer of equals. When that is `newer`'s, so is the status, and a
+ * previously refused entry is asked about again; one `older`
  * read in a block keeps that status until `newer` has one. It keeps
  * `older`'s send time, when the transaction first went out.
  */
@@ -176,43 +156,22 @@ export function describeSent(sent: SentTransaction): string {
   const status = sent.status;
   if (status === undefined) {
     if (sent.answer.kind === "unconfirmed") {
-      return `Sent, but the node's answer was lost (${sent.answer.reason}). Asking for its status`;
+      return `Submission is unconfirmed (${sent.answer.reason}). Asking for its status`;
     }
-    // Until the first status read, where the node said it put the transaction.
-    switch (sent.answer.where) {
-      case "pool":
-        return "In the pool, waiting for a block";
-      case "waiting":
-        return "Held by the node, not in the pool";
-      case "included":
-        return "In a block";
-    }
+    return sent.answer.where === "included" ? "In a block" : "In the pool, waiting for a block";
   }
-  if (status.kind === "pool") {
-    return status.priceBelowBase
-      ? "In the pool; its price is below the next base price, so it waits for the base price to fall"
-      : "In the pool, waiting for a block";
-  }
-  switch (status.kind) {
-    case "waiting":
-      return "Held by the node, not in the pool";
-    case "unknown":
-      return "Not known to the node";
-    case "included":
-      return status.depth <= 1
-        ? `In block ${status.height.toLocaleString("en-US")}`
-        : `In block ${status.height.toLocaleString("en-US")}, ${status.depth} deep`;
-  }
+  if (status.kind === "absent") return "Awaiting inclusion";
+  return status.depth <= 1
+    ? `In block ${status.height.toLocaleString("en-US")}`
+    : `In block ${status.height.toLocaleString("en-US")}, ${status.depth} deep`;
 }
 
 /** The status pill a sent transaction shows, by name. */
 export type SentPill =
   | "Included"
   | "Pending"
-  | "Waiting"
   | "Unconfirmed"
   | "Replaced"
-  | "Unknown"
   | "Refused"
   | "Delayed"
   | "Released"
@@ -242,12 +201,8 @@ export interface SentState {
   note: string | undefined;
 }
 
-/**
- * Where `sent` stands, with `senderNonce` the sender's nonce as last read (`undefined` when not
- * read). A transaction the node no longer knows is Replaced once the sender's nonce has passed
- * its own: another transaction used that nonce, and this one can never be included.
- */
-export function sentState(sent: SentTransaction, senderNonce: number | undefined): SentState {
+/** An advanced sender nonce proves replacement only at the same head as the absent status. */
+export function sentState(sent: SentTransaction, sender?: Pick<AccountState, "nonce" | "headHash">): SentState {
   if (sent.answer.kind === "refused") {
     return { pill: "Refused", inFlight: false, where: "refused", note: `The node refused it: ${sent.answer.reason}.` };
   }
@@ -256,8 +211,8 @@ export function sentState(sent: SentTransaction, senderNonce: number | undefined
     return {
       pill: "Unconfirmed",
       inFlight: true,
-      where: "answer lost",
-      note: `The node's answer was lost (${sent.answer.reason}). The wallet asks for its status at each block.`,
+      where: "unconfirmed",
+      note: `Submission is unconfirmed (${sent.answer.reason}). The wallet asks for its status at each block.`,
     };
   }
   const kind = status?.kind ?? (sent.answer.kind === "accepted" ? sent.answer.where : "pool");
@@ -272,17 +227,17 @@ export function sentState(sent: SentTransaction, senderNonce: number | undefined
           return {
             pill: "Delayed",
             inFlight: true,
-            where: `${where}, releases at ${utcTime(delayed.releaseTime)}`,
-            note: `The fee is paid. Its transfers wait for their release: the first block stamped ${utcTime(
-              delayed.releaseTime,
-            )} or later pays them. A config change of this account before then cancels them.`,
+            where: `${where}, releases at ${utcTime(delayed.releaseAt)}`,
+            note: `The fee is paid. This transfer is eligible for release at ${utcTime(
+              delayed.releaseAt,
+            )}. A policy change before release cancels it.`,
           };
         case "released":
           return {
             pill: "Released",
             inFlight: false,
             where,
-            note: `A block released its transfers at ${utcTime(delayed.releaseTime)} or later, and paid them.`,
+            note: `A block released this transfer at ${utcTime(delayed.releaseAt)} or later.`,
           };
         case "dropped":
           return {
@@ -292,19 +247,12 @@ export function sentState(sent: SentTransaction, senderNonce: number | undefined
             note:
               delayed.reason === "insufficient_funds"
                 ? "At its release the balance did not cover the amounts, so the transfers were dropped. The fee was paid; the amounts never left."
-                : "A config change of this account canceled its transfers. The fee was paid; the amounts never left.",
+                : "A policy change canceled this transfer. Only the fee was charged.",
           };
       }
     }
-    case "waiting":
-      return {
-        pill: "Waiting",
-        inFlight: true,
-        where: "held by the node",
-        note: "The node holds it outside the pool until it can enter.",
-      };
-    case "unknown":
-      if (senderNonce !== undefined && senderNonce > sent.nonce) {
+    case "absent":
+      if (status?.kind === "absent" && sender?.headHash !== undefined && sender.headHash === status.headHash && sender.nonce > sent.nonce) {
         return {
           pill: "Replaced",
           inFlight: false,
@@ -312,37 +260,10 @@ export function sentState(sent: SentTransaction, senderNonce: number | undefined
           note: `Nonce ${sent.nonce} went to another transaction, so this one can never be included. Nothing was charged for it.`,
         };
       }
-      return {
-        pill: "Unknown",
-        inFlight: false,
-        where: "unknown to the node",
-        note: "The node no longer knows it: its pool dropped it, or the devnet started over.",
-      };
-    default:
-      return {
-        pill: "Pending",
-        inFlight: true,
-        where: "in the pool",
-        note:
-          status?.kind === "pool" && status.priceBelowBase
-            ? "Its price is below the next base price, so it waits for the base price to fall."
-            : undefined,
-      };
+      return { pill: "Pending", inFlight: true, where: "awaiting inclusion", note: undefined };
+    case "pool":
+      return { pill: "Pending", inFlight: true, where: "in the pool", note: undefined };
   }
-}
-
-/**
- * A sent log as stored, each entry with its list of transfers. A log written before a
- * transaction could pay several recipients holds one `to` per entry instead: it becomes that one
- * transfer of the entry's amount. Anything that is not a list reads as an empty log.
- */
-export function normalizeSentLog(stored: unknown): SentTransaction[] {
-  if (!Array.isArray(stored)) return [];
-  return stored.map((entry: SentTransaction & { to?: string }) => {
-    if (Array.isArray(entry.transfers)) return entry;
-    const { to, ...rest } = entry;
-    return { ...rest, transfers: [{ to: to ?? "", amount: entry.amount }] };
-  });
 }
 
 /** The distinct recipients of `sent`, in the order its transfers first name them. */

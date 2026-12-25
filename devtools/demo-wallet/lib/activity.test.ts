@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { activityOf, ownRowHashes } from "./activity";
-import type { BalanceChange } from "./balanceHistory";
+import { type BalanceChange, rewindBalance, withSnapshot } from "./balanceHistory";
 import type { SentTransaction } from "./sentLog";
 
 const me = "0xaa";
@@ -29,6 +29,7 @@ function sent({ to, ...overrides }: Partial<SentTransaction> & { to?: string }):
 function change(overrides: Partial<BalanceChange>): BalanceChange {
   return {
     height: 12,
+    blockHash: "0x12",
     heightBefore: 11,
     delta: "-107096",
     balance: "0",
@@ -40,6 +41,28 @@ function change(overrides: Partial<BalanceChange>): BalanceChange {
 }
 
 describe("activityOf", () => {
+  it.each([0, 20])("counts only the new chain's credit of %i after undoing a release", (credit) => {
+    const shared = { height: 9, hash: "0x09", balance: "1000", nonce: 4 };
+    const paid = { ...shared, height: 10, hash: "0x10", balance: "900" };
+    const winner = { ...shared, height: 11, hash: "0x11", balance: String(1000 + credit) };
+    const afterPayment = withSnapshot(withSnapshot(undefined, shared, 100), paid, 200);
+    // The winning balance landed before the block read exposed the fork.
+    const early = withSnapshot(afterPayment, winner, 300);
+    const common = rewindBalance(early, new Map([[9, shared.hash]]), winner.height);
+    const updated = withSnapshot(common, winner, 400);
+    const waiting = sent({
+      amount: "100",
+      status: {
+        kind: "included", blockHash: shared.hash, height: 9, position: 0, depth: 3,
+        delayed: { state: "waiting", releaseAt: 1000, reason: undefined },
+      },
+    });
+    const items = activityOf(me, [waiting], updated.changes);
+    expect(items.map((item) => item.kind === "received" ? item.amount : item.kind)).toEqual(
+      credit === 0 ? ["sent"] : ["20", "sent"],
+    );
+  });
+
   it("counts a guardian setup as our nonce change with only a fee", () => {
     const setup = sent({ kind: "setup", nonce: 0, transfers: [], amount: "0" });
     const block = change({ nonceBefore: 0, nonceAfter: 1, delta: "-500" });
@@ -53,7 +76,7 @@ describe("activityOf", () => {
   });
 
   it("points out a nonce move from somewhere else, even at the nonce of a refused send", () => {
-    const refused = sent({ answer: { kind: "refused", reason: "nonce 3 is ahead", code: "NONCE_AHEAD" } });
+    const refused = sent({ answer: { kind: "refused", reason: "nonce 3 is ahead", code: "NONCE_TOO_HIGH" } });
     const items = activityOf(me, [refused], [change({})]);
     expect(items.map((item) => item.kind)).toEqual(["elsewhere", "sent"]);
   });
@@ -75,6 +98,23 @@ describe("activityOf", () => {
     ).toEqual(["sent"]);
   });
 
+  it("uses the actual inclusion and release even when the preview predicted the opposite", () => {
+    const inclusion = { kind: "included", blockHash: "0xff", height: 12, position: 0, depth: 20 } as const;
+    const included = change({ delta: "-500" });
+    const paid = sent({ waits: true, status: inclusion });
+    expect(activityOf(me, [paid], [included])[0]).toMatchObject({ kind: "received", amount: "500" });
+
+    const delayed = sent({
+      waits: false,
+      status: { ...inclusion, delayed: { state: "released", releaseAt: 1000, reason: undefined, blockHeight: 30 } },
+    });
+    const release = change({ delta: "-700", heightBefore: 29, height: 30, nonceBefore: 4, nonceAfter: 4 });
+    expect(activityOf(me, [delayed], [included, release])).toMatchObject([
+      { kind: "received", amount: "300", change: release },
+      { kind: "sent" },
+    ]);
+  });
+
   it("adds a released transfer back in the change that holds its release block, so what came in beside it shows", () => {
     // Included at 12 (fee 500), released at 30 (1,000 out); 2,000 came in from someone else.
     const released = sent({
@@ -85,7 +125,7 @@ describe("activityOf", () => {
         height: 12,
         position: 0,
         depth: 20,
-        delayed: { state: "released", reason: undefined, releaseTime: 1_000, blockHash: "0xee", blockHeight: 30 },
+        delayed: { state: "released", reason: undefined, releaseAt: 1_000, blockHeight: 30 },
       },
     });
     // One read spans both blocks: -500 - 1,000 + 2,000. A change that moves the nonce shows what
@@ -127,7 +167,7 @@ describe("activityOf", () => {
         height: 12,
         position: 0,
         depth: 20,
-        delayed: { state: "dropped", reason: "canceled", releaseTime: 1_000, blockHash: "0xee", blockHeight: 30 },
+        delayed: { state: "dropped", reason: "canceled", releaseAt: 1_000, blockHeight: 30 },
       },
     });
     expect(
@@ -207,8 +247,8 @@ describe("activityOf", () => {
       ["minted"],
     ]);
   });
-  it("points out a nonce move at the nonce of a send the node no longer knows", () => {
-    const dropped = sent({ status: { kind: "unknown" } });
+  it("points out a nonce move at the nonce of an absent send", () => {
+    const dropped = sent({ status: { kind: "absent", headHash: "0xaa" } });
     expect(activityOf(me, [dropped], [change({})]).map((item) => item.kind)).toEqual(["elsewhere", "sent"]);
   });
 
@@ -284,7 +324,7 @@ describe("activityOf", () => {
     ]);
   });
 
-  it("shows a change from a replaced tip block as such, and takes no mint out of it", () => {
+  it("shows a change from a replaced head block as such, and takes no mint out of it", () => {
     const mint = sent({
       kind: "mint",
       from: "0xfaucet",

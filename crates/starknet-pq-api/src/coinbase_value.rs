@@ -8,6 +8,8 @@
 
 use core::fmt;
 
+use starknet_pq_ledger_core::Amount;
+
 /// The decimals of the unit `coinbasevalue` is in: 10^-8 of a coin, as in Bitcoin and the
 /// chains merge-mined with it.
 pub const COINBASE_VALUE_DECIMALS: u32 = 8;
@@ -23,7 +25,7 @@ pub const EXACT_CREDIT_FIELD: &str = "coinbasevaluebaseunits";
 /// network's parameters (its genesis balances and its block reward) keep it below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CreditPastCoinbaseValueError {
-    pub credit: u128,
+    pub credit: Amount,
 }
 
 impl fmt::Display for CreditPastCoinbaseValueError {
@@ -45,7 +47,7 @@ impl std::error::Error for CreditPastCoinbaseValueError {}
 ///
 /// [`CreditPastCoinbaseValueError`] when that number is above `u64::MAX`.
 pub fn coinbase_value(
-    credit: u128,
+    credit: Amount,
     unit_decimals: u32,
 ) -> Result<u64, CreditPastCoinbaseValueError> {
     let credit_past_field = CreditPastCoinbaseValueError { credit };
@@ -55,13 +57,13 @@ pub fn coinbase_value(
         10u128
             .checked_pow(unit_decimals - COINBASE_VALUE_DECIMALS)
             .map_or(0, |base_units_per_field_unit| {
-                credit / base_units_per_field_unit
+                credit.0 / base_units_per_field_unit
             })
     } else {
         // A base unit is coarser than the field's unit: multiply, which is exact.
         10u128
             .checked_pow(COINBASE_VALUE_DECIMALS - unit_decimals)
-            .and_then(|field_units_per_base_unit| credit.checked_mul(field_units_per_base_unit))
+            .and_then(|field_units_per_base_unit| credit.0.checked_mul(field_units_per_base_unit))
             .ok_or(credit_past_field)?
     };
     u64::try_from(in_field_units).map_err(|_| credit_past_field)

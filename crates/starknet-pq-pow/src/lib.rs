@@ -4,7 +4,8 @@
 //! the looser bytes pool software hands in; [`compact_target`] is the target in Bitcoin's
 //! compact form and the full target it stands for, and [`work`] the work a target represents;
 //! [`bitcoin_job`] is a simulated Bitcoin mining job, which makes an AuxPoW without a Bitcoin
-//! node.
+//! node; [`mining_error_codes`] are the error codes of the mining calls, which a producer answers
+//! with and a miner reads.
 //!
 //! It knows a block by its hash alone (the ledger crate's `BlockHash`): the block header and
 //! the chain are the peer protocol's (`starknet-pq-p2p`), so a miner, which is no node, depends
@@ -13,5 +14,6 @@
 pub mod aux_pow;
 pub mod bitcoin_job;
 pub mod compact_target;
+pub mod mining_error_codes;
 pub mod submitted_aux_pow;
 pub mod work;

@@ -1,37 +1,39 @@
 /**
- * What the chain panel shows, from blocks read with spq_getBlock: the last blocks up to the tip,
+ * What the chain panel shows, from blocks read with spq_getBlock: the last blocks up to the head,
  * their pace and fill, one block's figures, and the transfers into an account.
  */
 
-import type { BlockInfo, BlockTx } from "./nodeApi";
+import type { BlockInfo, BlockTx, PaymentOrigin } from "./nodeApi";
 
-/** How many blocks, up to the tip, the chain panel shows. */
+/** How many blocks, up to the head, the chain panel shows. */
 export const CHAIN_WINDOW = 20;
+/** How often the wallet reads the head and the visible fork graph. */
+export const POLL_MS = 5_000;
 
 /** How many of those the status strip's sparkline shows. */
 export const SPARKLINE_BLOCKS = 12;
 
-/** A tip older than this many block intervals is late. */
+/** A head older than this many block intervals is late. */
 export const LATE_INTERVALS = 3;
 
-/** Whether `height` is in the window of `size` blocks ending at the tip of height `tipHeight`. */
-export function inWindow(height: number, tipHeight: number, size: number = CHAIN_WINDOW): boolean {
-  return height >= 0 && height <= tipHeight && height > tipHeight - size;
+/** Whether `height` is in the window of `size` blocks ending at the head of height `headHeight`. */
+export function inWindow(height: number, headHeight: number, size: number = CHAIN_WINDOW): boolean {
+  return height >= 0 && height <= headHeight && height > headHeight - size;
 }
 
 /**
- * The blocks of `held` from the tip down that form one chain, each the parent of the next, at
+ * The blocks of `held` from the head down that form one chain, each the parent of the next, at
  * most `size` of them, lowest first. It stops below the first height `held` lacks or whose block
  * is not the parent of the one above, as after a reorganization: the poll reads those again.
  */
 export function chainWindow(
   held: ReadonlyMap<number, BlockInfo>,
-  tip: { hash: string; height: number },
+  head: { hash: string; height: number },
   size: number = CHAIN_WINDOW,
 ): BlockInfo[] {
   const window: BlockInfo[] = [];
-  let expectedHash = tip.hash;
-  for (let height = tip.height; inWindow(height, tip.height, size); height--) {
+  let expectedHash = head.hash;
+  for (let height = head.height; inWindow(height, head.height, size); height--) {
     const block = held.get(height);
     if (block === undefined || block.hash !== expectedHash) {
       break;
@@ -43,22 +45,22 @@ export function chainWindow(
 }
 
 /**
- * The heights of the window ending at `tip` to read, highest first: a height `held` lacks, and
- * one whose block is not the parent named by the block above it (the tip's own hash at the top).
+ * The heights of the window ending at `head` to read, highest first: a height `held` lacks, and
+ * one whose block is not the parent named by the block above it (the head's own hash at the top).
  * Such a block shows a reorganization, and every held block below it in the window may be the
- * old branch's too, so those are read in the same batch. Below a gap, as at a new tip, the parent
- * is not known yet and a held block is kept until the read shows whether it links: at a new tip
- * this is just the tip.
+ * old branch's too, so those are read in the same batch. Below a gap, as at a new head, the parent
+ * is not known yet and a held block is kept until the read shows whether it links: at a new head
+ * this is just the head.
  */
 export function heightsToRead(
   held: ReadonlyMap<number, BlockInfo>,
-  tip: { hash: string; height: number },
+  head: { hash: string; height: number },
   size: number = CHAIN_WINDOW,
 ): number[] {
   const heights: number[] = [];
-  let expectedHash: string | undefined = tip.hash;
+  let expectedHash: string | undefined = head.hash;
   let reorganized = false;
-  for (let height = tip.height; inWindow(height, tip.height, size); height--) {
+  for (let height = head.height; inWindow(height, head.height, size); height--) {
     const block = held.get(height);
     if (block !== undefined && expectedHash !== undefined && block.hash !== expectedHash) reorganized = true;
     if (reorganized || block === undefined || (expectedHash !== undefined && block.hash !== expectedHash)) {
@@ -87,13 +89,21 @@ export function withBlocks(
   return next;
 }
 
-/** Whether `read` holds a block at a height where `held` holds another: the chain reorganized. */
-export function replacesHeld(held: ReadonlyMap<number, BlockInfo>, read: ReadonlyMap<number, BlockInfo>): boolean {
+/**
+ * First replaced height, or zero if the common parent is outside the blocks we could
+ * compare. Returns `undefined` when the read replaces no held block.
+ */
+export function replacedFrom(
+  held: ReadonlyMap<number, BlockInfo>,
+  read: ReadonlyMap<number, BlockInfo>,
+): number | undefined {
+  let first: BlockInfo | undefined;
   for (const [height, block] of read) {
     const before = held.get(height);
-    if (before !== undefined && before.hash !== block.hash) return true;
+    if (before && before.hash !== block.hash && (!first || height < first.height)) first = block;
   }
-  return false;
+  if (!first) return undefined;
+  return held.get(first.height)?.parentHash === first.parentHash ? first.height : 0;
 }
 
 /**
@@ -164,15 +174,14 @@ export interface BlockStats {
    * genesis, whose timestamp is fixed.
    */
   intervalSecs: number | undefined;
-  /** What its transactions burned: its gas times its base price. */
-  burned: bigint;
   /** The sum of its transfers' amounts; `undefined` without the bodies. */
   valueMoved: bigint | undefined;
 }
 
 /** The figures of `block`, whose parent is `parent` when it was read. */
 export function blockStats(block: BlockInfo, parent: BlockInfo | undefined): BlockStats {
-  const transactions = block.transactions;
+  // Partial totals would look like complete block statistics.
+  const transactions = block.transactions?.every((tx) => tx !== null) ? block.transactions : undefined;
   return {
     txs: block.txHashes.length,
     transfers: transactions?.reduce((sum, tx) => sum + tx.transfers.length, 0),
@@ -182,7 +191,6 @@ export function blockStats(block: BlockInfo, parent: BlockInfo | undefined): Blo
       parent !== undefined && parent.height > 0 && parent.hash === block.parentHash
         ? block.timestamp - parent.timestamp
         : undefined,
-    burned: BigInt(block.gas) * BigInt(block.basePrice),
     valueMoved: transactions?.reduce(
       (sum, tx) => sum + tx.transfers.reduce((txSum, transfer) => txSum + BigInt(transfer.amount), 0n),
       0n,
@@ -196,12 +204,12 @@ export function blockStats(block: BlockInfo, parent: BlockInfo | undefined): Blo
  */
 export function txKindLabel(tx: BlockTx): string | undefined {
   switch (tx.action) {
-    case "change_definition":
-      return "Definition change";
+    case "change_policy":
+      return "Policy change";
     case "alert":
       return "Alert";
-    case "transfers":
-      return undefined;
+    case "transfer":
+      return tx.transfers.length === 0 ? "No recipients" : undefined;
   }
 }
 
@@ -210,28 +218,28 @@ export function touches(block: BlockInfo, address: string, hashes: ReadonlySet<s
   if (block.txHashes.some((hash) => hashes.has(hash))) return true;
   return (
     block.transactions?.some(
-      (tx) => tx.sender === address || tx.transfers.some((transfer) => transfer.recipient === address),
+      (tx) => tx !== null && (tx.sender === address || tx.transfers.some((transfer) => transfer.recipient === address)),
     ) ?? false
   );
 }
 
-/** How the tip looks: on time, late, or unknown because the node does not answer. */
-export type TipHealth = "starting" | "ok" | "late" | "down";
+/** How the head looks: on time, late, or unknown because the node does not answer. */
+export type HeadHealth = "starting" | "ok" | "late" | "down";
 
 /**
- * The tip's health: `starting` before the first tip read, while nothing has failed; `down` while
+ * The head's health: `starting` before the first head read, while nothing has failed; `down` while
  * the node does not answer; `late` once its block is older than `LATE_INTERVALS` block intervals
  * of `targetSecs`.
  */
-export function tipHealth(
-  tipTimestampSecs: number | undefined,
+export function headHealth(
+  headTimestampSecs: number | undefined,
   nowMs: number,
   targetSecs: number | undefined,
   answering: boolean,
-): TipHealth {
+): HeadHealth {
   if (!answering) return "down";
-  if (tipTimestampSecs === undefined) return "starting";
-  if (targetSecs !== undefined && nowMs / 1_000 - tipTimestampSecs > LATE_INTERVALS * targetSecs) return "late";
+  if (headTimestampSecs === undefined) return "starting";
+  if (targetSecs !== undefined && nowMs / 1_000 - headTimestampSecs > LATE_INTERVALS * targetSecs) return "late";
   return "ok";
 }
 
@@ -264,8 +272,7 @@ export function transfersTo(
   const found: IncomingTransfer[] = [];
   for (const block of [...blocks].sort((first, second) => first.height - second.height)) {
     block.transactions?.forEach((tx, position) => {
-      // Only an action pays, and an action has a sender.
-      if (excluded.has(tx.hash) || tx.sender === address || tx.delayed) return;
+      if (tx?.effect !== "paid" || excluded.has(tx.hash) || tx.sender === address) return;
       for (const transfer of tx.transfers) {
         if (transfer.recipient === address) {
           found.push({ txHash: tx.hash, sender: tx.sender, amount: transfer.amount, height: block.height, position });
@@ -276,8 +283,8 @@ export function transfersTo(
   return found;
 }
 
-/** How many blocks an account read may be ahead of the polled tip: it is read just after it. */
-export const TIP_LAG_BLOCKS = 2;
+/** How many blocks an account read may be ahead of the polled head: it is read just after it. */
+export const HEAD_LAG_BLOCKS = 2;
 
 /** How many of the newest received changes the wallet reads blocks for, to name their senders. */
 export const RECEIVED_LOOKUPS = 20;
@@ -308,19 +315,19 @@ export function changeHeights(change: { height: number; heightBefore: number }):
 }
 
 /**
- * What the lookup of a received change's senders found: its transfers, or why there are none to
- * show:
- * - "reading" until its blocks are read, also for a change up to `TIP_LAG_BLOCKS` above the
- *   polled tip, which an account read saw first;
+ * The incoming transfers found, marked partial when some bodies are missing, or why none show:
+ * - "reading" until its blocks are read, also for a change up to `HEAD_LAG_BLOCKS` above the
+ *   polled head, which an account read saw first;
  * - "too wide" for a change over more than `BLOCKS_PER_LOOKUP` blocks;
- * - "unavailable" when the chain no longer has one of them: more than `TIP_LAG_BLOCKS` above the
- *   tip, or a read found none, as after a devnet restart;
- * - "no bodies" when the node does not hold one's transactions;
+ * - "unavailable" when the chain no longer has one of them: more than `HEAD_LAG_BLOCKS` above the
+ *   head, or a read found none, as after a devnet restart;
+ * - "no bodies" when bodies are missing and no known transfer explains the change;
  * - "replaced" when the block at the change's height is no longer the one it came with;
  * - "too old" for a change past the newest `RECEIVED_LOOKUPS`.
  */
 export type IncomingLookup =
   | IncomingTransfer[]
+  | { partial: IncomingTransfer[] }
   | "reading"
   | "too wide"
   | "unavailable"
@@ -328,90 +335,94 @@ export type IncomingLookup =
   | "no bodies"
   | "too old";
 
-/**
- * The hashes of the transactions whose delayed transfers `blocks` released, other than those
- * `address` sent: one may have paid `address`, and its body is in the block that includes it.
- */
-export function releasedHashes(blocks: readonly (BlockInfo | undefined)[], address: string): string[] {
+// Skip known local rows before applying the limit on origin lookups.
+export function releasedHashes(blocks: readonly (BlockInfo | undefined)[], excluded: ReadonlySet<string>): string[] {
   return blocks.flatMap(
     (block) =>
-      block?.releases?.filter((release) => release.outcome === "released" && release.sender !== address).map((release) => release.hash) ??
-      [],
+      block?.releases
+        ?.filter((release) => release.outcome === "released" && !excluded.has(release.hash))
+        .map((release) => release.hash) ?? [],
   );
 }
 
 /**
- * The transfers to `address` that `releaseBlock` released, from the bodies of the blocks that
- * include them: `origins` gives each released transaction's height, and `held` the blocks. A
- * transaction whose height or block is not yet read gives "reading". One the node says no block
- * includes (its origin is `null`, as after a restart), or that the block at its height does not
- * hold (as after a reorganization since its height was read), is left out: the wallet gives up
- * on it, and the change's other transfers still show.
+ * Find released transfers to `address` in their original inclusion blocks.
+ * Return "reading" while the origin height or block is loading and "no bodies" if
+ * a released transaction's body is missing. Skip an individual release if its origin
+ * is unknown, the block hash changed, or the matching entry lacks `effect: "delayed"`.
  */
 function releasedTo(
   releaseBlock: BlockInfo,
   held: ReadonlyMap<number, BlockInfo>,
-  origins: ReadonlyMap<string, number | null>,
+  origins: ReadonlyMap<string, PaymentOrigin>,
   address: string,
   excluded: ReadonlySet<string>,
-): IncomingTransfer[] | "reading" | "no bodies" {
-  const found: IncomingTransfer[] = [];
-  for (const hash of releasedHashes([releaseBlock], address)) {
-    if (excluded.has(hash)) continue;
-    const height = origins.get(hash);
-    if (height === null) continue;
-    const origin = height === undefined ? undefined : held.get(height);
-    if (height === undefined || origin === undefined) return "reading";
-    if (origin.transactions === undefined) return "no bodies";
-    const position = origin.transactions.findIndex((tx) => tx.hash === hash);
-    const tx = origin.transactions[position];
-    if (tx === undefined) continue;
+  found: IncomingTransfer[],
+): "complete" | "reading" | "no bodies" {
+  let missingBody = false;
+  for (const hash of releasedHashes([releaseBlock], excluded)) {
+    const payment = origins.get(hash);
+    if (payment === undefined) return "reading";
+    if (!payment) continue;
+    const { height } = payment;
+    const origin = held.get(height);
+    if (!origin) return "reading";
+    if (origin.hash !== payment.hash) continue;
+    const position = origin.txHashes.indexOf(hash);
+    if (position < 0) continue;
+    const tx = origin.transactions?.[position];
+    if (tx == null) {
+      missingBody = true;
+      continue;
+    }
+    if (tx.effect !== "delayed" || tx.sender === address) continue;
     for (const transfer of tx.transfers) {
       if (transfer.recipient === address) {
         found.push({ txHash: hash, sender: tx.sender, amount: transfer.amount, height, position, releasedAt: releaseBlock.height });
       }
     }
   }
-  return found;
+  return missingBody ? "no bodies" : "complete";
 }
 
 /**
- * The lookup of `change`'s senders for `address` in `held`, at a tip of height `tipHeight`, with
+ * The lookup of `change`'s senders for `address` in `held`, at a head of height `headHeight`, with
  * `unavailable` the heights a read found no block at, leaving out the transactions in `excluded`.
  * A transfer its blocks released is read from the block that includes it, at the height
  * `origins` gives for its transaction.
  */
 export function lookupIncoming(
-  change: { height: number; heightBefore: number; blockHash?: string },
+  change: { height: number; heightBefore: number; blockHash: string },
   held: ReadonlyMap<number, BlockInfo>,
-  tipHeight: number,
+  headHeight: number,
   unavailable: ReadonlySet<number>,
   address: string,
   excluded: ReadonlySet<string>,
-  origins: ReadonlyMap<string, number | null> = new Map(),
+  origins: ReadonlyMap<string, PaymentOrigin> = new Map(),
 ): IncomingLookup {
   if (change.height - change.heightBefore > BLOCKS_PER_LOOKUP) return "too wide";
   const heights = changeHeights(change);
-  // An account read can see a block or two the polled tip has not yet: those are still to read.
-  // A height further above the tip is gone, as after a devnet restart to a shorter chain.
-  if (heights.some((height) => height > tipHeight + TIP_LAG_BLOCKS || unavailable.has(height))) return "unavailable";
-  if (heights.some((height) => height > tipHeight)) return "reading";
+  // An account read can see a block or two the polled head has not yet: those are still to read.
+  // A height further above the head is gone, as after a devnet restart to a shorter chain.
+  if (heights.some((height) => height > headHeight + HEAD_LAG_BLOCKS || unavailable.has(height))) return "unavailable";
+  if (heights.some((height) => height > headHeight)) return "reading";
   const blocks = heights.map((height) => held.get(height));
   if (blocks.some((block) => block === undefined)) return "reading";
-  // The block the change came with, when the wallet kept its hash: another block at its height
-  // means a reorganization replaced it, and the blocks there now are not the change's.
-  if (change.blockHash !== undefined && blocks[0]?.hash !== change.blockHash) return "replaced";
+  // Another block at the change's height than the one it came with means a reorganization
+  // replaced it, and the blocks there now are not the change's.
+  if (blocks[0]?.hash !== change.blockHash) return "replaced";
   // Heights are newest first: each block must be the parent the one above it names. While a
   // reorganization is being repaired, held blocks may come from two branches; read on.
   for (let index = 1; index < blocks.length; index++) {
     if (blocks[index]?.hash !== blocks[index - 1]?.parentHash) return "reading";
   }
-  if (blocks.some((block) => block?.transactions === undefined)) return "no bodies";
+  let incomplete = blocks.some((block) => block?.transactions === undefined || block.transactions.includes(null));
   const found = transfersTo(blocks as BlockInfo[], address, excluded);
   for (const block of [...(blocks as BlockInfo[])].sort((first, second) => first.height - second.height)) {
-    const released = releasedTo(block, held, origins, address, excluded);
-    if (!Array.isArray(released)) return released;
-    found.push(...released);
+    const released = releasedTo(block, held, origins, address, excluded, found);
+    if (released === "reading") return released;
+    if (released === "no bodies") incomplete = true;
   }
-  return found;
+  if (!incomplete) return found;
+  return found.length === 0 ? "no bodies" : { partial: found };
 }

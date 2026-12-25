@@ -1,38 +1,42 @@
 //! A signing key and the policy requested for its account. Only the key determines its address.
 
-use ledger_core::{AccountDefinition, Address, SignatureScheme, SigningKey};
+use starknet_pq_ledger_core::{AccountPolicy, Address, PolicyRef, SignatureScheme, SigningKey};
 use zeroize::Zeroizing;
 
-use crate::funded_account::{FundedDelays, funded_definition, funded_seed};
 use crate::seed_key::{SeedKeyError, key_from_seed_hex};
+use starknet_pq_devnet_accounts::{funded_policy, funded_seed};
 
 pub struct WalletAccount {
     signing_key: SigningKey,
-    definition: AccountDefinition,
+    policy: AccountPolicy,
 }
 
 impl WalletAccount {
     pub fn new(signing_key: SigningKey) -> Self {
-        let definition = AccountDefinition::initial(signing_key.address());
+        let policy = AccountPolicy::single_key(signing_key.public_key().clone());
         Self {
             signing_key,
-            definition,
+            policy,
         }
     }
 
-    /// Funded account `index` of the devnet with network id `network`, whose accounts sign
-    /// under `scheme` and whose odd accounts wait by `delays`: the account the devnet's genesis
-    /// state funds. One of odd index names account 0 as its guardian, so account 0's key is
-    /// derived too.
-    pub fn funded(network: u64, index: u64, scheme: SignatureScheme, delays: FundedDelays) -> Self {
-        let signing_key = funded_key(network, index, scheme);
-        let definition =
-            funded_definition(index, signing_key.public_key().key_hash(), delays, || {
-                funded_key(network, 0, scheme).address()
-            });
+    /// Derive a funded key using the same round-robin order as the devnet. The
+    /// global index sets the policy, while the per-scheme index selects the seed.
+    ///
+    /// # Panics
+    ///
+    /// If the scheme list is empty. The caller validates the network list.
+    pub fn funded(network: u64, index: u64, schemes: &[SignatureScheme]) -> Self {
+        let num_schemes = u64::try_from(schemes.len()).expect("at most four signature schemes");
+        let position =
+            usize::try_from(index % num_schemes).expect("position is below the list length");
+        let signing_key = funded_key(network, index / num_schemes, schemes[position]);
+        let policy = funded_policy(index, signing_key.public_key().clone(), || {
+            funded_key(network, 0, schemes[0]).address()
+        });
         Self {
             signing_key,
-            definition,
+            policy,
         }
     }
 
@@ -48,15 +52,15 @@ impl WalletAccount {
 
     /// The requested guardian. The node reports whether this policy is in force.
     pub fn guardian(&self) -> Option<Address> {
-        self.definition.guardian()
+        PolicyRef::Stored(&self.policy).guardian()
     }
 
     pub fn address(&self) -> Address {
         self.signing_key.address()
     }
 
-    pub fn definition(&self) -> &AccountDefinition {
-        &self.definition
+    pub fn policy(&self) -> &AccountPolicy {
+        &self.policy
     }
 
     /// The key that signs for the account.

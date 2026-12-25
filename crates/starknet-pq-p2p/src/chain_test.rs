@@ -5,7 +5,10 @@ use crate::storage::{MemoryStorage, WriteOp};
 use starknet_pq_pow::work::Work;
 
 fn genesis() -> BlockHeader {
-    header(BlockHash::default(), 0)
+    BlockHeader {
+        height: Height::GENESIS,
+        ..header(BlockHash::default(), 0)
+    }
 }
 
 fn chain_of(length: u64) -> ChainIndex {
@@ -16,13 +19,13 @@ fn chain_of(length: u64) -> ChainIndex {
 }
 
 #[test]
-fn new_index_holds_genesis_as_tip() {
+fn new_index_holds_genesis_as_head() {
     let index = ChainIndex::new(genesis());
     let hash = genesis().hash();
     assert_eq!(index.genesis_hash(), hash);
     assert_eq!(
-        index.tip(),
-        ChainTip {
+        index.head(),
+        ChainHead {
             hash,
             height: Height::GENESIS,
             total_work: Work::from(2)
@@ -63,7 +66,7 @@ fn locator_from_puts_the_last_received_hash_first_without_duplicates() {
     let mut expected = vec![foreign];
     expected.extend(index.locator());
     assert_eq!(index.locator_from(foreign), expected);
-    assert_eq!(index.locator_from(index.tip().hash), index.locator());
+    assert_eq!(index.locator_from(index.head().hash), index.locator());
 }
 
 #[test]
@@ -100,22 +103,22 @@ fn side_chain_blocks_are_known_but_not_on_main_chain() {
 }
 
 #[test]
-fn best_block_requires_strictly_more_work_to_leave_the_tip() {
+fn best_block_requires_strictly_more_work_to_leave_the_head() {
     let mut index = chain_of(5);
-    let tip = index.tip().hash;
+    let head = index.head().hash;
     let fork_parent = index.main_chain_at(Height(3)).unwrap();
     // Side chain of 2 blocks with the same total work as the main chain: a tie stays.
     let side = extend(&mut index, fork_parent, 2, 100, 1, false);
-    assert!(!index.beats_tip(side[1]));
-    assert!(!index.beats_tip(tip));
-    assert!(!index.beats_tip(BlockHash::from([9; 32])));
-    // Fork choice that begins on the tip names the tip as the block it prefers.
-    assert_eq!(index.best_block(None), tip);
-    assert_eq!(index.best_block(Some(tip)), tip);
+    assert!(!index.beats_head(side[1]));
+    assert!(!index.beats_head(head));
+    assert!(!index.beats_head(BlockHash::from([9; 32])));
+    // Fork choice that begins on the head names the head as the block it prefers.
+    assert_eq!(index.best_block(None), head);
+    assert_eq!(index.best_block(Some(head)), head);
     // One more side block: more work, so it is the best.
     let more = extend(&mut index, side[1], 1, 200, 1, false);
     assert_eq!(index.best_block(None), more[0]);
-    assert!(index.beats_tip(more[0]));
+    assert!(index.beats_head(more[0]));
     let reorg = index.path_to(more[0]).unwrap();
     assert_eq!(
         reorg.disconnect,
@@ -126,7 +129,7 @@ fn best_block_requires_strictly_more_work_to_leave_the_tip() {
     );
     assert_eq!(reorg.connect, vec![side[0], side[1], more[0]]);
     assert_eq!(index.path_to(BlockHash::from([9; 32])), None);
-    assert_eq!(index.path_to(index.tip().hash), None);
+    assert_eq!(index.path_to(index.head().hash), None);
 }
 
 #[test]
@@ -158,35 +161,35 @@ fn path_to_an_ancestor_only_disconnects() {
 #[test]
 fn invalid_blocks_and_their_descendants_leave_fork_choice() {
     let mut index = chain_of(2);
-    let tip = index.tip().hash;
+    let head = index.head().hash;
     let genesis_hash = index.genesis_hash();
     // A heavier branch a–b–c and a lighter one d, both from genesis.
     let heavy = extend(&mut index, genesis_hash, 3, 100, 2, false);
     let light = extend(&mut index, genesis_hash, 1, 200, 4, false);
     assert_eq!(index.best_block(None), heavy[2]);
     // b fails: b and c are marked, a stays valid.
-    assert!(index.beats_tip(heavy[2]));
+    assert!(index.beats_head(heavy[2]));
     assert_eq!(index.mark_invalid(heavy[1]), vec![heavy[1], heavy[2]]);
-    assert!(!index.beats_tip(heavy[2]), "marked invalid");
+    assert!(!index.beats_head(heavy[2]), "marked invalid");
     assert!(index.is_invalid(heavy[2]));
     assert!(!index.is_invalid(heavy[0]));
     assert_eq!(index.mark_invalid(heavy[1]), vec![]);
-    // Now the best is the lighter branch (work 5) over the tip (3) and a (3).
+    // Now the best is the lighter branch (work 5) over the head (3) and a (3).
     assert_eq!(index.best_block(None), light[0]);
     index.mark_invalid(light[0]);
-    // The tip and a tie at work 3: the tip wins over a block that is not preferred, and the
-    // preferred one wins over the tip, wherever the node stands.
-    assert_eq!(index.best_block(None), tip);
+    // The head and a tie at work 3: the head wins over a block that is not preferred, and the
+    // preferred one wins over the head, wherever the node stands.
+    assert_eq!(index.best_block(None), head);
     assert_eq!(index.best_block(Some(heavy[0])), heavy[0]);
     // A switch that failed part of the way leaves the node on the other block: the block it
-    // stood on before is the preferred one and wins the tie; with no preference the tip does.
-    index.disconnect_tip();
-    index.disconnect_tip();
+    // stood on before is the preferred one and wins the tie; with no preference the head does.
+    index.disconnect_head();
+    index.disconnect_head();
     index.connect(heavy[0]);
-    assert_eq!(index.best_block(Some(tip)), tip);
+    assert_eq!(index.best_block(Some(head)), head);
     assert_eq!(index.best_block(None), heavy[0]);
-    index.disconnect_tip();
-    assert_eq!(index.best_block(Some(tip)), tip);
+    index.disconnect_head();
+    assert_eq!(index.best_block(Some(head)), head);
     assert!(!index.is_invalid(BlockHash::from([9; 32])));
 }
 
@@ -194,30 +197,30 @@ fn invalid_blocks_and_their_descendants_leave_fork_choice() {
 #[should_panic(expected = "on the current chain")]
 fn a_block_of_the_current_chain_cannot_be_marked_invalid() {
     let mut index = chain_of(2);
-    let tip = index.tip().hash;
-    index.mark_invalid(tip);
+    let head = index.head().hash;
+    index.mark_invalid(head);
 }
 
 #[test]
-fn connect_and_disconnect_move_the_tip() {
+fn connect_and_disconnect_move_the_head() {
     let mut index = chain_of(2);
-    let tip_before = index.tip();
-    let child = extend(&mut index, tip_before.hash, 1, 50, 1, false);
+    let head_before = index.head();
+    let child = extend(&mut index, head_before.hash, 1, 50, 1, false);
     index.connect(child[0]);
-    assert_eq!(index.tip().hash, child[0]);
-    assert_eq!(index.tip().height, Height(3));
-    assert_eq!(index.tip().total_work, Work::from(5));
-    assert_eq!(index.disconnect_tip(), child[0]);
-    assert_eq!(index.tip(), tip_before);
+    assert_eq!(index.head().hash, child[0]);
+    assert_eq!(index.head().height, Height(3));
+    assert_eq!(index.head().total_work, Work::from(5));
+    assert_eq!(index.disconnect_head(), child[0]);
+    assert_eq!(index.head(), head_before);
     assert!(index.contains(child[0]));
     assert!(!index.is_on_main_chain(child[0]));
 }
 
 #[test]
-fn extending_the_tip_plans_a_pure_connect() {
+fn extending_the_head_plans_a_pure_connect() {
     let mut index = chain_of(2);
-    let tip_hash = index.tip().hash;
-    let child = extend(&mut index, tip_hash, 1, 50, 1, false);
+    let head_hash = index.head().hash;
+    let child = extend(&mut index, head_hash, 1, 50, 1, false);
     assert_eq!(
         index.path_to(child[0]),
         Some(Reorg {
@@ -228,12 +231,124 @@ fn extending_the_tip_plans_a_pure_connect() {
 }
 
 #[test]
+fn forks_follow_height_window_and_switches_including_taller_branches() {
+    let mut index = chain_of(21);
+    let genesis = index.genesis_hash();
+    let side = extend(&mut index, genesis, 22, 100, 1, false);
+    let old_head = index.head();
+    let forks = index.forks(None);
+    assert_eq!(forks.head, old_head);
+    assert_eq!(forks.blocks.len(), 21);
+    assert_eq!(
+        forks.blocks[0],
+        ForkBlock {
+            height: Height(2),
+            hash: side[1],
+            parent_hash: side[0]
+        }
+    );
+    assert_eq!(forks.blocks.last().unwrap().hash, side[21]);
+    assert!(!forks.truncated);
+
+    let path = index.path_to(side[21]).unwrap();
+    for hash in &path.disconnect {
+        assert_eq!(index.disconnect_head(), *hash);
+    }
+    for hash in path.connect {
+        index.connect(hash);
+    }
+    let forks = index.forks(None);
+    assert_eq!(forks.head.hash, side[21]);
+    let expected: Vec<_> = path.disconnect.into_iter().rev().skip(2).collect();
+    assert_eq!(
+        forks
+            .blocks
+            .iter()
+            .map(|block| block.hash)
+            .collect::<Vec<_>>(),
+        expected
+    );
+}
+
+#[test]
+fn fork_ranges_are_inclusive_and_seek_across_empty_heights() {
+    let mut index = chain_of(30);
+    let genesis = index.genesis_hash();
+    let first = extend(&mut index, genesis, 2, 100, 1, false);
+    let parent = index.main_chain_at(Height(27)).unwrap();
+    let last = extend(&mut index, parent, 4, 200, 1, false);
+    let page = |start, end| index.forks(Some(ForkRange::new(Height(start), Height(end)).unwrap()));
+    let gap = page(3, 27);
+    assert_eq!(gap.blocks, vec![]);
+    assert_eq!(gap.current.len(), 25);
+    assert_eq!(
+        gap.current[0].parent_hash,
+        index.main_chain_at(Height(2)).unwrap()
+    );
+    assert_eq!(gap.current[24].hash, parent);
+    assert_eq!(gap.older_height, Some(Height(2)));
+    assert_eq!(gap.newer_height, Some(Height(28)));
+    let both = page(2, 28);
+    assert_eq!(
+        both.blocks
+            .iter()
+            .map(|block| block.hash)
+            .collect::<Vec<_>>(),
+        [first[1], last[0]]
+    );
+    assert_eq!(both.older_height, Some(Height(1)));
+    assert_eq!(both.newer_height, Some(Height(29)));
+    let above = page(31, 31);
+    assert_eq!(above.current, vec![]);
+    assert_eq!(above.blocks[0].hash, last[3]);
+    assert_eq!(above.newer_height, None);
+    let max = page(u64::MAX, u64::MAX);
+    assert_eq!(max.older_height, Some(Height(31)));
+    assert_eq!(max.current, vec![]);
+    assert_eq!(max.blocks, vec![]);
+    assert_eq!(index.forks(None).older_height, Some(Height(2)));
+    assert_eq!(index.forks(None).newer_height, None);
+    index.mark_invalid(last[0]);
+    assert_eq!(
+        index
+            .forks(ForkRange::new(Height(3), Height(27)))
+            .newer_height,
+        None
+    );
+}
+
+#[test]
+fn forks_cap_is_exact_and_equal_heights_are_sorted_by_hash() {
+    let mut index = chain_of(1);
+    let genesis = index.genesis_hash();
+    let mut siblings = Vec::new();
+    for nonce in 100..=164 {
+        siblings.extend(extend(&mut index, genesis, 1, nonce, 1, false));
+        siblings.sort();
+        let forks = index.forks(None);
+        assert_eq!(forks.truncated, siblings.len() > 64);
+        assert_eq!(
+            forks
+                .blocks
+                .iter()
+                .map(|block| block.hash)
+                .collect::<Vec<_>>(),
+            &siblings[..siblings.len().min(64)]
+        );
+    }
+}
+
+#[test]
 fn from_storage_rebuilds_blocks_and_main_chain() {
     let mut index = chain_of(3);
     let fork_parent = index.main_chain_at(Height(1)).unwrap();
-    let side = extend(&mut index, fork_parent, 1, 100, 1, false);
+    let [side_hash]: [_; 1] = extend(&mut index, fork_parent, 1, 100, 1, false)
+        .try_into()
+        .unwrap();
+    let failed = extend(&mut index, side_hash, 2, 105, 1, false);
+    index.mark_invalid(failed[0]);
     let mut store = MemoryStorage::new();
-    assert!(ChainIndex::from_storage(&store).is_none());
+    assert!(ChainIndex::from_storage(&store).unwrap().is_none());
     let mut ops = Vec::new();
     for (hash, stored) in &index.blocks {
         ops.push(WriteOp::PutBlock {
@@ -243,20 +358,59 @@ fn from_storage_rebuilds_blocks_and_main_chain() {
             tx_list: vec![],
         });
     }
+    store.write(ops);
+    assert_eq!(
+        ChainIndex::from_storage(&store).unwrap_err(),
+        ChainRecoveryError::MissingHead
+    );
+    let mut ops = Vec::new();
     for (height, hash) in index.main_chain.iter().enumerate() {
-        ops.push(WriteOp::ConnectTip {
-            tip: ChainTip {
+        ops.push(WriteOp::ConnectHead {
+            head: ChainHead {
                 hash: *hash,
-                height: Height(height as u64),
+                height: Height(u64::try_from(height).unwrap()),
                 total_work: index.blocks[hash].total_work,
             },
         });
     }
     store.write(ops);
-    let rebuilt = ChainIndex::from_storage(&store).unwrap();
-    assert_eq!(rebuilt.tip(), index.tip());
+    let rebuilt = ChainIndex::from_storage(&store).unwrap().unwrap();
+    assert_eq!(rebuilt.head(), index.head());
     assert_eq!(rebuilt.main_chain, index.main_chain);
     assert_eq!(rebuilt.blocks, index.blocks);
-    assert!(rebuilt.contains(side[0]));
-    assert!(!rebuilt.is_on_main_chain(side[0]));
+    assert_eq!(rebuilt.forks(None), index.forks(None));
+    assert_eq!(
+        rebuilt.forks(None).blocks,
+        vec![ForkBlock {
+            height: Height(2),
+            hash: side_hash,
+            parent_hash: fork_parent
+        }]
+    );
+    assert!(rebuilt.contains(side_hash));
+    assert!(!rebuilt.is_on_main_chain(side_hash));
+
+    // Point the head at a sibling without changing the height mapping.
+    let side_head = ChainHead {
+        hash: side_hash,
+        height: Height(2),
+        total_work: index.blocks[&side_hash].total_work,
+    };
+    store.write(vec![WriteOp::DisconnectHead {
+        new_head: side_head,
+    }]);
+    assert_eq!(
+        ChainIndex::from_storage(&store).unwrap_err(),
+        ChainRecoveryError::HeadMismatch(Height(2))
+    );
+
+    // The original tip cannot follow the sibling at height two.
+    store.write(vec![
+        WriteOp::ConnectHead { head: side_head },
+        WriteOp::ConnectHead { head: index.head() },
+    ]);
+    assert_eq!(
+        ChainIndex::from_storage(&store).unwrap_err(),
+        ChainRecoveryError::InvalidHeader(Height(3))
+    );
 }

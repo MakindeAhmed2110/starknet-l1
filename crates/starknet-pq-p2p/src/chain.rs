@@ -2,11 +2,13 @@
 //! `chain_meta`, mirrored in memory), the block locator (§3.2), serving `GetHeaders` (§3.3)
 //! and fork choice by most work among the chains with no invalid block (§4.5 step 10, §4.6).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::fmt;
+use std::ops::Bound::{Excluded, Unbounded};
 
 use crate::block::BlockHeader;
-use crate::hash::BlockHash;
-use crate::storage::{BlockStatus, ChainTip, Storage, StoredHeader};
+use crate::hash::{BlockHash, DIGEST_BYTES};
+use crate::storage::{BlockStatus, ChainHead, Storage, StoredHeader};
 use crate::units::Height;
 
 /// Dense entries at the start of a locator before the step starts doubling (design §3.2).
@@ -15,19 +17,92 @@ pub const LOCATOR_DENSE_ENTRIES: usize = 10;
 /// How the current chain changes when the node moves to another block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reorg {
-    /// Blocks leaving the chain, newest first; empty when the new block extends the tip.
+    /// Blocks leaving the chain, newest first; empty when the new block extends the head.
     pub disconnect: Vec<BlockHash>,
-    /// Blocks joining the chain, oldest first; empty when the target is an ancestor of the tip.
+    /// Blocks joining the chain, oldest first; empty when the target is an ancestor of the head.
     pub connect: Vec<BlockHash>,
+}
+
+/// Inconsistent chain records found at startup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChainRecoveryError {
+    MissingHead,
+    MissingHeight(Height),
+    InvalidHeader(Height),
+    HeadMismatch(Height),
+}
+
+impl fmt::Display for ChainRecoveryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("inconsistent stored chain: ")?;
+        match self {
+            Self::MissingHead => formatter.write_str("missing head"),
+            Self::MissingHeight(height) => write!(formatter, "missing main_chain height {height}"),
+            Self::InvalidHeader(height) => write!(
+                formatter,
+                "missing or inconsistent header at height {height}"
+            ),
+            Self::HeadMismatch(height) => write!(
+                formatter,
+                "main_chain does not match the stored head at height {height}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ChainRecoveryError {}
+
+/// Heights of the current chain covered by the explorer, including the head.
+const FORK_WINDOW: u64 = 20;
+/// Maximum number of side blocks returned in a single snapshot.
+const MAX_FORK_BLOCKS: usize = 64;
+
+/// Maximum number of consecutive heights in an explicit query.
+const MAX_FORK_HEIGHTS: u64 = 256;
+
+/// Inclusive bounds for a single read of the explorer index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForkRange {
+    first: Height,
+    last: Height,
+}
+
+impl ForkRange {
+    /// Returns `None` for reversed bounds or more than 256 heights.
+    pub fn new(first: Height, last: Height) -> Option<Self> {
+        (first <= last && last - first < MAX_FORK_HEIGHTS).then_some(Self { first, last })
+    }
+}
+
+/// A stored block and the parent link that identifies its branch.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ForkBlock {
+    pub height: Height,
+    pub hash: BlockHash,
+    pub parent_hash: BlockHash,
+}
+
+/// The current chain and its competitors at one head. Side blocks may still await state validation.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Forks {
+    pub head: ChainHead,
+    pub current: Vec<ForkBlock>,
+    pub blocks: Vec<ForkBlock>,
+    /// Nearest heights with competing blocks strictly outside the requested interval.
+    pub older_height: Option<Height>,
+    pub newer_height: Option<Height>,
+    pub truncated: bool,
 }
 
 /// Every stored block (stateless validation passed), and which of them form the current chain.
 #[derive(Debug)]
 pub struct ChainIndex {
     blocks: HashMap<BlockHash, StoredHeader>,
+    /// Eligible side blocks in height order so explorer reads never scan history.
+    side_blocks: BTreeSet<(Height, BlockHash)>,
     /// `main_chain[height]`, genesis first.
     main_chain: Vec<BlockHash>,
-    tip: ChainTip,
+    head: ChainHead,
 }
 
 impl ChainIndex {
@@ -43,8 +118,9 @@ impl ChainIndex {
         };
         Self {
             blocks: HashMap::from([(hash, stored)]),
+            side_blocks: BTreeSet::new(),
             main_chain: vec![hash],
-            tip: ChainTip {
+            head: ChainHead {
                 hash,
                 height: Height::GENESIS,
                 total_work,
@@ -52,27 +128,88 @@ impl ChainIndex {
         }
     }
 
-    /// Rebuilds from the tables (design §5.3 E9). `None` if the storage has no tip yet.
-    pub fn from_storage(store: &impl Storage) -> Option<Self> {
-        let tip = store.tip()?;
-        let blocks: HashMap<BlockHash, StoredHeader> = store.headers().into_iter().collect();
-        let mut main_chain = Vec::with_capacity(usize::try_from(tip.height.0).unwrap_or(0) + 1);
-        for height in 0..=tip.height.0 {
-            main_chain.push(store.main_chain_at(Height(height))?);
+    /// Recovers the current chain (design §5.3 E9). Returns `None` only before the first block.
+    ///
+    /// # Errors
+    ///
+    /// The stored heights or headers have no recorded head, or do not form a chain matching it.
+    pub fn from_storage(store: &impl Storage) -> Result<Option<Self>, ChainRecoveryError> {
+        let headers = store.headers();
+        let mut rows = store.main_chain();
+        let Some(head) = store.head() else {
+            if !headers.is_empty() || rows.next().is_some() {
+                return Err(ChainRecoveryError::MissingHead);
+            }
+            return Ok(None);
+        };
+        let blocks: HashMap<BlockHash, StoredHeader> = headers.into_iter().collect();
+        let mut main_chain = Vec::new();
+        for height in (0..=head.height.0).map(Height) {
+            let (_, hash) = rows
+                .next()
+                .filter(|(found, _)| *found == height)
+                .ok_or(ChainRecoveryError::MissingHeight(height))?;
+            let stored = blocks
+                .get(&hash)
+                .ok_or(ChainRecoveryError::InvalidHeader(height))?;
+            if stored.height != height
+                || stored.header.height != height
+                || stored.status == BlockStatus::StateInvalid
+                || main_chain
+                    .last()
+                    .is_some_and(|parent| *parent != stored.header.parent_hash)
+            {
+                return Err(ChainRecoveryError::InvalidHeader(height));
+            }
+            if height == head.height
+                && (hash != head.hash
+                    || stored.total_work != head.total_work
+                    || rows.next().is_some())
+            {
+                return Err(ChainRecoveryError::HeadMismatch(height));
+            }
+            main_chain.push(hash);
         }
-        Some(Self {
+        let mut index = Self {
             blocks,
             main_chain,
-            tip,
-        })
+            head,
+            side_blocks: BTreeSet::new(),
+        };
+        for (&hash, stored) in &index.blocks {
+            if stored.status == BlockStatus::Stored && !index.is_on_main_chain(hash) {
+                index.side_blocks.insert((stored.height, hash));
+            }
+        }
+        Ok(Some(index))
     }
 
     pub fn genesis_hash(&self) -> BlockHash {
         self.main_chain[0]
     }
 
-    pub const fn tip(&self) -> ChainTip {
-        self.tip
+    pub const fn head(&self) -> ChainHead {
+        self.head
+    }
+
+    /// The head's timestamp, in seconds since the Unix epoch: the time admission judges a
+    /// transaction at.
+    pub(crate) fn head_timestamp(&self) -> u64 {
+        self.get(self.head().hash)
+            .expect("head is stored")
+            .header
+            .timestamp
+    }
+
+    /// The timestamp of a block this node would build on the head at `now`, both in seconds
+    /// since the Unix epoch: `now`, or one second after the head's where the head is stamped at
+    /// `now` or ahead of it, since every header is stamped after its parent.
+    pub(crate) fn next_block_timestamp(&self, now: u64) -> u64 {
+        // One second after a head stamped `MAX_BLOCK_TIMESTAMP` is past what a block may be
+        // stamped: execution refuses it, so nothing is built on that head.
+        now.max(self.head_timestamp().checked_add(1).expect(
+            "a stored header's timestamp is at most MAX_BLOCK_TIMESTAMP, which is below u64::MAX",
+        ))
     }
 
     pub fn get(&self, block_hash: BlockHash) -> Option<&StoredHeader> {
@@ -90,15 +227,77 @@ impl ChainIndex {
     }
 
     pub fn is_on_main_chain(&self, block_hash: BlockHash) -> bool {
-        self.blocks
-            .get(&block_hash)
-            .is_some_and(|stored| self.main_chain_at(stored.height) == Some(block_hash))
+        self.main_chain_height(block_hash).is_some()
+    }
+
+    /// The block's height only if this fork is current at that height.
+    pub(crate) fn main_chain_height(&self, block_hash: BlockHash) -> Option<Height> {
+        let height = self.blocks.get(&block_hash)?.height;
+        (self.main_chain_at(height) == Some(block_hash)).then_some(height)
     }
 
     /// Records a stored block (design §5.3 E3). It joins the chain only through
     /// [`Self::connect`].
     pub fn insert(&mut self, block_hash: BlockHash, stored: StoredHeader) {
         self.blocks.insert(block_hash, stored);
+        if stored.status == BlockStatus::Stored && !self.is_on_main_chain(block_hash) {
+            self.side_blocks.insert((stored.height, block_hash));
+        }
+    }
+
+    /// With no range, return the most recent 20 heights including taller competing
+    /// branches. Explicit ranges restrict both chains, even above the current head.
+    pub fn forks(&self, range: Option<ForkRange>) -> Forks {
+        let (first, last) = match range {
+            Some(range) => (range.first, range.last),
+            None => (
+                self.head
+                    .height
+                    .minus(FORK_WINDOW - 1)
+                    .unwrap_or(Height::GENESIS),
+                Height(u64::MAX),
+            ),
+        };
+        let start = (first, BlockHash::default());
+        let end = (last, BlockHash::from([u8::MAX; DIGEST_BYTES]));
+        let mut entries = self.side_blocks.range(start..=end);
+        let block = |hash| {
+            let header = &self.blocks[&hash].header;
+            ForkBlock {
+                height: header.height,
+                hash,
+                parent_hash: header.parent_hash,
+            }
+        };
+        let current = (first.0..=last.min(self.head.height).0)
+            .map(|height| {
+                block(
+                    self.main_chain_at(Height(height))
+                        .expect("each current height is indexed"),
+                )
+            })
+            .collect();
+        let blocks = entries
+            .by_ref()
+            .take(MAX_FORK_BLOCKS)
+            .map(|&(_, hash)| block(hash))
+            .collect();
+        Forks {
+            head: self.head,
+            current,
+            blocks,
+            older_height: self
+                .side_blocks
+                .range(..start)
+                .next_back()
+                .map(|entry| entry.0),
+            newer_height: self
+                .side_blocks
+                .range((Excluded(end), Unbounded))
+                .next()
+                .map(|entry| entry.0),
+            truncated: entries.next().is_some(),
+        }
     }
 
     /// Whether the block is marked as failing state validation (itself or an ancestor).
@@ -145,28 +344,31 @@ impl ChainIndex {
                 marked.push(child);
             }
         }
+        for &hash in &marked {
+            self.side_blocks.remove(&(self.blocks[&hash].height, hash));
+        }
         marked
     }
 
     /// Whether `block_hash` is a stored block, not marked invalid, with strictly more total
-    /// work than the tip (design §4.5 step 10: a tie stays).
-    pub fn beats_tip(&self, block_hash: BlockHash) -> bool {
+    /// work than the head (design §4.5 step 10: a tie stays).
+    pub fn beats_head(&self, block_hash: BlockHash) -> bool {
         self.blocks.get(&block_hash).is_some_and(|stored| {
-            stored.status != BlockStatus::StateInvalid && stored.total_work > self.tip.total_work
+            stored.status != BlockStatus::StateInvalid && stored.total_work > self.head.total_work
         })
     }
 
     /// The stored block with the most total work on a chain with no invalid block (design
-    /// §4.5 step 10). It looks at every stored block, so fork choice calls it only in the
-    /// first fork choice after a start. Among equals: `prefer` if it is one of them, else the
-    /// tip if it is one of them, else the lowest hash. `prefer` is the block the node stood
-    /// on when fork choice began: a switch that failed part of the way has moved the tip, and
+    /// §4.5 step 10). It looks at every stored block, so fork choice calls it only at
+    /// startup. Among equals: `prefer` if it is one of them, else the
+    /// head if it is one of them, else the lowest hash. `prefer` is the block the node stood
+    /// on when fork choice began: a switch that failed part of the way has moved the head, and
     /// only strictly more work keeps the node off the block it stood on.
     pub fn best_block(&self, prefer: Option<BlockHash>) -> BlockHash {
         let rank = |hash: BlockHash| {
             if Some(hash) == prefer {
                 0u8
-            } else if hash == self.tip.hash {
+            } else if hash == self.head.hash {
                 1
             } else {
                 2
@@ -182,15 +384,15 @@ impl ChainIndex {
                     .then_with(|| rank(*hash_a).cmp(&rank(*hash_b)))
                     .then_with(|| hash_a.cmp(hash_b))
             })
-            .map_or(self.tip.hash, |(hash, _)| hash)
+            .map_or(self.head.hash, |(hash, _)| hash)
     }
 
-    /// The block locator of design §3.2: the tip and the 9 blocks below it, then a doubling
+    /// The block locator of design §3.2: the head and the 9 blocks below it, then a doubling
     /// walk, then genesis.
     pub fn locator(&self) -> Vec<BlockHash> {
         let mut locator = Vec::new();
         let mut step = 1u64;
-        let mut height = self.tip.height.0;
+        let mut height = self.head.height.0;
         while height > 0 {
             locator
                 .push(self.main_chain[usize::try_from(height).expect("height fits a usize index")]);
@@ -252,10 +454,10 @@ impl ChainIndex {
         blocks
     }
 
-    /// The path from the tip to `target`: the current-chain blocks to disconnect and the
-    /// blocks to connect. `None` if `target` is the tip or unknown.
+    /// The path from the head to `target`: the current-chain blocks to disconnect and the
+    /// blocks to connect. `None` if `target` is the head or unknown.
     pub fn path_to(&self, target: BlockHash) -> Option<Reorg> {
-        if target == self.tip.hash {
+        if target == self.head.hash {
             return None;
         }
         self.blocks.get(&target)?;
@@ -280,31 +482,33 @@ impl ChainIndex {
         })
     }
 
-    /// Makes `block_hash`, a stored child of the tip, the new tip (design §5.3 E4).
+    /// Makes `block_hash`, a stored child of the head, the new head (design §5.3 E4).
     pub fn connect(&mut self, block_hash: BlockHash) {
         let stored = self.blocks[&block_hash];
         assert_eq!(
-            stored.header.parent_hash, self.tip.hash,
-            "connect: not a child of the tip"
+            stored.header.parent_hash, self.head.hash,
+            "connect: not a child of the head"
         );
+        self.side_blocks.remove(&(stored.height, block_hash));
         self.main_chain.push(block_hash);
-        self.tip = ChainTip {
+        self.head = ChainHead {
             hash: block_hash,
             height: stored.height,
             total_work: stored.total_work,
         };
     }
 
-    /// Removes the tip from the current chain, returning it (design §5.3 E5). Genesis stays.
-    pub fn disconnect_tip(&mut self) -> BlockHash {
+    /// Removes the head from the current chain, returning it (design §5.3 E5). Genesis stays.
+    pub fn disconnect_head(&mut self) -> BlockHash {
         assert!(
             self.main_chain.len() > 1,
-            "disconnect_tip: genesis cannot leave the chain"
+            "disconnect_head: genesis cannot leave the chain"
         );
         let removed = self.main_chain.pop().expect("checked above");
+        self.side_blocks.insert((self.head.height, removed));
         let parent = *self.main_chain.last().expect("genesis remains");
         let stored = self.blocks[&parent];
-        self.tip = ChainTip {
+        self.head = ChainHead {
             hash: parent,
             height: stored.height,
             total_work: stored.total_work,
@@ -314,46 +518,9 @@ impl ChainIndex {
 }
 
 #[cfg(test)]
-pub(crate) mod test_support {
-    use super::*;
-    use crate::block::test_support::header;
-    use starknet_pq_pow::work::Work;
-
-    /// Extends `index` with `count` stored blocks on top of `parent`, each with `work_each`
-    /// more work and nonces starting at `first_nonce`, connecting them if `connect`.
-    pub fn extend(
-        index: &mut ChainIndex,
-        parent: BlockHash,
-        count: u64,
-        first_nonce: u64,
-        work_each: u128,
-        connect: bool,
-    ) -> Vec<BlockHash> {
-        let mut hashes = Vec::new();
-        let mut parent = parent;
-        for offset in 0..count {
-            let parent_stored = *index.get(parent).unwrap();
-            let block = header(parent, first_nonce + offset);
-            let hash = block.hash();
-            index.insert(
-                hash,
-                StoredHeader {
-                    header: block,
-                    height: parent_stored.height + 1,
-                    total_work: parent_stored.total_work.plus(Work::from(work_each)),
-                    status: BlockStatus::Stored,
-                },
-            );
-            if connect {
-                index.connect(hash);
-            }
-            hashes.push(hash);
-            parent = hash;
-        }
-        hashes
-    }
-}
+#[path = "chain_test_support.rs"]
+pub(crate) mod test_support;
 
 #[cfg(test)]
 #[path = "chain_test.rs"]
-mod tests;
+mod chain_test;

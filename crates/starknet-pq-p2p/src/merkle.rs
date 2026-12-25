@@ -1,23 +1,15 @@
 //! The transaction-list commitment: a simple Merkle root over a block's ordered transaction
-//! list, each entry a transaction's ID with the hashes of the keys that signed it (design
-//! §6.1).
+//! list, pairing each transaction hash with a digest of its two signer lists (design §6.1).
 //!
-//! The hash function is a placeholder until the protocol's is decided. The tree is RFC
-//! 6962-shaped: leaves and inner nodes hash under different tags, and an unpaired node is
-//! carried up unchanged instead of being duplicated, so no two lists share a root. An empty
-//! list has its own constant root.
+//! The tree is RFC 6962-shaped: leaves and inner nodes hash under different tags, and an
+//! unpaired node is carried up unchanged instead of being duplicated, so no two lists share a
+//! root. An empty list has its own constant root.
 
-use ledger_core::Encode;
+use starknet_pq_ledger_core::domain_tags::{TX_LIST_EMPTY_TAG, TX_LIST_LEAF_TAG, TX_LIST_NODE_TAG};
+use starknet_pq_ledger_core::{LedgerHash, LedgerHasher, hash_pair};
 
-use crate::hash::{Digest, DomainTag, ledger_hash};
+use crate::hash::{DIGEST_BYTES, Digest, DomainTag};
 use crate::tx_list_entry::TxListEntry;
-
-/// Domain tag of a leaf: `H(tag, entry)`, over the entry's encoding.
-pub const LEAF_TAG: DomainTag = DomainTag::new("SNPQ/TX-LIST/LEAF/v0");
-/// Domain tag of an inner node: `H(tag, left || right)`.
-pub const NODE_TAG: DomainTag = DomainTag::new("SNPQ/TX-LIST/NODE/v0");
-/// Domain tag of the root of an empty list: `H(tag)`.
-pub const EMPTY_TAG: DomainTag = DomainTag::new("SNPQ/TX-LIST/EMPTY/v0");
 
 /// The three domain tags of one list's tree. Two lists under different tags never share a
 /// root.
@@ -33,9 +25,9 @@ pub(crate) struct ListTags {
 
 /// The tags of the transaction list's tree.
 const TX_LIST_TAGS: ListTags = ListTags {
-    leaf: LEAF_TAG,
-    node: NODE_TAG,
-    empty: EMPTY_TAG,
+    leaf: TX_LIST_LEAF_TAG,
+    node: TX_LIST_NODE_TAG,
+    empty: TX_LIST_EMPTY_TAG,
 };
 
 /// On which side of a node a path's sibling stands.
@@ -53,14 +45,11 @@ pub struct PathSibling {
     pub digest: Digest,
 }
 
-/// The root of the tree over `leaves`, the encoded leaves of a list in its order, under `tags`.
-pub(crate) fn list_root<'a>(leaves: impl IntoIterator<Item = &'a [u8]>, tags: ListTags) -> Digest {
-    let mut level: Vec<Digest> = leaves
-        .into_iter()
-        .map(|leaf| ledger_hash(tags.leaf, &[leaf]))
-        .collect();
+/// The root of the tree over the encoded leaves in list order.
+pub(crate) fn list_root(leaves: impl Iterator<Item = Vec<u8>>, tags: ListTags) -> Digest {
+    let mut level = leaf_hashes(leaves, tags.leaf);
     if level.is_empty() {
-        return ledger_hash(tags.empty, &[]);
+        return LedgerHasher::hash(tags.empty, &[]);
     }
     while level.len() > 1 {
         level = next_level(&level, tags.node);
@@ -68,31 +57,15 @@ pub(crate) fn list_root<'a>(leaves: impl IntoIterator<Item = &'a [u8]>, tags: Li
     level[0]
 }
 
-/// The level above `level`: each pair of nodes hashed under `node_tag`, and an unpaired last
-/// node carried up unchanged.
-fn next_level(level: &[Digest], node_tag: DomainTag) -> Vec<Digest> {
-    level
-        .chunks(2)
-        .map(|pair| match pair {
-            [left, right] => ledger_hash(node_tag, &[left.as_bytes(), right.as_bytes()]),
-            [alone] => *alone,
-            _ => unreachable!("chunks(2) yields one or two items"),
-        })
-        .collect()
-}
-
 /// The path from the leaf at `leaf_index` of `leaves` to the root of their tree under `tags`:
 /// the sibling of each node on the way up, lowest first. `None` when the list has no leaf at
 /// `leaf_index`.
-pub(crate) fn list_path<'a>(
-    leaves: impl IntoIterator<Item = &'a [u8]>,
+pub(crate) fn list_path(
+    leaves: impl Iterator<Item = Vec<u8>>,
     leaf_index: usize,
     tags: ListTags,
 ) -> Option<Vec<PathSibling>> {
-    let mut level: Vec<Digest> = leaves
-        .into_iter()
-        .map(|leaf| ledger_hash(tags.leaf, &[leaf]))
-        .collect();
+    let mut level = leaf_hashes(leaves, tags.leaf);
     if leaf_index >= level.len() {
         return None;
     }
@@ -122,106 +95,44 @@ pub(crate) fn list_path<'a>(
 /// in the list whose root this is, and nothing about its position.
 pub(crate) fn root_of_path(leaf: &[u8], path: &[PathSibling], tags: ListTags) -> Digest {
     path.iter()
-        .fold(ledger_hash(tags.leaf, &[leaf]), |node, sibling| {
+        .fold(LedgerHasher::hash(tags.leaf, leaf), |node, sibling| {
             let (left, right) = match sibling.side {
                 SiblingSide::Left => (sibling.digest, node),
                 SiblingSide::Right => (node, sibling.digest),
             };
-            ledger_hash(tags.node, &[left.as_bytes(), right.as_bytes()])
+            hash_pair(tags.node, &left, &right)
         })
 }
 
-/// The commitment to `tx_list` in that order: each leaf is an entry's encoding, the ID with
-/// the key hashes of the copy the block holds.
+/// Each leaf is two fixed-width digests, transaction first and signer lists second.
 pub fn tx_list_root(tx_list: &[TxListEntry]) -> Digest {
-    let leaves: Vec<Vec<u8>> = tx_list.iter().map(Encode::encode).collect();
-    list_root(leaves.iter().map(Vec::as_slice), TX_LIST_TAGS)
+    let leaves = tx_list.iter().map(|entry| {
+        let mut leaf = Vec::with_capacity(2 * DIGEST_BYTES);
+        leaf.extend_from_slice(entry.tx_hash.as_bytes());
+        leaf.extend_from_slice(entry.signer_keys_hash().as_bytes());
+        leaf
+    });
+    list_root(leaves, TX_LIST_TAGS)
+}
+
+/// Hash one encoded leaf at a time, keeping only the digests for the first level.
+fn leaf_hashes(leaves: impl Iterator<Item = Vec<u8>>, tag: DomainTag) -> Vec<Digest> {
+    leaves.map(|leaf| LedgerHasher::hash(tag, &leaf)).collect()
+}
+
+/// The level above `level`: each pair of nodes hashed under `node_tag`, and an unpaired last
+/// node carried up unchanged.
+fn next_level(level: &[Digest], node_tag: DomainTag) -> Vec<Digest> {
+    level
+        .chunks(2)
+        .map(|pair| match pair {
+            [left, right] => hash_pair(node_tag, left, right),
+            [alone] => *alone,
+            _ => unreachable!("chunks(2) yields one or two items"),
+        })
+        .collect()
 }
 
 #[cfg(test)]
-mod tests {
-    use ledger_core::KeyHash;
-
-    use super::*;
-    use crate::hash::TxHash;
-    use crate::tx_list_entry::EntryKeys;
-
-    /// The entry of ID `[byte; 32]` signed by the owner's key with hash `[0xaa; 32]` alone.
-    fn id(byte: u8) -> TxListEntry {
-        TxListEntry {
-            tx_id: TxHash::from([byte; 32]),
-            keys: EntryKeys::Owner(KeyHash(Digest([0xaa; 32]))),
-        }
-    }
-
-    #[test]
-    fn empty_list_has_a_constant_root_distinct_from_any_leaf() {
-        assert_eq!(tx_list_root(&[]), ledger_hash(EMPTY_TAG, &[]));
-        assert_ne!(tx_list_root(&[]), tx_list_root(&[id(0)]));
-    }
-
-    #[test]
-    fn single_leaf_root_is_the_hash_of_the_whole_entry() {
-        // The ID, the signer set's byte, then the key hashes of its form.
-        let cases = [
-            (
-                EntryKeys::Owner(KeyHash(Digest([0xaa; 32]))),
-                0,
-                vec![[0xaa; 32]],
-            ),
-            (
-                EntryKeys::Both {
-                    owner: KeyHash(Digest([0xaa; 32])),
-                    custodian: KeyHash(Digest([0xbb; 32])),
-                },
-                1,
-                vec![[0xaa; 32], [0xbb; 32]],
-            ),
-            (
-                EntryKeys::Guardian(KeyHash(Digest([0xbb; 32]))),
-                2,
-                vec![[0xbb; 32]],
-            ),
-        ];
-        for (keys, signer_set_byte, key_hashes) in cases {
-            let mut entry_bytes = vec![1; 32];
-            entry_bytes.push(signer_set_byte);
-            entry_bytes.extend(key_hashes.concat());
-            assert_eq!(
-                tx_list_root(&[TxListEntry { keys, ..id(1) }]),
-                ledger_hash(LEAF_TAG, &[&entry_bytes]),
-                "{keys:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn three_leaves_carry_the_odd_leaf_up() {
-        let leaf = |byte| ledger_hash(LEAF_TAG, &[&id(byte).encode()]);
-        let node = |left: Digest, right: Digest| {
-            ledger_hash(NODE_TAG, &[left.as_bytes(), right.as_bytes()])
-        };
-        let expected = node(node(leaf(1), leaf(2)), leaf(3));
-        assert_eq!(tx_list_root(&[id(1), id(2), id(3)]), expected);
-    }
-
-    #[test]
-    fn order_matters_and_duplicating_the_last_leaf_changes_the_root() {
-        assert_ne!(tx_list_root(&[id(1), id(2)]), tx_list_root(&[id(2), id(1)]));
-        assert_ne!(
-            tx_list_root(&[id(1), id(2), id(3)]),
-            tx_list_root(&[id(1), id(2), id(3), id(3)])
-        );
-    }
-
-    #[test]
-    fn leaf_and_node_tags_separate_domains() {
-        // A node over two leaves must not equal a leaf whose id is the leaves' concatenation
-        // prefix; checked by construction of distinct tags.
-        assert_ne!(LEAF_TAG, NODE_TAG);
-        assert_ne!(
-            ledger_hash(LEAF_TAG, &[&[0; 32]]),
-            ledger_hash(NODE_TAG, &[&[0; 32]])
-        );
-    }
-}
+#[path = "merkle_test.rs"]
+mod merkle_test;

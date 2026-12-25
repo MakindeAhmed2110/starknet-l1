@@ -1,145 +1,235 @@
 use serde_json::json;
-use starknet_pq_p2p::hash::Digest;
+use starknet_pq_p2p::hash::{BlockHash, Digest};
+use starknet_pq_p2p::units::Height;
 
 use serde_json::Value;
 
 use super::*;
 
-fn tip_ref() -> TipRef {
-    TipRef {
-        hash: format!("0x{}", "aa".repeat(32)),
-        height: 9,
+fn head_ref() -> HeadRef {
+    HeadRef {
+        hash: BlockHash(Digest([0xaa; 32])),
+        height: Height(9),
     }
 }
 
 /// Every error with its code, its name and its data: the table of the design's "Errors".
 fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
+    let signature = Some(json!({"role":"owner","signature_index":2}));
+    let role = Role::Owner;
+    let signature_index = 2;
+    let pool_tx_hash = Some(TxHash(Digest([2; 32])));
     vec![
         (
-            ApiError::MalformedTransaction {
-                reason: "short".to_string(),
-            },
+            ApiError::MalformedTransaction,
             1,
             "MALFORMED_TRANSACTION",
-            Some(json!({"reason": "short"})),
+            None,
         ),
-        (ApiError::InvalidSignature, 2, "INVALID_SIGNATURE", None),
-        (ApiError::NeverIncludable, 3, "NEVER_INCLUDABLE", None),
         (
-            ApiError::NonceExpired { expected_nonce: 4 },
+            ApiError::InvalidSignature {
+                role,
+                signature_index,
+            },
+            2,
+            "INVALID_SIGNATURE",
+            signature.clone(),
+        ),
+        (
+            ApiError::DuplicateSigner {
+                role,
+                signature_index,
+            },
+            3,
+            "DUPLICATE_SIGNER",
+            signature.clone(),
+        ),
+        (
+            ApiError::InvalidSignatureOrder {
+                role,
+                signature_index,
+            },
             4,
-            "NONCE_EXPIRED",
-            Some(json!({"expected_nonce": 4})),
+            "INVALID_SIGNATURE_ORDER",
+            signature.clone(),
         ),
         (
-            ApiError::NonceAhead {
-                expected_nonce: u64::MAX,
+            ApiError::SignatureCountMismatch {
+                role: Role::Guardian,
+                expected: 2,
+                actual: 1,
             },
             5,
-            "NONCE_AHEAD",
-            Some(json!({"expected_nonce": u64::MAX})),
+            "SIGNATURE_COUNT_MISMATCH",
+            Some(json!({"role":"guardian","expected":2,"actual":1})),
         ),
-        (ApiError::BalanceNotCovered, 7, "BALANCE_NOT_COVERED", None),
-        (ApiError::PoolFull, 8, "POOL_FULL", None),
         (
-            ApiError::MarginNotMet {
-                pool_tx: Some(TxHash(Digest([3; 32]))),
+            ApiError::UnauthorizedKey {
+                role,
+                signature_index,
             },
-            9,
-            "MARGIN_NOT_MET",
-            Some(json!({"pool_tx": format!("0x{}", "03".repeat(32))})),
+            6,
+            "UNAUTHORIZED_KEY",
+            signature.clone(),
         ),
         (
-            ApiError::MarginNotMet { pool_tx: None },
-            9,
-            "MARGIN_NOT_MET",
-            Some(json!({"pool_tx": null})),
+            ApiError::WrongSignatureScheme {
+                role,
+                signature_index,
+            },
+            7,
+            "WRONG_SIGNATURE_SCHEME",
+            signature,
         ),
-        (ApiError::WaitingFull, 10, "WAITING_FULL", None),
         (
-            ApiError::RuleNotMet {
-                rule: "NoRecipient".to_owned(),
+            ApiError::RoleDisabled {
+                role: Role::Watcher,
+            },
+            8,
+            "ROLE_DISABLED",
+            Some(json!({"role":"watcher"})),
+        ),
+        (
+            ApiError::InvalidTripletIndex,
+            9,
+            "INVALID_TRIPLET_INDEX",
+            None,
+        ),
+        (
+            ApiError::NonceTooLow {
+                expected_nonce: Nonce(4),
+            },
+            10,
+            "NONCE_TOO_LOW",
+            Some(json!({"expected_nonce":"4"})),
+        ),
+        (
+            ApiError::NonceTooHigh {
+                expected_nonce: Nonce(7),
             },
             11,
-            "RULE_NOT_MET",
-            Some(json!({"rule": "NoRecipient"})),
+            "NONCE_TOO_HIGH",
+            Some(json!({"expected_nonce":"7"})),
         ),
-        (ApiError::TransferBlocked, 31, "TRANSFER_BLOCKED", None),
+        (ApiError::InsufficientFunds, 12, "INSUFFICIENT_FUNDS", None),
+        (ApiError::PriceAboveMaximum, 13, "PRICE_ABOVE_MAXIMUM", None),
         (
-            ApiError::ChangeWeakerThanPending {
-                pending_signer_set: SignerSet::Both,
+            ApiError::ArithmeticOverflow,
+            14,
+            "ARITHMETIC_OVERFLOW",
+            None,
+        ),
+        (
+            ApiError::ZeroTransferAmount,
+            16,
+            "ZERO_TRANSFER_AMOUNT",
+            None,
+        ),
+        (ApiError::TransferBlocked, 17, "TRANSFER_BLOCKED", None),
+        (
+            ApiError::InvalidAccountPolicy,
+            18,
+            "INVALID_ACCOUNT_POLICY",
+            None,
+        ),
+        (
+            ApiError::ChangeDelayLongerThanPending,
+            19,
+            "CHANGE_DELAY_LONGER_THAN_PENDING",
+            None,
+        ),
+        (
+            ApiError::ChangeReplacementTooEarly {
+                replacement_allowed_at: 410,
             },
-            32,
-            "CHANGE_WEAKER_THAN_PENDING",
-            Some(json!({"pending_signer_set": "both"})),
-        ),
-        (
-            ApiError::ChangeInsideSpacing {
-                spacing_end: u64::MAX,
-            },
-            33,
-            "CHANGE_INSIDE_SPACING",
-            Some(json!({"spacing_end": u64::MAX})),
-        ),
-        (
-            ApiError::SignerSetNotAllowed {
-                signer_set: SignerSet::Owner,
-            },
-            34,
-            "SIGNER_SET_NOT_ALLOWED",
-            Some(json!({"signer_set": "owner"})),
-        ),
-        (
-            ApiError::PriorityAboveCap {
-                priority: Amount(u128::MAX),
-                cap: Amount(1_000),
-            },
-            35,
-            "PRIORITY_ABOVE_CAP",
-            Some(json!({"priority": u128::MAX.to_string(), "cap": "1000"})),
-        ),
-        (
-            ApiError::WatchtowerNotOnWhitelist {
-                watchtower: Address(Digest([0xa1; 32])),
-            },
-            36,
-            "WATCHTOWER_NOT_ON_WHITELIST",
-            Some(json!({"watchtower": format!("0x{}", "a1".repeat(32))})),
-        ),
-        (ApiError::ConfigNamesItself, 37, "CONFIG_NAMES_ITSELF", None),
-        (
-            ApiError::AlertLevelNamesNoStep {
-                level: AlertLevel::High,
-            },
-            38,
-            "ALERT_LEVEL_NAMES_NO_STEP",
-            Some(json!({"level": 3})),
-        ),
-        (
-            ApiError::AlertNotAboveActive {
-                active_level: AlertLevel::Medium,
-            },
-            39,
-            "ALERT_NOT_ABOVE_ACTIVE",
-            Some(json!({"active_level": 2})),
-        ),
-        (ApiError::RecoveryOff, 41, "RECOVERY_OFF", None),
-        (
-            ApiError::TipMoved { tip: tip_ref() },
             20,
-            "TIP_MOVED",
-            Some(json!({"tip": {"hash": format!("0x{}", "aa".repeat(32)), "height": 9}})),
+            "CHANGE_REPLACEMENT_TOO_EARLY",
+            Some(json!({"replacement_allowed_at":"410"})),
         ),
-        (ApiError::NodeStopped, -32603, "NODE_STOPPED", None),
+        (ApiError::InvalidAlertLevel, 21, "INVALID_ALERT_LEVEL", None),
         (
-            ApiError::BrokenState {
-                reason: "a config row".to_owned(),
+            ApiError::AlertLevelUnchanged,
+            22,
+            "ALERT_LEVEL_UNCHANGED",
+            None,
+        ),
+        (
+            ApiError::AlertLoweringTooEarly {
+                lowering_allowed_at: 8000,
             },
-            21,
-            "BROKEN_STATE",
-            Some(json!({"reason": "a config row"})),
+            23,
+            "ALERT_LOWERING_TOO_EARLY",
+            Some(json!({"lowering_allowed_at":"8000"})),
+        ),
+        (ApiError::PoolFull, 24, "POOL_FULL", None),
+        (
+            ApiError::ReplacementUnderpriced { pool_tx_hash },
+            26,
+            "REPLACEMENT_UNDERPRICED",
+            Some(json!({"pool_tx_hash": format!("0x{}", "02".repeat(32))})),
+        ),
+        (
+            ApiError::ReplacementNotAllowed { pool_tx_hash: None },
+            27,
+            "REPLACEMENT_NOT_ALLOWED",
+            Some(json!({"pool_tx_hash":null})),
+        ),
+        (
+            ApiError::HeadMoved { head: head_ref() },
+            28,
+            "HEAD_MOVED",
+            Some(json!({"head": {"hash": format!("0x{}", "aa".repeat(32)), "height": "9"}})),
+        ),
+        (ApiError::SelfTransfer, 29, "SELF_TRANSFER", None),
+        (
+            ApiError::DuplicateRecipient,
+            30,
+            "DUPLICATE_RECIPIENT",
+            None,
+        ),
+        (
+            ApiError::InvalidRecipientOrder,
+            31,
+            "INVALID_RECIPIENT_ORDER",
+            None,
+        ),
+        (ApiError::PriceBelowMinimum, 33, "PRICE_BELOW_MINIMUM", None),
+        (
+            ApiError::WrongPath { path: "/v0/submit" },
+            34,
+            "WRONG_PATH",
+            Some(json!({"path":"/v0/submit"})),
+        ),
+        (ApiError::SubmissionBatch, 35, "SUBMISSION_BATCH", None),
+        (
+            ApiError::from(BlockReadError::MissingTxList(head_ref().hash)),
+            -32603,
+            "Internal error",
+            None,
         ),
     ]
+}
+
+#[test]
+fn missing_block_lists_identify_the_block_in_the_internal_reason() {
+    let hash = head_ref().hash;
+    for (error, detail) in [
+        (
+            BlockReadError::MissingTxList(hash),
+            "has no stored transaction list",
+        ),
+        (
+            BlockReadError::MissingReleaseList(hash),
+            "of the current chain has no stored list of releases",
+        ),
+    ] {
+        assert_eq!(
+            ApiError::from(error),
+            ApiError::Internal {
+                reason: format!("block 0x{hash} {detail}")
+            }
+        );
+    }
 }
 
 #[test]
@@ -172,7 +262,7 @@ fn no_two_reasons_share_a_code_and_none_is_a_code_json_rpc_reserves() {
     // JSON-RPC reserves -32768 to -32000; only the internal error is one of them.
     for (code, name) in codes {
         assert!(
-            !(-32768..=-32000).contains(&code) || name == "NODE_STOPPED",
+            !(-32768..=-32000).contains(&code) || name == "Internal error",
             "{name} has the reserved code {code}"
         );
     }

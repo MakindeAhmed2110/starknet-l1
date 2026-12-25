@@ -9,8 +9,9 @@
 
 use core::fmt;
 
-use ledger_core::{
-    BoundedBytes, DIGEST_LEN, Decode, DecodeError, Digest, DomainTag, Encode, KeyHash, LedgerHash,
+use starknet_pq_ledger_core::domain_tags::AUTHORIZATION_LIST_TAG;
+use starknet_pq_ledger_core::{
+    BoundedBytes, DIGEST_BYTES, Decode, DecodeError, Digest, Encode, KeyHash, LedgerHash,
     LedgerHasher, Reader, TxHash,
 };
 
@@ -23,29 +24,6 @@ pub const MAX_AUTHORIZATION_PROOF_BYTES: usize = 2 * 1024 * 1024;
 /// Encoded as a `u32` length, then the bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProofBytes(BoundedBytes<MAX_AUTHORIZATION_PROOF_BYTES>);
-
-/// Bytes that are not a proof's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProofBytesError {
-    /// No bytes.
-    Empty,
-    /// More than [`MAX_AUTHORIZATION_PROOF_BYTES`] bytes: `num_bytes` of them.
-    TooLong { num_bytes: usize },
-}
-
-impl fmt::Display for ProofBytesError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Empty => write!(formatter, "a proof has at least one byte"),
-            Self::TooLong { num_bytes } => write!(
-                formatter,
-                "{num_bytes} bytes, over the {MAX_AUTHORIZATION_PROOF_BYTES} of a proof"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for ProofBytesError {}
 
 impl ProofBytes {
     /// Wraps `bytes`.
@@ -93,11 +71,37 @@ impl Encode for ProofBytes {
     }
 }
 
+/// Bytes that are not a proof's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProofBytesError {
+    /// No bytes.
+    Empty,
+    /// More than [`MAX_AUTHORIZATION_PROOF_BYTES`] bytes: `num_bytes` of them.
+    TooLong { num_bytes: usize },
+}
+
+impl fmt::Display for ProofBytesError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => write!(formatter, "a proof has at least one byte"),
+            Self::TooLong { num_bytes } => write!(
+                formatter,
+                "{num_bytes} bytes, over the {MAX_AUTHORIZATION_PROOF_BYTES} of a proof"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ProofBytesError {}
+
 /// Most entries between two checkpoints, and so in one reply of proven ranges (design §8.4,
 /// §8.10): how many signatures a node executes in memory before it knows they were there. A
 /// protocol value: a node refuses a reply with more. Provisional, to be tuned once execution
 /// speed is measured.
-pub const CHECKPOINT_ENTRIES: u64 = 262_144;
+pub const CHECKPOINT_ENTRIES: u64 = CHECKPOINT_CAPACITY as u64;
+
+/// Capacity of one checkpoint in memory, for sizing lists and decoding replies.
+pub const CHECKPOINT_CAPACITY: usize = 262_144;
 
 /// The public output of a proof (design §8.1, §8.4): of a range's entries, which is the
 /// range's digest, or of a chain proof, which is the fold of the chain proof before it with
@@ -105,7 +109,7 @@ pub const CHECKPOINT_ENTRIES: u64 = 262_144;
 ///
 /// Encoded as its 32 bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ProofOutput(pub [u8; DIGEST_LEN]);
+pub struct ProofOutput(pub [u8; DIGEST_BYTES]);
 
 impl Encode for ProofOutput {
     fn encode_to(&self, out: &mut Vec<u8>) {
@@ -115,7 +119,7 @@ impl Encode for ProofOutput {
 
 impl Decode for ProofOutput {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self(reader.take_array::<DIGEST_LEN>()?))
+        Ok(Self(reader.take_array::<DIGEST_BYTES>()?))
     }
 }
 
@@ -123,31 +127,28 @@ impl Decode for ProofOutput {
 /// the prover workspace.
 pub const STANDARD_PROOF_FORMAT: u8 = 0;
 
-/// Domain tag of the digest of a list of entries (design §8.1).
-pub const AUTHORIZATION_LIST_TAG: DomainTag = DomainTag::new("SNPQ/AUTHORIZATION-LIST/v0");
-
-/// Bytes one entry adds to the digest's preimage: the transaction ID, then the key hash.
-pub const AUTHORIZATION_ENTRY_BYTES: usize = 2 * DIGEST_LEN;
+/// Bytes one entry adds to the digest's preimage: the transaction hash, then the key hash.
+pub const AUTHORIZATION_ENTRY_BYTES: usize = 2 * DIGEST_BYTES;
 
 /// What a proof states of one signature (design §8.1): a key with hash `key_hash` signed the
-/// transaction `tx_id`. The key hash is the one an account's definition holds in the state.
+/// transaction `tx_hash`. The key hash identifies the tagged public key that signed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AuthorizationEntry {
-    pub tx_id: TxHash,
+    pub tx_hash: TxHash,
     pub key_hash: KeyHash,
 }
 
 impl AuthorizationEntry {
-    /// The entry's preimage bytes: the transaction ID's 32 bytes, then the key hash's 32.
+    /// The entry's preimage bytes: the transaction hash's 32 bytes, then the key hash's 32.
     pub fn to_bytes(&self) -> [u8; AUTHORIZATION_ENTRY_BYTES] {
         let mut bytes = [0; AUTHORIZATION_ENTRY_BYTES];
-        bytes[..DIGEST_LEN].copy_from_slice(self.tx_id.as_bytes());
-        bytes[DIGEST_LEN..].copy_from_slice(self.key_hash.as_bytes());
+        bytes[..DIGEST_BYTES].copy_from_slice(self.tx_hash.as_bytes());
+        bytes[DIGEST_BYTES..].copy_from_slice(self.key_hash.as_bytes());
         bytes
     }
 }
 
-/// H([`AUTHORIZATION_LIST_TAG`], `tx_id_1 || key_hash_1 || … || tx_id_n || key_hash_n`), over
+/// H([`AUTHORIZATION_LIST_TAG`], `tx_hash_1 || key_hash_1 || … || tx_hash_n || key_hash_n`), over
 /// `entries` in order: the output of a proof's leaf over them (design §8.1). Every entry is
 /// [`AUTHORIZATION_ENTRY_BYTES`] long, so the concatenation fixes the list.
 pub fn authorization_list_hash(entries: &[AuthorizationEntry]) -> Digest {

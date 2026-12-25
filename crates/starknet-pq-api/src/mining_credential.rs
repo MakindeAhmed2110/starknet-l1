@@ -14,8 +14,8 @@
 use core::fmt;
 
 use hmac::{Hmac, KeyInit, Mac};
-use ledger_core::lower_hex_digit_value;
 use sha2::{Digest, Sha256};
+use starknet_pq_ledger_core::lower_hex_digit_value;
 use subtle::ConstantTimeEq;
 
 /// Why a user and a password are not a credential.
@@ -45,7 +45,7 @@ impl std::error::Error for CredentialError {}
 
 /// The most bytes of a user, a colon and a password together. It is the most whose base64
 /// fits in the longest `Authorization` header the port reads
-/// ([`crate::mining_http_layer::MAX_AUTHORIZATION_BYTES`]), so a credential that is accepted
+/// ([`crate::mining_http_layer::MAX_AUTHORIZATION_HEADER_BYTES`]), so a credential that is accepted
 /// here can be presented.
 pub const MAX_USER_COLON_PASSWORD_BYTES: usize = 3_066;
 

@@ -11,28 +11,28 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use ledger_core::ConfigRowError;
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_p2p::authorization_record::SignerKeys;
 use starknet_pq_p2p::block::BlockHeader;
+use starknet_pq_p2p::chain::{ChainIndex, ForkRange, Forks};
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::message::{Channel, Message};
 use starknet_pq_p2p::node::{
-    Action, AddressCandidate, AuxProofRefusal, CandidateRefusal, ConfigAtTip,
-    ExtendProvenChainError, Node, NodeMetrics, ProvenTip, SubmitOutcome,
+    Action, AddressCandidate, AdmissionRules, AuxProofRefusal, CandidateRefusal,
+    ExtendProvenChainError, Node, NodeMetrics, PolicyStateAtHead, ProvenEndProof, ProvenHead,
+    SubmitOutcome, TxInclusion,
 };
 use starknet_pq_p2p::peer::{Direction, PeerCounts};
-use starknet_pq_p2p::producer::Template;
+use starknet_pq_p2p::producer::SharedTemplate;
 use starknet_pq_p2p::proof_check::ProofCheckId;
 use starknet_pq_p2p::proven_ranges_reply::RangeListing;
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::rules::ConsensusRules;
-use starknet_pq_p2p::storage::{AccountRecord, ChainTip, Storage, StoredHeader};
-use starknet_pq_p2p::transaction::{Action as TxAction, Transaction, TransactionBody};
-use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError, TransferEffect};
-use starknet_pq_p2p::tx_list_entry::{TxListEntry, listed_tx_ids};
-use starknet_pq_p2p::tx_placement::TxPlacement;
+use starknet_pq_p2p::storage::{AccountRecord, BlockBody, ChainHead, Storage, StoredHeader};
+use starknet_pq_p2p::transaction::{Nonce, Transaction};
+use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError};
+use starknet_pq_p2p::tx_list_entry::{TxListEntry, listed_tx_hashes};
 use starknet_pq_p2p::units::{Height, NetworkId, PeerId};
 use starknet_pq_pow::aux_pow::AuxPow;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -98,9 +98,7 @@ impl ServiceConfig {
 /// What the node reports to the process around it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NodeEvent {
-    TipChanged(ChainTip),
-    /// The producer's template changed. `None` when block production stopped.
-    Template(Option<Template>),
+    HeadChanged(ChainHead),
     PeerConnected {
         peer: PeerId,
         addr: SocketAddr,
@@ -112,36 +110,27 @@ pub enum NodeEvent {
     },
 }
 
-/// An account as the node holds it at its tip, read in one turn of the service: the record,
-/// the config and the pool transaction belong to `tip`.
+/// The record and policy state of an account at one head.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AccountAtTip {
-    pub tip: ChainTip,
+pub struct AccountAtHead {
+    pub head: ChainHead,
     pub record: AccountRecord,
-    /// The account's config row with its config in force at the tip ([`Node::account_config`]):
-    /// the initial config for an account with no row, and an error for a row that gives no
-    /// config in force.
-    pub config: Result<ConfigAtTip, ConfigRowError>,
-    /// The account's transaction in the pool, if it has one: the pool holds at most one per
-    /// account.
-    pub pool_tx: Option<TxHash>,
+    /// Policy and watcher state in force at the head, including any pending change.
+    pub policy_state: PolicyStateAtHead,
 }
 
-/// The tip with its header, and the base price of the block after it, read in one turn of the
-/// service.
+/// The head and its header from one snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TipWithHeader {
-    pub tip: ChainTip,
+pub struct HeadWithHeader {
+    pub head: ChainHead,
     pub header: BlockHeader,
-    /// The base price the next block will carry, from the consensus rules.
-    pub next_base_price: u128,
 }
 
-/// Where the node holds a transaction, and the tip it looked at.
+/// A transaction's canonical inclusion and delayed status at one head.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TxStatus {
-    pub tip: ChainTip,
-    pub placement: TxPlacement,
+    pub head: ChainHead,
+    pub inclusion: Option<TxInclusion>,
     /// For an included transaction, where the transfer it requested stands
     /// ([`Node::delayed_status`]); `Ok(None)` for one that requested no delayed transfer, and
     /// for a transaction no block of the current chain includes.
@@ -151,8 +140,8 @@ pub struct TxStatus {
 /// Which stored block a read is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockSelector {
-    /// The tip.
-    Tip,
+    /// The head.
+    Head,
     /// The block with this hash, on the current chain or off it.
     Hash(BlockHash),
     /// The current chain's block at this height.
@@ -164,6 +153,8 @@ pub enum BlockSelector {
 pub struct BlockParts {
     /// The bodies of its transactions.
     pub bodies: bool,
+    /// Return encoded bodies without reading transfer status unless decoded bodies are requested.
+    pub raw: bool,
     /// The list of its releases.
     pub releases: bool,
 }
@@ -174,64 +165,117 @@ pub struct BlockParts {
 pub struct BlockContents {
     pub hash: BlockHash,
     pub stored: StoredHeader,
-    /// The block's transaction list: each ID with the key hashes of the copy the block holds.
+    /// The block's transaction list: each hash with the public keys of the copy the block holds.
     pub tx_list: Vec<TxListEntry>,
-    /// The bodies, in block order: `None` when not asked for, or when the node does not hold
-    /// them all.
-    pub bodies: Option<Vec<TransactionBody>>,
-    /// With the bodies, for a block of the current chain: what the block did with each
-    /// transaction, in block order ([`Node::transfer_effect`]), `None` for one that does not
-    /// transfer. `None` when there are no bodies, and for a block off the current chain, which
-    /// the status index does not cover.
-    pub transfer_effects: Option<Vec<Option<TransferEffect>>>,
-    /// Each delayed transfer the block's release phase examined, in order, with its sender and
-    /// its outcome (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): `Ok(None)` when not asked for,
-    /// or for a block off the current chain, whose list the node does not hold. Empty for
-    /// genesis, which has no release phase. [`MissingReleaseList`] for a block of the current
-    /// chain above genesis whose list is not stored.
-    pub releases: Result<Option<Vec<ReleaseListEntry>>, MissingReleaseList>,
+    /// Keep a slot for every transaction even if some bodies are unavailable.
+    pub bodies: Option<Vec<Option<BlockBody>>>,
+    /// Each transfer examined in queue order, with its hash and local effect. Only final
+    /// outcomes appear in the RPC (ACCOUNT_TX_DESIGN.md §4.4). Absent off chain or when unrequested.
+    pub releases: Option<Vec<ReleaseListEntry>>,
 }
 
-/// A block of the current chain above genesis whose list of releases is not stored: a broken
-/// invariant of what the node wrote, since the write that connects a block stores its list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MissingReleaseList {
-    pub block_hash: BlockHash,
-}
-
-impl fmt::Display for MissingReleaseList {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "block 0x{} of the current chain has no stored list of releases",
-            self.block_hash
-        )
+impl BlockContents {
+    fn read(
+        chain: &ChainIndex,
+        storage: &impl Storage,
+        selector: BlockSelector,
+        parts: BlockParts,
+    ) -> Result<Option<Self>, BlockReadError> {
+        let hash = match selector {
+            BlockSelector::Head => chain.head().hash,
+            BlockSelector::Hash(hash) => hash,
+            BlockSelector::Height(height) => {
+                let Some(hash) = chain.main_chain_at(height) else {
+                    return Ok(None);
+                };
+                hash
+            }
+        };
+        let Some(&stored) = chain.get(hash) else {
+            return Ok(None);
+        };
+        let tx_list = storage
+            .block_txs(hash)
+            .ok_or(BlockReadError::MissingTxList(hash))?;
+        let read_chain_state = (parts.bodies || parts.releases) && chain.is_on_main_chain(hash);
+        let releases = if !parts.releases || !read_chain_state {
+            None
+        } else if stored.height == Height::GENESIS {
+            // Genesis has no release phase. Its header commits to the empty list.
+            Some(Vec::new())
+        } else {
+            Some(
+                storage
+                    .block_releases(hash)
+                    .ok_or(BlockReadError::MissingReleaseList(hash))?,
+            )
+        };
+        let bodies = (parts.bodies || parts.raw).then(|| {
+            storage.block_bodies(
+                &listed_tx_hashes(&tx_list),
+                (parts.bodies && read_chain_state).then_some(hash),
+            )
+        });
+        Ok(Some(Self {
+            hash,
+            stored,
+            tx_list,
+            bodies,
+            releases,
+        }))
     }
 }
 
-impl std::error::Error for MissingReleaseList {}
+/// A failed read of a known block or a stopped node service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockReadError {
+    ServiceStopped,
+    /// Every stored header has a transaction list, even on a side chain.
+    MissingTxList(BlockHash),
+    /// Connecting a block above genesis stores its release list. Disconnecting it deletes the list.
+    MissingReleaseList(BlockHash),
+}
+
+impl fmt::Display for BlockReadError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ServiceStopped => ServiceStopped.fmt(formatter),
+            Self::MissingTxList(hash) => {
+                write!(formatter, "block 0x{hash} has no stored transaction list")
+            }
+            Self::MissingReleaseList(hash) => write!(
+                formatter,
+                "block 0x{hash} of the current chain has no stored list of releases"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for BlockReadError {}
 
 /// Whether the node has caught up with its peers, for a health check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SyncState {
-    pub tip_height: Height,
+    pub head_height: Height,
     /// Whether no header sync or block download from a peer is under way
     /// ([`Node::is_synced`]): what a producer waits for before it produces.
     pub synced: bool,
-    /// Whether the tip is the best block the node stores
-    /// ([`Node::tip_is_best_stored_block`]): not after a start that found a stored block it
-    /// had not connected, until the next stored block makes fork choice run.
-    pub tip_is_best_stored_block: bool,
+    /// Whether the head is the best block the node stores
+    /// ([`Node::head_is_best_stored_block`]). Startup runs fork choice before serving requests.
+    pub head_is_best_stored_block: bool,
+    /// Whether at least one connected peer has opted into transaction relay.
+    pub has_pool_peer: bool,
     pub num_peers: usize,
 }
 
-/// What became of a transaction handed to the node, with its sender's account read in the same
-/// turn of the service: after a refusal, the record and the pool transaction are those the
-/// refusal was decided against.
+/// Admission and its supporting facts, captured in the same service turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubmitReport {
     pub outcome: SubmitOutcome,
-    pub sender_account: AccountAtTip,
+    /// The sender's next nonce at the canonical head when the node handled this submission.
+    pub expected_nonce: Nonce,
+    /// The transaction holding the sender's pool slot after this attempt.
+    pub pool_tx: Option<TxHash>,
 }
 
 /// The service stopped, so the handle's request could not be served.
@@ -253,6 +297,7 @@ enum Command {
     SubmitTransaction(Box<Transaction>, oneshot::Sender<SubmitOutcome>),
     SubmitTransactionTo(Box<Transaction>, PeerId, oneshot::Sender<SubmitOutcome>),
     SubmitTransactionReporting(Box<Transaction>, oneshot::Sender<SubmitReport>),
+    OutcomeBeforeAuthorization(Box<Transaction>, oneshot::Sender<Option<SubmitReport>>),
     PoolPeers(oneshot::Sender<Vec<(PeerId, SocketAddr)>>),
     RemoveStaticPeer(SocketAddr),
     RebroadcastTransaction(TxHash, oneshot::Sender<bool>),
@@ -268,38 +313,35 @@ enum Command {
     AuxPow(BlockHash, oneshot::Sender<Option<AuxPow>>),
     AddCandidate(SocketAddr),
     AddStaticPeer(SocketAddr),
-    Tip(oneshot::Sender<ChainTip>),
+    Head(oneshot::Sender<ChainHead>),
+    Forks(Option<ForkRange>, oneshot::Sender<Forks>),
     Metrics(oneshot::Sender<NodeMetrics>),
     NumPeers(oneshot::Sender<usize>),
     PeerCounts(oneshot::Sender<PeerCounts>),
     HasTx(TxHash, oneshot::Sender<bool>),
     Account(Address, oneshot::Sender<AccountRecord>),
-    AccountAtTip(Address, oneshot::Sender<AccountAtTip>),
-    TipWithHeader(oneshot::Sender<Option<TipWithHeader>>),
+    AccountAtHead(Address, oneshot::Sender<AccountAtHead>),
+    HeadWithHeader(oneshot::Sender<Option<HeadWithHeader>>),
     TxStatus(TxHash, oneshot::Sender<TxStatus>),
-    DelayedStatuses(
-        Vec<TxHash>,
-        oneshot::Sender<Vec<Result<Option<DelayedStatus>, DelayedStatusError>>>,
-    ),
+    TxStatuses(Vec<TxHash>, oneshot::Sender<Vec<TxStatus>>),
     BlockContents(
         BlockSelector,
         BlockParts,
-        oneshot::Sender<Option<BlockContents>>,
+        oneshot::Sender<Result<Option<BlockContents>, BlockReadError>>,
     ),
     SyncState(oneshot::Sender<SyncState>),
-    Template(oneshot::Sender<Option<Template>>),
+    Template(oneshot::Sender<Option<Arc<SharedTemplate>>>),
     Header(BlockHash, oneshot::Sender<Option<StoredHeader>>),
-    NumBlockTxs(BlockHash, oneshot::Sender<Option<usize>>),
+    IsOwnBlock(BlockHash, oneshot::Sender<bool>),
     PoolSize(oneshot::Sender<usize>),
-    WaitingSize(oneshot::Sender<usize>),
     MainChainAt(Height, oneshot::Sender<Option<BlockHash>>),
     BlockTransactions(BlockHash, oneshot::Sender<Option<Vec<Transaction>>>),
     BlockSignerKeys(BlockHash, oneshot::Sender<Option<Vec<SignerKeys>>>),
     SetProofVerifier(Box<dyn ProofVerifier + Send + Sync>),
-    ProvenTip(oneshot::Sender<ProvenTip>),
+    ProvenHead(oneshot::Sender<ProvenHead>),
     ChainProof(oneshot::Sender<Option<ChainProof>>),
-    ProvenEndProof(oneshot::Sender<Option<ChainProof>>),
-    RewindProvenChain(oneshot::Sender<ProvenTip>),
+    ProvenEndProof(oneshot::Sender<ProvenEndProof>),
+    RewindProvenChain(oneshot::Sender<ProvenHead>),
     ExtendProvenChain(
         BlockHash,
         Box<RangeListing>,
@@ -311,6 +353,7 @@ enum Command {
 /// A handle to a running service; cheap to clone.
 #[derive(Clone)]
 pub struct NodeHandle {
+    admission_rules: AdmissionRules,
     commands: mpsc::Sender<Command>,
     events: broadcast::Sender<NodeEvent>,
     local_addr: Option<SocketAddr>,
@@ -319,6 +362,11 @@ pub struct NodeHandle {
 }
 
 impl NodeHandle {
+    /// The bid bounds and enabled signature schemes at service startup.
+    pub const fn admission_rules(&self) -> AdmissionRules {
+        self.admission_rules
+    }
+
     /// The authorization proofs the service verified for its node since it started, and the
     /// time that took.
     pub fn proof_check_counts(&self) -> ProofCheckCounts {
@@ -370,13 +418,24 @@ impl NodeHandle {
             .await
     }
 
-    /// [`Self::submit_transaction`], also returning the sender's account as it stood in the
-    /// same turn of the service, after the node placed or refused the transaction.
+    /// [`Self::submit_transaction`], also returning the sender's nonce and pool slot
+    /// in the same turn of the service.
     pub async fn submit_transaction_reporting(
         &self,
         transaction: Transaction,
     ) -> Result<SubmitReport, ServiceStopped> {
         self.ask(|reply| Command::SubmitTransactionReporting(Box::new(transaction), reply))
+            .await
+    }
+
+    /// [`Node::outcome_before_authorization`], with the sender's nonce and pool slot in the
+    /// same turn of the service: `None` means submitting `transaction` verifies its
+    /// authorization.
+    pub async fn outcome_before_authorization(
+        &self,
+        transaction: Transaction,
+    ) -> Result<Option<SubmitReport>, ServiceStopped> {
+        self.ask(|reply| Command::OutcomeBeforeAuthorization(Box::new(transaction), reply))
             .await
     }
 
@@ -398,8 +457,8 @@ impl NodeHandle {
 
     /// Announces a transaction of this node's pool to every pool peer again; `false` if it is
     /// not in the pool. For the transaction's originator when it is not included after a while.
-    pub async fn rebroadcast_transaction(&self, tx_id: TxHash) -> Result<bool, ServiceStopped> {
-        self.ask(|reply| Command::RebroadcastTransaction(tx_id, reply))
+    pub async fn rebroadcast_transaction(&self, tx_hash: TxHash) -> Result<bool, ServiceStopped> {
+        self.ask(|reply| Command::RebroadcastTransaction(tx_hash, reply))
             .await
     }
 
@@ -417,7 +476,7 @@ impl NodeHandle {
     /// Reports a proof of work for the candidate `block_hash` that [`Self::candidate_for`]
     /// answered with, in the bytes pool software sends it: the node's side of
     /// `submitauxblock` (design §6.8, [`Node::aux_proof_submitted`]). Returns the hash of
-    /// the block the proof made, which is then the tip.
+    /// the block the proof made, which is then the head.
     pub async fn aux_proof_submitted(
         &self,
         block_hash: BlockHash,
@@ -450,8 +509,8 @@ impl NodeHandle {
         self.tell(Command::RemoveStaticPeer(addr)).await
     }
 
-    pub async fn tip(&self) -> Result<ChainTip, ServiceStopped> {
-        self.ask(Command::Tip).await
+    pub async fn head(&self) -> Result<ChainHead, ServiceStopped> {
+        self.ask(Command::Head).await
     }
 
     pub async fn metrics(&self) -> Result<NodeMetrics, ServiceStopped> {
@@ -467,55 +526,58 @@ impl NodeHandle {
         self.ask(Command::PeerCounts).await
     }
 
-    /// Whether the node's tables hold the transaction: in the pool, in a stored block, or held
+    /// Whether the node holds the transaction in the pool, in a stored block or
     /// for a pending block.
-    pub async fn has_tx(&self, tx_id: TxHash) -> Result<bool, ServiceStopped> {
-        self.ask(|reply| Command::HasTx(tx_id, reply)).await
+    pub async fn has_tx(&self, tx_hash: TxHash) -> Result<bool, ServiceStopped> {
+        self.ask(|reply| Command::HasTx(tx_hash, reply)).await
     }
 
-    /// The account's balance and nonce at the tip.
+    /// The account's balance and nonce at the head.
     pub async fn account(&self, address: Address) -> Result<AccountRecord, ServiceStopped> {
         self.ask(|reply| Command::Account(address, reply)).await
     }
 
-    /// The account's record and its pool transaction, with the tip they belong to.
-    pub async fn account_at_tip(&self, address: Address) -> Result<AccountAtTip, ServiceStopped> {
-        self.ask(|reply| Command::AccountAtTip(address, reply))
+    /// The account's record and policy state at one head.
+    pub async fn account_at_head(&self, address: Address) -> Result<AccountAtHead, ServiceStopped> {
+        self.ask(|reply| Command::AccountAtHead(address, reply))
             .await
     }
 
-    /// The tip, its header and the next block's base price; `None` only if the tip's header
+    /// The head and its header; `None` only if the head's header
     /// is missing from the node's index, which a sound node never has.
-    pub async fn tip_with_header(&self) -> Result<Option<TipWithHeader>, ServiceStopped> {
-        self.ask(Command::TipWithHeader).await
+    pub async fn head_with_header(&self) -> Result<Option<HeadWithHeader>, ServiceStopped> {
+        self.ask(Command::HeadWithHeader).await
     }
 
-    /// Where the node holds the transaction ([`Node::tx_placement`]), with the tip it looked
-    /// at.
-    pub async fn tx_status(&self, tx_id: TxHash) -> Result<TxStatus, ServiceStopped> {
-        self.ask(|reply| Command::TxStatus(tx_id, reply)).await
+    /// Current and competing blocks in the inclusive range, or the latest window for `None`.
+    pub async fn forks(&self, range: Option<ForkRange>) -> Result<Forks, ServiceStopped> {
+        self.ask(|reply| Command::Forks(range, reply)).await
     }
 
-    /// Where the delayed transfer requested by each of `tx_ids` stands at the tip, in their
-    /// order ([`Node::delayed_status`]). One round trip answers for all of them, on one view
-    /// of the chain.
-    pub async fn delayed_statuses(
+    /// The canonical inclusion and delayed status at one head.
+    pub async fn tx_status(&self, tx_hash: TxHash) -> Result<TxStatus, ServiceStopped> {
+        self.ask(|reply| Command::TxStatus(tx_hash, reply)).await
+    }
+
+    /// Canonical inclusion and delayed status at one head, in the order of `tx_hashes`.
+    pub async fn tx_statuses(
         &self,
-        tx_ids: Vec<TxHash>,
-    ) -> Result<Vec<Result<Option<DelayedStatus>, DelayedStatusError>>, ServiceStopped> {
-        self.ask(|reply| Command::DelayedStatuses(tx_ids, reply))
+        tx_hashes: Vec<TxHash>,
+    ) -> Result<Vec<TxStatus>, ServiceStopped> {
+        self.ask(|reply| Command::TxStatuses(tx_hashes, reply))
             .await
     }
 
-    /// The selected stored block with its transaction list, and the `parts` asked for;
-    /// `None` for a block the node does not store, or a height above the tip.
+    /// Returns the selected block with the requested parts, or `None` for an unknown block.
+    /// A missing required list in a known block is a read error.
     pub async fn block_contents(
         &self,
         selector: BlockSelector,
         parts: BlockParts,
-    ) -> Result<Option<BlockContents>, ServiceStopped> {
+    ) -> Result<Option<BlockContents>, BlockReadError> {
         self.ask(|reply| Command::BlockContents(selector, parts, reply))
             .await
+            .map_err(|_| BlockReadError::ServiceStopped)?
     }
 
     /// Whether the node has caught up with its peers, and how many it has.
@@ -523,7 +585,10 @@ impl NodeHandle {
         self.ask(Command::SyncState).await
     }
 
-    pub async fn template(&self) -> Result<Option<Template>, ServiceStopped> {
+    /// Requests the current template, refreshing it if due: a mining call, which starts
+    /// production on a node that has none. Returns `None` while the node has no template: it
+    /// produces no blocks, or it is still syncing.
+    pub async fn template(&self) -> Result<Option<Arc<SharedTemplate>>, ServiceStopped> {
         self.ask(Command::Template).await
     }
 
@@ -535,26 +600,19 @@ impl NodeHandle {
         self.ask(|reply| Command::Header(block_hash, reply)).await
     }
 
-    /// The number of transactions in a stored block.
-    pub async fn num_block_txs(
-        &self,
-        block_hash: BlockHash,
-    ) -> Result<Option<usize>, ServiceStopped> {
-        self.ask(|reply| Command::NumBlockTxs(block_hash, reply))
+    /// Whether the node stored `block_hash` from a proof handed in to it since it started
+    /// ([`Node::is_own_block`]).
+    pub async fn is_own_block(&self, block_hash: BlockHash) -> Result<bool, ServiceStopped> {
+        self.ask(|reply| Command::IsOwnBlock(block_hash, reply))
             .await
     }
 
-    /// Transactions in the pool: valid on the tip's state, one per sender.
+    /// Transactions in the pool: valid on the head's state, one per sender.
     pub async fn pool_size(&self) -> Result<usize, ServiceStopped> {
         self.ask(Command::PoolSize).await
     }
 
-    /// Transactions in the waiting cache.
-    pub async fn waiting_size(&self) -> Result<usize, ServiceStopped> {
-        self.ask(Command::WaitingSize).await
-    }
-
-    /// The hash of the current chain's block at `height`; `None` above the tip.
+    /// The hash of the current chain's block at `height`; `None` above the head.
     pub async fn main_chain_at(&self, height: Height) -> Result<Option<BlockHash>, ServiceStopped> {
         self.ask(|reply| Command::MainChainAt(height, reply)).await
     }
@@ -562,7 +620,8 @@ impl NodeHandle {
     /// A stored block's transactions, in block order, each the copy its entry in the block's
     /// list names, with its authorization ([`Storage::block_copies`]); `None` for a block not
     /// stored, or one of whose transactions the node holds no such copy: a row may hold the
-    /// body alone (design §8.7), or a copy signed by other keys (item 35).
+    /// body alone (design §8.7), or a copy signed by other keys (item 35). In the latter
+    /// case a read on the current chain requests the listed copy. Poll again for the result.
     pub async fn block_transactions(
         &self,
         block_hash: BlockHash,
@@ -572,7 +631,7 @@ impl NodeHandle {
     }
 
     /// The keys that signed each transaction of a block of the current chain, in block order,
-    /// as bits under the configs in force at the transaction's point in the block (design
+    /// as bits under the policies in force at the transaction's point in the block (design
     /// §8.2): what a prover makes the block's records of. `None` for a block that is not on
     /// the current chain.
     pub async fn block_signer_keys(
@@ -595,8 +654,8 @@ impl NodeHandle {
 
     /// Where the node's proven chain ends, and how much of it lies past its last checkpoint
     /// (design §8.4).
-    pub async fn proven_tip(&self) -> Result<ProvenTip, ServiceStopped> {
-        self.ask(Command::ProvenTip).await
+    pub async fn proven_head(&self) -> Result<ProvenHead, ServiceStopped> {
+        self.ask(Command::ProvenHead).await
     }
 
     /// The node's latest chain proof, if it holds one (design §8.4): its bytes included,
@@ -605,9 +664,9 @@ impl NodeHandle {
         self.ask(Command::ChainProof).await
     }
 
-    /// The chain proof that ends where the node's proven chain does, if it holds one
-    /// ([`Node::proven_end_proof`]): what a prover folds its next range onto.
-    pub async fn proven_end_proof(&self) -> Result<Option<ChainProof>, ServiceStopped> {
+    /// What the node holds where its proven chain ends ([`Node::proven_end_proof`]): the
+    /// chain proof a prover folds its next range onto, or why there is none.
+    pub async fn proven_end_proof(&self) -> Result<ProvenEndProof, ServiceStopped> {
         self.ask(Command::ProvenEndProof).await
     }
 
@@ -616,7 +675,7 @@ impl NodeHandle {
     /// a prover that holds no chain proof at the proven chain's end.
     pub async fn rewind_proven_chain_to_last_checkpoint(
         &self,
-    ) -> Result<ProvenTip, ServiceStopped> {
+    ) -> Result<ProvenHead, ServiceStopped> {
         self.ask(Command::RewindProvenChain).await
     }
 
@@ -836,6 +895,7 @@ where
     for (ip, until) in node.active_bans(now_secs()) {
         manager.ban(ip, until);
     }
+    let admission_rules = node.admission_rules();
     let service = Service {
         node,
         config,
@@ -859,6 +919,7 @@ where
     let task = tokio::spawn(service.run());
     Ok((
         NodeHandle {
+            admission_rules,
             commands: commands_tx,
             events: events_tx,
             local_addr,
@@ -896,14 +957,6 @@ struct Service<S, R, A> {
     /// Who waits for the result of each listing a caller gave ([`Command::ExtendProvenChain`]),
     /// by the check of its proof.
     listing_replies: HashMap<ProofCheckId, oneshot::Sender<Result<(), ExtendProvenChainError>>>,
-}
-
-/// A proof the node asked to have verified, once it was.
-struct ProofChecked {
-    check: ProofCheckId,
-    verifies: bool,
-    /// How long verifying took.
-    elapsed: Duration,
 }
 
 impl<S, R, A> Service<S, R, A>
@@ -956,7 +1009,9 @@ where
                     None
                 }
                 _ = ticker.tick() => {
-                    self.node.tick(now_secs());
+                    let now = now_secs();
+                    self.node.tick(now);
+                    self.manager.forget_ended_bans(now);
                     self.refill_dials();
                     None
                 }
@@ -971,71 +1026,26 @@ where
     }
 
     /// The account at `address` as the node holds it now.
-    fn account_at_tip(&self, address: Address) -> AccountAtTip {
-        AccountAtTip {
-            tip: self.node.tip(),
+    fn account_at_head(&self, address: Address) -> AccountAtHead {
+        AccountAtHead {
+            head: self.node.head(),
             record: self.node.account(address),
-            config: self.node.account_config(address),
-            pool_tx: self.node.pool().of_sender(address),
+            policy_state: self.node.account_policy_state(address),
         }
     }
 
-    /// The stored block `selector` names, for [`NodeHandle::block_contents`].
-    fn block_contents(&self, selector: BlockSelector, parts: BlockParts) -> Option<BlockContents> {
-        let chain = self.node.chain();
-        let hash = match selector {
-            BlockSelector::Tip => chain.tip().hash,
-            BlockSelector::Hash(hash) => hash,
-            BlockSelector::Height(height) => chain.main_chain_at(height)?,
-        };
-        let stored = *chain.get(hash)?;
-        let storage = self.node.storage();
-        let tx_list = storage.block_txs(hash)?;
-        let bodies = if parts.bodies {
-            storage
-                .tx_bodies(&listed_tx_ids(&tx_list))
-                .into_iter()
-                .collect::<Option<Vec<_>>>()
+    fn tx_status(&self, tx_hash: TxHash) -> TxStatus {
+        let inclusion = self.node.tx_inclusion(tx_hash);
+        let delayed = if inclusion.is_some() {
+            self.node.delayed_status(tx_hash)
         } else {
-            None
-        };
-        let transfer_effects = bodies
-            .as_ref()
-            .filter(|_| chain.is_on_main_chain(hash))
-            .map(|bodies| {
-                bodies
-                    .iter()
-                    .zip(&tx_list)
-                    .map(|(body, entry)| {
-                        matches!(body.action_body().action, TxAction::Transfers(_))
-                            .then(|| self.node.transfer_effect(entry.tx_id, hash))
-                    })
-                    .collect()
-            });
-        let releases = if !parts.releases {
             Ok(None)
-        } else if stored.height == Height::GENESIS {
-            // The rule, not a substitute: genesis has no release phase, and its header commits
-            // to the empty list.
-            Ok(Some(Vec::new()))
-        } else if !chain.is_on_main_chain(hash) {
-            // The node keeps the list of a block of the current chain alone: the write that
-            // disconnects a block deletes it.
-            Ok(None)
-        } else {
-            storage
-                .block_releases(hash)
-                .map(Some)
-                .ok_or(MissingReleaseList { block_hash: hash })
         };
-        Some(BlockContents {
-            hash,
-            stored,
-            tx_list,
-            bodies,
-            transfer_effects,
-            releases,
-        })
+        TxStatus {
+            head: self.node.head(),
+            inclusion,
+            delayed,
+        }
     }
 
     /// Returns `false` on shutdown.
@@ -1046,12 +1056,25 @@ where
                 let _ = reply.send(self.node.submit_transaction(*transaction, now));
             }
             Command::SubmitTransactionReporting(transaction, reply) => {
-                let sender = transaction.action_body().sender;
+                let sender = transaction.body.sender;
                 let outcome = self.node.submit_transaction(*transaction, now);
                 let _ = reply.send(SubmitReport {
                     outcome,
-                    sender_account: self.account_at_tip(sender),
+                    expected_nonce: self.node.account(sender).nonce,
+                    pool_tx: self.node.pool().of_sender(sender),
                 });
+            }
+            Command::OutcomeBeforeAuthorization(transaction, reply) => {
+                let sender = transaction.body.sender;
+                let report = self
+                    .node
+                    .outcome_before_authorization(&transaction)
+                    .map(|outcome| SubmitReport {
+                        outcome,
+                        expected_nonce: self.node.account(sender).nonce,
+                        pool_tx: self.node.pool().of_sender(sender),
+                    });
+                let _ = reply.send(report);
             }
             Command::SubmitTransactionTo(transaction, peer, reply) => {
                 let _ = reply.send(self.node.submit_transaction_to(*transaction, peer, now));
@@ -1067,8 +1090,8 @@ where
                 let _ = reply.send(peers);
             }
             Command::RemoveStaticPeer(addr) => self.manager.remove_static_peer(addr),
-            Command::RebroadcastTransaction(tx_id, reply) => {
-                let _ = reply.send(self.node.rebroadcast_transaction(tx_id));
+            Command::RebroadcastTransaction(tx_hash, reply) => {
+                let _ = reply.send(self.node.rebroadcast_transaction(tx_hash));
             }
             Command::CandidateFor(reward_address, reply) => {
                 let candidate = self.node.candidate_for(reward_address, now);
@@ -1104,8 +1127,8 @@ where
                 self.manager.add_static_peer(addr);
                 self.refill_dials();
             }
-            Command::Tip(reply) => {
-                let _ = reply.send(self.node.tip());
+            Command::Head(reply) => {
+                let _ = reply.send(self.node.head());
             }
             Command::Metrics(reply) => {
                 let _ = reply.send(self.node.metrics());
@@ -1116,84 +1139,82 @@ where
             Command::PeerCounts(reply) => {
                 let _ = reply.send(self.node.peer_counts());
             }
-            Command::HasTx(tx_id, reply) => {
-                let _ = reply.send(self.node.storage().has_tx(tx_id));
+            Command::HasTx(tx_hash, reply) => {
+                let _ = reply.send(self.node.is_stored_or_held(tx_hash));
             }
             Command::Account(address, reply) => {
                 let _ = reply.send(self.node.account(address));
             }
-            Command::AccountAtTip(address, reply) => {
-                let _ = reply.send(self.account_at_tip(address));
+            Command::AccountAtHead(address, reply) => {
+                let _ = reply.send(self.account_at_head(address));
             }
-            Command::TipWithHeader(reply) => {
-                let tip = self.node.tip();
-                let _ = reply.send(self.node.chain().get(tip.hash).map(|stored| TipWithHeader {
-                    tip,
-                    header: stored.header,
-                    next_base_price: self.node.pool().base_price(),
-                }));
+            Command::HeadWithHeader(reply) => {
+                let head = self.node.head();
+                let _ = reply.send(
+                    self.node
+                        .chain()
+                        .get(head.hash)
+                        .map(|stored| HeadWithHeader {
+                            head,
+                            header: stored.header,
+                        }),
+                );
             }
-            Command::TxStatus(tx_id, reply) => {
-                let placement = self.node.tx_placement(tx_id);
-                let delayed = match placement {
-                    TxPlacement::Included { .. } => self.node.delayed_status(tx_id),
-                    TxPlacement::Unknown | TxPlacement::Pool { .. } | TxPlacement::Waiting => {
-                        Ok(None)
-                    }
-                };
-                let _ = reply.send(TxStatus {
-                    tip: self.node.tip(),
-                    placement,
-                    delayed,
-                });
+            Command::Forks(range, reply) => {
+                let _ = reply.send(self.node.chain().forks(range));
             }
-            Command::DelayedStatuses(tx_ids, reply) => {
-                let statuses = tx_ids
-                    .iter()
-                    .map(|tx_id| self.node.delayed_status(*tx_id))
+            Command::TxStatus(tx_hash, reply) => {
+                let _ = reply.send(self.tx_status(tx_hash));
+            }
+            Command::TxStatuses(tx_hashes, reply) => {
+                let statuses = tx_hashes
+                    .into_iter()
+                    .map(|tx_hash| self.tx_status(tx_hash))
                     .collect();
                 let _ = reply.send(statuses);
             }
             Command::BlockContents(selector, parts, reply) => {
-                let _ = reply.send(self.block_contents(selector, parts));
+                let _ = reply.send(BlockContents::read(
+                    self.node.chain(),
+                    self.node.storage(),
+                    selector,
+                    parts,
+                ));
             }
             Command::SyncState(reply) => {
                 let _ = reply.send(SyncState {
-                    tip_height: self.node.tip().height,
+                    head_height: self.node.head().height,
                     synced: self.node.is_synced(),
-                    tip_is_best_stored_block: self.node.tip_is_best_stored_block(),
+                    head_is_best_stored_block: self.node.head_is_best_stored_block(),
+                    has_pool_peer: self.node.has_pool_peer(),
                     num_peers: self.node.num_peers(),
                 });
             }
             Command::Template(reply) => {
-                let _ = reply.send(self.node.template().cloned());
+                let _ = reply.send(self.node.request_template(now).map(Arc::clone));
             }
             Command::Header(block_hash, reply) => {
                 let _ = reply.send(self.node.chain().get(block_hash).copied());
             }
-            Command::NumBlockTxs(block_hash, reply) => {
-                let num_txs = self.node.storage().block_txs(block_hash);
-                let _ = reply.send(num_txs.map(|tx_list| tx_list.len()));
+            Command::IsOwnBlock(block_hash, reply) => {
+                let _ = reply.send(self.node.is_own_block(block_hash));
             }
             Command::PoolSize(reply) => {
                 let _ = reply.send(self.node.pool().len());
-            }
-            Command::WaitingSize(reply) => {
-                let _ = reply.send(self.node.waiting().len());
             }
             Command::MainChainAt(height, reply) => {
                 let _ = reply.send(self.node.chain().main_chain_at(height));
             }
             Command::BlockTransactions(block_hash, reply) => {
                 // One read of all of a block's rows, which may be thousands, on the service task.
-                let _ = reply.send(self.node.storage().block_copies(block_hash));
+                let _ = reply.send(self.node.block_transactions(block_hash, now));
             }
             Command::BlockSignerKeys(block_hash, reply) => {
                 let _ = reply.send(self.node.storage().block_signer_keys(block_hash));
             }
             Command::SetProofVerifier(verifier) => self.node.set_proof_verifier(verifier),
-            Command::ProvenTip(reply) => {
-                let _ = reply.send(self.node.proven_tip());
+            Command::ProvenHead(reply) => {
+                let _ = reply.send(self.node.proven_head());
             }
             Command::ChainProof(reply) => {
                 let _ = reply.send(self.node.storage().chain_proof());
@@ -1203,7 +1224,7 @@ where
             }
             Command::RewindProvenChain(reply) => {
                 self.node.rewind_proven_chain_to_last_checkpoint();
-                let _ = reply.send(self.node.proven_tip());
+                let _ = reply.send(self.node.proven_head());
             }
             Command::ExtendProvenChain(after, listing, reply) => {
                 match self.node.begin_extend_proven_chain(after, &listing) {
@@ -1413,11 +1434,8 @@ where
                     self.manager.ban(ip, until);
                     self.close_peer(peer);
                 }
-                Action::Template(template) => {
-                    let _ = self.events.send(NodeEvent::Template(template));
-                }
-                Action::TipChanged(tip) => {
-                    let _ = self.events.send(NodeEvent::TipChanged(tip));
+                Action::HeadChanged(head) => {
+                    let _ = self.events.send(NodeEvent::HeadChanged(head));
                 }
                 Action::DelayTxRequests {
                     batch,
@@ -1472,6 +1490,14 @@ where
             let _ = reply.send(result);
         }
     }
+}
+
+/// A proof the node asked to have verified, once it was.
+struct ProofChecked {
+    check: ProofCheckId,
+    verifies: bool,
+    /// How long verifying took.
+    elapsed: Duration,
 }
 
 /// The batch whose delay ends first, once it has ended; pending forever with no batch (so
@@ -1630,472 +1656,5 @@ async fn writer_task<W: AsyncWrite + Unpin>(
 }
 
 #[cfg(test)]
-mod tests {
-    use ledger_core::{Digest, KeyHash};
-    use starknet_pq_p2p::message::{BlockTxIds, BlockTxIdsReply, TxsReply};
-    use starknet_pq_p2p::tx_list_entry::EntryKeys;
-    use tokio::io::AsyncWriteExt;
-
-    use super::*;
-    use crate::framing::write_message;
-
-    const PEER: PeerId = PeerId(1);
-    const WAIT: Duration = Duration::from_secs(5);
-    /// Long enough for a task that could run to have run.
-    const SETTLE: Duration = Duration::from_millis(100);
-
-    fn tx_id(byte: u8) -> TxHash {
-        TxHash::from([byte; 32])
-    }
-
-    /// A control message, which a node may answer with a bulk one.
-    fn request() -> Message {
-        Message::GetTxs(vec![tx_id(1)])
-    }
-
-    fn small_reply() -> Message {
-        Message::Txs(TxsReply {
-            txs: vec![],
-            not_found: vec![tx_id(2)],
-        })
-    }
-
-    /// A message of a few hundred kilobytes: the transaction list of a block of 8,192
-    /// transactions.
-    fn big_reply() -> Message {
-        Message::BlockTxIds(BlockTxIdsReply {
-            blocks: vec![BlockTxIds {
-                block_hash: BlockHash::from([1; 32]),
-                tx_list: (0..8_192)
-                    .map(|i| TxListEntry {
-                        tx_id: tx_id(i as u8),
-                        keys: EntryKeys::Owner(KeyHash(Digest([0; 32]))),
-                    })
-                    .collect(),
-            }],
-            not_found: vec![],
-        })
-    }
-
-    async fn next<T>(receiver: &mut mpsc::Receiver<T>) -> T {
-        tokio::time::timeout(WAIT, receiver.recv())
-            .await
-            .expect("timed out")
-            .expect("closed")
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn delayed_batches_are_due_in_the_order_of_their_times_and_not_before() {
-        let start = tokio::time::Instant::now();
-        let mut delayed = BinaryHeap::new();
-        delayed.push(Reverse((start + Duration::from_millis(300), 7)));
-        delayed.push(Reverse((start + Duration::from_millis(100), 8)));
-
-        assert_eq!(next_due(&mut delayed).await, 8);
-        assert_eq!(start.elapsed(), Duration::from_millis(100));
-        assert_eq!(next_due(&mut delayed).await, 7);
-        assert_eq!(start.elapsed(), Duration::from_millis(300));
-        // With no batch it never completes.
-        assert!(
-            tokio::time::timeout(WAIT, next_due(&mut delayed))
-                .await
-                .is_err()
-        );
-    }
-
-    #[tokio::test]
-    async fn the_writer_keeps_the_order_queued_frees_the_load_and_counts_what_it_wrote() {
-        let (near, mut far) = tokio::io::duplex(1 << 20);
-        let (send_queue, queued) = mpsc::channel(8);
-        let (gate_tx, _gate_rx) = mpsc::unbounded_channel();
-        let send_load = Arc::new(SendLoad::default());
-        let stats = Arc::new(MessageStats::default());
-        let messages = [
-            request(),
-            big_reply(),
-            Message::TxAnnounce(vec![tx_id(3)]),
-            small_reply(),
-            request(),
-        ];
-        let mut queued_bytes = 0;
-        for message in &messages {
-            let outgoing = Outgoing::new(message);
-            queued_bytes += outgoing.frame.len();
-            send_load.add(outgoing.frame.len());
-            send_queue.send(outgoing).await.unwrap();
-        }
-        assert_eq!(send_load.num_messages.load(Ordering::Relaxed), 5);
-        assert_eq!(send_load.num_bytes.load(Ordering::Relaxed), queued_bytes);
-        let writer = tokio::spawn(writer_task(
-            PEER,
-            near,
-            queued,
-            Arc::clone(&send_load),
-            gate_tx,
-            Arc::clone(&stats),
-        ));
-
-        let mut wire_bytes = 0;
-        for expected in &messages {
-            let (message, bytes) = read_message(&mut far).await.unwrap();
-            assert_eq!(&message, expected);
-            wire_bytes += bytes;
-        }
-        assert_eq!(wire_bytes, queued_bytes);
-        // Counted when a message is out, which can be after it is read.
-        tokio::time::timeout(WAIT, async {
-            loop {
-                let sent: u64 = stats.snapshot().iter().map(|kind| kind.sent_bytes).sum();
-                if sent == wire_bytes as u64 {
-                    return;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the writer counted the bytes it wrote");
-        assert_eq!(send_load.num_messages.load(Ordering::Relaxed), 0);
-        assert_eq!(send_load.num_bytes.load(Ordering::Relaxed), 0);
-        let snapshot = stats.snapshot();
-        assert_eq!(snapshot[request().kind()].num_sent, 2);
-        // Every message written is in one bucket of its kind's waits.
-        for kind in snapshot {
-            assert_eq!(kind.send_wait_counts.iter().sum::<u64>(), kind.num_sent);
-        }
-        writer.abort();
-    }
-
-    #[tokio::test]
-    async fn a_message_waits_for_the_whole_of_the_one_queued_before_it() {
-        // A connection that holds less than the big message, so the writer is in the middle of
-        // it when the announcement is queued.
-        let (near, mut far) = tokio::io::duplex(16 << 10);
-        let (send_queue, queued) = mpsc::channel(8);
-        let (gate_tx, _gate_rx) = mpsc::unbounded_channel();
-        let writer = tokio::spawn(writer_task(
-            PEER,
-            near,
-            queued,
-            Arc::new(SendLoad::default()),
-            gate_tx,
-            Arc::new(MessageStats::default()),
-        ));
-        let announce = Message::TxAnnounce(vec![tx_id(7)]);
-        send_queue.send(Outgoing::new(&big_reply())).await.unwrap();
-        send_queue.send(Outgoing::new(&announce)).await.unwrap();
-        assert_eq!(read_message(&mut far).await.unwrap().0, big_reply());
-        assert_eq!(read_message(&mut far).await.unwrap().0, announce);
-        writer.abort();
-    }
-
-    #[test]
-    fn the_send_queue_is_busy_from_its_limit_of_bytes_or_of_messages() {
-        let send_load = SendLoad::default();
-        assert!(!send_load.is_busy());
-        send_load.add(SEND_QUEUE_BUSY_BYTES - 1);
-        assert!(!send_load.is_busy());
-        send_load.add(1);
-        assert!(send_load.is_busy());
-        send_load.remove(1);
-        assert!(!send_load.is_busy());
-        send_load.remove(SEND_QUEUE_BUSY_BYTES - 1);
-
-        // One message of any size is queued, and then the queue is busy until it is out.
-        send_load.add(SEND_QUEUE_BUSY_BYTES * 40);
-        assert!(send_load.is_busy());
-        send_load.remove(SEND_QUEUE_BUSY_BYTES * 40);
-        assert!(!send_load.is_busy());
-
-        for _ in 0..SEND_QUEUE_BUSY_MESSAGES - 1 {
-            send_load.add(1);
-        }
-        assert!(!send_load.is_busy());
-        send_load.add(1);
-        assert!(send_load.is_busy());
-        send_load.remove(1);
-        assert!(!send_load.is_busy());
-    }
-
-    /// The pieces of a peer's receive side, over a connection the test writes to: its reader
-    /// and gate tasks, the service's inbound queue, and the load of the peer's send queue,
-    /// which the test raises so that the gate has to wait.
-    struct ReceiveSide {
-        peer_writes: tokio::io::DuplexStream,
-        inbound: mpsc::Receiver<Inbound>,
-        send_load: Arc<SendLoad>,
-        /// What a writer of this peer tells the gate through.
-        gate: mpsc::UnboundedSender<Backlogged>,
-        tasks: Vec<JoinHandle<()>>,
-    }
-
-    fn receive_side() -> ReceiveSide {
-        let (peer_writes, reads) = tokio::io::duplex(1 << 20);
-        let (inbound_tx, inbound) = mpsc::channel(64);
-        let (gate_tx, gate_rx) = mpsc::unbounded_channel();
-        let send_load = Arc::new(SendLoad::default());
-        let backlog = Arc::new(Backlog::default());
-        let stats = Arc::new(MessageStats::default());
-        let tasks = vec![
-            tokio::spawn(reader_task(
-                PEER,
-                reads,
-                inbound_tx.clone(),
-                gate_tx.clone(),
-                Arc::clone(&backlog),
-                Arc::clone(&send_load),
-                stats,
-            )),
-            tokio::spawn(gate_task(
-                PEER,
-                gate_rx,
-                backlog,
-                inbound_tx,
-                Arc::clone(&send_load),
-            )),
-        ];
-        ReceiveSide {
-            peer_writes,
-            inbound,
-            send_load,
-            gate: gate_tx,
-            tasks,
-        }
-    }
-
-    impl ReceiveSide {
-        async fn peer_sends(&mut self, message: &Message) {
-            write_message(&mut self.peer_writes, message).await.unwrap();
-        }
-
-        async fn next_inbound(&mut self) -> Inbound {
-            next(&mut self.inbound).await
-        }
-
-        /// Nothing reaches the service within [`SETTLE`]: a fixed wait, to show that the gate
-        /// holds back what it has.
-        async fn nothing_arrives(&mut self) {
-            assert!(
-                tokio::time::timeout(SETTLE, self.inbound.recv())
-                    .await
-                    .is_err(),
-                "a message went through"
-            );
-        }
-    }
-
-    impl Drop for ReceiveSide {
-        fn drop(&mut self) {
-            for task in &self.tasks {
-                task.abort();
-            }
-        }
-    }
-
-    /// The deadlock the shared connection would bring: a node whose send queue is busy must
-    /// still read what the peer sends it, its replies above all, since the peer may be waiting
-    /// to hand them over before it reads ours.
-    #[tokio::test]
-    async fn a_busy_send_queue_holds_up_control_messages_but_not_replies() {
-        let mut side = receive_side();
-        // A megabyte is queued to the peer, and nobody writes it.
-        side.send_load.add(SEND_QUEUE_BUSY_BYTES);
-
-        side.peer_sends(&request()).await;
-        side.peer_sends(&small_reply()).await;
-        // The reply passes the request, which waits.
-        match side.next_inbound().await {
-            Inbound::Message(PEER, message, None) => assert_eq!(*message, small_reply()),
-            _ => panic!("expected the reply first"),
-        }
-        side.nothing_arrives().await;
-
-        // One byte under the limit, and the request goes through.
-        side.send_load.remove(1);
-        match side.next_inbound().await {
-            Inbound::Message(PEER, message, Some(_being_handled)) => {
-                assert_eq!(*message, request());
-            }
-            _ => panic!("expected the request"),
-        }
-    }
-
-    /// What keeps the queue near its limit: the reply to a request is queued, and counted,
-    /// before the gate looks at the load for the next request.
-    #[tokio::test]
-    async fn the_next_control_message_waits_until_the_one_before_is_handled() {
-        let mut side = receive_side();
-        let announce = Message::TxAnnounce(vec![tx_id(5)]);
-        side.peer_sends(&request()).await;
-        side.peer_sends(&announce).await;
-        let being_handled = match side.next_inbound().await {
-            Inbound::Message(PEER, message, Some(being_handled)) => {
-                assert_eq!(*message, request());
-                being_handled
-            }
-            _ => panic!("expected the request"),
-        };
-        side.nothing_arrives().await;
-
-        // The service queues a reply that makes the queue busy, and is done with the request.
-        side.send_load.add(SEND_QUEUE_BUSY_BYTES);
-        drop(being_handled);
-        side.nothing_arrives().await;
-
-        // The writer has written the reply.
-        side.send_load.remove(SEND_QUEUE_BUSY_BYTES);
-        match side.next_inbound().await {
-            Inbound::Message(PEER, message, Some(_)) => assert_eq!(*message, announce),
-            _ => panic!("expected the announcement"),
-        }
-    }
-
-    #[tokio::test]
-    async fn control_messages_reach_the_service_in_order_and_the_end_comes_after_them() {
-        let mut side = receive_side();
-        let announce = Message::TxAnnounce(vec![tx_id(5)]);
-        side.peer_sends(&request()).await;
-        side.peer_sends(&announce).await;
-        side.peer_sends(&request()).await;
-        side.peer_writes.shutdown().await.unwrap();
-        for expected in [request(), announce, request()] {
-            match side.next_inbound().await {
-                Inbound::Message(PEER, message, Some(_)) => assert_eq!(*message, expected),
-                _ => panic!("expected a control message"),
-            }
-        }
-        assert!(matches!(side.next_inbound().await, Inbound::Gone(PEER)));
-    }
-
-    /// A peer that asks for much, stops reading and closes its side never reads the queue
-    /// down: its end is not held back behind the request that waits for that.
-    #[tokio::test]
-    async fn the_end_of_a_connection_is_reported_at_once_when_its_send_queue_is_busy() {
-        let mut side = receive_side();
-        // A megabyte is queued to the peer, and nobody writes it.
-        side.send_load.add(SEND_QUEUE_BUSY_BYTES);
-        side.peer_sends(&request()).await;
-        side.nothing_arrives().await;
-
-        side.peer_writes.shutdown().await.unwrap();
-        // The end, and not the request, which the peer cannot be answered.
-        assert!(matches!(side.next_inbound().await, Inbound::Gone(PEER)));
-        assert!(side.inbound.try_recv().is_err());
-    }
-
-    /// The largest load that is not busy lets a message through after the end; the first busy
-    /// one reports the end in its place.
-    #[tokio::test]
-    async fn after_the_end_a_message_goes_through_only_while_the_send_queue_is_not_busy() {
-        let send_load = SendLoad::default();
-        send_load.add(SEND_QUEUE_BUSY_BYTES - 1);
-        send_load.end();
-        assert!(send_load.wait_for_room().await);
-        send_load.add(1);
-        assert!(!send_load.wait_for_room().await);
-
-        // A writer that ended drops what was queued; the node's answers from then on count,
-        // so it answers a dead peer no more than a queue's worth.
-        send_load.forget_queued();
-        assert!(send_load.wait_for_room().await);
-        for _ in 0..SEND_QUEUE_BUSY_MESSAGES {
-            send_load.add(1);
-        }
-        assert!(!send_load.wait_for_room().await);
-    }
-
-    /// A write that fails does not overtake the control messages the reader has read: the
-    /// peer's last announcement before it closed is handled, and then the end is reported.
-    #[tokio::test]
-    async fn a_failed_write_is_reported_after_the_control_messages_already_read() {
-        let mut side = receive_side();
-        let announce = Message::TxAnnounce(vec![tx_id(5)]);
-        // The queue is busy when the write fails, as it is while a large reply goes out.
-        side.send_load.add(SEND_QUEUE_BUSY_BYTES);
-        side.peer_sends(&announce).await;
-        side.peer_sends(&request()).await;
-        side.nothing_arrives().await;
-
-        // The peer's end of the connection we write to is gone, so the write fails.
-        let (near, far) = tokio::io::duplex(64);
-        drop(far);
-        let (send_queue, queued) = mpsc::channel(8);
-        send_queue.send(Outgoing::new(&big_reply())).await.unwrap();
-        let writer = tokio::spawn(writer_task(
-            PEER,
-            near,
-            queued,
-            Arc::clone(&side.send_load),
-            side.gate.clone(),
-            Arc::new(MessageStats::default()),
-        ));
-        tokio::time::timeout(WAIT, writer)
-            .await
-            .expect("the writer ends on the failed write")
-            .unwrap();
-
-        for expected in [announce, request()] {
-            match side.next_inbound().await {
-                Inbound::Message(PEER, message, Some(_)) => assert_eq!(*message, expected),
-                _ => panic!("expected the messages read before the write failed"),
-            }
-        }
-        assert!(matches!(side.next_inbound().await, Inbound::Gone(PEER)));
-    }
-
-    #[tokio::test]
-    async fn a_peer_is_stalled_when_its_send_queue_is_full_not_when_its_writer_has_ended() {
-        let connected = |send_queue| ConnectedPeer {
-            addr: SocketAddr::from(([127, 0, 0, 1], 1)),
-            send_queue,
-            send_load: Arc::new(SendLoad::default()),
-            tasks: Vec::new(),
-        };
-        // A queue of one message, which nobody writes: the second does not fit.
-        let (send_queue, _queued) = mpsc::channel(1);
-        let full = connected(send_queue);
-        assert!(full.queue(&request()));
-        assert!(!full.queue(&request()));
-
-        // The writer ended, and its end of the queue with it. The message goes nowhere, is
-        // counted, and the peer is left to its gate.
-        let (send_queue, queued) = mpsc::channel(1);
-        drop(queued);
-        let ended = connected(send_queue);
-        assert!(ended.queue(&request()));
-        assert_eq!(ended.send_load.num_messages.load(Ordering::Relaxed), 1);
-    }
-
-    #[tokio::test]
-    async fn a_peer_far_ahead_of_what_it_reads_is_dropped() {
-        let mut side = receive_side();
-        side.send_load.add(SEND_QUEUE_BUSY_BYTES);
-        // Every request waits for the busy queue, which nobody writes.
-        for _ in 0..BACKLOG_MESSAGES + 2 {
-            side.peer_sends(&request()).await;
-        }
-        assert!(matches!(side.next_inbound().await, Inbound::Gone(PEER)));
-        // Not one of them went through.
-        assert!(side.inbound.try_recv().is_err());
-    }
-
-    #[test]
-    fn the_backlog_admits_one_message_of_any_size_and_then_stops_at_its_limits() {
-        let backlog = Backlog::default();
-        assert!(backlog.try_add(BACKLOG_BYTES * 2));
-        assert!(!backlog.try_add(1));
-        backlog.remove(BACKLOG_BYTES * 2);
-        assert!(backlog.try_add(BACKLOG_BYTES - 1));
-        assert!(backlog.try_add(1));
-        assert!(!backlog.try_add(1));
-        backlog.remove(BACKLOG_BYTES);
-        backlog.remove(0);
-
-        let backlog = Backlog::default();
-        for _ in 0..BACKLOG_MESSAGES {
-            assert!(backlog.try_add(1));
-        }
-        assert!(!backlog.try_add(1));
-        backlog.remove(1);
-        assert!(backlog.try_add(1));
-    }
-}
+#[path = "service_test.rs"]
+mod service_test;

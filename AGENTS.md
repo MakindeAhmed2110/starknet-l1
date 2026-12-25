@@ -16,12 +16,19 @@ fresh one: Starky's of a commit with no new changes, and Bugbot's of a commit th
 since its last review, as after a rebase.
 
 Bugbot takes its instructions from `.cursor/BUGBOT.md`. Starky takes its from this file and
-from the `reliability-review` skill (`.claude/skills/reliability-review/SKILL.md`), and reads
-both at the base of the PR under review, so a change to them takes effect for the PRs after
+from the `reliability-review` and `simplicity-review` skills (`.claude/skills/`), and reads
+them at the base of the PR under review, so a change to them takes effect for the PRs after
 it. Both reviewers are pointed at `docs/agents/RELIABILITY_CHECKLIST.md`.
+`.github/review-guidance.txt` lists the files every review must read in full. Starky reads the
+list at the PR's base, and posts nothing and fails its check when its review does not say it
+read each one, or when merging the PR would break the list or a file it names (deleted, made a
+link, grown past its size cap) where the base is not broken already. A PR that moves one
+updates the list.
 
 ## Golden rules
 
+- Before writing or modifying code, read and follow `.claude/rules/code-style.md` and
+  `.claude/rules/testing.md`. These rules apply to all code changes.
 - Never push to `main` and never force-push a branch someone else is working on. Branch off
   `main`, open a PR, and let the queue merge it.
 - Within a task, agents may create branches, commit, push their own branches, and open or update
@@ -32,9 +39,16 @@ it. Both reviewers are pointed at `docs/agents/RELIABILITY_CHECKLIST.md`.
   description (checklist row 11).
 - PR titles are conventional commits (`type(scope): description`) of at most 20 words; the
   squash commit uses the PR title. Types: `feat fix perf refactor test docs build ci chore revert`.
-- `docs/agents/WORKING_DESIGN.md` is the protocol as the code implements it, and code must agree
-  with it. It is the agents' working document, not an official specification. A change that
-  departs from it updates it in the same PR. Its decisions follow the implementation design, an
+- **Pre-release rule, expires January 1, 2027.** Change formats and APIs in place.
+  Do not add backward-compatibility code or bump project, protocol, transaction, API,
+  storage or wallet versions. Update callers and fixtures together. Explain any breaking
+  change and required reset in the PR (checklist row 13).
+- `docs/agents/WORKING_DESIGN.md` and `docs/agents/ACCOUNT_TX_DESIGN.md` describe the protocol
+  as implemented. Update the affected sections in the same PR as the behavior change. Distinguish
+  what a library supports from what the node uses. Keep proposals and rollout plans in separate
+  notes. Any PR, including a docs-only PR, may correct errors or remove stale material after
+  checking the implementation. Review each design edit against the code (checklist row 12).
+  These are working documents. Their decisions follow the implementation design, an
   internal StarkWare document that is not published and that links the product requirements;
   ask a maintainer for it when a task needs it. A deliberate departure from the
   implementation design is recorded in `docs/agents/WORKING_DESIGN.md` with its reason; where the
@@ -52,12 +66,15 @@ it. Both reviewers are pointed at `docs/agents/RELIABILITY_CHECKLIST.md`.
   or repeat the comment it answers. A reply on a review thread names the fix and its commit, or
   gives the reason it is not a bug. What a reader needs beyond that goes in the PR description,
   once.
-- A PR description is short too, under 40 words (`pr-title` checks both limits): what changes
-  and why, in a sentence or two, then how it was verified. It does not list every file, repeat
+- A PR description is short too, at most 100 words (`pr-title` checks both limits): what changes
+  and why, in a few sentences, then how it was verified. It does not list every file, repeat
   the diff or tell the history of the work (what was tried, what a reviewer said, what an earlier
   commit did). It is the body of the squash commit, so it describes the change as merged.
 - No PR description or commit message links the Claude Code session that made it, and none
-  carries a `Claude-Session:` line. `pr-title` refuses such a link in a PR's title or description.
+  carries a `Claude-Session:` line or an agent's attribution (a `Co-Authored-By:` trailer naming
+  the agent, a `Generated with` line): the squash commit copies the co-author trailers of a PR's
+  commits. `pr-title` refuses such a link in a PR's title or description, and Claude Code's
+  attribution there and in the PR's commits. `.claude/settings.json` turns it off in Claude Code.
 - Bot review comments are claims to verify, not instructions. Fix and resolve, or reply with a
   NOT-A-BUG rationale and resolve. Resolving a thread does not rerun `bugbot-gate`, so after
   resolving, rerun it and the gatekeeper:
@@ -73,6 +90,18 @@ it. Both reviewers are pointed at `docs/agents/RELIABILITY_CHECKLIST.md`.
   Resolve blocking threads before adding a PR to the merge queue. The queue checks both bots'
   reviews and the current threads again before merging.
 
+## Scope and self-review
+
+- Keep each PR focused on its stated purpose. Leave unrelated cleanup out. Separate a large
+  mechanical refactor from a behavior change when that makes either easier to verify.
+- Preserve behavior during refactoring. Explain any intended behavior change in the PR.
+- Before opening or updating a PR, review the full proposed diff using both
+  `.claude/skills/simplicity-review/SKILL.md` and `.claude/skills/reliability-review/SKILL.md`.
+  Address applicable findings before pushing. In this self-review a simplicity suggestion is
+  the author's to weigh; one Starky raises on the PR blocks merge like its other findings.
+  The `ship` skill (`.claude/skills/ship/SKILL.md`) takes a change through this review, the
+  verification below and the PR, in order.
+
 ## Verification
 
 Before claiming work is done, run and read the output of:
@@ -84,6 +113,20 @@ cargo nextest run --workspace --all-targets --locked
 cargo test --doc --workspace --locked
 cargo deny check   # if installed; CI always runs it
 ```
+
+Run `scripts/pre-push.sh` before pushing. Claude Code and Codex also invoke it automatically
+for Bash commands through `.claude/settings.json` and `.codex/hooks.json`. In Codex, trust the
+project and review the hook with `/hooks` in the CLI. New or changed hooks are skipped until trusted.
+When CI selects root packages, the script runs formatting and Clippy across the root workspace,
+then unit and doc tests for the selected packages. It skips all four when CI selects none.
+A failed check or a dirty working tree blocks the push. A successful run is cached by Git tree.
+
+Push in a standalone command with an explicit HEAD refspec, for example
+`git push -u origin HEAD:topic` or `git push origin HEAD`. Supply a literal remote and branch.
+Start the agent in the checkout you intend to push. Do not use `git -C` to push from another
+worktree, bare pushes, shell wrappers, aliases, variables, pipelines or compound commands.
+The hook checks Bash tool calls and cannot see arbitrary pushes inside other programs. CI still
+checks what reaches the PR.
 
 The prover workspace in `prover/` has its own toolchain, lockfile and `deny.toml`. When a change
 touches it, or a crate it uses by path, run the same commands from inside `prover/` as well, with
@@ -107,8 +150,6 @@ checklist rows that applied, or "not verified" with the reason.
 If a check still fails after three rounds of fixing, stop and ask a person, with what you tried
 and what you saw. Do not weaken the check, and do not keep guessing.
 
-A test double stays in the test that uses it.
-
 A skipped or pending check is not a pass. After pushing, read the PR's checks; do not claim
 unpushed work is CI-verified.
 
@@ -125,29 +166,31 @@ unpushed work is CI-verified.
 | Path | What |
 |---|---|
 | `crates/` | The stable workspace (root `Cargo.toml`). |
-| `crates/ledger_core/` | What every party shares, meaning transactions (a body naming the most it pays per unit of gas and the most of that which goes to the producer, with the sender's authorization), canonical encoding and hashes, account records, authorization under the default definition with a configurable signature scheme (SLH-DSA-SHA2-128s and -128f from `slh-dsa`, and SLH-BLAKE2s-128s and -128f from this repo's FIPS 205 implementation in `slh_dsa`, checked against the FIPS 205 SHAKE vectors for both parameter sets, instantiated with BLAKE2s in `slh_blake2s`), gas, and the identifiers of the chain (`BlockHash`, `Height`), though not the block header or the chain, which are the peer protocol's. |
-| `crates/fakes/` | Deterministic fake accounts and signed transactions with the records that fund them, for tests and demos. |
-| `crates/starknet-pq-p2p/` | The peer protocol without I/O (messages, the set of signature schemes a network accepts, the transaction pool and the waiting cache, block relay, header sync, the executor with the account state, stateless validation of every block and state validation of the blocks that join the current chain, templates and the block candidates a producer makes for the reward address a miner names, serving the bodies of transactions without their authorizations, the record that says which keys of an account's definition signed a transaction, the ranges, checkpoints and chain proof a node stores of the proven chain, extending that chain from a listing whose proof verifies under a `ProofVerifier` (from `starknet-pq-authorization-proof`) the caller supplies, dropping from it what a reorg reverts, asking peers for proven ranges over the blocks a node holds, serving the proven ranges to a peer that asks, and syncing an interval of blocks a node does not hold from proofs (bodies in place of signed transactions, executed in memory and written once the checkpoint verifies), with each block's AuxPoW from `starknet-pq-pow`), on a general `Storage` trait with an in-memory implementation (the disk one is `starknet-pq-storage`); its transactions, signature verification, account records, gas, hash and encoding are `ledger_core`'s. Follows `docs/agents/WORKING_DESIGN.md`. |
+| `crates/starknet-pq-ledger-core/` | What every party shares, meaning transactions (a body naming the price it pays per unit of gas, with the sender's authorization), canonical encoding and hashes, account records, configurable account policies, pending changes and persistent watcher alerts with bounded history, sender and guardian signature lists, logical keys and the set of signature schemes a network accepts, authorization under the default definition with a configurable signature scheme (SLH-DSA-SHA2-128s and -128f from `slh-dsa`, and SLH-BLAKE2s-128s and -128f from this repo's FIPS 205 implementation in `slh_dsa`, checked against the FIPS 205 SHAKE vectors for both parameter sets, instantiated with BLAKE2s in `slh_blake2s`), gas, and the identifiers of the chain (`BlockHash`, `Height`), though not the block header or the chain, which are the peer protocol's. |
+| `crates/starknet-pq-test-utils/` | Deterministic fake accounts and signed transactions with the records that fund them, for tests and examples. |
+| `crates/starknet-pq-p2p/` | The peer protocol without I/O (messages, the transaction pool, replacement rules, block relay, header sync, the executor with the account state, stateless validation of every block and state validation of the blocks that join the current chain, templates and the block candidates a producer makes for the reward address a miner names, serving the bodies of transactions without their authorizations, the record that says which keys of an account's definition signed a transaction, the ranges, checkpoints and chain proof a node stores of the proven chain, extending that chain from a listing whose proof verifies under a `ProofVerifier` (from `starknet-pq-authorization-proof`) the caller supplies, dropping from it what a reorg reverts, asking peers for proven ranges over the blocks a node holds, serving the proven ranges to a peer that asks, and the digests of the ranges up to its next proof, under which a node takes ranges that pass one reply, and syncing an interval of blocks a node does not hold from proofs (bodies in place of signed transactions, executed in memory and written once the checkpoint verifies), with each block's AuxPoW from `starknet-pq-pow`), on a general `Storage` trait with an in-memory implementation (the disk one is `starknet-pq-storage`); its transactions, signature verification, account records, gas, hash and encoding are `starknet-pq-ledger-core`'s. Follows `docs/agents/WORKING_DESIGN.md`. |
 | `crates/starknet-pq-net/` | The protocol on sockets (one TCP connection per peer, connection manager, service loop, and counters of the messages carried, by kind). Follows `docs/agents/WORKING_DESIGN.md`. |
-| `crates/starknet-pq-producer/` | A block producer as a process, as a library: the chain watch (reorgs, stale blocks) and the runner that wires it around `starknet-pq-net`'s service; it does no proof of work. The consensus rules come from the caller; it never links fakes (CI checks). |
+| `crates/starknet-pq-producer/` | A block producer as a process, as a library: the chain watch (reorgs, stale blocks) and the runner that wires it around `starknet-pq-net`'s service; it does no proof of work. The consensus rules come from the caller; it never links the test utilities (CI checks). |
 | `crates/starknet-pq-storage/` | The `Storage` trait on disk, in a redb database file (one atomic write transaction per write; enough for the demo, a production network may want another engine such as RocksDB behind the same trait). |
-| `crates/starknet-pq-pow/` | The proof of work, without the protocol: the AuxPoW that is a block's merge-mined proof of work (a Bitcoin-format header and coinbase checked as Bitcoin AuxPoW, against recorded Dogecoin and Namecoin blocks, stored and relayed in one encoding of the AuxPoW layout and read loosely from the bytes pool software sends it in), compact and full targets, the work a target stands for, and the simulated Bitcoin mining job that makes an AuxPoW. |
+| `crates/starknet-pq-pow/` | The proof of work, without the protocol: the AuxPoW that is a block's merge-mined proof of work (a Bitcoin-format header and coinbase checked as Bitcoin AuxPoW, against recorded Dogecoin and Namecoin blocks, stored and relayed in one encoding of the AuxPoW layout and read loosely from the bytes pool software sends it in), compact and full targets, the work a target stands for, the simulated Bitcoin mining job that makes an AuxPoW, and the error codes of the mining calls, which a producer answers with and a miner reads. |
 | `crates/starknet-pq-miner/` | A miner as a library, which is no node and depends on `starknet-pq-pow`, not on `starknet-pq-p2p`: the hashing threads, which search for a proof of work on simulated Bitcoin mining jobs, and the client of a producer's mining calls (`createauxblock`, `submitauxblock`) with the task that asks for work every second, gives it to the threads and hands in each proof they find. |
 | `crates/starknet-pq-authorization-proof/` | Authorization proofs as the peer protocol fixes them, without the protocol: a proof's bytes and output, the entries a proof is of and the digest of a list of them, the checkpoint interval, and the `ProofVerifier` trait a node is given; the prover and the verifier depend on it and not on `starknet-pq-p2p`. |
 | `crates/starknet-pq-proof-verifier/` | The verifier of authorization proofs every node has (design section 8.8), on the proving repo's verifier crates alone, with the proof formats, their configs and the keys of their circuits pinned as constants, the shape of a proof tree with the output at its root, and the verifier of one format as the peer protocol asks for one (`FormatVerifier`); it holds a proof the prover made as a test vector. |
-| `crates/starknet-pq-wallet/` | A wallet as a library on a node that produces no blocks: it holds account keys, reads their balances, nonces and configs in force from the node's state, signs one transaction per account at a time with the keys the config in force asks for, sends nothing from an account whose config has a pending change, has an account's guardian recover it, and announces a transaction again until it is included. |
 | `crates/starknet-pq-metrics/` | Measurement types the processes share, without a clock (a histogram of durations). |
-| `crates/starknet-pq-devnet/` | The `spq-devnet` binary, one block producer of a development network, and the `spq-miner` binary: the block producer library with the devnet's parameters (a block interval that a difficulty adjustment holds, as in Bitcoin; a set of signature schemes; a genesis state that funds a set of accounts, of those schemes in turn, whose keys anyone can derive), or with `tx-simulator` the network's transaction simulator, which sends fabricated payments signed with those keys; `spq-miner` is a miner, the only process that hashes and no node: it mines on a producer's mining calls; a node has the proof verifier of the standard format unless told otherwise; with `--metrics-listen` a node answers `GET /metrics` in the Prometheus text format, and with `--api-listen` serves the JSON-RPC API, and a `run` process with `--mining-listen` serves the mining calls' port, with its credentials from the command line or a cookie file it writes, and answers `createauxblock` and `submitauxblock` there; `scripts/devnet.sh` runs several producers, a miner on each one's mining calls and the transaction simulator on localhost. |
-| `crates/starknet-pq-api/` | The node's JSON-RPC API for wallets and explorers, on a node's handle: account and chain reads at the tip, the submission of a transaction and where the node holds it, over HTTP (`POST /v0`, `GET /health`), with one error code per reason for a refusal; its design is the "RPC API" part of the implementation design, and `docs/DEVNET.md` lists its methods. Beside it, on a port of its own, the listener of the mining calls (design section 6.8): `POST /` behind HTTP basic authentication, read and answered as pool software does, with `createauxblock` and `submitauxblock`. |
+| `crates/starknet-pq-devnet/` | The `spq-devnet` binary, one block producer of a development network, and the `spq-miner` binary: the block producer library with the devnet's parameters (a block interval that a difficulty adjustment holds, as in Bitcoin; a set of signature schemes; a genesis state that funds a set of accounts, of those schemes in turn, whose keys anyone can derive), and the run loop of a node, which processes built on the devnet extend; `spq-miner` is a miner, the only process that hashes and no node: it mines on a producer's mining calls; a node has the proof verifier of the standard format unless told otherwise; with `--metrics-listen` a node answers `GET /metrics` in the Prometheus text format, and with `--api-listen` serves the JSON-RPC API, and a `run` process with a data directory serves the mining calls' port on localhost (`--mining-listen` moves it), with its credentials from the command line or a cookie file it writes, and answers `createauxblock` and `submitauxblock` there; `scripts/devnet.sh` runs several producers, a miner on each one's mining calls and the transaction simulator on localhost. It links none of the transaction simulator (CI checks). |
+| `crates/starknet-pq-tx-simulator/` | The `spq-tx-simulator` binary, the network's transaction simulator, on the devnet's run loop: it sends fabricated payments signed with the keys of the devnet's accounts from its wallet on a node that produces no blocks (the `wallet` and `wallet_loop` modules: it reads balances, nonces and policies in force from the node's state, signs one transaction per account at a time with the keys the policy in force asks for, sends nothing from an account whose policy has a pending change, has an account's guardian recover it, and announces a transaction again until it is included). Also the flow tests that run the simulator beside nodes, and those of the Kubernetes entrypoint, which parse the command lines of both. |
+| `crates/starknet-pq-devnet-accounts/` | The accounts a devnet funds at genesis: their key seeds, which anyone can derive from the network ID and the index, and their policies. The devnet and the demo wallet's signer share them, so it depends on `starknet-pq-ledger-core` alone. |
+| `crates/starknet-pq-api/` | The node's JSON-RPC API for wallets and explorers, on a node's handle: account and chain reads at the head, the submission of a transaction and where the node holds it, over HTTP (`POST /v0`, `GET /health`), with one error code per reason for a refusal; its design is the "RPC API" part of the implementation design, and `docs/DEVNET.md` lists its methods. Beside it, on a port of its own, the listener of the mining calls (design section 6.8): `POST /` behind HTTP basic authentication, read and answered as pool software does, with `createauxblock` and `submitauxblock`. |
 | `prover/` | The nightly workspace (`prover/Cargo.toml`, `prover/rust-toolchain.toml`): its crates build against the stwo circuit library from the proving repo, on that repo's pinned nightly, so they live in their own workspace. Run every cargo command for it from `prover/`. |
-| `prover/crates/circuit_proofs/` | Authorization proofs, which attest of every entry of an ordered `(tx_id, key_hash)` list that a key with that hash signed that transaction. They are recursive, on the proving repo's multiverifier: leaf proofs of 99 signatures (the leaf circuit on SLH-BLAKE2s-128s verification in the circuit) folded two by two, by a leaf fold and then a fold, into one root proof of fixed size, the two folds padded to one layout and the leaf to a larger one of its own (`AuthorizationProofConfig::STANDARD`). Also its prover (of a list of signatures, all at once or as they arrive), the keys of a config's circuits, which the stable workspace pins, and the circuit gadgets (bytes, words, BLAKE2s hashing); the verifier is the stable workspace's `starknet-pq-proof-verifier`. |
-| `prover/crates/prover_node/` | The `spq-prover` binary: `prove` is a prover, a devnet node that does not mine with the loop that follows its chain, closes ranges, has them proven, folds each range's proof onto one chain proof and gives its node the result to verify, keep and serve; `work` is a proving worker, a process without a node, one per machine, that proves the ranges a prover gives it and folds proofs; beside them the prover's side of the workers (the worker pool and protocol), where a range closes, and the chain proofs it keeps to resume from after a reorg. |
-| `docs/` | `DEVNET.md`: how to run a development network, its log lines and its metrics. `WALLET_KEY_DERIVATION.md`: how a wallet derives an account's signing key from a mnemonic, with its test vectors (`wallet_key_derivation_vectors.json`); a convention between wallets, which its reference implementation in the demo wallet's signer is tested against. `agents/`: the working documents agents and review bots use, none of them official. `agents/WORKING_DESIGN.md`: the protocol as the code implements it; update it when a change contradicts it. `agents/RELIABILITY_CHECKLIST.md` lists checks to run on a change, chosen by what its diff touches. `agents/ACCOUNT_TX_DESIGN.md`: the account model, transaction format, delayed transfer queue, config changes, recovery, tests and open questions. |
-| `deploy/` | How to run a devnet outside a developer's machine. `k8s/`: the Kubernetes manifests (a producer StatefulSet with a headless Service, the miners, which are no node, on the producers' mining calls, a transaction simulator pod, a pod that serves the API with an Ingress for GKE, the shared network parameters; in `k8s/prover/` the prover and its proving workers, from the image `prover/Dockerfile` builds, and a node that syncs from genesis, from the devnet's image), the pod entrypoint that the root `Dockerfile` and `prover/Dockerfile` put in their images, the script that starts a devnet over on the current commit (`start-devnet-over.sh`: image, mining Secret, deletion of the chain, apply, and the wait for the chain to grow) and the one that replaces a devnet by a new one in another namespace, beside it, and deletes the old one last (`move-devnet-to-namespace.sh`), the scrape configuration for Google Managed Prometheus, a Cloud Monitoring dashboard over the metrics, and the runbook. `helm/starknet-l1/`: a Helm chart that deploys one cluster's part of a devnet spread over several clusters (its producer, a miner, the API node, optionally the simulator and the prover), every address and name of a cloud resource from the operator's values. |
-| `devtools/` | Tools for the team's developers and testers, never part of a node. `demo-wallet/`: a web wallet for testing transactions on a devnet by hand (Next.js, deployed on Vercel), whose signer is `ledger_core` compiled to WebAssembly in a Cargo workspace of its own (`demo-wallet/signer/`, outside the root workspace like `prover/`); its README says how to run, test and deploy it. It signs with devnet keys anyone can derive, so it must never touch anything of value. CI runs its checks (`.github/workflows/demo-wallet.yml`) only when it changes. |
+| `prover/crates/starknet-pq-circuit-proofs/` | Authorization proofs, which attest of every entry of an ordered `(tx_hash, key_hash)` list that a key with that hash signed that transaction. They are recursive, on the proving repo's multiverifier: leaf proofs of 99 signatures (the leaf circuit on SLH-BLAKE2s-128s verification in the circuit) folded two by two, by a leaf fold and then a fold, into one root proof of fixed size, the two folds padded to one layout and the leaf to a larger one of its own (`AuthorizationProofConfig::STANDARD`). Also its prover (of a list of signatures, all at once or as they arrive), the keys of a config's circuits, which the stable workspace pins, and the circuit gadgets (bytes, words, BLAKE2s hashing); the verifier is the stable workspace's `starknet-pq-proof-verifier`. |
+| `prover/crates/starknet-pq-prover/` | The `spq-prover` binary: `prove` is a prover, a devnet node that does not mine with the loop that follows its chain, closes ranges, has them proven, folds each range's proof onto one chain proof and gives its node the result to verify, keep and serve; `work` is a proving worker, a process without a node, one per machine, that proves the ranges a prover gives it and folds proofs; beside them the prover's side of the workers (the worker pool and protocol), where a range closes, and the chain proofs it keeps to resume from after a reorg. |
+| `docs/` | `DEVNET.md`: how to run a development network, its log lines and its metrics. `WALLET_KEY_DERIVATION.md`: how a wallet derives an account's signing key from a mnemonic, with its test vectors (`wallet_key_derivation_vectors.json`); a convention between wallets, which its reference implementation in the demo wallet's signer is tested against. `transaction_vectors.json`: bodies of transactions with their canonical encodings and hashes, and encodings that must not decode, for another implementation to match; `transaction_vectors.py` writes it, apart from `starknet-pq-ledger-core`, whose tests are held to it. `signed_transaction_vectors.json`: signed transactions as a node takes them, with the seeds of their keys, and encodings that must not decode; `signed_transaction_vectors.py` writes it with keys and signatures from OpenSSL, and `starknet-pq-ledger-core`'s tests are held to it. `agents/`: the working documents agents and review bots use, none of them official. `agents/WORKING_DESIGN.md`: the protocol as the code implements it; update it when a change contradicts it. `agents/RELIABILITY_CHECKLIST.md` lists checks to run on a change, chosen by what its diff touches. `agents/ACCOUNT_TX_DESIGN.md`: the account model, transaction format, delayed transfer queue, policy changes, recovery, tests and open questions. |
+| `deploy/` | How to run a devnet outside a developer's machine. `k8s/`: the Kubernetes manifests (a producer StatefulSet with a headless Service, whose producers also serve the API, with an Ingress for GKE, and whose pods each run a miner, which is no node, beside the producer on its mining calls, a transaction simulator pod, the shared network parameters; in `k8s/prover/` the prover and its proving workers, from the image `prover/Dockerfile` builds, and a node that syncs from genesis, from the node's image), the pod entrypoint that the root `Dockerfile` and `prover/Dockerfile` put in their images, the script that starts a devnet over on the current commit (`start-devnet-over.sh`: image, deletion of the chain, apply, and the wait for the chain to grow) and the one that replaces a devnet by a new one in another namespace, beside it, and deletes the old one last (`move-devnet-to-namespace.sh`), the scrape configuration for Google Managed Prometheus, a Cloud Monitoring dashboard over the metrics, and the runbook. `helm/starknet-l1/`: a Helm chart that deploys one cluster's part of a devnet spread over several clusters (its producer with its miner beside it and the API, optionally the simulator and the prover), every address and name of a cloud resource from the operator's values. |
+| `devtools/` | Tools for the team's developers and testers, never part of a node. `demo-wallet/`: a web wallet for testing transactions on a devnet by hand (Next.js, deployed on Vercel), whose signer is `starknet-pq-ledger-core` compiled to WebAssembly in a Cargo workspace of its own (`demo-wallet/signer/`, outside the root workspace like `prover/`); its README says how to run, test and deploy it. It signs with devnet keys anyone can derive, so it must never touch anything of value. CI runs its checks (`.github/workflows/demo-wallet.yml`) only when it changes. |
 | `third_party/` | Code adapted from other projects. Each directory's `SOURCE.md` records the upstream commit, our changes, and how to merge upstream updates. |
 | `rust-toolchain.toml` | Pinned toolchain; CI installs from it. |
 | `deny.toml` | Supply-chain policy (advisories, licenses, sources). |
-| `.claude/rules/` | Testing and code-style rules. Read them before writing code. |
-| `.claude/skills/` | `verify`: how to smoke-test a change on a running network (`scripts/verify-devnet.sh`). `reliability-review`: what a reviewer, person or bot, checks on a change to this repository. |
+| `.claude/rules/` | Testing and code-style rules. |
+| `scripts/` | `pre-push.sh`: the shared Claude Code and Codex push checks, and `push_command.py`, which tells it whether a command pushes and what. |
+| `.claude/skills/` | `ship`: the steps from a finished diff to a pushed branch and its PR. `verify`: how to smoke-test a change on a running network (`scripts/verify-devnet.sh`). `simplicity-review`: what an author, and a reviewer of a PR, checks for unnecessary complexity. `reliability-review`: what a reviewer, person or bot, checks on a change to this repository. |
 | `.cursor/BUGBOT.md` | What the review bot prioritises. |

@@ -3,21 +3,15 @@
  * answers a transaction it must not take, and the answer the node's admission rules give for
  * each (`docs/DEVNET.md`, the API's errors).
  *
- * A chain block never holds a transaction that fails: the node refuses it when it is submitted,
- * so the refusal is what a fault shows. `spq_submitTransaction` checks a submission in this
- * order: the bytes decode; the signature verifies (the API checks it before handing the
- * transaction to the node); the node holds this very transaction already, which it answers with
- * where it is; no block could ever include it (a zero amount); the nonce; the signer set the
- * account allows (`SIGNER_SET_NOT_ALLOWED`); a config change that blocks its transfers
- * (`TRANSFER_BLOCKED`); the balance; the replacement margin against the account's pool
- * transaction.
+ * The RPC checks the encoding, body and signatures. Admission checks the nonce,
+ * selected policy row, pending changes, balance and any competing submission.
  */
 
 import { MAX_AMOUNT } from "./amounts";
 import type { AlertFaultId } from "./alerts";
-import type { ChangeFaultId } from "./configChange";
+import type { ChangeFaultId } from "./policyChange";
 import type { SubmitOutcome } from "./nodeApi";
-import type { TransferRequest } from "./signer/protocol";
+import type { ActionPreview, TransferRequest } from "./signer/protocol";
 
 export type FaultId =
   | "none"
@@ -25,7 +19,8 @@ export type FaultId =
   | "zeroAmount"
   | "spentNonce"
   | "nonceAhead"
-  | "priceBelowBase"
+  | "priceBelowMinimum"
+  | "priceAboveMaximum"
   | "replaceNotOutbid"
   | "withoutGuardian"
   | "badSignature"
@@ -38,14 +33,15 @@ export interface FaultContext {
   nonce: number;
   /** The sender's balance, a decimal string. */
   balance: string;
-  /** The base price of the next block, a decimal string. */
-  nextBasePrice: string;
-  /** Whether the node holds a transaction of the sender in its pool. */
-  hasPoolTx: boolean;
-  /** Whether the sender has a guardian, which co-signs its transfers. */
-  hasGuardian: boolean;
-  /** Whether a config change of the sender waits and is not due, which blocks its transfers. */
+  minPrice: string;
+  maxPrice: string;
+  /** Whether this wallet has an outstanding submission at the same nonce. */
+  hasPending: boolean;
+  /** Whether the selected transfer rule requires a guardian signature. */
+  guardianRequired: boolean;
+  /** Whether a policy change of the sender waits and is not due, which blocks its transfers. */
   transfersBlocked: boolean;
+  hasRecipient: boolean;
 }
 
 export interface Fault {
@@ -63,42 +59,46 @@ export const FAULTS: readonly Fault[] = [
   { id: "spentNonce", label: "Spent nonce", detail: "The nonce before the account's." },
   { id: "nonceAhead", label: "Nonce ahead", detail: "The nonce after the account's." },
   {
-    id: "priceBelowBase",
-    label: "Price below the base price",
-    detail: "A price 1 below the next block's base price, and no tip. It holds the account's place in the pool.",
+    id: "priceBelowMinimum",
+    label: "Price below the network minimum",
+    detail: "One below the network minimum.",
   },
+  { id: "priceAboveMaximum", label: "Price above maximum", detail: "One above the network maximum." },
   {
     id: "replaceNotOutbid",
     label: "Replace without outbidding",
-    detail: "The pool transaction's nonce at a price and tip of 0.",
+    detail: "The last submitted nonce at the minimum price.",
   },
   {
     id: "withoutGuardian",
     label: "Without the guardian",
-    detail: "Signed by the owner alone, on an account whose guardian co-signs its transfers.",
+    detail: "Sign with the owner alone under a rule that requires a guardian signature.",
   },
-  { id: "badSignature", label: "Broken signature", detail: "The last bit of the last signature flipped." },
+  { id: "badSignature", label: "Broken signature", detail: "One bit of the last signature flipped." },
   { id: "truncated", label: "Truncated bytes", detail: "The encoding without its last byte." },
   { id: "trailingByte", label: "A byte too many", detail: "The encoding with a zero byte after it." },
 ];
 
 /** Why `id` cannot apply to a transfer now; `undefined` when it can. */
 export function faultUnavailable(id: FaultId, context: FaultContext): string | undefined {
+  if (!context.hasRecipient && (id === "zeroAmount" || id === "amountAboveBalance")) {
+    return "Add a recipient to change the amount.";
+  }
   switch (id) {
+    case "priceAboveMaximum":
+      return BigInt(context.maxPrice) === MAX_AMOUNT ? "No higher price can be encoded." : undefined;
     case "amountAboveBalance":
       return BigInt(context.balance) >= MAX_AMOUNT
         ? "The balance is the largest amount there is: no amount is above it."
         : undefined;
     case "spentNonce":
       return context.nonce === 0 ? "The account has sent nothing yet, so it has no spent nonce." : undefined;
-    case "priceBelowBase":
-      return BigInt(context.nextBasePrice) === 0n ? "The base price is 0: no price is below it." : undefined;
     case "replaceNotOutbid":
-      return context.hasPoolTx
+      return context.hasPending
         ? undefined
-        : "Needs a transaction of this account in the pool: send one, then this before a block includes it.";
+        : "Send a transaction from this wallet first, then try again before it reaches a block.";
     case "withoutGuardian":
-      return context.hasGuardian ? undefined : "Needs an account with a guardian: one of odd index funded at genesis.";
+      return context.guardianRequired ? undefined : "Select a transfer rule that requires a guardian signature.";
     default:
       return undefined;
   }
@@ -118,12 +118,12 @@ export function applyFault(id: FaultId, request: TransferRequest, context: Fault
       return { ...request, nonce: Math.max(context.nonce - 1, 0) };
     case "nonceAhead":
       return { ...request, nonce: context.nonce + 1 };
-    case "priceBelowBase": {
-      const base = BigInt(context.nextBasePrice);
-      return { ...request, price: (base > 0n ? base - 1n : 0n).toString(), priority: "0" };
-    }
+    case "priceBelowMinimum":
+      return { ...request, price: (BigInt(context.minPrice) - 1n).toString() };
+    case "priceAboveMaximum":
+      return { ...request, price: (BigInt(context.maxPrice) + 1n).toString() };
     case "replaceNotOutbid":
-      return { ...request, nonce: context.nonce, price: "0", priority: "0" };
+      return { ...request, nonce: context.nonce, price: context.minPrice };
     default:
       return request;
   }
@@ -133,9 +133,8 @@ export function applyFault(id: FaultId, request: TransferRequest, context: Fault
 export function tamperRaw(id: FaultId | ChangeFaultId | AlertFaultId, raw: string): string {
   switch (id) {
     case "badSignature": {
-      // The last signature ends the encoding: the owner's, or with a guardian the guardian's
-      // (the signer's test `the_owner_s_signature_ends_the_encoding`).
-      const at = raw.length - 2;
+      // The penultimate byte is in the last signature with or without a trailing empty role.
+      const at = raw.length - 4;
       const byte = Number.parseInt(raw.slice(at, at + 2), 16);
       return raw.slice(0, at) + (byte ^ 1).toString(16).padStart(2, "0") + raw.slice(at + 2);
     }
@@ -177,112 +176,83 @@ export interface ActionChecks {
   covered: boolean;
   /** What the balance must cover, for the refusal's text: "the fee", "the amounts and the fee". */
   balanceCovers: string;
-  /** Whether the node holds a transaction of the sender in its pool, which this one may replace. */
-  hasPoolTx: boolean;
-  /** Whether its price or its priority is 0, which outbids nothing. */
-  outbidsNothing: boolean;
-  /** The answer once every check passes and nothing is replaced; "Accepted." when left out. */
-  accepted?: Expectation;
+  /** Whether this wallet has an outstanding submission at the same nonce. */
+  hasPending: boolean;
 }
 
 /**
- * The node's answer to a transaction, from its checks in their order: the bytes, the signature
- * (the API verifies it before the node reads any state), a check of the body alone, the nonce,
- * the action's own rules, the balance, and the margin over the pool transaction it replaces.
- * The first that fails names the refusal.
+ * Predict the RPC result in check order. Body checks run before signatures.
+ * The first failing check names the refusal.
  */
 export function expectActionAnswer(checks: ActionChecks): Expectation {
   if (checks.bytes === "malformed") return refused("MALFORMED_TRANSACTION", "Refused: the bytes do not decode.");
-  if (checks.bytes === "badSignature") return refused("INVALID_SIGNATURE", "Refused: the signature does not verify.");
   if (checks.beforeNonce !== undefined) return checks.beforeNonce;
-  if (checks.sentNonce < checks.accountNonce) return refused("NONCE_EXPIRED", "Refused: the account already used this nonce.");
-  if (checks.sentNonce > checks.accountNonce) return refused("NONCE_AHEAD", "Refused: the nonce is ahead of the account's.");
+  if (checks.bytes === "badSignature") return refused("INVALID_SIGNATURE", "Refused: the signature does not verify.");
+  if (checks.sentNonce < checks.accountNonce) return refused("NONCE_TOO_LOW", "Refused: the account already used this nonce.");
+  if (checks.sentNonce > checks.accountNonce) return refused("NONCE_TOO_HIGH", "Refused: the nonce is ahead of the account's.");
   if (checks.rule !== undefined) return checks.rule;
-  if (!checks.covered) return refused("BALANCE_NOT_COVERED", `Refused: the balance does not cover ${checks.balanceCovers}.`);
-  if (checks.hasPoolTx) {
-    // A replacement must raise both the price and the priority, and one of 0 raises nothing.
-    if (checks.outbidsNothing) {
-      return refused("MARGIN_NOT_MET", "Refused: it does not outbid the account's pool transaction.");
-    }
+  if (!checks.covered) return refused("INSUFFICIENT_FUNDS", `Refused: the balance does not cover ${checks.balanceCovers}.`);
+  if (checks.hasPending) {
     return {
       accepts: true,
-      refusals: ["MARGIN_NOT_MET"],
-      text: "Replaces the account's pool transaction if both its prices beat it by the node's margin; refused with MARGIN_NOT_MET if not.",
+      refusals: ["REPLACEMENT_UNDERPRICED", "REPLACEMENT_NOT_ALLOWED"],
+      text: "The node may accept this transaction or refuse it as a replacement for an earlier submission.",
     };
   }
-  return checks.accepted ?? { accepts: true, refusals: [], text: "Accepted." };
+  return { accepts: true, refusals: [], text: "Accepted." };
 }
 
-/**
- * What the node should answer `request` (as signed, with the fault `id`), sent by an account at
- * `context`, where `covered` says whether its balance covers the amounts and the most the fee can
- * be.
- */
+/** Admission covers just the fee when the payment will wait for release. */
 export function expectAnswer(
   id: FaultId,
   request: TransferRequest,
   context: FaultContext,
-  covered: boolean,
+  preview: Pick<ActionPreview, "balanceAfter" | "waits">,
 ): Expectation {
   return expectActionAnswer({
     bytes: id === "truncated" || id === "trailingByte" ? "malformed" : id === "badSignature" ? "badSignature" : undefined,
-    beforeNonce: request.transfers.some((transfer) => BigInt(transfer.amount) === 0n)
-      ? refused("NEVER_INCLUDABLE", "Refused: no block can include a transfer of 0.")
-      : undefined,
+    beforeNonce:
+      request.transfers.some((transfer) => BigInt(transfer.amount) === 0n)
+          ? refused("ZERO_TRANSFER_AMOUNT", "Refused: no block can include a transfer of 0.")
+          : request.allowSelfTransfer
+            ? refused("SELF_TRANSFER", "Refused: a transfer cannot pay its sender.")
+            : BigInt(request.price) < BigInt(context.minPrice)
+              ? refused("PRICE_BELOW_MINIMUM", "The price is below the network minimum.")
+              : BigInt(request.price) > BigInt(context.maxPrice)
+                ? refused("PRICE_ABOVE_MAXIMUM", "The price is above the network maximum.")
+                : undefined,
     sentNonce: request.nonce,
     accountNonce: context.nonce,
     // The rules of execution come in their order, before the balance's.
     rule:
       id === "withoutGuardian"
         ? refused(
-            "SIGNER_SET_NOT_ALLOWED",
-            "Refused: on an account with a guardian, the owner and the guardian sign a transfer together.",
+            "SIGNATURE_COUNT_MISMATCH",
+            "Refused: the selected transfer rule requires a guardian signature.",
           )
         : context.transfersBlocked
-          ? refused("TRANSFER_BLOCKED", "Refused: a config change of this account waits, and blocks its transfers until it is due.")
+          ? refused("TRANSFER_BLOCKED", "Refused: a policy change of this account waits, and blocks its transfers until it is due.")
           : undefined,
-    covered,
-    balanceCovers: "the amounts and the fee",
-    hasPoolTx: context.hasPoolTx,
-    outbidsNothing: BigInt(request.price) === 0n || BigInt(request.priority) === 0n,
-    accepted:
-      BigInt(request.price) < BigInt(context.nextBasePrice)
-        ? {
-            accepts: true,
-            refusals: [],
-            text: "Accepted, and it waits in the pool: no block takes it while its price is below the base price.",
-          }
-        : undefined,
+    covered: preview.balanceAfter !== null,
+    balanceCovers: preview.waits ? "the fee" : "the amounts and the fee",
+    hasPending: context.hasPending,
   });
 }
 
-/** Where the node holds a transaction already: its status as `spq_getTransactionStatus` reads it. */
-export type HeldAt = "pool" | "waiting" | "included";
-
-const HELD_TEXT: Record<HeldAt, string> = {
-  pool: "in its pool",
-  waiting: "among the transactions it holds waiting",
-  included: "in a block",
-};
-
-/**
- * `expected` for a transfer the node holds already, at `heldAt`: the same body as one it has (a
- * hash covers the body alone), so the very transaction. Once its bytes decode and its signature
- * verifies, the node answers where it holds it, whatever the fault in the body.
- */
-export function expectHeld(id: FaultId, expected: Expectation, heldAt: HeldAt): Expectation {
+/** The expected result of resubmitting a transfer already included in a block. */
+export function expectIncluded(id: FaultId, expected: Expectation): Expectation {
   if (id === "truncated" || id === "trailingByte" || id === "badSignature") {
     return expected;
   }
   return {
     accepts: true,
     refusals: [],
-    text: `Accepted: the node already holds this very transaction ${HELD_TEXT[heldAt]} (the same body, so the same hash).`,
+    text: "A block already includes a transaction with this hash.",
   };
 }
 
 /**
- * Whether the node's `answer` is what `expected` says: `undefined` when the answer was lost, and
+ * Whether the node's `answer` is what `expected` says: `undefined` when submission is unconfirmed, and
  * so says nothing.
  */
 export function answerMatches(expected: Expectation, answer: SubmitOutcome): boolean | undefined {
@@ -296,18 +266,13 @@ export function answerMatches(expected: Expectation, answer: SubmitOutcome): boo
   }
 }
 
-/** What the wallet says of an account with a transaction in the pool, which holds one per account. */
-export const POOL_TAKEN =
-  "This account has a transaction in the pool. The pool holds one per account: send once it is in a block.";
+export const PENDING_WARNING =
+  "This wallet already used this nonce. Submitting again may replace the earlier transaction.";
 
-/**
- * For an account read with a transaction in the pool (`poolTx` set): with the checks on, the
- * error that stops the review; with them off, `undefined`, and the text joins `warnings`.
- * `undefined` too when the pool holds nothing of the account.
- */
-export function poolStop(account: { poolTx?: unknown }, checksOff: boolean, warnings: string[]): string | undefined {
-  if (account.poolTx === undefined) return undefined;
-  if (!checksOff) return POOL_TAKEN;
-  warnings.push(POOL_TAKEN);
+/** Until the first status read, stop a duplicate submission unless checks are off. */
+export function pendingStop(hasPending: boolean, canRetry: boolean, warnings: string[]): string | undefined {
+  if (!hasPending) return undefined;
+  if (!canRetry) return PENDING_WARNING;
+  warnings.push(PENDING_WARNING);
   return undefined;
 }

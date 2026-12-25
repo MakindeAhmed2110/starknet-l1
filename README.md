@@ -23,15 +23,14 @@ for holding and moving STRK. The background and motivation for the network are a
 
 **Accounts designed to recover from a stolen key:**
 
-- **Multisig.** Every account is designed as a k-of-n multisig, where a single key is 1-of-1.
-  Today an authorization carries one signature.
+- **Multisig.** Each account can configure up to twelve logical keys and select
+  different owner counts and guardian requirements for transfers and policy changes.
 - **Delayed transfers.** An account can make every outgoing transfer, and every change to its own
   rules, wait in public for a delay it sets, so the owner has time to cancel what they did not
   authorize.
-- **Watchtowers.** An account can choose watchtowers from a list the network approves. A
-  watchtower can raise an alert that extends the account's delays during a suspected attack.
-
-The node does not run these account rules yet: see [Status](#status).
+- **Watchers.** Accounts can follow up to six watchers. A watcher opts into
+  publishing alerts, which can extend its followers' delays. Only the watcher
+  can lower or clear its alert after the required wait.
 
 Blocks are mined by proof of work. Nodes check signatures as transactions arrive, and STARK proofs
 then cover the signatures of whole ranges of blocks. A node that joins later verifies those proofs
@@ -40,16 +39,17 @@ section 8 of the [design notes](docs/agents/WORKING_DESIGN.md)).
 
 ## Status
 
-A development network runs end to end. Its accounts have one key and their transfers execute at
-once.
+A development network runs end to end. Even-numbered funded accounts transfer immediately.
+The simulator sets up odd-numbered accounts to require a guardian and wait 10 or 30 minutes
+for transfers. Account 5 also supports guardian recovery.
 
 | Area | Built | Not yet |
 |---|---|---|
 | Consensus | Proof-of-work chain with difficulty adjustment. Blocks are mined with a Bitcoin-format header and coinbase, verified as AuxPoW. | Real mining pools (the miner uses a simulated Bitcoin job). A limit on how deep a reorg can go (an open question). |
 | Networking | Transaction and block relay, header sync, transaction pool. One TCP connection per peer. | Peer discovery (vendored in `third_party/reth-discv5`, not yet wired in; peers are given by address). Session authentication. |
-| Transactions and fees | Transfers from one account to many. The base fee is burned, the priority fee goes to the block producer, plus a fixed block reward. | Open fee questions, such as a maximum fee. |
+| Transactions and fees | First-price bids per gas. The reward address receives the subsidy and all fees. | Price and capacity calibration. |
 | Signatures | Four hash-based schemes: SLH-DSA-SHA2 and SLH-BLAKE2s, each at the 128s and 128f parameters (SLH-BLAKE2s is our FIPS 205 implementation, checked against the official SHAKE vectors for both parameter sets, then instantiated with BLAKE2s, which has no official vectors and is not a NIST parameter set). A network accepts a set of them, and an account's keys may be of any scheme of the set, so one network holds accounts of different schemes. | Final choice of scheme. |
-| Accounts | The account transaction (transfers, a config change or an alert), account configs with key hashes, a guardian, delays and watchtowers, and a queue of delayed transfers in storage. The rules for executing them, tested. | Running those rules on the node. Authorizations with several signatures, for a threshold above one. Recovery by the guardian. |
+| Accounts | Configurable owner and guardian thresholds, delayed transfers, policy replacement, guardian recovery, persistent watcher alerts and cancellation on the node. | Proof coverage for larger signer lists and more schemes. |
 | Authorization proofs | Recursive STARK proofs that a range of blocks is correctly signed, a prover that follows the chain, and proving workers that spread the work across machines. Fast sync from the prover's checkpoints. | Proofs of state. |
 | STRK bridge | — | Not started. |
 | Operations | On-disk storage (redb), devnet scripts, Kubernetes manifests, Prometheus metrics and a monitoring dashboard. | A user wallet and a block explorer. |
@@ -92,7 +92,7 @@ See [`docs/DEVNET.md`](docs/DEVNET.md) for more on running a devnet.
 
 | Path | Contents |
 |---|---|
-| `crates/ledger_core` | Shared core: transactions, encodings and hashes, accounts, signature schemes, gas, block hashes and heights. |
+| `crates/starknet-pq-ledger-core` | Shared core: transactions, encodings and hashes, accounts, signature schemes, gas, block hashes and heights. |
 | `crates/starknet-pq-p2p` | Peer protocol logic without I/O: pool, relay, sync, validation, execution and state. |
 | `crates/starknet-pq-net` | The peer protocol over TCP. |
 | `crates/starknet-pq-producer`, `-miner`, `-wallet` | Block producer, miner and wallet, as libraries. |
@@ -102,9 +102,11 @@ See [`docs/DEVNET.md`](docs/DEVNET.md) for more on running a devnet.
 | `crates/starknet-pq-authorization-proof` | Authorization proof values and the verifier trait, shared by the protocol, the prover and the verifier. |
 | `crates/starknet-pq-proof-verifier` | Verifier for authorization proofs. |
 | `crates/starknet-pq-devnet` | The `spq-devnet` binary, a node, and the `spq-miner` binary, a miner. |
-| `crates/fakes`, `crates/starknet-pq-metrics` | Test fixtures and shared metric types. |
+| `crates/starknet-pq-tx-simulator` | The `spq-tx-simulator` binary, the transaction simulator, which the node does not link. |
+| `crates/starknet-pq-devnet-accounts` | The accounts a devnet funds at genesis, shared with the demo wallet's signer. |
+| `crates/starknet-pq-test-utils`, `crates/starknet-pq-metrics` | Test fixtures and shared metric types. |
 | `prover/` | Separate workspace (nightly toolchain): authorization proofs and the `spq-prover` binary. |
-| `docs/` | Devnet guide, wallet key derivation and design notes. |
+| `docs/` | Devnet guide, wallet key derivation, transaction vectors and design notes. |
 | `deploy/` | Kubernetes manifests, dashboard and runbook. |
 | `devtools/demo-wallet` | A web wallet for testing transactions on a devnet by hand. Devnet keys only. |
 | `scripts/` | Devnet and verification scripts. |

@@ -15,9 +15,13 @@ spec:
     matchExpressions:
       - key: app
         operator: In
-        values: [spq-producer, spq-miner, spq-simulator, spq-api, spq-prover, spq-syncer]
+        values: [spq-producer, spq-simulator, spq-prover, spq-syncer]
   endpoints:
     - port: metrics
+      path: /metrics
+      interval: {{ .Values.metrics.interval }}
+    # The miner in the producer's pod. A pod without the port is not scraped on it.
+    - port: miner-metrics
       path: /metrics
       interval: {{ .Values.metrics.interval }}
 {{- end }}

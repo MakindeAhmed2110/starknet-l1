@@ -4,7 +4,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use starknet_pq_devnet::chain_params::ChainParams;
+use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::transport::accept_peer;
@@ -28,27 +28,23 @@ fn config(peers: Vec<SocketAddr>) -> DevnetConfig {
         params: ChainParams {
             network: NETWORK,
             difficulty: 100_000,
+            fee_params: DEFAULT_FEE_PARAMS,
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-            // The fewest a network may fund: nothing here pays.
-            num_funded_accounts: 2,
             block_interval_secs: 10,
             difficulty_period_blocks: None,
         },
         relay_txs: false,
-        producer_id: None,
-        payment_interval: None,
-        split_accounts: false,
-        seed: 1,
+        produce_blocks: false,
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        tx_simulator_accounts: None,
         status_interval: Duration::from_secs(1),
         run_for: None,
         verbose: false,
         proof_format: Some(ProofFormat::InsecureTest),
         replace_proven_signatures: false,
+        checkpoint_cap: None,
     }
 }
 
@@ -75,7 +71,7 @@ async fn a_node_started_with_a_verifier_asks_a_peer_with_more_work_for_its_prove
         version: ProtocolVersion::V1,
         network: NETWORK,
         relay_txs: false,
-        tip: BlockHash::from([7; 32]),
+        head: BlockHash::from([7; 32]),
         work: Work::from(u128::MAX),
     };
     write_message(&mut stream, &Message::Handshake(peer_handshake))
@@ -94,7 +90,7 @@ async fn a_node_started_with_a_verifier_asks_a_peer_with_more_work_for_its_prove
         .await
         .expect("the node asks the peer that claims more work")
         .unwrap();
-    assert_eq!(first_request, Message::GetProvenRanges(node_handshake.tip));
+    assert_eq!(first_request, Message::GetProvenRanges(node_handshake.head));
 
     let node = launching.await.unwrap().expect("the node started");
     node.shutdown().await;

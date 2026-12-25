@@ -1,6 +1,6 @@
 use super::*;
-use ledger_core::decode_exact;
 use proptest::prelude::*;
+use starknet_pq_ledger_core::decode_exact;
 
 /// The full target whose 64 hex digits, most significant first, are `hex`.
 fn full_target(hex: &str) -> FullTarget {
@@ -24,7 +24,7 @@ fn small_full_target(value: u128) -> FullTarget {
 /// byte above the 32nd:
 /// `(negative, overflow, target)`.
 fn set_compact_reference(bits: u32) -> (bool, bool, [u8; FULL_TARGET_BYTES]) {
-    let size = (bits >> 24) as usize;
+    let size = usize::from(bits.to_be_bytes()[0]);
     let mut word = bits & 0x007f_ffff;
     let mut wide = [0u8; 300];
     if size <= 3 {

@@ -8,11 +8,13 @@ import {
   type ActionPreview,
   type ActionRequest,
   type KeyInfo,
+  type PolicyView,
   type PreviewContext,
   type SignedAction,
   type SignedTransfer,
   type SignerRequest,
   type SignerResponse,
+  type SigningKeys,
   type TransactionView,
   type TransferPreview,
   type TransferRequest,
@@ -74,17 +76,32 @@ export class SignerClient {
   }
 
   /**
-   * `request` signed with the key `key` names, in the role its signer set gives it (the owner
-   * of its own account, or for `guardian` the guardian of the request's sender), and for
-   * `both` with `guardian`'s key beside it.
+   * The action `request` asks for, signed by each key of `signers` in its role. Its sender is
+   * the request's, or else the account of `key`. With `approval`, a transaction a guardian in
+   * another wallet signed for `request`, the keys add their signatures to that one.
    */
-  signAction(key: KeyRef, request: ActionRequest, guardian?: KeyRef): Promise<SignedAction> {
+  signAction(key: KeyRef, request: ActionRequest, signers: SigningKeys, approval?: string): Promise<SignedAction> {
     return this.send({
       op: "signAction",
       key,
       request,
-      ...(guardian === undefined ? {} : { guardian }),
+      signers,
+      ...(approval === undefined ? {} : { approval }),
     }) as Promise<SignedAction>;
+  }
+
+  unsignedAction(key: KeyRef, request: ActionRequest): Promise<Pick<SignedAction, "raw" | "hash">> {
+    return this.send({ op: "unsignedAction", key, request }) as Promise<Pick<SignedAction, "raw" | "hash">>;
+  }
+
+  /** Unsigned test bytes, only for drafts that fail the node's policy decoder. */
+  encodeInvalidPolicy(request: ActionRequest) {
+    return this.send({ op: "encodeInvalidPolicy", request }) as Promise<{ raw: string; expected: string }>;
+  }
+
+  /** The ledger's reason for refusing to construct this policy, or null if it can be encoded. */
+  checkPolicy(policy: PolicyView): Promise<string | null> {
+    return this.send({ op: "checkPolicy", policy }) as Promise<string | null>;
   }
 
   /** What `request` costs from the account of `key` in the state `context` describes. */
@@ -92,27 +109,26 @@ export class SignerClient {
     return this.send({ op: "previewAction", key, request, context }) as Promise<ActionPreview>;
   }
 
-  /** A payment the owner signs from the account of `key`. */
+  /** A payment the key `key` signs alone, as the owner of its own account. */
   signTransfer(key: KeyRef, request: TransferRequest): Promise<SignedTransfer> {
-    return this.signAction(key, paymentAction(request));
+    return this.signAction(key, paymentAction(request), { owners: [key], guardians: [] });
   }
 
   /**
-   * What `request` costs the account of `key`, holding `balance`, in a block at `basePrice`,
+   * What `request` costs the account of `key`, holding `balance`,
    * where the recipients in `newRecipients` have no account record yet.
    */
   previewTransfer(
     key: KeyRef,
     request: TransferRequest,
     newRecipients: string[],
-    basePrice: string,
     balance: string,
   ): Promise<TransferPreview> {
-    return this.previewAction(key, paymentAction(request), { newRecipients, basePrice, balance });
+    return this.previewAction(key, paymentAction(request), { newRecipients, balance });
   }
 
-  decodeTransaction(raw: string): Promise<TransactionView> {
-    return this.send({ op: "decodeTransaction", raw }) as Promise<TransactionView>;
+  decodeTransaction(raw: string, network: number): Promise<TransactionView> {
+    return this.send({ op: "decodeTransaction", raw, network }) as Promise<TransactionView>;
   }
 
   /** How many random bytes a new key of `scheme` takes. */
@@ -120,7 +136,7 @@ export class SignerClient {
     return this.send({ op: "seedLength", scheme }) as Promise<number>;
   }
 
-  /** The most gas one block may use, as the node's `ledger_core` defines it. */
+  /** The most gas one block may use, as the node's `starknet-pq-ledger-core` defines it. */
   blockGasLimit(): Promise<number> {
     return this.send({ op: "blockGasLimit" }) as Promise<number>;
   }

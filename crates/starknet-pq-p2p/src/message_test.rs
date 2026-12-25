@@ -1,18 +1,19 @@
 use super::*;
 use crate::authorization_record::{AuthorizationRecord, KeyBits};
 use crate::block::test_support::{header, relayed, with_aux_pow};
-use crate::proven_ranges_reply::{ListedRange, RangeListing};
+use crate::proven_ranges_reply::{ListedRange, ListedRanges, RangeListing};
+use crate::range_digests_reply::DigestListing;
 use crate::transaction::test_support::transaction;
-use crate::tx_list_entry::EntryKeys;
-use ledger_core::{Digest, KeyHash, decode_exact};
-use starknet_pq_authorization_proof::ProofBytes;
+use crate::tx_list_entry::test_support::keys;
+use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
+use starknet_pq_ledger_core::{MAX_LOGICAL_KEYS, decode_exact};
 
 fn sample_handshake() -> Handshake {
     Handshake {
         version: ProtocolVersion::V1,
         network: NetworkId(7),
         relay_txs: true,
-        tip: BlockHash::from([3; 32]),
+        head: BlockHash::from([3; 32]),
         work: Work::from(1234),
     }
 }
@@ -23,15 +24,12 @@ fn every_message_round_trips() {
         header(BlockHash::from([1; 32]), 5),
         vec![
             TxListEntry {
-                tx_id: TxHash::from([2; 32]),
-                keys: EntryKeys::Owner(KeyHash(Digest([12; 32]))),
+                tx_hash: TxHash::from([2; 32]),
+                keys: keys(&[12], &[]),
             },
             TxListEntry {
-                tx_id: TxHash::from([3; 32]),
-                keys: EntryKeys::Both {
-                    owner: KeyHash(Digest([13; 32])),
-                    custodian: KeyHash(Digest([14; 32])),
-                },
+                tx_hash: TxHash::from([3; 32]),
+                keys: keys(&[13], &[14]),
             },
         ],
     );
@@ -59,9 +57,9 @@ fn every_message_round_trips() {
         }),
         Message::Headers(vec![with_aux_pow(block.header), with_aux_pow(block.header)]),
         Message::Headers(vec![]),
-        Message::GetBlockTxIds(vec![block.hash()]),
-        Message::BlockTxIds(BlockTxIdsReply {
-            blocks: vec![BlockTxIds {
+        Message::GetBlockTxHashes(vec![block.hash()]),
+        Message::BlockTxHashes(BlockTxHashesReply {
+            blocks: vec![BlockTxHashes {
                 block_hash: block.hash(),
                 tx_list: block.tx_list.clone(),
             }],
@@ -71,22 +69,19 @@ fn every_message_round_trips() {
         Message::GetBodies(vec![]),
         Message::GetListedTxs(vec![
             TxListEntry {
-                tx_id: TxHash::from([17; 32]),
-                keys: EntryKeys::Owner(KeyHash(Digest([18; 32]))),
+                tx_hash: TxHash::from([17; 32]),
+                keys: keys(&[18], &[]),
             },
             TxListEntry {
-                tx_id: TxHash::from([19; 32]),
-                keys: EntryKeys::Both {
-                    owner: KeyHash(Digest([20; 32])),
-                    custodian: KeyHash(Digest([21; 32])),
-                },
+                tx_hash: TxHash::from([19; 32]),
+                keys: keys(&[20], &[21]),
             },
         ]),
         Message::GetListedTxs(vec![]),
         Message::Bodies(BodiesReply {
             bodies: vec![
-                transaction(1, 0, 5, 2, 10).body(),
-                transaction(2, 3, 1, 1, 7).body(),
+                transaction(1, 0, 5, 2, 10).body.clone(),
+                transaction(2, 3, 1, 1, 7).body.clone(),
             ],
             not_found: vec![TxHash::from([17; 32])],
         }),
@@ -101,8 +96,8 @@ fn every_message_round_trips() {
                         records: vec![
                             AuthorizationRecord::NotCovered,
                             AuthorizationRecord::Covered {
-                                owner_keys: KeyBits::from_byte(0b11),
-                                custody_keys: KeyBits::from_byte(0b1),
+                                owner_keys: KeyBits::from_bits(0b11).unwrap(),
+                                custody_keys: KeyBits::from_bits(0b1).unwrap(),
                             },
                         ],
                     },
@@ -116,8 +111,25 @@ fn every_message_round_trips() {
             )
             .expect("a listing"),
         )),
+        Message::ProvenRanges(ProvenRangesReply::WithoutProof(
+            ListedRanges::new(vec![ListedRange {
+                last: BlockHash::from([21; 32]),
+                records: vec![AuthorizationRecord::NotCovered],
+            }])
+            .expect("the ranges of a reply"),
+        )),
+        Message::GetRangeDigests(BlockHash::from([22; 32])),
+        Message::RangeDigests(RangeDigestsReply::Nothing),
+        Message::RangeDigests(RangeDigestsReply::Digests(
+            DigestListing::new(
+                vec![ProofOutput([23; 32]), ProofOutput([24; 32])],
+                255,
+                ProofBytes::new(vec![4, 5]).expect("under the cap"),
+            )
+            .expect("a listing"),
+        )),
     ];
-    let mut kinds_seen = [false; 14];
+    let mut kinds_seen = [false; 16];
     for message in messages {
         let encoded = message.encode();
         assert_eq!(
@@ -131,7 +143,7 @@ fn every_message_round_trips() {
         assert_eq!(message.name(), Message::KIND_NAMES[message.kind()]);
         kinds_seen[message.kind()] = true;
     }
-    assert_eq!(kinds_seen, [true; 14]);
+    assert_eq!(kinds_seen, [true; 16]);
 }
 
 #[test]
@@ -146,16 +158,18 @@ fn kinds_are_named_in_tag_order() {
             "BlockAnnounce",
             "GetHeaders",
             "Headers",
-            "GetBlockTxIds",
-            "BlockTxIds",
+            "GetBlockTxHashes",
+            "BlockTxHashes",
             "GetBodies",
             "Bodies",
             "GetProvenRanges",
             "ProvenRanges",
             "GetListedTxs",
+            "GetRangeDigests",
+            "RangeDigests",
         ]
     );
-    assert_eq!(Message::GetBlockTxIds(vec![]).kind(), 7);
+    assert_eq!(Message::GetBlockTxHashes(vec![]).kind(), 7);
     assert_eq!(Message::GetBodies(vec![]).kind(), 9);
     assert_eq!(Message::Bodies(BodiesReply::default()).kind(), 10);
     assert_eq!(
@@ -164,14 +178,19 @@ fn kinds_are_named_in_tag_order() {
     );
     assert_eq!(Message::ProvenRanges(ProvenRangesReply::Nothing).kind(), 12);
     assert_eq!(Message::GetListedTxs(vec![]).kind(), 13);
+    assert_eq!(
+        Message::GetRangeDigests(BlockHash::from([1; 32])).kind(),
+        14
+    );
+    assert_eq!(Message::RangeDigests(RangeDigestsReply::Nothing).kind(), 15);
     assert_eq!(Message::Txs(TxsReply::default()).name(), "Txs");
     assert_eq!(Message::Txs(TxsReply::default()).kind(), 3);
 }
 
 #[test]
 fn unknown_tags_are_rejected() {
-    // 14 is the first tag with no message.
-    for tag in 14..=19 {
+    // 16 is the first tag with no message.
+    for tag in 16..=21 {
         assert_eq!(
             decode_exact::<Message>(&[tag]),
             Err(DecodeError::UnknownTag {
@@ -245,9 +264,9 @@ fn list_caps_are_enforced() {
         (
             Message::TX_ANNOUNCE_TAG,
             "TxAnnounce",
-            MAX_TX_IDS_PER_ANNOUNCE,
+            MAX_TX_HASHES_PER_ANNOUNCE,
         ),
-        (Message::GET_TXS_TAG, "GetTxs", MAX_TX_IDS_PER_REQUEST),
+        (Message::GET_TXS_TAG, "GetTxs", MAX_TX_HASHES_PER_REQUEST),
         (Message::HEADERS_TAG, "Headers", MAX_HEADERS_PER_MESSAGE),
         (
             Message::GET_HEADERS_TAG,
@@ -255,30 +274,34 @@ fn list_caps_are_enforced() {
             MAX_LOCATOR_HASHES,
         ),
         (
-            Message::GET_BLOCK_TX_IDS_TAG,
-            "GetBlockTxIds",
-            MAX_BLOCKS_PER_TX_IDS_REQUEST,
+            Message::GET_BLOCK_TX_HASHES_TAG,
+            "GetBlockTxHashes",
+            MAX_BLOCKS_PER_TX_HASHES_REQUEST,
         ),
-        (Message::GET_BODIES_TAG, "GetBodies", MAX_TX_IDS_PER_REQUEST),
+        (
+            Message::GET_BODIES_TAG,
+            "GetBodies",
+            MAX_TX_HASHES_PER_REQUEST,
+        ),
         (
             Message::GET_LISTED_TXS_TAG,
             "GetListedTxs",
-            MAX_TX_IDS_PER_REQUEST,
+            MAX_TX_HASHES_PER_REQUEST,
         ),
         (
             Message::BODIES_TAG,
             "BodiesReply.bodies",
-            MAX_TX_IDS_PER_REQUEST,
+            MAX_TX_HASHES_PER_REQUEST,
         ),
     ];
     for (tag, what, max) in cases {
         let mut bytes = vec![tag];
-        (max as u32 + 1).encode_to(&mut bytes);
+        (u32::try_from(max).unwrap() + 1).encode_to(&mut bytes);
         assert_eq!(
             decode_exact::<Message>(&bytes),
             Err(DecodeError::LengthOverCap {
                 type_name: what,
-                len: (max + 1) as u64,
+                len: u64::try_from(max + 1).unwrap(),
                 cap: max,
             })
         );
@@ -287,16 +310,16 @@ fn list_caps_are_enforced() {
 
 #[test]
 fn a_bodies_reply_s_not_found_list_is_capped() {
-    // An empty list of bodies, then one ID more than the cap.
+    // An empty list of bodies, then one hash more than the cap.
     let mut bytes = vec![Message::BODIES_TAG];
     0u32.encode_to(&mut bytes);
-    (MAX_TX_IDS_PER_REQUEST as u32 + 1).encode_to(&mut bytes);
+    (u32::try_from(MAX_TX_HASHES_PER_REQUEST).unwrap() + 1).encode_to(&mut bytes);
     assert_eq!(
         decode_exact::<Message>(&bytes),
         Err(DecodeError::LengthOverCap {
             type_name: "BodiesReply.not_found",
-            len: (MAX_TX_IDS_PER_REQUEST + 1) as u64,
-            cap: MAX_TX_IDS_PER_REQUEST,
+            len: u64::try_from(MAX_TX_HASHES_PER_REQUEST + 1).unwrap(),
+            cap: MAX_TX_HASHES_PER_REQUEST,
         })
     );
 }
@@ -305,7 +328,7 @@ fn a_bodies_reply_s_not_found_list_is_capped() {
 fn only_payloads_use_the_bulk_channel() {
     assert_eq!(Message::Txs(TxsReply::default()).channel(), Channel::Bulk);
     assert_eq!(
-        Message::BlockTxIds(BlockTxIdsReply::default()).channel(),
+        Message::BlockTxHashes(BlockTxHashesReply::default()).channel(),
         Channel::Bulk
     );
     assert_eq!(
@@ -316,15 +339,20 @@ fn only_payloads_use_the_bulk_channel() {
         Message::ProvenRanges(ProvenRangesReply::Nothing).channel(),
         Channel::Bulk
     );
+    assert_eq!(
+        Message::RangeDigests(RangeDigestsReply::Nothing).channel(),
+        Channel::Bulk
+    );
     for message in [
         Message::Handshake(sample_handshake()),
         Message::TxAnnounce(vec![]),
         Message::GetTxs(vec![]),
         Message::Headers(vec![]),
-        Message::GetBlockTxIds(vec![]),
+        Message::GetBlockTxHashes(vec![]),
         Message::GetBodies(vec![]),
         Message::GetProvenRanges(BlockHash::from([1; 32])),
         Message::GetListedTxs(vec![]),
+        Message::GetRangeDigests(BlockHash::from([1; 32])),
     ] {
         assert_eq!(message.channel(), Channel::Control, "{}", message.name());
     }
@@ -334,24 +362,76 @@ fn only_payloads_use_the_bulk_channel() {
 fn the_messages_with_an_aux_pow_fit_a_frame_at_their_largest() {
     assert_eq!(AuxPow::MAX_ENCODED_BYTES, 18_490);
     assert_eq!(MAX_HEADERS_REPLY_BYTES, 1 + 4 + 2_000 * (156 + 18_490));
-    assert_eq!(TxListEntry::MAX_ENCODED_BYTES, 97);
-    assert_eq!(MAX_BLOCK_ANNOUNCE_BYTES, 1 + 156 + 18_490 + 4 + 16_384 * 97);
+    assert_eq!(TxListEntry::MAX_ENCODED_BYTES, 628);
+    assert_eq!(MAX_BLOCK_ANNOUNCE_BYTES, 1 + 156 + 18_490 + 4 + 8_192 * 628);
     assert_eq!(
-        MAX_BLOCK_TX_IDS_REPLY_BYTES,
-        1 + 4 + 16 * (32 + 4 + 16_384 * 97) + 4 + 16 * 32
+        MAX_BLOCK_TX_HASHES_REPLY_BYTES,
+        1 + 4 + 8 * (32 + 4 + 8_192 * 628) + 4 + 8 * 32
     );
     assert_eq!(MAX_MESSAGE_BYTES, 67_108_864);
 }
 
 #[test]
+fn test_block_lists_round_trip_at_both_wire_limits() {
+    let all: Vec<_> = (0..u8::try_from(MAX_LOGICAL_KEYS).unwrap()).collect();
+    let entry = TxListEntry {
+        tx_hash: TxHash::from([2; 32]),
+        keys: keys(&all, &all[..6]),
+    };
+    let blocks = (0..MAX_BLOCKS_PER_TX_HASHES_REQUEST)
+        .map(|index| BlockTxHashes {
+            block_hash: BlockHash::from([u8::try_from(index).unwrap(); 32]),
+            tx_list: vec![entry.clone(); MAX_TXS_PER_BLOCK_WIRE],
+        })
+        .collect();
+    let reply = Message::BlockTxHashes(BlockTxHashesReply {
+        blocks,
+        not_found: vec![],
+    });
+    let bytes = reply.encode();
+    // Each requested block was found, so there are no missing hashes.
+    assert_eq!(
+        bytes.len(),
+        MAX_BLOCK_TX_HASHES_REPLY_BYTES - MAX_BLOCKS_PER_TX_HASHES_REQUEST * 32
+    );
+    assert_eq!(decode_exact::<Message>(&bytes), Ok(reply));
+}
+
+#[test]
+fn test_block_list_limits_are_checked_before_reading_entries() {
+    let mut bytes = vec![Message::BLOCK_TX_HASHES_TAG];
+    let block_count = u32::try_from(MAX_BLOCKS_PER_TX_HASHES_REQUEST).unwrap() + 1;
+    block_count.encode_to(&mut bytes);
+    assert_eq!(
+        decode_exact::<Message>(&bytes),
+        Err(DecodeError::LengthOverCap {
+            type_name: "BlockTxHashesReply.blocks",
+            len: u64::from(block_count),
+            cap: MAX_BLOCKS_PER_TX_HASHES_REQUEST,
+        })
+    );
+    let mut bytes = BlockHash::from([1; 32]).encode();
+    let entry_count = u32::try_from(MAX_TXS_PER_BLOCK_WIRE).unwrap() + 1;
+    entry_count.encode_to(&mut bytes);
+    assert_eq!(
+        decode_exact::<BlockTxHashes>(&bytes),
+        Err(DecodeError::LengthOverCap {
+            type_name: "BlockTxHashes.tx_list",
+            len: u64::from(entry_count),
+            cap: MAX_TXS_PER_BLOCK_WIRE,
+        })
+    );
+}
+
+#[test]
 fn a_headers_reply_over_the_cap_is_rejected() {
     let mut bytes = vec![Message::HEADERS_TAG];
-    (MAX_HEADERS_PER_MESSAGE as u32 + 1).encode_to(&mut bytes);
+    (u32::try_from(MAX_HEADERS_PER_MESSAGE).unwrap() + 1).encode_to(&mut bytes);
     assert_eq!(
         decode_exact::<Message>(&bytes),
         Err(DecodeError::LengthOverCap {
             type_name: "Headers",
-            len: MAX_HEADERS_PER_MESSAGE as u64 + 1,
+            len: u64::try_from(MAX_HEADERS_PER_MESSAGE).unwrap() + 1,
             cap: MAX_HEADERS_PER_MESSAGE,
         })
     );
@@ -425,6 +505,25 @@ fn a_proven_ranges_request_is_its_tag_and_a_block_hash_and_the_reply_fits_a_fram
     );
     assert_eq!(
         MAX_PROVEN_RANGES_REPLY_BYTES,
-        1 + 4 + 8_192 * 36 + 524_288 * 3 + 1 + 4 + 2_097_152
+        1 + 4 + 8_192 * 36 + 524_288 * 5 + 1 + 1 + 4 + 2_097_152
+    );
+}
+
+#[test]
+fn a_range_digests_request_is_its_tag_and_a_block_hash_and_the_reply_fits_a_frame() {
+    let request = Message::GetRangeDigests(BlockHash::from([7; 32])).encode();
+    assert_eq!(request.len(), 33);
+    assert_eq!(request[0], 14);
+    assert!(matches!(
+        decode_exact::<Message>(&request[..32]),
+        Err(DecodeError::UnexpectedEnd { .. })
+    ));
+    assert_eq!(
+        Message::RangeDigests(RangeDigestsReply::Nothing).encode(),
+        vec![15, 0, 0, 0, 0]
+    );
+    assert_eq!(
+        MAX_RANGE_DIGESTS_REPLY_BYTES,
+        1 + 4 + 1_048_576 * 32 + 1 + 4 + 2_097_152
     );
 }

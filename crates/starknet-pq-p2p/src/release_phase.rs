@@ -4,19 +4,22 @@
 //! The phase is a function of the state the block's parent left and of the block's timestamp:
 //! nothing in the block's body is for it. It reads the rows of the queue in order while they
 //! are ready and fit its budget, and each row it examines is released, rescheduled or
-//! dropped. The outcomes, in order, are what the header's `release_commitment` commits to
+//! dropped. The final outcomes, in order, are what the header's `release_commitment` commits to
 //! ([`crate::release_outcome`]). It charges nothing: the request of each transfer paid for
 //! the weight of its row.
 
-use ledger_core::{DelayedTransferKey, delayed_transfer_weight, transfer_wait_seconds};
+use std::collections::HashMap;
+
+use starknet_pq_ledger_core::{
+    DelayedTransferKey, ReleaseDecision, delayed_transfer_weight, release_decision,
+};
 
 use crate::block_state::BlockState;
-use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome};
+use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use crate::storage::StateStorage;
-use crate::transaction::Amount;
 use crate::tx_execution::{
     BrokenInvariant, ExecutionParams, TxFailure, check_block_timestamp, delayed_total_of,
-    longest_active_alert_step_seconds, pay, stored_config_in_force,
+    load_watchers, pay,
 };
 
 /// The least key: the head of the queue is the first row at or after it.
@@ -25,42 +28,20 @@ const LEAST_KEY: DelayedTransferKey = DelayedTransferKey {
     sequence_number: 0,
 };
 
-/// Runs the release phase of a block stamped `now`, in seconds since the Unix epoch, on
-/// `state`, which holds what the block's parent left, and returns each row it examined, in
-/// order: its sender and its outcome.
-///
-/// With a budget that starts at the network's `block_release_gas_limit`, it reads the head of
-/// the queue until there is none, the head's release time is above `now`, or the head's
-/// weight is above what is left of the budget: it stops at the first row that does not fit,
-/// and looks for no lighter one behind it. Each row it examines counts its whole weight,
-/// whatever becomes of it:
-///
-/// - a row whose cancel count is not its sender's is deleted: the sender requested a config
-///   change since;
-/// - a row whose release point, under the sender's config in force and the alerts active at
-///   this block among the watchtowers it names, is above `now`, is deleted and written again
-///   under that release point;
-/// - a row whose sender's balance is below the sum of its amounts is deleted, and nothing of
-///   it is paid;
-/// - any other row is paid: the sender is debited, each recipient credited, and the row
-///   deleted.
+/// Processes due transfers in queue order at Unix second `now`, before new transactions.
+/// Stops at the first row that exceeds the remaining release budget. Returns the outcomes
+/// in order, including postponements.
 ///
 /// # Errors
 ///
-/// [`TxFailure::BrokenInvariant`] with the rule of the state that is broken: a row whose
-/// sender has no config row ([`BrokenInvariant::DelayedTransferSenderHasNoConfig`]), a config
-/// row or a watchtower's record no rule writes, amounts that do not fit their type, a write
-/// the queue refuses. [`TxFailure::Overflow`] for a credit that overflows a balance. After
-/// either, the block is invalid and `state` is to be dropped: the phase may have written
-/// part of its rows. [`TxFailure::TimestampPastBound`] for a `now` no block may be stamped,
-/// before anything is read.
+/// An invalid timestamp, inconsistent state or balance overflow invalidates the block.
+/// Discard `state` on error.
 pub(crate) fn run_release_phase(
     state: &mut BlockState<'_, impl StateStorage>,
     params: &ExecutionParams,
     now: u64,
 ) -> Result<Vec<ReleaseListEntry>, TxFailure> {
     check_block_timestamp(now)?;
-    let time_grid = params.delay_params.delay_bounds().time_grid();
     let mut budget = params.delay_params.block_release_gas_limit();
     let mut releases = Vec::new();
     // The walk passes the successor of the key it read last, so it steps over the rows it
@@ -79,35 +60,38 @@ pub(crate) fn run_release_phase(
             break;
         };
         budget = budget_left;
-        let tx_id = delayed_transfer.tx_id();
+        let tx_hash = delayed_transfer.tx_hash();
         let sender_address = delayed_transfer.sender();
-        let config = stored_config_in_force(state, params, now, sender_address)?
-            .ok_or(BrokenInvariant::DelayedTransferSenderHasNoConfig { tx_id })?;
+        let policy_state = state
+            .account_policy_state(sender_address)
+            .ok_or(BrokenInvariant::DelayedTransferSenderHasNoPolicy { tx_hash })?;
         state
             .delete_delayed_transfer(key)
             .map_err(BrokenInvariant::DelayedQueue)?;
-        let effect = if delayed_transfer.cancel_count() != config.cancel_count {
-            ReleaseEffect::DroppedCanceled
-        } else {
-            let active_alert_step_seconds =
-                longest_active_alert_step_seconds(state, params, now, &config.definition)?;
-            let release_point = time_grid.due(
-                delayed_transfer.requested_at(),
-                transfer_wait_seconds(&config.definition, active_alert_step_seconds),
-            );
-            if release_point > now {
+        let mut watchers = HashMap::new();
+        if delayed_transfer.cancel_count() == policy_state.cancel_count().0 {
+            load_watchers(state, &policy_state, &mut watchers);
+        }
+        let effect = match release_decision(&delayed_transfer, &policy_state, now, |address| {
+            &watchers[&address]
+        }) {
+            ReleaseDecision::Canceled => ReleaseEffect::DroppedCanceled,
+            ReleaseDecision::Reschedule {
+                release_time: release_point,
+            } => {
                 state
                     .push_delayed_transfer(release_point, delayed_transfer)
                     .map_err(BrokenInvariant::DelayedQueue)?;
                 ReleaseEffect::Rescheduled {
                     release_time: release_point,
                 }
-            } else {
+            }
+            ReleaseDecision::AttemptPayment => {
                 let total = delayed_total_of(delayed_transfer.transfers())?;
                 let mut sender = state.account(sender_address);
-                match sender.balance.checked_sub(*total) {
+                match sender.balance.checked_sub(total) {
                     Some(balance_left) => {
-                        sender.balance = Amount(balance_left);
+                        sender.balance = balance_left;
                         state.set_account(sender_address, sender);
                         pay(state, delayed_transfer.transfers())?;
                         ReleaseEffect::Released
@@ -117,10 +101,7 @@ pub(crate) fn run_release_phase(
                 }
             }
         };
-        releases.push(ReleaseListEntry {
-            sender: sender_address,
-            outcome: ReleaseOutcome { tx_id, effect },
-        });
+        releases.push(ReleaseListEntry { tx_hash, effect });
     }
     Ok(releases)
 }

@@ -326,7 +326,7 @@ impl Discv5 {
         }
     }
 
-    /// Processes a discovered peer. Returns `true` if peer is added to
+    /// Returns a reachable peer if it passes the discovery filters.
     pub fn on_discovered_peer(
         &self,
         enr: &discv5::Enr,
@@ -686,7 +686,6 @@ pub async fn lookup(
 
 #[cfg(test)]
 mod test {
-    #![allow(deprecated)]
     use super::*;
     use discv5::ListenConfig;
     use enr::{CombinedKey, EnrKey};
@@ -957,7 +956,10 @@ mod test {
             let local_node_id = discv5::Key::from(local_node_id);
             let target = discv5::Key::from(target);
 
-            assert_eq!(local_node_id.log2_distance(&target), Some(bucket_index as u64 + 1));
+            assert_eq!(
+                local_node_id.log2_distance(&target),
+                Some(u64::try_from(bucket_index).unwrap() + 1)
+            );
         }
     }
 

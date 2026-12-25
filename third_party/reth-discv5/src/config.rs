@@ -401,10 +401,10 @@ pub fn amend_listen_config_wrt_tcp(listen_config: &ListenConfig, tcp_addr: IpAdd
     let discv5_socket_ipv6 = ipv6(listen_config);
 
     let discv5_port_ipv4 =
-        discv5_socket_ipv4.map(|socket| socket.port()).unwrap_or(DEFAULT_DISCOVERY_V5_PORT);
+        discv5_socket_ipv4.map_or(DEFAULT_DISCOVERY_V5_PORT, |socket| socket.port());
     let discv5_addr_ipv4 = discv5_socket_ipv4.map(|socket| *socket.ip());
     let discv5_port_ipv6 =
-        discv5_socket_ipv6.map(|socket| socket.port()).unwrap_or(DEFAULT_DISCOVERY_V5_PORT);
+        discv5_socket_ipv6.map_or(DEFAULT_DISCOVERY_V5_PORT, |socket| socket.port());
     let discv5_addr_ipv6 = discv5_socket_ipv6.map(|socket| *socket.ip());
 
     let (discv5_socket_ipv4, discv5_socket_ipv6) = discv5_sockets_wrt_tcp_addr(
@@ -534,6 +534,18 @@ mod test {
         assert_eq!(*config_socket_ipv6.ip(), tcp_addr);
         assert_eq!(config_socket_ipv6.port(), DEFAULT_DISCOVERY_V5_PORT);
         assert_eq!(ipv4(&amended_config), ipv4(&listen_config));
+    }
+
+    #[test]
+    fn changing_the_listen_address_preserves_custom_discovery_ports() {
+        let listen_ipv4 = ListenConfig::Ipv4 { ip: Ipv4Addr::UNSPECIFIED, port: 9301 };
+        let listen_ipv6 = ListenConfig::Ipv6 { ip: Ipv6Addr::UNSPECIFIED, port: 9302 };
+
+        let amended_ipv4 = amend_listen_config_wrt_tcp(&listen_ipv4, Ipv4Addr::LOCALHOST.into());
+        let amended_ipv6 = amend_listen_config_wrt_tcp(&listen_ipv6, Ipv6Addr::LOCALHOST.into());
+
+        assert_eq!(ipv4(&amended_ipv4).unwrap().port(), 9301);
+        assert_eq!(ipv6(&amended_ipv6).unwrap().port(), 9302);
     }
 
     #[test]

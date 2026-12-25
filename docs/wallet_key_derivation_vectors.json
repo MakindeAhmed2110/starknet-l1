@@ -5,10 +5,11 @@
     "bip39_seed": "0x5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
     "scheme": "SLH-DSA-SHA2-128s",
     "account_index": 0,
-    "slip21_key": "0x64441347ba236f90b98a47733bf067de6a05bfb3b698b4f7cbbc13479440900d",
-    "keygen_seed": "0xfaca59c88a7aac6149a995d483bd86275901c458add99ae92f5f9c68701f5d48137f7e299bdc487b973a52dffab0bcfd",
-    "public_key": "0x137f7e299bdc487b973a52dffab0bcfdc72a14198f5a951faa70e3c8ef340562",
-    "address": "0x702d2ee707129ec3b339c4443f442bc24dcc931db56cde4276633b5321571e98"
+    "slip21_label": "0x537461726b6e6574204c31206163636f756e743a534c482d4453412d534841322d313238733a30",
+    "slip21_key": "0x71886837d5e8527feb3e951ba862f1ea952b6cc9d5bbd546818e2d617aa5868c",
+    "keygen_seed": "0xe6be15d3f059ced21042e8a63c3290a680f17cae04223b49b5a012c9ce6676f35f77d9d5d013102856bb7131da77badd",
+    "public_key": "0x5f77d9d5d013102856bb7131da77badd4b9f20ce431cd7a24d511a8ce2d50992",
+    "address": "0xcd84e0ba85cab9b427563d9a989a712588ae253574bc953edb441d7334eb5a33"
   },
   {
     "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
@@ -16,10 +17,11 @@
     "bip39_seed": "0x5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
     "scheme": "SLH-DSA-SHA2-128s",
     "account_index": 1,
-    "slip21_key": "0xfc794d23099558701cb88e4034e35e672d6d05f2e752402ff7f3d0ae91ce5583",
-    "keygen_seed": "0x01d73472d08d52dfd69939972d3de42350b7d8f2431dff94a8c559d585d082d9d773286dc233a4f81ed4231c63bafa41",
-    "public_key": "0xd773286dc233a4f81ed4231c63bafa41b1e570c55daed58c9fa96243164a03bb",
-    "address": "0x4693c9e7964e59935b954b2e5922b81d58d46d843a6d9e6c5cf4ba5c75aceb69"
+    "slip21_label": "0x537461726b6e6574204c31206163636f756e743a534c482d4453412d534841322d313238733a31",
+    "slip21_key": "0x76372de3bf317ab6113600eef81c352cff3e920ec86b3009ca700c1946ec7f12",
+    "keygen_seed": "0xb3854dc1eeab5781a7bf68ad5dc6d444c0f5ba50cee7c02aae804bfebd2cd9cb45b39b37d45fa3224464ba07a5687e1a",
+    "public_key": "0x45b39b37d45fa3224464ba07a5687e1a32bdf855f68a810178323d15056936e6",
+    "address": "0xc02beb0a51a5e840f880aeacf26d200ae4dd777858200fa8016ae80bb38c7d0c"
   },
   {
     "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
@@ -27,10 +29,11 @@
     "bip39_seed": "0xc55257c360c07c72029aebc1b53c05ed0362ada38ead3e3e9efa3708e53495531f09a6987599d18264c1e1c92f2cf141630c7a3c4ab7c81b2f001698e7463b04",
     "scheme": "SLH-DSA-SHA2-128s",
     "account_index": 0,
-    "slip21_key": "0x99e042cd17b38bb1f982db39ca2b07ee3f8a47e265a89aaf6646bafbfd724e10",
-    "keygen_seed": "0xe023a50e3e51caa1a0396b47c8fc2a647aa1671d585f943b655b6bd011dd12e1c8c9e4a980527979f4a0198a4d8f6f83",
-    "public_key": "0xc8c9e4a980527979f4a0198a4d8f6f83a13334117fc0eabcf0a65a9894c3f973",
-    "address": "0x222df0dcf2b43850c3e99e7635e4b3e22296eddd1ad72556e54f5ebb0d46596d"
+    "slip21_label": "0x537461726b6e6574204c31206163636f756e743a534c482d4453412d534841322d313238733a30",
+    "slip21_key": "0x0bc454354b7b2dc123086165c0a70cc13443484e5a59cfa447222670ae6985f8",
+    "keygen_seed": "0xf8be2dbf56ad193908f62cd30e251f5f0d4e97746ab64f213dc7d97cbe59bf2716d1c67ac121843b54598fb31e792e9b",
+    "public_key": "0x16d1c67ac121843b54598fb31e792e9b1ff875edf074bf350bcc74929574f8a1",
+    "address": "0xe942c53b5dc4888a5896fc0e331c411e63d20a3f40057b41f933fbc43e991437"
   },
   {
     "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
@@ -38,10 +41,11 @@
     "bip39_seed": "0x5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
     "scheme": "SLH-DSA-SHA2-128s",
     "account_index": 2147483647,
-    "slip21_key": "0xd16742c183d9fd891abfee3cb9eee2df57b997d978f84d3bfb3ba23bcc8774be",
-    "keygen_seed": "0x7b4669d49ae040c49b9a5f02302925e0fd69c297f85d4c5e53937c2604b85d22fe457a9140e91fc3f98bb4bae54fa492",
-    "public_key": "0xfe457a9140e91fc3f98bb4bae54fa4922485c32073f77c4451af441c7ff36bd4",
-    "address": "0x4c40a10b2522dc1ac46574a070a6bc1d62f27eb0a44da1cfca32a8b5ca3c07c9"
+    "slip21_label": "0x537461726b6e6574204c31206163636f756e743a534c482d4453412d534841322d313238733a32313437343833363437",
+    "slip21_key": "0xfdc7570f588f7f6d1d07728b14a90b58b81ad86730979af2d2425b38e579dbe7",
+    "keygen_seed": "0x9018fd6d1df7510a2fdb0c0dc8d69bfd2a3275ab44422e097293890f3ee43345fc1d9c4abe7f764127d0cd11b2132698",
+    "public_key": "0xfc1d9c4abe7f764127d0cd11b21326983fb4a2c5eeaf710c959aa9987346fb88",
+    "address": "0x83c7de34492ddb06b9e8329881c2f2072c329dd92e60224ef5d50c06323ee320"
   },
   {
     "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
@@ -49,10 +53,11 @@
     "bip39_seed": "0x5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
     "scheme": "SLH-BLAKE2s-128s",
     "account_index": 0,
-    "slip21_key": "0x1334e65726ec46158d20f2279c77eaa2ee7e7b7a5b271c377ee0c61e2ff90b1d",
-    "keygen_seed": "0xed5c4cbf2ae0fea6b9dfe6d8f1369ea83c90e82177e3f4df34644b715d4a1737b05433ca6a6702ea357011391901d39b",
-    "public_key": "0xb05433ca6a6702ea357011391901d39b561febc7ee49f3bda648d5f4187409ea",
-    "address": "0x0f813f1dd403a19cfc35db83f741c4e6127bcc3699a267830b28d8131d5e88fa"
+    "slip21_label": "0x537461726b6e6574204c31206163636f756e743a534c482d424c414b4532732d313238733a30",
+    "slip21_key": "0x25479b3a3e68ddb8c63907bf89da89a0539ea4e538ff5c0e2ccc83523bfad2a8",
+    "keygen_seed": "0x05c52fad273a922e259ec5add3855e48340b3630a807d8b80cac34ba609a4690357e031ee63d3ca3e2fbf60a80788832",
+    "public_key": "0x357e031ee63d3ca3e2fbf60a807888322da284441920e6dd26925223d8d01066",
+    "address": "0x68fa476e86ca61ef2db0c6155b4e5dc6cbd841a4be02072077e799d5ba69425a"
   },
   {
     "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
@@ -60,10 +65,11 @@
     "bip39_seed": "0x5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
     "scheme": "SLH-BLAKE2s-128s",
     "account_index": 1,
-    "slip21_key": "0x2a7806d9d2a1c13cf87a21af2c5a236f9daeeeb7189fd94a8373c518f2c064cc",
-    "keygen_seed": "0x21ed74839b5cdbf1c3d8f999f55b1482d76a12a0b10b7365382e8c512113c9ee5804c4a9e02d02e2223752c734a56ebe",
-    "public_key": "0x5804c4a9e02d02e2223752c734a56ebed4578a8ed2991e7f0bc6b4afadcfd4fe",
-    "address": "0x1e14ffa406245d6f5d4536f5e69a9c611d2f7943f3114d7139e68b31ca725447"
+    "slip21_label": "0x537461726b6e6574204c31206163636f756e743a534c482d424c414b4532732d313238733a31",
+    "slip21_key": "0x7777643b1d34ffa8aea93f473dadd192c538d438a9e9f4ac78ba68cf835ccabe",
+    "keygen_seed": "0x40d7a4d107949f6c48c5e9252d0d8899707f766b9df3193c6ab009d13774e4f11a3b0cbabee04a3c44699b753582e82e",
+    "public_key": "0x1a3b0cbabee04a3c44699b753582e82e453029449b8d0a62dd5c0f19441bfdb3",
+    "address": "0xc5d759f2ed5f37320ad3c7436e0cde888f730182b3349e480ad1a87686ce72b6"
   },
   {
     "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
@@ -71,10 +77,11 @@
     "bip39_seed": "0xc55257c360c07c72029aebc1b53c05ed0362ada38ead3e3e9efa3708e53495531f09a6987599d18264c1e1c92f2cf141630c7a3c4ab7c81b2f001698e7463b04",
     "scheme": "SLH-BLAKE2s-128s",
     "account_index": 0,
-    "slip21_key": "0x19f93239186d637226c76b39cc534ab8f30c9880e6fc2e6f3af012525dc6cf52",
-    "keygen_seed": "0xa75773845cb17478d2c909334d56bcbe7f4187873c3d34d7005408d4f287e6c1af5a59f4b7a729d26539187dd84d9127",
-    "public_key": "0xaf5a59f4b7a729d26539187dd84d9127e9c1dac0d86a860b3c9f4481f8610f10",
-    "address": "0x0856d2dc12c7d9bb017b9d197346e7d723a6aff88515e7f13508ee87d52f8ea1"
+    "slip21_label": "0x537461726b6e6574204c31206163636f756e743a534c482d424c414b4532732d313238733a30",
+    "slip21_key": "0xe2cc49525436260df950e21e1c922301e3b8284afff64fae26550ef160a8c8d5",
+    "keygen_seed": "0xc8e68ca1419dca3844ade39fc90316e354abb9fd62e017a93dd2e7601eea3deabb4af100e9b2fcc208e6700bfbea48cb",
+    "public_key": "0xbb4af100e9b2fcc208e6700bfbea48cb2e6605aa2f95681749a6ee8b708146fd",
+    "address": "0x1fe72cb92f56c298955ed9e80ba5ca31b933f5a18b8bf537aec26b2b33835d34"
   },
   {
     "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
@@ -82,10 +89,11 @@
     "bip39_seed": "0x5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
     "scheme": "SLH-BLAKE2s-128s",
     "account_index": 2147483647,
-    "slip21_key": "0xa1f05367002a3a78d49e85cb5b3f45759fe453c7a1a873a1f3052954b134d4f5",
-    "keygen_seed": "0xb7c921a58ac6484b532ba5b9cc81a73d2234dd30c7bfd5d8576b2ac8efe519172304cc7b430487e9ccd56b510d976edd",
-    "public_key": "0x2304cc7b430487e9ccd56b510d976eddcacf0b10aa22cb26c7a3f72ccce5949e",
-    "address": "0x7489795cf06a7ab10fa735ee211d3aeb5b39766b9638af7ff7c42d30e4f9c67d"
+    "slip21_label": "0x537461726b6e6574204c31206163636f756e743a534c482d424c414b4532732d313238733a32313437343833363437",
+    "slip21_key": "0xc7da0eaefc3957f27d16118d301285da44dee96df4b981f1af5a9bdf6a3993a9",
+    "keygen_seed": "0xb363fb2bb8c77285f4d3aa060db2a34f41ab7558f721e8d5a6c4561a184c47db36618ce913e88d505b6d24bbb67ff4a8",
+    "public_key": "0x36618ce913e88d505b6d24bbb67ff4a8d6df5df61cf7c6fe1fbc44a2b46bb92d",
+    "address": "0xf0719343d91e41224c9bfc1b7533779c3580d75e1da9477d9a4bbd3544d4c205"
   },
   {
     "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
@@ -93,10 +101,11 @@
     "bip39_seed": "0x5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
     "scheme": "SLH-BLAKE2s-128f",
     "account_index": 0,
-    "slip21_key": "0x7a7b4f9e7ef1f7eb355b883ee52ec8534cb6260946c6d73d607c5d30364aef2b",
-    "keygen_seed": "0x06f308a4521d13aba12c2d3ead175b4b59cc36636a46d00b165aa5229b9d5c621856500df39312eb4854627784f2c8a5",
-    "public_key": "0x1856500df39312eb4854627784f2c8a514a08248f6c2703dfe89eeb95f4147cf",
-    "address": "0xe733b4f3869d8a3504a9296fd69d979193055dccbfdd8a12acc8c368f79724d9"
+    "slip21_label": "0x537461726b6e6574204c31206163636f756e743a534c482d424c414b4532732d313238663a30",
+    "slip21_key": "0xb764b74fe318e1f5c7654828d52b1aec520d6a52dc49ec80285430ac229ab94f",
+    "keygen_seed": "0x2196ae0cdede40d7c8ff564c424a0c06e5b4e8e617a156bff9a059d39f3363fefc0a2a12c3e4c34c59204b71457712ea",
+    "public_key": "0xfc0a2a12c3e4c34c59204b71457712ea8bf100cc34f7f268220a8ac5d5be4601",
+    "address": "0xb214820ae1c110d28df60f8377996af195a6d5f25cb6342d39876900a22e609f"
   },
   {
     "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
@@ -104,10 +113,11 @@
     "bip39_seed": "0x5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
     "scheme": "SLH-BLAKE2s-128f",
     "account_index": 1,
-    "slip21_key": "0x7bdf83a4535be5578537310594c50c8e29f8b407dda56956fff1d257653d7e42",
-    "keygen_seed": "0x597bf787ff91a6745f5239b9abe089c258816a2854ddcf5e8c3bc4151c6c87ce3d6866a40c80bc0f1a8f7177cadcdc6b",
-    "public_key": "0x3d6866a40c80bc0f1a8f7177cadcdc6bb01e10403ede4bfd7c6f392342e37f9c",
-    "address": "0x3bdeeafbd550ab56a6c0eb2df0f5146eb4f3b5c438c6e530ef929f4d8d14848e"
+    "slip21_label": "0x537461726b6e6574204c31206163636f756e743a534c482d424c414b4532732d313238663a31",
+    "slip21_key": "0xf67b0dd2572ee255cb0ad549a3de592f42900b6044de596897b5845aeb1fc467",
+    "keygen_seed": "0x40c46c7c363c1eaa268068612faff81c9ce0bdc17fe14a56746316c07cfc3f772e0fd44e977ac9c842538370e3f54695",
+    "public_key": "0x2e0fd44e977ac9c842538370e3f546957bc418d8c0f8ce6a28e46f0828cfeb0b",
+    "address": "0xab6f456fbb5bc4fbdd01eb755f32d9dabd1fefe3c01b919232549730fceb52f8"
   },
   {
     "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
@@ -115,10 +125,11 @@
     "bip39_seed": "0xc55257c360c07c72029aebc1b53c05ed0362ada38ead3e3e9efa3708e53495531f09a6987599d18264c1e1c92f2cf141630c7a3c4ab7c81b2f001698e7463b04",
     "scheme": "SLH-BLAKE2s-128f",
     "account_index": 0,
-    "slip21_key": "0xec1f7e02d7c8841b59eaf0639be3af3b0276783f3629ada326a5eb856517dd81",
-    "keygen_seed": "0x23c73d0dda13edb1b71759fb69e313c6f0cd99ba6e0d897fcd043c91d6f163e13c184b7b42c287b17c27758148dfdb9b",
-    "public_key": "0x3c184b7b42c287b17c27758148dfdb9b2721456561ca35c944a5d19607ef563e",
-    "address": "0xde66fbe3423bd318592498facc4e50dd3faa8943b739909b92b0ad13c87c62ea"
+    "slip21_label": "0x537461726b6e6574204c31206163636f756e743a534c482d424c414b4532732d313238663a30",
+    "slip21_key": "0x2512f278b1349f9e386c097e5f5dd081bf8ee0a6230e3ebf35e01dfaf55e0592",
+    "keygen_seed": "0xa18f2bc7a3b84ccc347efdab5794d58b09fea17aacfe9afe3e05186007ee80863b69012d0be988a5ee4dc91840025986",
+    "public_key": "0x3b69012d0be988a5ee4dc91840025986e97adad35541fe2c03456c180bf3b27f",
+    "address": "0x7d6eba4e09658aab549aea46310b1d90b0e4cf3e17ad3fa9bae9490435891d10"
   },
   {
     "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
@@ -126,10 +137,11 @@
     "bip39_seed": "0x5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
     "scheme": "SLH-BLAKE2s-128f",
     "account_index": 2147483647,
-    "slip21_key": "0x8674a4be98dfbd265bb1310aa0666297de9a6e25f1e6199c89782f3c7b82d3a1",
-    "keygen_seed": "0x1127bee526f1b5dcb89180999397b74bdc7e8f582aeca6a1d3fb249566f3235d8de8e17326386edfd3c12dbf651a2679",
-    "public_key": "0x8de8e17326386edfd3c12dbf651a267900d1800844d2447a509d73a05f636ce2",
-    "address": "0x505d4f218c4544d472e690b7fca611b0c7b3f940a32c3e1c82702bf7ef67adf8"
+    "slip21_label": "0x537461726b6e6574204c31206163636f756e743a534c482d424c414b4532732d313238663a32313437343833363437",
+    "slip21_key": "0x6b41c392ce677b48badea825a80ae1ec5ceff3d8ad70ef98837589c7f6ae1594",
+    "keygen_seed": "0xa84be246d59de64a6767905c2ad5d1fa48aa2c5f874241ff4576ffa5d1e46a36cf50f2fffabfe41dbc0f65ccb819e8f3",
+    "public_key": "0xcf50f2fffabfe41dbc0f65ccb819e8f3d970dcf635a6caf98ccd1bb41b8f99cb",
+    "address": "0xb6722dc4f4477e3041fe4df5934270795510428b78ee0f241d306dc99d8e3881"
   },
   {
     "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
@@ -137,10 +149,11 @@
     "bip39_seed": "0x5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
     "scheme": "SLH-DSA-SHA2-128f",
     "account_index": 0,
-    "slip21_key": "0xaea4c6ad0eaa35e7a0172afd98da8d926c25f7ec36c2101ef548ca49a8c9f863",
-    "keygen_seed": "0xbf4ca8ec08bdf42914ccb6f5f2528002732a83964ea3e98a5f3dcb4cb3bb53c7608c016f894809e3af18d58413b7293c",
-    "public_key": "0x608c016f894809e3af18d58413b7293c0f04c48a687e1bc1046fc5e6485a0e38",
-    "address": "0x6320c5c7a979f807797e0afc159b7c27049c63af076397d8d7497ed2bad18777"
+    "slip21_label": "0x537461726b6e6574204c31206163636f756e743a534c482d4453412d534841322d313238663a30",
+    "slip21_key": "0x2420e77fdc9dc1cd65d3fdfa8ad50b419bf496b94e60781c4c9612192ba8913b",
+    "keygen_seed": "0x5ba6887d77c478d24191d9cb9ec08b61f7375ed61e085e78998b43ccf5c62665c1c26bb696519cfb30e1556c1a701262",
+    "public_key": "0xc1c26bb696519cfb30e1556c1a7012629455ebd4fa24a16e41d689443c65bcb8",
+    "address": "0x60b6a024f8f6241724b1a1ec34a48d2427250e8d2e9df5bb75ec68adb2d1eea3"
   },
   {
     "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
@@ -148,10 +161,11 @@
     "bip39_seed": "0x5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
     "scheme": "SLH-DSA-SHA2-128f",
     "account_index": 1,
-    "slip21_key": "0x5ccbee2bb2dc28836695473b52c2f25eb9b78ae577c100edf0ed3f76ec298b91",
-    "keygen_seed": "0x75ef473f25621b981a572b7462337d050ebbac2d006c93e14e30389fef1795501e709eb89ffdc549c33acee53add1e6f",
-    "public_key": "0x1e709eb89ffdc549c33acee53add1e6fa837ce85503c56634f71f5d205c9a548",
-    "address": "0x9a561e65fae30c91c498de581372b684fbc2be344d2ee29b5e0649f62e76a331"
+    "slip21_label": "0x537461726b6e6574204c31206163636f756e743a534c482d4453412d534841322d313238663a31",
+    "slip21_key": "0xcd2ded85515d1acb702a2fd7871ee6607b86dcbabc99a9abc20d8a43656e26e8",
+    "keygen_seed": "0xcaabf0b9efacd88205f56e3608e83c70654fe7f54a90d0b372f39a38ec35a688fdbb57ded0f722217376c845953cf48a",
+    "public_key": "0xfdbb57ded0f722217376c845953cf48aa9c0b62d04bb79675840f94a73bdff64",
+    "address": "0x187cd70fa3f7c494b21bac9452bca606c23d8c94cfbc56c9720e6c1f4d83d70a"
   },
   {
     "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
@@ -159,10 +173,11 @@
     "bip39_seed": "0xc55257c360c07c72029aebc1b53c05ed0362ada38ead3e3e9efa3708e53495531f09a6987599d18264c1e1c92f2cf141630c7a3c4ab7c81b2f001698e7463b04",
     "scheme": "SLH-DSA-SHA2-128f",
     "account_index": 0,
-    "slip21_key": "0xdb539f12707556a0d36527b95cb77cdab1a3b0429b2ac98f35720e95c36684e1",
-    "keygen_seed": "0x941f9daec21b5086c6cc7a62cd3c36f67a4a394260dc6ce00e7d2324c1d914f9eb7f57f6a060da9a7814fa5ca9d4b163",
-    "public_key": "0xeb7f57f6a060da9a7814fa5ca9d4b163f01ce389c8cc565a8590fe9593a62e40",
-    "address": "0x88bf003ff5f95858840a646cda56810c9e2708ff1b3e84ccfbafa82223adc531"
+    "slip21_label": "0x537461726b6e6574204c31206163636f756e743a534c482d4453412d534841322d313238663a30",
+    "slip21_key": "0x661c63c99b9ace9bbbb12566c722fc37d8fbbb9c64f4868c91fa73bc2f331eb8",
+    "keygen_seed": "0x1ae8f4e1927f8b13897aedd651e3c7bd2a2817bc839108dacbf693ec9f0b1aa6198964955e5b6599cc761ec01ac68b7d",
+    "public_key": "0x198964955e5b6599cc761ec01ac68b7d8d4a89bfb30a0e688259529051d365f4",
+    "address": "0xeda57bdd06defc91ffb98ba9c308bd5e9196c1380fa79271a10c230fd737e3b6"
   },
   {
     "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
@@ -170,9 +185,10 @@
     "bip39_seed": "0x5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
     "scheme": "SLH-DSA-SHA2-128f",
     "account_index": 2147483647,
-    "slip21_key": "0xd392731a28f6362348714a252f9419366cd6a033122e68ff63c1e9e1aa9d7d11",
-    "keygen_seed": "0xfa00a9dba6834270fd4fcdf20b53a9b2f6b7f7507faa9df22f44b47d59b8a6dd846005bd3da70514112f29c6ae0910dc",
-    "public_key": "0x846005bd3da70514112f29c6ae0910dc5fa3134875ac1747172c7760d1594234",
-    "address": "0xd65f21ee963214634e0dd7d8c5ff095143a4a273bc210a38d0a6479d808f0491"
+    "slip21_label": "0x537461726b6e6574204c31206163636f756e743a534c482d4453412d534841322d313238663a32313437343833363437",
+    "slip21_key": "0x9c47de28b1ad0799af0eb6a1e7327b653554d340efd44b5eaa9aa119ea597fc3",
+    "keygen_seed": "0xde062d772468e2e73b40f6f9c11224966957f65b1bffcf33a35dfd5359753dbdcbaa0a960f54150988fc458fe7419331",
+    "public_key": "0xcbaa0a960f54150988fc458fe7419331384f856029a00c3d5ead77fa5cc6867e",
+    "address": "0x9d9698487d5950975f82da3dc2a95ecdbe11cb62ea17e6e81df7ce6ee2f089bb"
   }
 ]

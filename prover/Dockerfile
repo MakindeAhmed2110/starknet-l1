@@ -29,7 +29,7 @@ WORKDIR /src/prover
 # The flag is the target's alone, with the target named: build scripts and procedural macros run
 # on the machine that builds the image, which may lack the instructions (an emulated one does).
 RUN CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C target-cpu=${TARGET_CPU}" \
-    cargo build --release --locked -p prover_node --target x86_64-unknown-linux-gnu
+    cargo build --release --locked -p starknet-pq-prover --target x86_64-unknown-linux-gnu
 
 FROM --platform=linux/amd64 debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN useradd --uid 10001 --create-home spq && mkdir /data && chown 10001 /data

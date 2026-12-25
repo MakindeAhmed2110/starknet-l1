@@ -37,7 +37,7 @@ pub struct Peer {
     pub relay_txs: Option<bool>,
     /// The protocol version agreed with the peer.
     pub version: Option<ProtocolVersion>,
-    pub claimed_tip: Option<BlockHash>,
+    pub claimed_head: Option<BlockHash>,
     /// The total work the peer claimed in its `Handshake`.
     pub claimed_work: Work,
     /// Transaction and block hashes the peer has, or was sent.
@@ -49,7 +49,7 @@ pub struct Peer {
     pub headers_deadline: u64,
     /// The next headers page waits for pending blocks from this peer to drain (design §3.8).
     pub headers_paused: bool,
-    /// The last `Headers` reply was shorter than the maximum: its tip is known.
+    /// The last `Headers` reply was shorter than the maximum: its head is known.
     pub headers_synced: bool,
     /// The most work any header received from this peer represents.
     pub best_header_work: Work,
@@ -59,14 +59,14 @@ pub struct Peer {
     /// Headers from this peer's header sync, checked for links and proof of work (design §3.5
     /// step 1), whose transaction lists are still to be requested, in chain order (step 4).
     pub header_queue: VecDeque<StoredHeader>,
-    /// Headers whose transaction lists were requested with `GetBlockTxIds`, in chain order.
-    pub tx_ids_in_flight: VecDeque<StoredHeader>,
-    /// The AuxPoWs of the headers in `header_queue` and `tx_ids_in_flight`, by block hash: a
+    /// Headers whose transaction lists were requested with `GetBlockTxHashes`, in chain order.
+    pub tx_hashes_in_flight: VecDeque<StoredHeader>,
+    /// The AuxPoWs of the headers in `header_queue` and `tx_hashes_in_flight`, by block hash: a
     /// queued header becomes a block with the AuxPoW it came with.
     pub queued_aux_pows: HashMap<BlockHash, AuxPow>,
-    /// Seconds since the Unix epoch by which the `GetBlockTxIds` in flight must be answered.
-    /// Read only while `tx_ids_in_flight` is not empty.
-    pub tx_ids_deadline: u64,
+    /// Seconds since the Unix epoch by which the `GetBlockTxHashes` in flight must be answered.
+    /// Read only while `tx_hashes_in_flight` is not empty.
+    pub tx_hashes_deadline: u64,
     /// Pending blocks from this peer's sync whose transactions are still to be requested, in
     /// chain order.
     pub sync_queue: VecDeque<BlockHash>,
@@ -90,7 +90,7 @@ impl Peer {
             direction,
             relay_txs: None,
             version: None,
-            claimed_tip: None,
+            claimed_head: None,
             claimed_work: Work::ZERO,
             known_inventory: RecentSet::new(inventory_capacity),
             headers_in_flight: false,
@@ -100,9 +100,9 @@ impl Peer {
             best_header_work: Work::ZERO,
             last_header: None,
             header_queue: VecDeque::new(),
-            tx_ids_in_flight: VecDeque::new(),
+            tx_hashes_in_flight: VecDeque::new(),
             queued_aux_pows: HashMap::new(),
-            tx_ids_deadline: 0,
+            tx_hashes_deadline: 0,
             sync_queue: VecDeque::new(),
             sync_in_flight: BTreeSet::new(),
             excuse_unlinked_headers: false,
@@ -121,12 +121,12 @@ impl Peer {
         self.relay_txs == Some(true)
     }
 
-    /// Whether the peer owes a `Headers` or a `BlockTxIds` reply whose deadline is `now` or
+    /// Whether the peer owes a `Headers` or a `BlockTxHashes` reply whose deadline is `now` or
     /// earlier. A node waits for these replies before it produces blocks again, so a peer must not be
     /// able to withhold one forever.
     pub fn is_sync_reply_overdue(&self, now: u64) -> bool {
         (self.headers_in_flight && self.headers_deadline <= now)
-            || (!self.tx_ids_in_flight.is_empty() && self.tx_ids_deadline <= now)
+            || (!self.tx_hashes_in_flight.is_empty() && self.tx_hashes_deadline <= now)
     }
 
     /// Whether a header sync or a block-by-block download from this peer is under way.
@@ -134,9 +134,18 @@ impl Peer {
         self.headers_in_flight
             || self.headers_paused
             || !self.header_queue.is_empty()
-            || !self.tx_ids_in_flight.is_empty()
+            || !self.tx_hashes_in_flight.is_empty()
             || !self.sync_queue.is_empty()
             || !self.sync_in_flight.is_empty()
+    }
+
+    /// Drop this peer's queued headers and the transaction requests tied to them.
+    pub(crate) fn abandon_header_queue(&mut self) {
+        self.header_queue.clear();
+        self.tx_hashes_in_flight.clear();
+        self.queued_aux_pows.clear();
+        self.headers_paused = false;
+        self.last_header = None;
     }
 }
 
@@ -151,6 +160,8 @@ pub struct InFlightRequest {
     /// The copy asked of `asked`: the one signed by this entry's keys, asked with
     /// `GetListedTxs`, or `None` for any copy, asked with `GetTxs` (design §4.5 step 5).
     pub entry: Option<TxListEntry>,
+    /// A stored block whose listed copy a local reader needs while it is canonical.
+    pub recovery_block: Option<BlockHash>,
     /// The entries `asked` answered without a copy, so that it is not asked for them again.
     /// Emptied when the request moves to a fallback.
     pub declined: Vec<TxListEntry>,
@@ -163,6 +174,7 @@ impl InFlightRequest {
             fallbacks: VecDeque::new(),
             deadline,
             entry,
+            recovery_block: None,
             declined: Vec::new(),
         }
     }
@@ -182,4 +194,4 @@ impl InFlightRequest {
 
 #[cfg(test)]
 #[path = "peer_test.rs"]
-mod tests;
+mod peer_test;

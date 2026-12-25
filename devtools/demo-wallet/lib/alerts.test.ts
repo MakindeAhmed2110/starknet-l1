@@ -1,125 +1,82 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  ALERT_FAULTS,
-  type AlertContext,
-  activeAlert,
-  alertFaultUnavailable,
-  applyAlertFault,
-  brokenAlertRule,
-  expectAlertAnswer,
-  expiryOf,
-  isWatchtower,
-  levelText,
-  longestActiveStep,
+  ALERT_FAULTS, type AlertContext, alertFaultUnavailable, applyAlertFault, brokenAlertRule, expectAlertAnswer,
+  levelText, longestActiveStep, loweringAllowedAt,
 } from "./alerts";
-import type { AccountAlert, DelayParams } from "./nodeApi";
+import type { AccountAlert } from "./nodeApi";
 
-const TOWER = "0x" + "0b".repeat(32);
-const OTHER = "0x" + "0c".repeat(32);
-const PARAMS: DelayParams = {
-  maxOwnerDelaySecs: 172_800,
-  maxRecoveryDelaySecs: 604_800,
-  timeGridSecs: 60,
-  alertDelaysSecs: [300, 600, 1_200],
-  watchtowers: [TOWER],
-  maxConfigChangeTip: "10",
-  maxAlertTip: "10",
-};
-// Level 2, raised at 1,000: 1,000 + 600 on the grid of 60 is 1,620.
-const RAISED: AccountAlert = { level: 2, raisedAt: 1_000, expiresAt: 1_620 };
+const RAISED: AccountAlert = { level: 3, levelSetAt: 1_000 };
 
 function context(overrides: Partial<AlertContext> = {}): AlertContext {
-  return { address: TOWER, alert: undefined, now: 1_050, params: PARAMS, ...overrides };
+  return { threshold: 1, alert: undefined, now: 1_050, ...overrides };
 }
 
 describe("alert rules", () => {
-  it("takes alerts from the network's watchtowers alone, whatever the case of the address", () => {
-    expect(isWatchtower(TOWER.toUpperCase().replace("0X", "0x"), PARAMS)).toBe(true);
-    expect(isWatchtower(OTHER, PARAMS)).toBe(false);
-    expect(brokenAlertRule(1, "1", context({ address: OTHER }))?.refusal).toBe("WATCHTOWER_NOT_ON_WHITELIST");
+  it("requires explicit authority and enough keys", () => {
+    expect(brokenAlertRule(3, context({ threshold: null }))?.refusal).toBe("ROLE_DISABLED");
+    expect(brokenAlertRule(3, context({ threshold: 2 }))?.refusal).toBe("SIGNATURE_COUNT_MISMATCH");
   });
 
-  it("is active before its expiry and not at it", () => {
-    expect(activeAlert(RAISED, 1_619)).toBe(RAISED);
-    expect(activeAlert(RAISED, 1_620)).toBeUndefined();
-    expect(activeAlert(undefined, 0)).toBeUndefined();
+  it("can clear at the exact lower bound", () => {
+    expect(loweringAllowedAt(RAISED)).toBe(8200);
+    expect(brokenAlertRule(0, context({ alert: RAISED, now: 8199 }))?.refusal).toBe("ALERT_LOWERING_TOO_EARLY");
+    expect(brokenAlertRule(0, context({ alert: RAISED, now: 8200 }))).toBeUndefined();
   });
 
-  it("expires its step after it was first raised, on the grid, and keeps that time when it rises", () => {
-    expect(expiryOf(1, 1_050, undefined, PARAMS)).toBe(1_380);
-    // Raised to 3 while 2 is active: from 1,000, not from now.
-    expect(expiryOf(3, 1_500, RAISED, PARAMS)).toBe(2_220);
-    expect(expiryOf(0, 1_050, undefined, PARAMS)).toBeUndefined();
-    expect(expiryOf(4, 1_050, undefined, PARAMS)).toBeUndefined();
+  it("can raise before the bound and cannot repeat after it", () => {
+    expect(brokenAlertRule(4, context({ alert: RAISED }))).toBeUndefined();
+    expect(brokenAlertRule(3, context({ alert: RAISED, now: 12345 }))?.refusal).toBe("ALERT_LEVEL_UNCHANGED");
   });
 
-  it("refuses a level with no step, then one not above the active alert, then a priority above the cap", () => {
-    expect(brokenAlertRule(0, "1", context())?.refusal).toBe("ALERT_LEVEL_NAMES_NO_STEP");
-    expect(brokenAlertRule(4, "1", context())?.refusal).toBe("ALERT_LEVEL_NAMES_NO_STEP");
-    expect(brokenAlertRule(2, "1", context({ alert: RAISED }))?.refusal).toBe("ALERT_NOT_ABOVE_ACTIVE");
-    expect(brokenAlertRule(1, "1", context({ alert: RAISED }))?.refusal).toBe("ALERT_NOT_ABOVE_ACTIVE");
-    expect(brokenAlertRule(3, "1", context({ alert: RAISED }))).toBeUndefined();
-    // Once the alert expired, any level goes.
-    expect(brokenAlertRule(1, "1", context({ alert: RAISED, now: 1_620 }))).toBeUndefined();
-    expect(brokenAlertRule(1, "11", context())?.refusal).toBe("PRIORITY_ABOVE_CAP");
-    expect(brokenAlertRule(1, "10", context())).toBeUndefined();
-    // The node's order: the level before the cap.
-    expect(brokenAlertRule(0, "11", context())?.refusal).toBe("ALERT_LEVEL_NAMES_NO_STEP");
+  it("checks supported levels", () => {
+    expect(brokenAlertRule(2, context())?.refusal).toBe("INVALID_ALERT_LEVEL");
   });
 
-  it("makes a follower's transfers wait the longest step among the active alerts", () => {
-    const level1: AccountAlert = { level: 1, raisedAt: 1_000, expiresAt: 1_320 };
-    expect(longestActiveStep([level1, RAISED, undefined], 1_050, PARAMS)).toBe(600);
-    expect(longestActiveStep([level1, RAISED], 1_620, PARAMS)).toBeUndefined();
-    expect(longestActiveStep([level1, { level: 1, raisedAt: 1_300, expiresAt: 1_620 }], 1_400, PARAMS)).toBe(300);
-    expect(longestActiveStep([], 1_050, PARAMS)).toBeUndefined();
+  it("uses the longest active duration", () => {
+    expect(longestActiveStep([RAISED, { level: 4, levelSetAt: 0 }])).toBe(21600);
+    expect(longestActiveStep([undefined])).toBeUndefined();
   });
 
-  it("names a level with its step", () => {
-    expect(levelText(3, PARAMS)).toBe("Level 3: 20 min");
-    expect(levelText(0, PARAMS)).toBe("Level 0");
+  it("distinguishes clearing from setting a duration", () => {
+    expect(levelText(0)).toBe("Clear alert");
+    expect(levelText(3)).toContain("2 h");
   });
 });
 
 describe("alert faults", () => {
-  const draft = { nonce: 4, priority: "1", level: 3 };
+  const draft = { nonce: 4, level: 3 };
 
   it("lists each fault once", () => {
     expect(new Set(ALERT_FAULTS.map((fault) => fault.id)).size).toBe(ALERT_FAULTS.length);
   });
 
   it("puts each fault in the draft", () => {
-    expect(applyAlertFault("spentNonce", draft, 4, undefined, PARAMS)).toEqual({ ...draft, nonce: 3 });
-    expect(applyAlertFault("nonceAhead", draft, 4, undefined, PARAMS)).toEqual({ ...draft, nonce: 5 });
-    expect(applyAlertFault("levelNoStep", draft, 4, undefined, PARAMS)).toEqual({ ...draft, level: 0 });
-    expect(applyAlertFault("notAboveActive", draft, 4, RAISED, PARAMS)).toEqual({ ...draft, level: 2 });
-    expect(applyAlertFault("priorityAboveCap", draft, 4, undefined, PARAMS)).toEqual({ ...draft, priority: "11" });
-    expect(applyAlertFault("badSignature", draft, 4, undefined, PARAMS)).toBe(draft);
+    expect(applyAlertFault("spentNonce", draft, 4, undefined)).toEqual({ ...draft, nonce: 3 });
+    expect(applyAlertFault("nonceAhead", draft, 4, undefined)).toEqual({ ...draft, nonce: 5 });
+    expect(applyAlertFault("clear", draft, 4, undefined)).toEqual({ ...draft, level: 0 });
+    expect(applyAlertFault("repeatLevel", draft, 4, RAISED)).toEqual({ ...draft, level: 3 });
+    expect(applyAlertFault("badSignature", draft, 4, undefined)).toBe(draft);
   });
 
   it("says when a fault cannot apply", () => {
     expect(alertFaultUnavailable("spentNonce", 0, undefined)).toMatch(/sent nothing yet/);
     expect(alertFaultUnavailable("spentNonce", 1, undefined)).toBeUndefined();
-    expect(alertFaultUnavailable("notAboveActive", 4, undefined)).toMatch(/Needs an active alert/);
-    expect(alertFaultUnavailable("notAboveActive", 4, RAISED)).toBeUndefined();
+    expect(alertFaultUnavailable("repeatLevel", 4, undefined)).toMatch(/Needs an active alert/);
+    expect(alertFaultUnavailable("repeatLevel", 4, RAISED)).toBeUndefined();
   });
 
   it("expects the node's refusal for each fault, in the node's order", () => {
-    const expect_ = (id: Parameters<typeof applyAlertFault>[0], alert?: AccountAlert, covered = true, poolTx = false) =>
-      expectAlertAnswer(id, applyAlertFault(id, draft, 4, alert, PARAMS), 4, context({ alert }), covered, poolTx);
+    const expect_ = (id: Parameters<typeof applyAlertFault>[0], alert?: AccountAlert, covered = true, pending = false) =>
+      expectAlertAnswer(id, applyAlertFault(id, draft, 4, alert), 4, context({ alert }), covered, pending);
     expect(expect_("truncated").refusals).toEqual(["MALFORMED_TRANSACTION"]);
     expect(expect_("badSignature").refusals).toEqual(["INVALID_SIGNATURE"]);
-    expect(expect_("spentNonce").refusals).toEqual(["NONCE_EXPIRED"]);
-    expect(expect_("nonceAhead").refusals).toEqual(["NONCE_AHEAD"]);
-    expect(expect_("levelNoStep").refusals).toEqual(["ALERT_LEVEL_NAMES_NO_STEP"]);
-    expect(expect_("notAboveActive", RAISED).refusals).toEqual(["ALERT_NOT_ABOVE_ACTIVE"]);
-    expect(expect_("priorityAboveCap").refusals).toEqual(["PRIORITY_ABOVE_CAP"]);
-    expect(expect_("none", undefined, false).refusals).toEqual(["BALANCE_NOT_COVERED"]);
+    expect(expect_("spentNonce").refusals).toEqual(["NONCE_TOO_LOW"]);
+    expect(expect_("nonceAhead").refusals).toEqual(["NONCE_TOO_HIGH"]);
+    expect(expect_("clear").refusals).toEqual(["ALERT_LEVEL_UNCHANGED"]);
+    expect(expect_("repeatLevel", RAISED).refusals).toEqual(["ALERT_LEVEL_UNCHANGED"]);
+    expect(expect_("none", undefined, false).refusals).toEqual(["INSUFFICIENT_FUNDS"]);
     expect(expect_("none")).toEqual({ accepts: true, refusals: [], text: "Accepted." });
-    expect(expect_("none", undefined, true, true)).toMatchObject({ accepts: true, refusals: ["MARGIN_NOT_MET"] });
-    // A priority of 0 raises nothing over the pool transaction it would replace.
-    const free = { ...draft, priority: "0" };
-    expect(expectAlertAnswer("none", free, 4, context({}), true, true)).toMatchObject({ accepts: false, refusals: ["MARGIN_NOT_MET"] });
+    expect(expect_("none", undefined, true, true)).toMatchObject({ accepts: true, refusals: ["REPLACEMENT_UNDERPRICED", "REPLACEMENT_NOT_ALLOWED"] });
   });
 });

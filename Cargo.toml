@@ -6,42 +6,70 @@ exclude = ["prover"]
 
 [workspace.package]
 edition = "2024"
-# The prover workspace builds these crates on the proving repo's nightly, which is rustc 1.94.
+# At or below both toolchains that build these crates: the stable one (`rust-toolchain.toml`) and
+# the proving repo's nightly the prover workspace builds them on (`prover/rust-toolchain.toml`).
 rust-version = "1.94"
 publish = false
 license = "Apache-2.0"
 
+# `prover/Cargo.toml` and the demo wallet signer's manifest repeat these two tables, since Cargo
+# shares none between workspaces. CI's `lint` job fails when they differ
+# (`.github/scripts/workspace_lints.py`).
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# Groups that are not all on by default: lifetimes hidden in a type are written (`Table<'_>`),
+# and what a later compiler will refuse is refused now.
+rust_2018_idioms = { level = "deny", priority = -1 }
+future_incompatible = { level = "deny", priority = -1 }
+# `pub` means part of the crate's API: an item nothing outside the crate can reach is `pub(crate)`.
+unreachable_pub = "deny"
 
 # Tests may unwrap (`clippy.toml`); other code returns a typed error or names the guarantee in
 # an `expect`.
 [workspace.lints.clippy]
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+cast_precision_loss = "deny"
+cast_lossless = "deny"
 unwrap_used = "deny"
+map_unwrap_or = "deny"
+# A lint is silenced with `#[expect(.., reason = "..")]`, which fails once the lint no longer
+# fires, so no suppression outlives its cause.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+uninlined_format_args = "deny"
+# Rules of `.claude/rules/code-style.md` and `.claude/rules/testing.md` that clippy can check.
+manual_let_else = "deny"
+ignore_without_reason = "deny"
+trivially_copy_pass_by_ref = "deny"
+implicit_clone = "deny"
 
 [workspace.dependencies]
+num-traits = { version = "0.2.19", default-features = false }
 blake2 = "0.10.6"
 # The verifier crates of the public proving repo, pinned to the revision the prover workspace
 # proves with (`prover/Cargo.toml`): every crate below, there and here, must use the same `rev`.
 # They build on the stable toolchain; the prover's do not.
-circuit-common = { git = "https://github.com/starkware-libs/proving", rev = "3a396f51036e91f17d694a5523bc064782dd9ddf" }
-circuit-serialize = { git = "https://github.com/starkware-libs/proving", rev = "3a396f51036e91f17d694a5523bc064782dd9ddf" }
-circuit-verifier = { git = "https://github.com/starkware-libs/proving", rev = "3a396f51036e91f17d694a5523bc064782dd9ddf" }
-circuits = { git = "https://github.com/starkware-libs/proving", rev = "3a396f51036e91f17d694a5523bc064782dd9ddf" }
-circuits-stark-verifier = { git = "https://github.com/starkware-libs/proving", rev = "3a396f51036e91f17d694a5523bc064782dd9ddf" }
-stwo = { git = "https://github.com/starkware-libs/proving", rev = "3a396f51036e91f17d694a5523bc064782dd9ddf" }
-stwo-constraint-framework = { git = "https://github.com/starkware-libs/proving", rev = "3a396f51036e91f17d694a5523bc064782dd9ddf" }
+circuit-common = { git = "https://github.com/starkware-libs/proving", rev = "27d1eff8e5cb5bc122382062a49d119fbee8e148" }
+circuit-serialize = { git = "https://github.com/starkware-libs/proving", rev = "27d1eff8e5cb5bc122382062a49d119fbee8e148" }
+circuit-verifier = { git = "https://github.com/starkware-libs/proving", rev = "27d1eff8e5cb5bc122382062a49d119fbee8e148" }
+circuits = { git = "https://github.com/starkware-libs/proving", rev = "27d1eff8e5cb5bc122382062a49d119fbee8e148" }
+circuits-stark-verifier = { git = "https://github.com/starkware-libs/proving", rev = "27d1eff8e5cb5bc122382062a49d119fbee8e148" }
+stwo = { git = "https://github.com/starkware-libs/proving", rev = "27d1eff8e5cb5bc122382062a49d119fbee8e148" }
+stwo-constraint-framework = { git = "https://github.com/starkware-libs/proving", rev = "27d1eff8e5cb5bc122382062a49d119fbee8e148" }
 # SLH-DSA (FIPS 205), one of the two signature schemes behind addresses and authorizations; the
-# other is this repository's own code in ledger_core. Pinned exactly: 0.2 is a release candidate,
-# where the stable 0.1 pulls pre-release dependencies of its own. Keys come from seeds and signing
-# is deterministic. Its PKCS#8 support is not optional, so `pkcs8` is compiled for it; nothing here
-# uses it.
+# other is this repository's own code in starknet-pq-ledger-core. Pinned exactly: 0.2 is a release
+# candidate, where the stable 0.1 pulls pre-release dependencies of its own. Keys come from seeds
+# and signing is deterministic. Its PKCS#8 support is not optional, so `pkcs8` is compiled for it;
+# nothing here uses it.
 slh-dsa = { version = "=0.2.0-rc.5", default-features = false, features = ["zeroize"] }
 proptest = "1.6.0"
 # 256-bit integers, for chain work and targets as Bitcoin computes them. Already in the tree
 # through the proving repo's verifier crates.
 ruint = { version = "1.21", default-features = false }
-# SHAKE, for the FIPS 205 known-answer tests of the generic SLH-DSA in ledger_core. Test-only.
+# SHAKE, for the FIPS 205 known-answer tests of the generic SLH-DSA in starknet-pq-ledger-core.
+# Test-only.
 sha3 = { version = "0.11", default-features = false }
 # SHA-256, for the Bitcoin-format proof of work of a merge-mined block. Already in the
 # tree through slh-dsa.
@@ -62,7 +90,8 @@ opt-level = 3
 # SLH-BLAKE2s signing computes millions of BLAKE2s compressions.
 [profile.dev.package.blake2]
 opt-level = 3
-# Both schemes' generic code is compiled where it is instantiated, in ledger_core: optimized,
-# SLH-DSA signing takes about 90 ms instead of 2 s. Debug assertions and overflow checks stay on.
-[profile.dev.package.ledger_core]
+# Both schemes' generic code is compiled where it is instantiated, in starknet-pq-ledger-core:
+# optimized, SLH-DSA signing takes about 90 ms instead of 2 s. Debug assertions and overflow checks
+# stay on.
+[profile.dev.package.starknet-pq-ledger-core]
 opt-level = 3

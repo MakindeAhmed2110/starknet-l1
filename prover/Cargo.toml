@@ -13,21 +13,41 @@ license = "Apache-2.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# Groups that are not all on by default: lifetimes hidden in a type are written (`Table<'_>`),
+# and what a later compiler will refuse is refused now.
+rust_2018_idioms = { level = "deny", priority = -1 }
+future_incompatible = { level = "deny", priority = -1 }
+# `pub` means part of the crate's API: an item nothing outside the crate can reach is `pub(crate)`.
+unreachable_pub = "deny"
 
 # Tests may unwrap (`clippy.toml`); other code returns a typed error or names the guarantee in
 # an `expect`.
 [workspace.lints.clippy]
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+cast_precision_loss = "deny"
+cast_lossless = "deny"
 unwrap_used = "deny"
+map_unwrap_or = "deny"
+# A lint is silenced with `#[expect(.., reason = "..")]`, which fails once the lint no longer
+# fires, so no suppression outlives its cause.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+uninlined_format_args = "deny"
+# Rules of `.claude/rules/code-style.md` and `.claude/rules/testing.md` that clippy can check.
+manual_let_else = "deny"
+ignore_without_reason = "deny"
+trivially_copy_pass_by_ref = "deny"
+implicit_clone = "deny"
 
 [workspace.dependencies]
-circuit_proofs = { path = "crates/circuit_proofs" }
-# Deterministic fake accounts and signed transactions: only ever a dev-dependency.
-fakes = { path = "../crates/fakes" }
-ledger_core = { path = "../crates/ledger_core" }
 # The peer protocol's constants for proofs: the stable workspace's crate, by path.
 starknet-pq-authorization-proof = { path = "../crates/starknet-pq-authorization-proof" }
+starknet-pq-circuit-proofs = { path = "crates/starknet-pq-circuit-proofs" }
 # A prover is a devnet node that does not mine: the stable workspace's node, by path.
 starknet-pq-devnet = { path = "../crates/starknet-pq-devnet" }
+starknet-pq-ledger-core = { path = "../crates/starknet-pq-ledger-core" }
 starknet-pq-net = { path = "../crates/starknet-pq-net" }
 # The peer protocol, for the node a prover runs: the stable workspace's crate, by path.
 starknet-pq-p2p = { path = "../crates/starknet-pq-p2p" }
@@ -35,22 +55,26 @@ starknet-pq-producer = { path = "../crates/starknet-pq-producer" }
 # The verifier every node has, with the proof formats and the tree's shape: the prover proves
 # what it checks.
 starknet-pq-proof-verifier = { path = "../crates/starknet-pq-proof-verifier" }
+# Deterministic fake accounts and signed transactions: only ever a dev-dependency.
+starknet-pq-test-utils = { path = "../crates/starknet-pq-test-utils" }
+# The transaction simulator, which a flow runs beside a prover: only ever a dev-dependency.
+starknet-pq-tx-simulator = { path = "../crates/starknet-pq-tx-simulator" }
 tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
 tracing = { version = "0.1.0", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 
 blake2 = "0.10.6"
+num-traits = { version = "0.2.19", default-features = false }
 
 # The public proving repo, pinned to one revision. Every crate below must use the same `rev`.
-circuit-common = { git = "https://github.com/starkware-libs/proving", rev = "3a396f51036e91f17d694a5523bc064782dd9ddf", features = ["prover"] }
-circuit-multiverifier = { git = "https://github.com/starkware-libs/proving", rev = "3a396f51036e91f17d694a5523bc064782dd9ddf" }
-circuit-prover = { git = "https://github.com/starkware-libs/proving", rev = "3a396f51036e91f17d694a5523bc064782dd9ddf" }
-circuit-serialize = { git = "https://github.com/starkware-libs/proving", rev = "3a396f51036e91f17d694a5523bc064782dd9ddf" }
-circuit-verifier = { git = "https://github.com/starkware-libs/proving", rev = "3a396f51036e91f17d694a5523bc064782dd9ddf" }
-circuits = { git = "https://github.com/starkware-libs/proving", rev = "3a396f51036e91f17d694a5523bc064782dd9ddf" }
-circuits-stark-verifier = { git = "https://github.com/starkware-libs/proving", rev = "3a396f51036e91f17d694a5523bc064782dd9ddf" }
-stwo = { git = "https://github.com/starkware-libs/proving", rev = "3a396f51036e91f17d694a5523bc064782dd9ddf" }
-stwo-constraint-framework = { git = "https://github.com/starkware-libs/proving", rev = "3a396f51036e91f17d694a5523bc064782dd9ddf" }
+circuit-common = { git = "https://github.com/starkware-libs/proving", rev = "27d1eff8e5cb5bc122382062a49d119fbee8e148", features = ["prover"] }
+circuit-prover = { git = "https://github.com/starkware-libs/proving", rev = "27d1eff8e5cb5bc122382062a49d119fbee8e148" }
+circuit-serialize = { git = "https://github.com/starkware-libs/proving", rev = "27d1eff8e5cb5bc122382062a49d119fbee8e148" }
+circuit-verifier = { git = "https://github.com/starkware-libs/proving", rev = "27d1eff8e5cb5bc122382062a49d119fbee8e148" }
+circuits = { git = "https://github.com/starkware-libs/proving", rev = "27d1eff8e5cb5bc122382062a49d119fbee8e148" }
+circuits-stark-verifier = { git = "https://github.com/starkware-libs/proving", rev = "27d1eff8e5cb5bc122382062a49d119fbee8e148" }
+stwo = { git = "https://github.com/starkware-libs/proving", rev = "27d1eff8e5cb5bc122382062a49d119fbee8e148" }
+stwo-constraint-framework = { git = "https://github.com/starkware-libs/proving", rev = "27d1eff8e5cb5bc122382062a49d119fbee8e148" }
 
 # Every test binary links the whole proving stack; without debug info for dependencies the
 # build directory stays a fraction of the size. The wildcard covers every non-member, so the
@@ -58,12 +82,13 @@ stwo-constraint-framework = { git = "https://github.com/starkware-libs/proving",
 # crates do.
 [profile.dev.package."*"]
 debug = false
-# Both signature schemes' generic code is compiled in ledger_core, where it is instantiated:
-# optimized, SLH-DSA signing takes about 90 ms instead of 2 s. See the root workspace's profile.
-[profile.dev.package.ledger_core]
+# Both signature schemes' generic code is compiled in starknet-pq-ledger-core, where it is
+# instantiated: optimized, SLH-DSA signing takes about 90 ms instead of 2 s. See the root
+# workspace's profile.
+[profile.dev.package.starknet-pq-ledger-core]
 debug = true
 opt-level = 3
-[profile.dev.package.fakes]
+[profile.dev.package.starknet-pq-test-utils]
 debug = true
 [profile.dev.package.starknet-pq-authorization-proof]
 debug = true
@@ -75,13 +100,17 @@ debug = true
 debug = true
 [profile.dev.package.starknet-pq-devnet]
 debug = true
+[profile.dev.package.starknet-pq-devnet-accounts]
+debug = true
 [profile.dev.package.starknet-pq-storage]
+debug = true
+[profile.dev.package.starknet-pq-tx-simulator]
 debug = true
 
 # The leaf circuit is built gate by gate here, about 4,000 BLAKE2s compressions per signature:
 # optimized, a test that builds a circuit runs about twice as fast, and one that proves about a
 # fifth faster.
-[profile.dev.package.circuit_proofs]
+[profile.dev.package.starknet-pq-circuit-proofs]
 opt-level = 3
 
 # Proving is slow unoptimized; the proving repo builds these at opt-level 3 in tests too.
@@ -102,8 +131,6 @@ opt-level = 3
 [profile.dev.package.circuit-verifier]
 opt-level = 3
 [profile.dev.package.circuits-stark-verifier]
-opt-level = 3
-[profile.dev.package.circuit-multiverifier]
 opt-level = 3
 # Tests and the demo generate keys and sign and verify transactions; see the root workspace's
 # profile.

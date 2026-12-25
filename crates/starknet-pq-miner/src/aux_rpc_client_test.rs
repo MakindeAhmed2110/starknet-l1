@@ -1,6 +1,6 @@
 use core::time::Duration;
-use ledger_core::{Digest, Height};
 use serde_json::json;
+use starknet_pq_ledger_core::{Digest, Height};
 use starknet_pq_pow::aux_pow::ChainId;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -38,53 +38,57 @@ impl ReceivedRequest {
 async fn stub_server(response: Vec<u8>) -> (String, JoinHandle<ReceivedRequest>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let host_and_port = listener.local_addr().unwrap().to_string();
-    let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let mut received_bytes = Vec::new();
-        let (head, body) = loop {
-            let mut chunk = [0u8; 4096];
-            let num_bytes = stream.read(&mut chunk).await.unwrap();
-            assert!(
-                num_bytes > 0,
-                "the client closed before its request was whole"
-            );
-            received_bytes.extend_from_slice(&chunk[..num_bytes]);
-            let received_text = String::from_utf8(received_bytes.clone()).unwrap();
-            let Some((head, body)) = received_text.split_once("\r\n\r\n") else {
-                continue;
-            };
-            let content_length: usize = head
-                .lines()
-                .find_map(|line| {
-                    line.to_lowercase()
-                        .strip_prefix("content-length: ")?
-                        .parse()
-                        .ok()
-                })
-                .unwrap();
-            if body.len() >= content_length {
-                break (head.to_owned(), body.to_owned());
-            }
-        };
-        // A client that stops reading an answer it refuses may close first.
-        let _ = stream.write_all(&response).await;
-        let _ = stream.shutdown().await;
-
-        let mut lines = head.lines();
-        let request_line = lines.next().unwrap().to_owned();
-        let headers = lines
-            .map(|line| {
-                let (name, value) = line.split_once(": ").unwrap();
-                (name.to_lowercase(), value.to_owned())
-            })
-            .collect();
-        ReceivedRequest {
-            request_line,
-            headers,
-            body: serde_json::from_str(&body).unwrap(),
-        }
-    });
+    let server = tokio::spawn(async move { answer_one_request(&listener, &response).await });
     (host_and_port, server)
+}
+
+/// Accepts one connection on `listener`, reads one request, writes `response` as it is and
+/// closes. Returns the request it read.
+async fn answer_one_request(listener: &TcpListener, response: &[u8]) -> ReceivedRequest {
+    let (mut stream, _) = listener.accept().await.unwrap();
+    let mut received_bytes = Vec::new();
+    let (head, body) = loop {
+        let mut chunk = [0u8; 4096];
+        let num_bytes = stream.read(&mut chunk).await.unwrap();
+        assert!(
+            num_bytes > 0,
+            "the client closed before its request was whole"
+        );
+        received_bytes.extend_from_slice(&chunk[..num_bytes]);
+        let received_text = String::from_utf8(received_bytes.clone()).unwrap();
+        let Some((head, body)) = received_text.split_once("\r\n\r\n") else {
+            continue;
+        };
+        let content_length: usize = head
+            .lines()
+            .find_map(|line| {
+                line.to_lowercase()
+                    .strip_prefix("content-length: ")?
+                    .parse()
+                    .ok()
+            })
+            .unwrap();
+        if body.len() >= content_length {
+            break (head.to_owned(), body.to_owned());
+        }
+    };
+    // A client that stops reading an answer it refuses may close first.
+    let _ = stream.write_all(response).await;
+    let _ = stream.shutdown().await;
+
+    let mut lines = head.lines();
+    let request_line = lines.next().unwrap().to_owned();
+    let headers = lines
+        .map(|line| {
+            let (name, value) = line.split_once(": ").unwrap();
+            (name.to_lowercase(), value.to_owned())
+        })
+        .collect();
+    ReceivedRequest {
+        request_line,
+        headers,
+        body: serde_json::from_str(&body).unwrap(),
+    }
 }
 
 /// An HTTP response with `status_line` (`200 OK`) and `body`.
@@ -136,24 +140,26 @@ fn aux_block_answer() -> Value {
 
 /// How long a test waits on a socket. An exchange with the stub takes milliseconds; a test
 /// that waits this long fails and says what it waited for, where it would hang.
-const SOCKET_DEADLINE: Duration = Duration::from_secs(30);
+const SOCKET_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// What `exchange` gives, within [`SOCKET_DEADLINE`].
-async fn within_deadline<T>(waited_for: &str, exchange: impl Future<Output = T>) -> T {
-    tokio::time::timeout(SOCKET_DEADLINE, exchange)
+/// What `exchange` gives, within [`SOCKET_TIMEOUT`].
+async fn within_socket_timeout<T>(waited_for: &str, exchange: impl Future<Output = T>) -> T {
+    tokio::time::timeout(SOCKET_TIMEOUT, exchange)
         .await
-        .unwrap_or_else(|_| panic!("{waited_for} did not finish within {SOCKET_DEADLINE:?}"))
+        .unwrap_or_else(|_| panic!("{waited_for} did not finish within {SOCKET_TIMEOUT:?}"))
 }
 
 /// The request the stub `server` read.
 async fn request_read_by(server: JoinHandle<ReceivedRequest>) -> ReceivedRequest {
-    within_deadline("the stub server", server).await.unwrap()
+    within_socket_timeout("the stub server", server)
+        .await
+        .unwrap()
 }
 
 /// What `create_aux_block` returns when the stub answers with `response`.
 async fn create_against(response: Vec<u8>) -> Result<AuxBlock, AuxRpcError> {
     let (host_and_port, server) = stub_server(response).await;
-    let result = within_deadline(
+    let result = within_socket_timeout(
         "the call",
         client(&host_and_port).create_aux_block(&reward_address()),
     )
@@ -165,7 +171,7 @@ async fn create_against(response: Vec<u8>) -> Result<AuxBlock, AuxRpcError> {
 /// What `submit_aux_block` returns when the stub answers with `response`.
 async fn submit_against(response: Vec<u8>) -> Result<bool, AuxRpcError> {
     let (host_and_port, server) = stub_server(response).await;
-    let result = within_deadline(
+    let result = within_socket_timeout(
         "the call",
         client(&host_and_port).submit_aux_block(&block_hash(), &[0x01, 0xab, 0xff]),
     )
@@ -177,7 +183,7 @@ async fn submit_against(response: Vec<u8>) -> Result<bool, AuxRpcError> {
 #[tokio::test]
 async fn create_aux_block_sends_the_call_and_parses_the_answer() {
     let (host_and_port, server) = stub_server(result_response(&aux_block_answer())).await;
-    let aux_block = within_deadline(
+    let aux_block = within_socket_timeout(
         "the call",
         client(&host_and_port).create_aux_block(&reward_address()),
     )
@@ -226,7 +232,7 @@ async fn create_aux_block_sends_the_call_and_parses_the_answer() {
 async fn submit_aux_block_sends_the_call_and_returns_the_producers_verdict() {
     for verdict in [true, false] {
         let (host_and_port, server) = stub_server(result_response(&json!(verdict))).await;
-        let accepted = within_deadline(
+        let accepted = within_socket_timeout(
             "the call",
             client(&host_and_port).submit_aux_block(&block_hash(), &[0x01, 0xab, 0xff]),
         )
@@ -255,7 +261,7 @@ async fn submit_aux_block_sends_the_call_and_returns_the_producers_verdict() {
 async fn a_client_without_credentials_sends_no_authorization_and_the_urls_path_is_used() {
     let (host_and_port, server) = stub_server(result_response(&json!(true))).await;
     let endpoint = AuxRpcEndpoint::from_url(&format!("http://{host_and_port}/mining?x=1")).unwrap();
-    let accepted = within_deadline(
+    let accepted = within_socket_timeout(
         "the call",
         AuxRpcClient::new(endpoint, None).submit_aux_block(&block_hash(), &[]),
     )
@@ -265,6 +271,54 @@ async fn a_client_without_credentials_sends_no_authorization_and_the_urls_path_i
     assert_eq!(request.request_line, "POST /mining?x=1 HTTP/1.1");
     assert_eq!(request.header("authorization"), None);
     assert_eq!(request.body["params"], json!([HASH_HEX, ""]));
+}
+
+/// A client given a cookie file sends nothing while the file is not there, and reads it again
+/// for every call, as a producer writes a new cookie at every start.
+#[tokio::test]
+async fn a_client_reads_its_cookie_file_before_every_call() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint =
+        AuxRpcEndpoint::from_url(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let cookie_path = directory.path().join(".cookie");
+    let client = AuxRpcClient::with_cookie_file(endpoint, cookie_path.clone());
+    let block_hash = block_hash();
+    // The stub answers two requests, one after the other: a request of the first call would
+    // be the first it reads.
+    let server = tokio::spawn(async move {
+        let answer = result_response(&json!(true));
+        let first = answer_one_request(&listener, &answer).await;
+        let second = answer_one_request(&listener, &answer).await;
+        [first, second]
+    });
+
+    let no_cookie = within_socket_timeout("the call", client.submit_aux_block(&block_hash, &[]));
+    assert_eq!(
+        no_cookie.await,
+        Err(AuxRpcError::CookieFile(CookieFileError::Io(
+            io::ErrorKind::NotFound
+        )))
+    );
+    for password in ["one", "two"] {
+        std::fs::write(&cookie_path, format!("__cookie__:{password}")).unwrap();
+        let accepted =
+            within_socket_timeout("the call", client.submit_aux_block(&block_hash, &[])).await;
+        assert_eq!(accepted, Ok(true), "{password}");
+    }
+
+    let [first, second] = within_socket_timeout("the stub server", server)
+        .await
+        .unwrap();
+    // `__cookie__:one` and `__cookie__:two` in base64.
+    assert_eq!(
+        first.header("authorization"),
+        Some("Basic X19jb29raWVfXzpvbmU=")
+    );
+    assert_eq!(
+        second.header("authorization"),
+        Some("Basic X19jb29raWVfXzp0d28=")
+    );
 }
 
 #[tokio::test]
@@ -415,7 +469,7 @@ async fn a_result_of_the_wrong_type_is_refused() {
 async fn the_longest_answer_is_read_and_one_byte_more_is_refused() {
     let whole = json!({"jsonrpc": "2.0", "id": 1, "result": true}).to_string();
     // JSON may end in whitespace, so padding keeps the answer valid.
-    let longest = format!("{whole:<width$}", width = MAX_RESPONSE_BYTES);
+    let longest = format!("{whole:<MAX_RESPONSE_BYTES$}");
     assert_eq!(longest.len(), 16_384);
     assert_eq!(
         submit_against(http_response("200 OK", &longest)).await,
@@ -487,7 +541,7 @@ async fn a_producer_that_does_not_listen_is_a_transport_failure() {
     let host_and_port = listener.local_addr().unwrap().to_string();
     drop(listener);
     assert_eq!(
-        within_deadline(
+        within_socket_timeout(
             "the call",
             client(&host_and_port).create_aux_block(&reward_address())
         )

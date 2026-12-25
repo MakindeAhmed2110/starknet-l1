@@ -29,67 +29,73 @@ fn accepts(auth: &MiningAuth, user_colon_password: &[u8]) -> bool {
 }
 
 #[test]
-fn no_mining_flag_is_no_port() {
+fn a_node_with_a_data_directory_serves_the_mining_calls_on_localhost_with_no_flag() {
+    // In memory there is nowhere for the cookie file: no port unless a flag says how.
     assert_eq!(MiningFlags::default().into_config(None), Ok(None));
-    assert_eq!(
-        MiningFlags::default().into_config(Some(Path::new("/var/lib/spq"))),
-        Ok(None)
-    );
+    let config = MiningFlags::default()
+        .into_config(Some(Path::new("/var/lib/spq")))
+        .unwrap()
+        .unwrap();
+    assert_eq!(config.listen, DEFAULT_MINING_LISTEN);
+    assert_eq!(config.listen, "127.0.0.1:9550".parse().unwrap());
+    assert!(config.listen.ip().is_loopback());
+    // Behind the cookie file the data directory holds.
+    assert!(config.auth);
+    assert_eq!(config.user_password, None);
+    assert!(config.salted_hashes.is_empty());
+    assert_eq!(config.cookie_file, None);
+    assert_eq!(config.target_name, TargetName::default());
 }
 
 #[test]
-fn every_other_mining_flag_needs_the_listen_address() {
-    let without_listen = [
-        (
-            MiningFlags {
-                user: Some("pool".to_string()),
-                password: Some(MiningPassword::new("s3cret")),
-                ..MiningFlags::default()
-            },
-            "--mining-user",
-        ),
-        (
-            MiningFlags {
-                password: Some(MiningPassword::new("s3cret")),
-                ..MiningFlags::default()
-            },
-            "--mining-password",
-        ),
-        (
-            MiningFlags {
-                salted_hashes: vec![POOL_SALTED.to_string()],
-                ..MiningFlags::default()
-            },
-            "--mining-auth",
-        ),
-        (
-            MiningFlags {
-                cookie_file: Some(PathBuf::from("/tmp/cookie")),
-                ..MiningFlags::default()
-            },
-            "--mining-cookie-file",
-        ),
-        (
-            MiningFlags {
-                no_auth: true,
-                ..MiningFlags::default()
-            },
-            "--mining-no-auth",
-        ),
-        (
-            MiningFlags {
-                target_name: Some("_target".to_string()),
-                ..MiningFlags::default()
-            },
-            "--mining-target-name",
-        ),
+fn every_other_mining_flag_applies_to_the_default_port() {
+    let flags_alone = [
+        MiningFlags {
+            user: Some("pool".to_string()),
+            password: Some(MiningPassword::new("s3cret")),
+            ..MiningFlags::default()
+        },
+        MiningFlags {
+            salted_hashes: vec![POOL_SALTED.to_string()],
+            ..MiningFlags::default()
+        },
+        MiningFlags {
+            cookie_file: Some(PathBuf::from("/tmp/cookie")),
+            ..MiningFlags::default()
+        },
+        MiningFlags {
+            no_auth: true,
+            ..MiningFlags::default()
+        },
+        MiningFlags {
+            target_name: Some("_target".to_string()),
+            salted_hashes: vec![POOL_SALTED.to_string()],
+            ..MiningFlags::default()
+        },
     ];
-    for (flags, flag) in without_listen {
-        assert_eq!(
-            flags.into_config(Some(Path::new("/var/lib/spq"))),
-            Err(MiningFlagsError::WithoutListen { flag })
-        );
+    for flags in flags_alone {
+        // Without a data directory too: each flag says how the port is called.
+        let config = flags.into_config(None).unwrap().unwrap();
+        assert_eq!(config.listen, DEFAULT_MINING_LISTEN, "{config:?}");
     }
+    // A password alone is still no credential.
+    assert_eq!(
+        MiningFlags {
+            password: Some(MiningPassword::new("s3cret")),
+            ..MiningFlags::default()
+        }
+        .into_config(Some(Path::new("/var/lib/spq"))),
+        Err(MiningFlagsError::PasswordWithoutUser)
+    );
+    // The target's name alone, in memory, leaves no credential and no place for a cookie.
+    assert_eq!(
+        MiningFlags {
+            target_name: Some("_target".to_string()),
+            ..MiningFlags::default()
+        }
+        .into_config(None),
+        Err(MiningFlagsError::NoCredential)
+    );
 }
 
 #[test]

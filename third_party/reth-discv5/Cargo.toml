@@ -27,6 +27,7 @@ tracing = { version = "0.1.0", default-features = false, features = ["attributes
 thiserror = { version = "2.0.20", default-features = false }
 itertools = { version = "0.14", default-features = false, features = ["use_alloc"] }
 metrics = "0.24.0"
+num-traits = { workspace = true }
 
 [dev-dependencies]
 tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros"] }

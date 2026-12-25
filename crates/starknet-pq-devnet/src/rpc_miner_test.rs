@@ -13,7 +13,7 @@ use super::*;
 use crate::rpc_miner_config::RpcMinerCredential;
 
 /// How long a test waits for the miner before it fails.
-const DEADLINE: Duration = Duration::from_secs(30);
+const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// `__cookie__:ab12` in base64.
 const COOKIE_AUTHORIZATION: &str = "Basic X19jb29raWVfXzphYjEy";
 
@@ -140,7 +140,7 @@ fn header_of(head: &str, name: &str) -> Option<String> {
 
 /// The value `condition` gives, once it gives one.
 async fn eventually<T>(waited_for: &str, condition: impl Fn() -> Option<T>) -> T {
-    tokio::time::timeout(DEADLINE, async {
+    tokio::time::timeout(TEST_TIMEOUT, async {
         loop {
             if let Some(value) = condition() {
                 return value;
@@ -149,7 +149,7 @@ async fn eventually<T>(waited_for: &str, condition: impl Fn() -> Option<T>) -> T
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("{waited_for}: not within {DEADLINE:?}"))
+    .unwrap_or_else(|_| panic!("{waited_for}: not within {TEST_TIMEOUT:?}"))
 }
 
 #[tokio::test]
@@ -205,22 +205,29 @@ async fn a_miner_without_a_credential_sends_none() {
     assert_eq!(first_call.authorization, None);
 }
 
+/// A miner may start before its producer writes the cookie: it fails its polls until the file
+/// is there, and then asks for work with it.
 #[tokio::test]
-async fn a_cookie_file_that_is_not_there_starts_no_miner() {
+async fn a_miner_started_before_its_cookie_file_asks_for_work_once_it_is_written() {
     let producer = StubProducer::start(CompactTarget::HARDEST).await;
     let directory = tempfile::tempdir().unwrap();
-    let credential = RpcMinerCredential::CookieFile(directory.path().join("no-cookie"));
-    let Err(error) = RpcMiner::launch(producer.config(credential)) else {
-        panic!("a miner started");
-    };
-    assert!(
-        matches!(
-            error,
-            RpcMinerError::CookieFile(CookieFileError::Io(io::ErrorKind::NotFound))
-        ),
-        "{error}"
-    );
+    let cookie_path = directory.path().join(".cookie");
+    let credential = RpcMinerCredential::CookieFile(cookie_path.clone());
+    let miner = RpcMiner::launch(producer.config(credential)).unwrap();
+
+    eventually("a failed poll", || {
+        (miner.status().polls_failed >= 1).then_some(())
+    })
+    .await;
     assert_eq!(producer.calls(), []);
+
+    std::fs::write(&cookie_path, "__cookie__:ab12").unwrap();
+    let first_call = eventually("a call for work", || producer.calls().first().cloned()).await;
+    assert_eq!(first_call.method, "createauxblock");
+    assert_eq!(
+        first_call.authorization.as_deref(),
+        Some(COOKIE_AUTHORIZATION)
+    );
 }
 
 #[tokio::test]
@@ -347,7 +354,7 @@ async fn a_run_with_a_metrics_address_answers_scrapes_with_its_figures() {
     let producer = StubProducer::start(CompactTarget::EASIEST).await;
     let mut config = producer.config(RpcMinerCredential::None);
     config.metrics_listen = Some(SocketAddr::from(([127, 0, 0, 1], 0)));
-    config.run_for = Some(DEADLINE);
+    config.run_for = Some(TEST_TIMEOUT);
     let out = SharedOut::default();
     let mut run_out = out.clone();
     let running = tokio::spawn(async move { run(config, &mut run_out).await });
@@ -360,7 +367,7 @@ async fn a_run_with_a_metrics_address_answers_scrapes_with_its_figures() {
     .await;
     let accepted = "spq_miner_proofs_total{outcome=\"accepted\"}";
     // Scraped again until the producer accepted a proof: then the counts have moved.
-    let answer = tokio::time::timeout(DEADLINE, async {
+    let answer = tokio::time::timeout(TEST_TIMEOUT, async {
         loop {
             let answer = scrape(&metrics_addr).await;
             if sample_value(&answer, accepted) >= 1 {
@@ -398,12 +405,7 @@ async fn a_run_with_a_metrics_address_answers_scrapes_with_its_figures() {
 async fn a_run_whose_metrics_address_is_taken_starts_nothing() {
     let producer = StubProducer::start(CompactTarget::HARDEST).await;
     let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    // A cookie file that is not there: a miner launched before the bind would fail on it
-    // first, so the error tells the order.
-    let directory = tempfile::tempdir().unwrap();
-    let mut config = producer.config(RpcMinerCredential::CookieFile(
-        directory.path().join("no-cookie"),
-    ));
+    let mut config = producer.config(RpcMinerCredential::None);
     config.metrics_listen = Some(taken.local_addr().unwrap());
     let mut out = Vec::new();
 
@@ -458,10 +460,6 @@ fn a_status_line_names_every_figure() {
 
 #[test]
 fn errors_display_their_cause() {
-    assert_eq!(
-        RpcMinerError::CookieFile(CookieFileError::NoColon).to_string(),
-        "the cookie file is not `user:password`"
-    );
     assert_eq!(
         RpcMinerError::FetcherStopped("task 7 panicked".to_owned()).to_string(),
         "the task that fetches work stopped: task 7 panicked"

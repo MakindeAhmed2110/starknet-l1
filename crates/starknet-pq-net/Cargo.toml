@@ -11,7 +11,7 @@ description = "Starknet L1 networking: one TCP connection per peer, the connecti
 workspace = true
 
 [dependencies]
-ledger_core = { path = "../ledger_core" }
+starknet-pq-ledger-core = { path = "../starknet-pq-ledger-core" }
 starknet-pq-authorization-proof = { path = "../starknet-pq-authorization-proof" }
 starknet-pq-p2p = { path = "../starknet-pq-p2p" }
 starknet-pq-pow = { path = "../starknet-pq-pow" }

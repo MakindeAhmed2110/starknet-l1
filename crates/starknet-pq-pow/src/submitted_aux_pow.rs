@@ -24,7 +24,7 @@
 
 use core::fmt;
 
-use ledger_core::{BoundedVec, DecodeError, Reader};
+use starknet_pq_ledger_core::{BoundedVec, DecodeError, Reader};
 
 use crate::aux_pow::{
     AuxPow, BITCOIN_HEADER_BYTES, CoinbaseError, CoinbaseTx, CompactSizeError,
@@ -204,14 +204,14 @@ fn skip_bytes_with_length(reader: &mut Reader<'_>) -> Result<(), SubmittedAuxPow
 
 /// Reads a Merkle branch: a `CompactSize` count, then that many hashes. A count over `MAX` is
 /// refused with `too_long` before anything is allocated.
-fn read_branch<const MAX: usize>(
+fn read_branch<const MAX: u16>(
     reader: &mut Reader<'_>,
     too_long: SubmittedAuxPowError,
 ) -> Result<BoundedVec<Sha256dHash, MAX>, SubmittedAuxPowError> {
     let num_hashes = read_compact_size(reader)?;
     let num_hashes = usize::try_from(num_hashes)
         .ok()
-        .filter(|num_hashes| *num_hashes <= MAX)
+        .filter(|num_hashes| *num_hashes <= usize::from(MAX))
         .ok_or(too_long)?;
     let mut hashes = Vec::with_capacity(num_hashes);
     for _ in 0..num_hashes {

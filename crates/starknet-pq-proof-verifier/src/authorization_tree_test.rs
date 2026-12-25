@@ -1,9 +1,14 @@
 //! The tree's shape, and the root output's exact preimages.
 
+#![expect(
+    clippy::disallowed_types,
+    reason = "checks a fold's output against BLAKE2s itself"
+)]
+
 use std::cell::{Cell, RefCell};
 
 use blake2::{Blake2s256, Digest as _};
-use ledger_core::{Digest, KeyHash, TxHash};
+use starknet_pq_ledger_core::{Digest, KeyHash, TxHash};
 
 use crate::authorization_tree::{
     NodeOutput, TreeBuilder, TreeHashes, fold_output, leaves, reduce, root_output,
@@ -258,7 +263,7 @@ fn test_root_output_folds_leaf_list_hashes_under_the_circuit_hashes() {
         leaf_fold_circuit_hash: [0x1f; 32],
         fold_circuit_hash: [0xf0; 32],
     };
-    let [a, b, c] = [1, 2, 3].map(entry);
+    let [entry_1, entry_2, entry_3] = [1, 2, 3].map(entry);
     let leaf = |entries: &[AuthorizationEntry]| NodeOutput {
         circuit_hash: [0x1e; 32],
         output: authorization_list_hash(entries).0,
@@ -271,21 +276,22 @@ fn test_root_output_folds_leaf_list_hashes_under_the_circuit_hashes() {
         circuit_hash: [0xf0; 32],
         output: fold_output(left, right),
     };
-    // Two leaves, [a, b] and [c, c], under one leaf fold, which the root folds with itself.
-    let pair = leaf_fold(&leaf(&[a, b]), &leaf(&[c, c]));
+    // Two leaves, [entry_1, entry_2] and [entry_3, entry_3], under one leaf fold, which the root
+    // folds with itself.
+    let pair = leaf_fold(&leaf(&[entry_1, entry_2]), &leaf(&[entry_3, entry_3]));
     assert_eq!(
-        root_output(&[a, b, c], &hashes),
+        root_output(&[entry_1, entry_2, entry_3], &hashes),
         Digest(fold(&pair, &pair).output)
     );
     // A list that fills the last leaf with the same repeat has the same root.
     assert_eq!(
-        root_output(&[a, b, c, c], &hashes),
-        root_output(&[a, b, c], &hashes)
+        root_output(&[entry_1, entry_2, entry_3, entry_3], &hashes),
+        root_output(&[entry_1, entry_2, entry_3], &hashes)
     );
     // A single leaf is folded with itself by the leaf fold, and that by the fold.
-    let only_pair = leaf_fold(&leaf(&[a, a]), &leaf(&[a, a]));
+    let only_pair = leaf_fold(&leaf(&[entry_1, entry_1]), &leaf(&[entry_1, entry_1]));
     assert_eq!(
-        root_output(&[a], &hashes),
+        root_output(&[entry_1], &hashes),
         Digest(fold(&only_pair, &only_pair).output)
     );
     // Three leaves of one entry: the third is folded with itself by the leaf fold, and the root
@@ -295,11 +301,11 @@ fn test_root_output_folds_leaf_list_hashes_under_the_circuit_hashes() {
         ..hashes
     };
     assert_eq!(
-        root_output(&[a, b, c], &one_per_leaf),
+        root_output(&[entry_1, entry_2, entry_3], &one_per_leaf),
         Digest(
             fold(
-                &leaf_fold(&leaf(&[a]), &leaf(&[b])),
-                &leaf_fold(&leaf(&[c]), &leaf(&[c]))
+                &leaf_fold(&leaf(&[entry_1]), &leaf(&[entry_2])),
+                &leaf_fold(&leaf(&[entry_3]), &leaf(&[entry_3]))
             )
             .output
         )
@@ -310,7 +316,10 @@ fn test_root_output_folds_leaf_list_hashes_under_the_circuit_hashes() {
         leaf_fold_circuit_hash: [0xf0; 32],
         ..hashes
     };
-    assert!(root_output(&[a, b, c], &other_leaf_fold) != root_output(&[a, b, c], &hashes));
+    assert!(
+        root_output(&[entry_1, entry_2, entry_3], &other_leaf_fold)
+            != root_output(&[entry_1, entry_2, entry_3], &hashes)
+    );
 }
 
 /// The tree `reduce` builds over leaves `0..num_leaves`, written with each leaf fold as
@@ -372,7 +381,7 @@ fn node(circuit_hash_byte: u8, output_byte: u8) -> NodeOutput {
 
 fn entry(byte: u8) -> AuthorizationEntry {
     AuthorizationEntry {
-        tx_id: TxHash(Digest([byte; 32])),
+        tx_hash: TxHash(Digest([byte; 32])),
         key_hash: KeyHash(Digest([byte + 0x80; 32])),
     }
 }

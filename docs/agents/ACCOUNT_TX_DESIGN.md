@@ -2,94 +2,289 @@
 
 This document describes how the node authorizes account actions, queues delayed transfers
 and applies policy changes. [WORKING_DESIGN.md](WORKING_DESIGN.md) describes the wider
-protocol. Part 5 records the current formats and test cases. Rules marked **(open)** follow
-the recommendations in part 7.
+protocol. Part 5 records the implementation checks.
 
 ## Part 1. The model
 
-**Roles.**
+### Triplet encoding
 
-| Role | What it is | Signs |
-|---|---|---|
-| Owner | The account's own keys, at their threshold | Transfers and config changes |
-| Guardian | An account the owner names in its config. Optional | Co-signs transfers and config changes. Alone, only a recovery, if the owner enabled it |
-| Watchtower | An account on the network's whitelist that the owner names in its config | Nothing of the account's. It raises its own alert |
+The node uses `starknet_pq_ledger_core::AccountPolicy`. Each transfer or policy change
+selects one row of the corresponding list in the policy in force at execution.
+The signed index fixes the guardian requirement, owner count and base delay.
 
-The code calls the account policy its **config** or **definition**.
+A triplet occupies three bytes in order. The first byte says whether a
+guardian must sign (0 or 1). The second is the exact number of distinct
+owner keys required, from 0 through 12. Only a guardian can authorize an
+action with zero owner signatures. The third byte is the base delay tag.
+For example, `00 01 00` requires one owner and no delay, and `01 00 03`
+requires the guardian alone and a two-hour delay.
 
-**Address and initial config.** For an address with no row in `account_configs`, the address
-itself is the only authorized key hash. The threshold is one, the transfer and owner delays
-are zero, recovery is off, and there are no guardians or watchtowers. This rule applies to
-both the sender and any guardian it names. Rotating keys changes who may sign while the
-address stays fixed.
+An account has at most twelve logical keys. Each supplies at most one
+signature. Every threshold must fit the account's own key count.
 
-A funded account can pay at nonce zero. It can also start with an owner-signed config change,
-for example to install a guardian. The initial owner delay is zero, so the change is due at
-its request. A later action in the same block already uses the new config. A first payment
-leaves the initial config in force, so the owner can still install a policy at a later nonce.
+| Delay tag | Duration |
+|---|---|
+| 0 | Immediate |
+| 1, 2 | 10, 30 minutes |
+| 3, 4 | 2, 6 hours |
+| 5, 6, 7 | 1, 2, 4 days |
+| 8, 9, 10, 11 | 1, 2, 4, 8 weeks |
 
-**One kind of transaction, three actions.** A **transfer**, a **config change** or an **alert**, with a
-sender and the sender's next nonce.
+Transfers permit tags 0 through 8. Policy changes permit all twelve.
+`WatcherAlert` accepts tags 3 through 9 for positive durations and 0 to clear.
+Unknown tags fail decoding. All deadlines use exact Unix seconds.
 
-Every signer signs the hash of the body, including the **signer set**.
+A `TripletIndex` encodes a position from 0 through 5 in one byte.
+The account policy determines which positions exist, whether a required
+guardian is present and whether there are enough keys.
 
-| Signer set | Signatures | Strength |
-|---|---|---|
-| `both` | The owner's keys at their threshold, and the guardian's at its own | 3 |
-| `owner` | The owner's keys at their threshold | 2 |
-| `guardian` | The guardian's keys at its own threshold | 1 |
+### Persistent watcher alerts
 
-**Three delays per account**, fields of its config:
+The configurable policy uses `WatcherAlert`. An idle watcher has no level
+or timestamp. Once the sender has watcher authority, a strict increase
+takes effect immediately. To lower or clear the level, the block timestamp
+must reach the time the current level was set plus its duration, in exact
+seconds. The transition rejects an early decrease and any unchanged
+level, including a clear while idle.
 
-| Delay | Applies to | Bounds, for an account with a guardian |
-|---|---|---|
-| `transfer_delay` | A transfer; a config change signed by `both` | `MIN_TRANSFER_DELAY` to `MAX_TRANSFER_DELAY` |
-| `owner_delay` | A config change signed by `owner` | At least `transfer_delay`, at most `MAX_OWNER_DELAY`. Default 30 days |
-| `recovery_delay` | A config change signed by `guardian` | "never", which turns recovery off, or at least `owner_delay` and at most `MAX_RECOVERY_DELAY`. Default 60 days |
+Every positive change starts a new wait. A clear removes the timestamp.
+For example, raising a two-hour alert to six hours at 11:00 allows a
+decrease from 17:00. A decrease to two hours at 17:00 permits a clear
+from 19:00. Without another transaction the alert stays at two hours.
 
-**What each signer set may do**, for an account with a guardian:
+Disabling the watcher role preserves the alert and its timestamp. The
+watcher must re-enable the role before it can lower or clear the alert.
+Followers may remove the watcher through a policy change with the usual wait.
 
-| Action | `owner` | `both` | `guardian` |
-|---|---|---|---|
-| Transfer | Invalid | Valid; waits `transfer_delay`, longer under an alert | Invalid |
-| Config change | Valid; due after `owner_delay` | Valid; due after `transfer_delay` | Valid if recovery is on; due after `recovery_delay`; changes the owner's key hashes and threshold only (6.2) |
-| Alert | Valid: the sender's own keys | Invalid | Invalid |
+After the release phase, transactions execute in block order. An alert
+affects subsequent requests in the block. It cannot reverse an earlier
+payment or a policy change already in force.
 
-An account with no guardian has one signer set, `owner`, for everything (6.1).
+### Watcher history
 
-**Times.** Every time is a block's timestamp, in seconds.
+The node stores a `WatcherState` per watcher address in `watcher_history`.
+Each row contains the current alert and a `WatcherHistory` of strict increases.
+A policy read uses these histories to resolve a `PendingPolicyChange`.
+Disconnect restores the previous row from block undo.
 
-- **Boundaries.** Something due at `T` is in force in every block stamped `T` or later. An alert that expires
-  at `T` is active only in blocks stamped before `T`. Every rule is tested at `T - 1` and at `T`.
-- **The grid.** `due(t, d)` is `t` when the delay `d` is zero, and otherwise `t + d` rounded up to a multiple
-  of `TIME_GRID`. Every time at which something becomes due is a `due`: a transfer's release time (at its
-  request and at each reschedule), the time a pending config change is due, the expiry of an alert, the end
-  of the spacing between two changes (3.4). Every `due` fits a `u64`: a block's timestamp is at most
-  `MAX_BLOCK_TIMESTAMP`, two of the longest delay (365 days) below `u64::MAX`, and a header stamped later is
-  invalid (`WORKING_DESIGN.md`, 6.3), while a delay and the grid are each at most 365 days.
-- **What the grid gives.** On one parent state, what a block holds and what its header commits to (the valid
-  transactions, the outcomes of the release phase, `gas`, `release_commitment`) is the same for every
-  timestamp of one grid cell: the times from one multiple of `TIME_GRID` up to the next, the first included.
-  A producer therefore reuses a template inside a cell (4.5). The one due time off the grid is that of a
-  change with a delay of zero, at its own request, which its own block and every later one have reached.
-- **What it does not give.** The state a block's own requests write is not the same across a cell: a request
-  stores its block's timestamp, and its due time is rounded from it. With a grid of 60 and a delay of 7,200,
-  a request at `T` on the grid is due at `T + 7,200`, and one at `T + 1` at `T + 7,260`. So no state computed
-  at one timestamp is ever used for a block with another (4.5).
+Start with the inclusion timestamp plus the larger of the base delay and
+the longest watcher duration at inclusion. A replacement takes a fresh
+snapshot. Zero takes effect immediately. For positive waits, merge increases
+from the authorizing policy's watchers in chronological order. Include
+the request timestamp and stop at the time being evaluated. Ignore any
+increase at or after the running deadline. Each earlier increase can extend
+the deadline to the request timestamp plus the new duration.
 
-**Network parameters.** The node checks `DelayParams` when it builds the network configuration.
-Devnets can use shorter delays than production.
+For example, a request at 10:00 is due at 10:30. A raise to two hours at
+10:20 pushes it to noon. A second watcher raising to six hours at 11:30
+pushes it to 16:00. A raise at 16:00 cannot revive the request. Same-second
+raises commute because only the largest eligible extension matters.
+A watcher cannot lower a raise until its duration has elapsed, by which
+time the extension it imposed on an earlier request has also elapsed.
 
-| Parameter | Production value | Refused unless |
-|---|---|---|
-| `MIN_TRANSFER_DELAY` | 30 minutes | At least 1 and at most `MAX_TRANSFER_DELAY` |
-| `MAX_TRANSFER_DELAY` | 2 days | At most `MAX_OWNER_DELAY` |
-| `MAX_OWNER_DELAY`, `MAX_RECOVERY_DELAY` | 365 days | `MAX_OWNER_DELAY` at most `MAX_RECOVERY_DELAY`, which is at most 365 days: one constant of the code (`MAX_DELAY_BOUND_SECONDS`) |
-| `TIME_GRID` | 60 seconds | At least 1 and at most `MIN_TRANSFER_DELAY` |
-| The alert steps (6.3) | 6 hours, 1 day, 7 days | At most 3 steps, the ones an alert's level can name, each at least 1, increasing, the longest at most 365 days (`MAX_DELAY_BOUND_SECONDS`). The longest is the requirements' `MAX_DELAY_PERIOD`, the most an alert holds a transfer, and may exceed `MAX_TRANSFER_DELAY` |
-| The whitelist of watchtowers (6.3) | A list of addresses | |
-| `MAX_CONFIG_CHANGE_TIP`, `MAX_ALERT_TIP` (6.4) | Open (question 15) | |
-| `block_release_gas_limit` (4.2) | `block_gas_limit` | At least the weight of the heaviest transfer |
+`pending_deadline` includes eligible raises even before the initial deadline.
+It skips histories once two weeks have elapsed since the request or when the
+initial wait is zero or at least two weeks.
+
+Only a strict increase prunes entries older than 14 days, retaining the
+exact cutoff, and appends the new entry. Lowering and clearing leave the
+history intact. The encoding uses a one-byte count followed by up to 175
+increases, each an eight-byte little-endian timestamp and a one-byte level.
+The history alone takes at most 1,576 bytes. A policy naming six watchers
+can require examining up to 1,050 increases.
+
+The stored value starts with a one-byte presence flag for the current
+alert. A present alert adds its eight-byte little-endian timestamp and
+one-byte level. The history follows, for a maximum of 1,586 bytes in total.
+A current level must match the last raise or be lower and set no earlier
+than that raise allowed. Clearing a level keeps the history. A watcher
+that has never raised an alert has no row.
+
+A run of `k` increases between decreases or clears reaches at least the
+`k`th positive level. That level must last at least `2 × k` hours before
+a decrease or clear. Completed runs consume disjoint intervals, so at most
+168 increases in completed runs fit in 336 hours. The last run adds at
+most seven.
+
+### Complete account policy
+
+An account that publishes alerts is a watcher. `AccountPolicy` checks the full proposal.
+Encode these fields in order, up to 1,073 bytes. Each list starts with a
+one-byte count. Each optional field starts with 0 for absent or 1 followed
+by its value.
+
+| Field | Rule |
+|---|---|
+| Logical keys | 1–12 in increasing order of first slot. No public key and scheme pair may occur twice, even in later slots. |
+| Transfer triplets | 1–6 in configured order, each delay at most one week. |
+| ChangePolicy triplets | 1–6 in configured order, with any valid delay. |
+| Guardian | Optional address. Required if any triplet calls for a guardian. |
+| Watchers | Up to six distinct addresses in increasing order. |
+| Threshold as guardian | Optional one-byte count from 1 through 6. Absence disables this role. |
+| Threshold as watcher | Optional one-byte count. Absence disables this role. |
+
+Every count must fit the account's logical key count. A guardian can use any
+six of twelve logical keys. Owners and watchers can use all twelve. Reject identical
+triplets in one list. The same triplet can occur in both lists.
+
+Before installing the proposal, check the sender and network separately.
+A sender can watch itself but cannot be its own guardian. Each logical
+key needs an enabled slot, including keys beyond the signing threshold.
+
+Only an account with no stored policy row uses the initial policy. It has one
+owner-only, zero-delay row for transfers and one for changes, no guardian
+and no watchers.
+It can guard another account with one signature. It cannot issue alerts.
+The first stored policy replaces every field, including disabled roles.
+
+### Policy transaction encoding
+
+A `Transaction` encodes a `TxBody` followed by the two signature lists below.
+
+The body starts with version (one byte), sender (32 bytes), nonce (eight
+bytes), and the signed price per gas (16 bytes). Integers are little-endian.
+The next byte selects the action.
+
+| Tag | Action |
+|---|---|
+| 0 | Transfer triplet index, then a one-byte count and up to 16 recipient and amount pairs. |
+| 1 | ChangePolicy triplet index, then the complete proposed account policy. |
+| 2 | Alert level as a delay tag. Zero clears the alert. |
+
+Each index occupies one byte from 0 through 5. A decoded index can still
+refer to a missing row. The decoder accepts all known delay tags. Only
+0 and 3–9 are valid alert levels. The final body field is a metadata
+flag, 0 for absent or 1 followed by 32 bytes.
+
+Validate the action and network price bounds before checking signatures or
+account state. A transfer can name
+zero to 16 recipients. Each amount must be positive. The sender cannot
+be a recipient. Addresses must be strictly increasing by their 32 bytes, so
+each recipient appears once. Wallets combine amounts and sort before signing.
+For other actions, check the alert level or validate the proposed policy
+against the sender and enabled schemes. Checking whether the selected triplet exists needs the active policy.
+
+The caller supplies the network ID. Hash its eight little-endian bytes
+followed by the encoded body under `SNPQ/TX/v0`. Both roles sign the
+same transaction hash. The block entry commits the ordered public keys for both roles.
+Neither signature list contributes to it. The network ID takes no space on the wire.
+
+A full policy change with metadata has a 1,165-byte body.
+The two signature lists carry up to 12 sender and 6 guardian entries.
+With a one-byte count per list and up to 17,121 bytes per authorization,
+the largest signed transaction is 309,345 bytes. Its hex encoding fits
+the default 1 MiB HTTP request limit with the submission envelope.
+
+### Signatures under an account policy
+
+The library checks each role in two stages. `RoleLists<Authorization>`
+encodes the sender list followed by the guardian list. Encode each count in one
+byte and each entry as the scheme tag, public key and signature. The
+scheme fixes the byte lengths. Both counts are mandatory. The sender count is at most
+twelve and the guardian count at most six. Two zero counts decode. They cannot authorize any
+action because every valid rule requires at least one signature.
+
+Within each list, require strictly increasing pairs of numeric scheme
+tag and unsigned public key bytes. Signature bytes never break a tie.
+A node checks the body (`TxBody::check`), derives the transaction hash with
+its own network ID and verifies each supplied signature against it
+(`RoleLists::verify_signatures`). The API does so before reading any account; a
+transaction from a peer has its state checked first unless a pending block lists
+it (`WORKING_DESIGN.md` gives the admission steps). Check the sender before the
+guardian and stop at the first disabled scheme or invalid signature. Positions start at zero in each list.
+The signer lists omit signature bytes and preserve both roles and order.
+
+`TxBody::authorize` reads the sender's active policy and looks up
+the named guardian only when the selected row requires one. Check the
+sender count first, then the guardian count. Return only the first
+mismatch. Require exactly the selected row's owner count. A required guardian supplies
+exactly its own guardian threshold. Otherwise its list must be empty.
+An alert requires just the sender's watcher threshold. A disabled role
+cannot sign. Neither role consults a second guardian.
+
+Use each logical key at most once per account and accept only the slot
+selected for it. A key shared by the sender and guardian needs an entry
+in each list to count for both. An initial account must match the address
+derived from its enabled key. These checks return the selected base delay
+before any watcher delay applies.
+
+### Replacing a pending policy
+
+`PendingPolicyChange` schedules a complete proposal after authorization.
+Look up both triplet indices in the active change list. A pending change
+held by a watcher still occupies the slot. A change already in force
+does not. The caller resolves that distinction before scheduling.
+
+A shorter base delay can replace immediately. A longer base delay
+cannot replace. For equal base delays, the new request must arrive at
+least 300 seconds after the pending request, even across different
+triplets or roles. Ignore elapsed time and watcher delays when ranking.
+
+An accepted replacement starts its full wait and the next spacing
+interval from its own inclusion timestamp. Record the greater of its
+base delay and the longest active watcher delay at that point.
+`initial_deadline` adds that delay to the request timestamp. A refusal
+leaves the pending proposal intact.
+
+### Policy storage
+
+The library's `AccountPolicyState` encodes a full policy, a little-endian u64
+cancellation count and an optional pending change. Until the first
+policy request, no row is needed, regardless of the nonce.
+The first change is immediate and sets the count to one. Each later
+accepted request increments it, even for an identical policy.
+
+A pending change stores a full proposal, the signed change row index,
+the request timestamp in Unix seconds and the initial effective delay.
+Decode both policies with the same checked policy decoder. The index
+refers to the stored policy. A delay above the base requires a watcher
+and a valid positive alert level.
+
+A read replays raises from the stored policy's watchers. At the resulting
+deadline it returns the proposed policy with no pending change. Only the
+next accepted policy request rewrites the row.
+
+### Policy execution
+
+In `starknet-pq-ledger-core`, `prepare_action` checks the verified signer lists against
+the sender and any required guardian at the same block position. It returns
+the new watcher row or policy row for an accepted alert or policy
+request. A pending policy blocks outgoing transfers until activation.
+
+A policy may name any watcher address. To issue alerts, the watcher must
+enable `threshold_as_watcher` in its own policy.
+
+The library checks the transfer sum even when payment has to wait. The
+longer of the signed row's delay and the current watcher levels determines
+the wait. A queued request requires only the fee at admission and inclusion.
+It records the deadline and the sender's cancellation count. An immediate
+payment also requires the principal.
+
+For a due request, `release_decision` checks cancellation first. A higher
+alert can postpone payment until the original request time plus the alert
+duration. Otherwise the caller can attempt payment from the current balance.
+The executor applies these decisions and records the writes for undo.
+
+### Address and initial policy
+
+The initial owner proves control of the key from which the address derives.
+Rotating the keys preserves the address. A funded account can pay at nonce zero
+or install a full policy immediately. Payments leave the initial policy in force
+until the first change, even if the nonce is positive. Later transactions in the
+same block see the installed policy.
+### Logical keys
+
+One logical key can supply one signature. It contains one or two slots
+in the owner's preferred order. Encode the slot count in one byte, then
+each scheme tag and its full public key. With the four current schemes
+a slot takes 33 bytes. The two SHA2 variants share a hash function and
+cannot occur together. The same rule applies to the two BLAKE2s variants.
+
+Select the first enabled slot whose scheme is safe at inclusion. If every
+enabled slot is unsafe, select the first enabled slot. A disabled slot
+retains its position but cannot sign. A key with no enabled slot has no
+selection. For example, a key with slots 4 then 2 uses 4 when both are
+safe, 2 when only 4 is unsafe, and 4 when both are unsafe and enabled.
 
 ---
 
@@ -101,18 +296,18 @@ Devnets can use shorter delays than production.
 
 | Table | Key | Row |
 |---|---|---|
-| `delayed_transfers` | release time (`u64`, big-endian) ‖ sequence number (`u64`, big-endian): 16 bytes | the transaction's ID (32), the sender (32), the time of the request (8), the sender's **cancel count** at the request (8), the number of records the request paid to create (1 byte: a transfer has at most `MAX_RECIPIENTS`, 16), and the transfers as the transaction carries them |
+| `delayed_transfers` | release time (`u64`, big-endian) ‖ sequence number (`u64`, big-endian): 16 bytes | the transaction's hash (32), the sender (32), the time of the request (8), the sender's **cancel count** at the request (8), the number of records the request paid to create (1 byte: a transfer has at most `MAX_RECIPIENTS`, 16), and the transfers as the transaction carries them |
 | `delayed_meta` | one row | the next sequence number (`u64`) |
 
-A one-recipient transfer is 16 bytes of key and 133 of row.
+A one-recipient transfer is 16 bytes of key and 130 of row.
 
-- **Order.** By release time, a `due` time, then by sequence number. The sequence number is a counter of the
+- **Order.** By release time in exact seconds, then by sequence number. The sequence number is a counter of the
   state that starts at 0; a transfer takes its next value each time it is put in the queue, at its request
   and at each reschedule. Transfers that share a release time leave in the order they got it.
 - **A transfer enters by its key and leaves at the head.** Nothing reads or removes a row in the middle.
-  There is no index from a transaction's ID or from an account to its rows.
-- **Cancelling writes nothing to the queue.** An account's config row holds a cancel count, a `u64` that
-  grows by one each time the account starts a config change (3.5). A queue row carries the count it was
+  There is no index from a transaction's hash or from an account to its rows.
+- **Cancelling writes nothing to the queue.** An account's policy row holds a cancel count, a `u64` that
+  grows by one each time the account starts a policy change (3.5). A queue row carries the count it was
   requested under. A block that reads a row whose count is not the account's deletes it; the row is **dead**
   from the cancel until then.
 - **Funds are not reserved.** A transfer's amounts stay in the sender's balance until its release, and a
@@ -152,20 +347,20 @@ B-tree: `O(log n)` pages, 4 levels at 10 million rows and 5 at 100 million.
 | Insertion | `O(log n)` | 1 row; the counter once a block |
 | Release phase of a block that examines `k` rows | `O(k log n)`: a read and a deletion for each row, on the pages at the head, and an insertion for each of the `s` reschedules | `k` deletions, next to each other; `s` rows at later keys; for each release, the sender's record and its recipients' |
 | Reschedule of one, at the head | `O(log n)` | 1 deletion, 1 row |
-| Cancel of all an account's transfers | `O(1)` | None on the queue; the account's config row |
+| Cancel of all an account's transfers | `O(1)` | None on the queue; the account's policy row |
 | Memory beside the storage engine's cache; restart | `O(1)` | |
 | Undo record of a block of `r` requests that examines `k` rows | `O(r + k)` queue rows: the key of each row written, the whole of each row deleted; and the account records a release changes | |
 
-A release also reads the sender's config and account record and the records of the watchtowers the config
-names, for the alert steps (4.1, step 4), and writes the recipients' records. The overlay keeps what a block
-has read, so a block reads each of these rows from storage once, however many queue rows share a sender.
+For a live request the release phase reads the sender's policy and current
+watcher levels (4.1, step 4). It checks funds at payment and updates the
+sender and recipients. Cancellation skips the watcher reads.
 
 ### 2.4 Measurements
 
 Measured on redb on disk with a benchmark harness that is not in this repository. The load is blocks of
 about 1,000 releases and 1,000 insertions, each with its undo record and a synced commit, on a virtual
 machine with 4 virtual CPUs and 16 GB of memory. The harness writes redb directly, and the rest of a
-release (config reads, credits) is in no number.
+release (policy reads, credits) is in no number.
 
 | Release times spread across the queue (the worst case) | 17.28 million rows | 100 million rows |
 |---|---|---|
@@ -179,232 +374,87 @@ release (config reads, credits) is in no number.
   and a block takes 5 ms at the median.
 - **Disk.** Size a node by 300 bytes a one-recipient transfer: a queue that grew block by block took 299,
   against 174 to 203 for one written directly at its steady state. Each further recipient adds 48 bytes to
-  the row before the table's overhead: a 16-recipient transfer is 869 bytes of key and row.
+  the row before the table's overhead. With the one-byte count, the key and row together take
+  146 bytes for one recipient and 866 for sixteen. The measurements above predate this change.
 - **Memory.** When the table does not fit the page cache, each insertion at a spread place reads a leaf from
   disk: up to 1,000 reads a block.
-- A row per account beside the queue (for a cap, reserved funds or a cancel by ID) more than doubled the queue
+- A row per account beside the queue (for a cap, reserved funds or a cancel by hash) more than doubled the queue
   operations and the bytes written. That is the cost of deciding any of the three in 2.1 the other way.
 
 ### 2.5 What bounds the queue
 
-- **Gas.** A transfer that waits pays for its row at its request (4.2). A transfer names at least one
-  recipient (4.2), so the cheapest request is to one existing record: 73,160 gas at the placeholder
-  costs, and a block of 30,000,000 gas takes 410.
-- **The longest wait.** A row's release time is less than `max(MAX_TRANSFER_DELAY, the longest alert
-  step) + TIME_GRID` after its request: no `transfer_delay` is longer than `MAX_TRANSFER_DELAY`, no alert
-  holds a transfer longer than the longest step (6.3), and `due` rounds up by less than one grid step.
-  With production's values, the longest step of 7 days is the larger, so the rows that are not due yet
-  are at most 7 days and a minute of full blocks of requests: about 24.8 million at the costs and
-  blocks of 10 seconds (410 × 8,640 × 7). Rows that are due and that the release budget has not reached (4.2) come on top.
-- **No cap on the whole queue (open, question 34).** If the bound is too high, the lever is the cost of a
-  delayed row.
+- **Gas.** With one signature and no metadata, a delayed request costs
+  71,476 gas for zero recipients or 72,744 for one existing recipient.
+  A budget of 30,000,000 gas fits 419 of the former or 412 of the latter.
+- **Schedule.** The longest transfer row waits one week. A watcher can extend
+  the deadline to at most two weeks after the original request, even across
+  multiple increases. Rows that are already due can wait longer for the release
+  budget (4.2). There is no separate cap on the total queue length.
 
 ---
 
-## Part 3. The config change
+## Part 3. The policy change
 
-### 3.1 The config
+### 3.1 The policy
 
-| Field | Value |
-|---|---|
-| Owner | One to eight key hashes and a signing threshold |
-| Delays | `transfer_delay` and `owner_delay` in seconds, and `recovery_delay` in seconds or "never" |
-| `guardian` | An optional account address |
-| `watchtowers` | Up to eight addresses (6.3) |
+Every ChangePolicy carries the [complete proposal](#complete-account-policy).
+An omitted role threshold disables that role. To keep the current behavior,
+copy every field, including the order of slots and triplets.
 
-- **Bounds** are checked on each config change against the network's
-  parameters (part 1). With a guardian: `MIN_TRANSFER_DELAY ≤ transfer_delay ≤ MAX_TRANSFER_DELAY`,
-  `transfer_delay ≤ owner_delay ≤ MAX_OWNER_DELAY`, and `recovery_delay` is "never" or
-  `owner_delay ≤ recovery_delay ≤ MAX_RECOVERY_DELAY`. With no guardian the lower bound
-  `MIN_TRANSFER_DELAY` falls, `transfer_delay ≤ owner_delay` still holds, and `recovery_delay` must be
-  "never" (6.1).
-- An account names neither itself as its guardian nor itself among its watchtowers, and names only
-  watchtowers on the network's whitelist.
-- The original public key hash remains the address through every config change.
+### 3.2 One pending slot
 
-### 3.2 The state: one slot
+`account_policy_states` holds the sender's [policy state](#policy-storage).
+A pending change occupies one slot until activation or replacement. A reader
+can resolve this slot at any block position without walking the transfer queue.
 
-`account_configs`: address → the config, the cancel count (2.1), and the **pending change** or none.
+### 3.3 A policy change, step by step
 
-The account record (balance, nonce and alert) and the config row are independent. Funding an
-address or sending a payment creates no config row. Until the first accepted config change,
-reads return the initial config with cancel count zero and no pending change. That change
-creates the row under the usual rules of 3.3, including the increment of the cancel count.
-Reverting it removes the row and restores the initial config implicitly.
-
-| Field of the pending change | |
-|---|---|
-| `change` | The fields the change names, as its transaction carries them: `DefinitionChange`, each field present or absent. Empty for the trivial change (3.7) |
-| `signer_set` | `both`, `owner` or `guardian`: who signed it |
-| `requested_at` | The timestamp of the block that included it |
-
-- An account has at most one pending change.
-- **The time it is due is computed, not stored.** Its **own due time** is `due(requested_at, delay)`, where
-  `delay` is the stored config's `transfer_delay` for `both`, `owner_delay` for `owner` and
-  `recovery_delay` for `guardian`. The stored config is the config in force at the request: a change that
-  was due is folded in before the slot is written (3.3, step 7). An alert can hold it past that time (3.6).
-- **Only the fields it changes are stored**, not the config it gives. The stored config cannot move while a
-  change is pending, so the config the change gives is the same at the request, where it is checked, and at
-  every later read.
-- The ID of the requesting transaction is not in the state.
-
-### 3.3 A config change, step by step
-
-The sender pays the fee and uses its next nonce (item 30 of the working design).
-
-1. **Body.** It names its signer set and the fields it changes. A change that names no field is valid: the
-   **trivial change** (3.7). So is one that sets a field to the value it already has. A `guardian` change,
-   a **recovery**, may name the owner's key hashes and threshold and no other field (6.2).
-   These restrictions are checked on the body alone.
-2. **The sender's config in force is computed** (3.6). Everything below uses it.
-3. **Signers.** They are the signer set's (part 1). `both` and `guardian` are invalid on an account with no
-   guardian. `guardian` is invalid when `recovery_delay` is
-   "never".
-4. **The resulting config** must satisfy the bounds in 3.1 after applying the changed fields.
-5. **Against a pending change that is not due** (3.4): invalid when its signer set is weaker than the pending
-   change's, and when it is the same and the block is stamped before the end of the spacing.
-6. **Limits and fee.** Invalid when its
-   priority fee per unit of gas is above `MAX_CONFIG_CHANGE_TIP` (6.4). The fee is the sender's, whoever
-   signed, and the transaction is invalid when the sender's balance does not cover it. Its gas
-   is the base and the bytes of the config it gives, at the cost of a definition byte.
-7. **Effects**, once every check has passed. Steps 1 to 6 write nothing: a transaction that fails one is not
-   in a block and pays nothing.
-   - The sender pays the fee.
-   - If the slot holds a change that is due, it is folded in first: the stored config becomes the config in
-     force. This is the only time a stored config is rewritten (3.6).
-   - The cancel count grows by one (3.5).
-   - The slot is written: the change, the signer set, `requested_at` = the block's timestamp. A pending
-     change that was there is replaced.
-
-There is no special case for a delay of zero, which only an account with no guardian can have. Such a
-change's own due time is `requested_at`. With no alert holding it (3.6), it is in force for every read from
-its transaction on, later in the same block included. An alert of one of the account's watchtowers that was
-raised in an earlier block and is active holds it, like any change, until the alert expires.
+1. Check the proposed policy, sender, enabled schemes, fee and nonce.
+2. Authorize the signed index against the active change list. If the selected
+   row needs a guardian, use the guardian's policy at this same block position.
+3. Apply the [replacement rule](#replacing-a-pending-policy) to a pending change.
+4. Take the larger of the selected base delay and the active watcher levels.
+   Zero installs the proposal now. Otherwise store the request and initial wait.
+5. Charge the fee, advance the nonce and increase the cancellation count once.
 
 ### 3.4 Replacing a pending change
 
-**A new change replaces the pending one when its signer set is at least as strong, and is invalid otherwise.**
+Compare the two base delays under the same active policy. For example, a
+six-hour row can replace a one-day request immediately. Another six-hour
+request must wait 300 seconds from the last request, including when its
+signers differ. A one-day row cannot replace a six-hour request. The
+replacement starts a new wait and uses current alerts.
 
-| Pending change signed by | New change signed by | Result |
-|---|---|---|
-| `guardian` | `guardian` | Replaced, once the spacing has passed |
-| `guardian` | `owner` or `both` | Replaced |
-| `owner` | `guardian` | Invalid |
-| `owner` | `owner` | Replaced, once the spacing has passed |
-| `owner` | `both` | Replaced |
-| `both` | `guardian` or `owner` | Invalid |
-| `both` | `both` | Replaced, once the spacing has passed |
+### 3.5 Outgoing transfers
 
-- **The spacing.** A change that replaces a pending change of the *same* signer set is invalid in a block
-  stamped before `due(requested_at, MIN_TRANSFER_DELAY)`, with the pending change's `requested_at`. A
-  stronger signer set replaces at once. It applies on every account, against any pending change that is
-  not due, and holds whoever has one key to one change per `MIN_TRANSFER_DELAY`, each paid by the account
-  (6.4), wherever a change waits at least that long. A change whose delay is below `MIN_TRANSFER_DELAY`,
-  which only an account with no guardian can have (6.1), is out of the spacing once it is due and no
-  alert holds it (3.6): that account's one key can change its config that often.
-- **A replacement starts its own delay.** Its `requested_at` is its own block's and its delay is its own
-  signer set's. Nothing is carried over from the change it replaces.
-- **Once a change is due the slot counts as empty**: any signer set may start the next one, and the spacing
-  does not apply.
-- An invalid change is not in a block. The pool refuses it with a reason of its own (4.4).
+Every accepted change cancels all earlier queued transfers, including a
+change that takes effect immediately. Each canceled row stays in the queue
+until the release phase examines its cancellation count. A pending change
+also blocks new outgoing transfers until activation. It leaves incoming
+payments, alerts and eligible replacements available.
 
-### 3.5 A config change cancels pending transfers and blocks new ones
+### 3.6 The policy in force
 
-- **Cancel.** Starting a config change, of any signer set and whether or not it replaces another, adds one to
-  the account's cancel count. Every delayed transfer of the account in the queue is dead from that
-  transaction on, and is deleted when a block reads it (4.1).
-- **Block.** A transfer of an account is invalid while the account has a pending change that is not due. The
-  first transfer in a block stamped at or after that time is checked under the config the change gave (3.6).
-- A `guardian` change cancels and blocks like the other two: one rule for the three signer sets.
-- Alerts are not blocked, nothing about an alert is canceled, and transfers the account receives are not
-  affected.
+Use the proposal from its deadline inclusive. Compute the deadline from the
+original request timestamp and [watcher history](#watcher-history). A raise
+at or after activation cannot undo the change. Resolve each account independently
+when it acts as the sender or signs as guardian. Reverting the block restores
+the prior state, including the histories used by these reads.
 
-### 3.6 The config in force
+### 3.7 Canceling transfers
 
-Nothing happens when a pending change becomes due, and nothing ever applies it. **The config in force is a
-function of the account's config row, the records of the watchtowers the stored config names, and a block's
-timestamp:**
+A sender can resubmit its current full policy to cancel earlier requests.
+The same authorization, fee, replacement and wait rules apply. This action
+also cancels earlier requests when the selected delay is zero.
 
-- the stored config, when the slot is empty or its change is not due at that timestamp;
-- the stored config with the change's fields replaced, when the change is due.
+### 3.8 Boundary cases
 
-**A pending change is due** at a timestamp that has reached its own due time (3.2), unless an alert **holds**
-it. An alert holds a change while it is active (6.3), if it is of a watchtower the stored config names and
-it was raised in a block stamped before the change's own due time.
-
-- Without the hold, a `both` change is due after `transfer_delay`, 30 minutes at the least. It could name no
-  watchtower, and so undo in 30 minutes the wait an alert puts on transfers.
-- The hold ends when the alert expires: less than the longest alert step plus `TIME_GRID` after the alert
-  was raised, so less than the longest alert step plus `TIME_GRID` after the change's own due time. The
-  longest step may exceed `MAX_TRANSFER_DELAY` (6.3): with production's values, a change can be held almost
-  7 days past its own due time.
-- **When the watchtowers' records are read.** Only for a row whose slot holds a change, at a timestamp from
-  the change's own due time to less than the longest alert step of the network plus `TIME_GRID` after it: no
-  alert raised before the own due time can be active later. Then it is one point read per watchtower the
-  stored config names, 8 at most. Every other computation of the config in force reads the config row
-  alone. The wait of a transfer is apart from this: at its request and at its release it reads the records
-  of the watchtowers the config in force names (4.1, step 4). So is the API's report of a pending change
-  (4.4), which reads the records of the watchtowers the stored config names, at any time, to say whether
-  an alert holds the change and until when; it decides no rule.
-- An alert raised at or after the change's own due time holds nothing. So a change that is due stays due:
-  an alert that holds was already active when the change's own due time came, an active alert keeps the
-  time it was raised (6.3), and it only ends.
-
-Rules:
-
-- **Reads never write.** A read of a config writes no row, whoever reads. A block's timestamp is above its
-  parent's, so a change due in one block is due in every block after it. Nothing is written when a change
-  becomes due, so a revert across that time restores nothing for it. What a revert does restore is what
-  blocks wrote: the config row of a request and the record of an alert, and the function then gives the
-  earlier answer.
-- **Every read of a config goes through the function**: in a block's execution, in a template, in admission
-  and in the API. That covers the sender's config for any action, the guardian's config when its keys sign a
-  `both` or `guardian` action of an account it guards, and the sender's config in the release phase (4.1).
-  The type that holds a config row gives the stored config to no rule outside its module; the API's
-  stored-config field (4.4) reads it for display only.
-- **The row is rewritten only when the account's next change is requested** (3.3, step 7). A transfer, a
-  release and an alert never write a config row.
-- **The transaction that finds a change due is checked under the new config.** Keys that were replaced sign
-  nothing in a block stamped at or after that time; a transaction signed under the old config fails in a
-  producer's template and the pool drops it (4.5).
-
-### 3.7 No cancel transaction, and the trivial change
-
-- **Cancellation.** An account cannot cancel just one transfer. A config change that names
-  no fields leaves the policy unchanged and has the usual effects of a config change.
-  - it cancels all the account's delayed transfers (3.5);
-  - it replaces a pending change of a weaker signer set, or of its own after the spacing (3.4), which is how
-    a pending change is withdrawn;
-  - it blocks new transfers for its delay, and then leaves the config as it was.
-- A change that names fields but gives the same config is valid and does the same.
-
-### 3.8 Cases worth a test
-
-`T` is the time a change is due, with no alert unless the row says so: a multiple of `TIME_GRID`, unless
-the change's delay is zero.
-
-| Case | Outcome |
-|---|---|
-| A transfer in the block after a `both` change started | Invalid until `T` |
-| A transfer in a block stamped `T - 1`, and in one stamped `T` | Invalid; valid under the new config, and the config row is not written |
-| An `owner` change while a `both` change is due | Checked under the config in force, so against the new owner keys. It folds the `both` change into the stored config and starts a new pending change |
-| A second `owner` change one second before the end of the spacing, and at it | Invalid; replaces |
-| A `both` change one block after an `owner` change | Replaces at once; the cancel count grows twice |
-| Two changes of one account with a zero delay in one block, and no alert | The first is in force for the second, which is checked under it and replaces nothing |
-| A change with a zero delay while an alert raised in an earlier block is active | Not in force in its block: held until the alert expires, and transfers are blocked until then |
-| A `both` change whose guardian has a due change of its own | The guardian's config in force is the new one: its old keys do not sign. The guardian's row is not written |
-| A change that removes the guardian, and sets `recovery_delay` to "never" as an account with no guardian must (6.1) | Signed by `both`, due after `transfer_delay`; or by `owner`, due after `owner_delay` |
-| A change that shortens a delay | Waits the current delay; the shorter one counts from the time the change is due |
-| A `guardian` change with `recovery_delay` "never" | Invalid |
-| A delayed transfer read after its account's change started | Dropped as canceled, whether the change is pending, due or replaced |
-| A reorg that removes the block of a change | The undo record restores the config row: slot, cancel count and config |
-| An alert raised before a change's own due time, and still active at it | The change is not due until the alert expires; a transfer stays blocked until then |
-| An alert raised at a change's own due time, or after it | Holds nothing: the change is due |
-| An alert that holds a change and rises to a longer step | The hold lasts to the new expiry, counted from the time the alert was first raised |
-| A reorg across `T` | Nothing to restore: no row was written when the change became due |
+Check the last second before replacement or activation and the first eligible
+second. Check a raise during an extension, a raise exactly at activation and a
+replacement that restarts the wait under a different active alert. A refused
+request must preserve the pending change and cancellation count.
 
 ---
-
 ## Part 4. What a block does with the queue
 
 ### 4.1 The release phase
@@ -414,36 +464,38 @@ A block's execution starts with it, before the block's first transaction, on the
 
 1. Read the first row of the queue. If there is none, or its release time is above `now`, the phase ends.
 2. If the row's weight (4.2) is above `budget`, the phase ends. Otherwise subtract it.
-3. Read the sender's stored config row and compute the config in force (3.6). An initial account
-   pays immediately, so every queued transfer must have a sender with a stored policy. If the row
-   is missing, fail the block with `BrokenInvariant::DelayedTransferSenderHasNoConfig`. Falling
-   back to the initial config here would hide inconsistent state.
-   If the queued transfer’s cancel count differs from the account’s, delete the row: outcome **dropped, canceled**. Go to 1.
-4. Compute the release point: `due(requested at, wait)`, where `wait` is the longer of the
-   `transfer_delay` of the config in force (step 3) and the longest alert step active at this block among
-   the watchtowers that config names (6.3). If it is
-   above `now`, delete the row and write it under the release point with the next sequence number: outcome
-   **rescheduled**. Go to 1.
+3. Read the sender's stored policy. An initial account always pays immediately,
+   so a missing row fails the block with `BrokenInvariant::DelayedTransferSenderHasNoPolicy`.
+   If the cancellation counts differ, remove the queue row and record **dropped, canceled**.
+   Continue at step 1 without loading watchers.
+4. Resolve the policy in force and read its longest current watcher duration.
+   An alert raised after the scheduled time still counts if the release
+   budget left the payment in the queue until a later block.
+   Add it to the original request timestamp. If the result exceeds `now`,
+   move the row to that deadline with a fresh sequence number and return to
+   step 1. The original deadline already covered the signed row's base delay.
 5. If the sender's balance is below the sum of the transfer's amounts, delete the row: outcome **dropped,
    insufficient funds**. Nothing is paid, not a part. Go to 1.
 6. Debit the sender, credit each recipient, creating the records that do not exist, and delete the row:
    outcome **released**. Go to 1.
 
 - The phase is a function of the parent's state and the block's timestamp. Nothing in the block's body is
-  for it. It runs before the transactions, so an alert or a config change in a block acts on the releases of
+  for it. It runs before the transactions, so an alert or a policy change in a block acts on the releases of
   the next block on.
 - What is ready and not reached stays as it is and is first in the next block.
 
 **The request.** A transfer whose wait is not zero is a transfer that waits:
 
-- it is valid only when the sender's balance covers its fee and its amounts at that block. This reserves
-  nothing (2.1);
-- it writes its row under `due(timestamp, wait)`, with `wait` as in step 4: an alert that is active at the
-  request counts at the request;
+- it is valid only when the sender's balance covers its fee at that block. Its amounts are not held
+  against the balance then, whatever they are and whatever the account's other waiting transfers
+  promise: a transfer of 200 from an account that holds 100 enters the queue. Nothing is reserved (2.1),
+  and the release checks the amounts (step 5);
+- its first deadline is the request timestamp plus the larger of the selected
+  transfer delay and the longest watcher duration active at inclusion.
 - it pays its whole fee in this block, the weight of its release included (4.2).
 
-A transfer whose wait is zero pays in its block, and never enters the queue; only an account with
-no guardian can have one (6.1).
+A zero wait pays immediately when the sender can fund both fees and amounts.
+A triplet can require a guardian even when its delay is zero.
 
 ### 4.2 How many a block releases
 
@@ -451,26 +503,26 @@ no guardian can have one (6.1).
   `DELAYED_ROW_GAS + n × BALANCE_CHANGE_GAS + c × RECORD_CREATE_GAS`: 20,500 for one existing recipient,
   40,500 for one new one and 348,000 for 16 new ones, at the placeholder costs. `c` is in the row. `DELAYED_ROW_GAS` covers the row's write and deletion
   and the sender's debit at the release.
-- **A transfer names at least one recipient.** A transfer action with an empty list is refused with a
-  typed failure, whatever the account's delay: it would move nothing, and a row lighter than one
-  recipient's would raise the two bounds of 2.5 and of the limit below.
+- **Empty recipient list.** Inclusion charges the fee and advances the nonce.
+  A delayed request still enters the queue. With no recipient credits or records
+  to create, its weight is just the 20,000 gas for the row. Watcher extensions
+  and cancellation apply as usual.
 - **The request pays it.** The gas of a transfer that waits is the base plus exactly this weight, at the
-  prices of the request's block. A release, a reschedule and a drop charge nothing.
+  sender's signed price. A release, a reschedule and a drop charge nothing.
 - **The limit is a budget of its own**, `block_release_gas_limit`, a consensus parameter equal to
-  `block_gas_limit`: at 30,000,000, up to 1,463 releases a block of the lightest transfer. A network is
+  `block_gas_limit`: at 30,000,000, up to 1,500 releases per block with zero recipients. A network is
   refused unless the limit is at least the weight of the heaviest transfer.
-- **The header's `gas` and `block_gas_limit` keep their meaning**: the gas of the block's transactions.
-  Releases do not crowd transactions out of a block and do not move the base price.
+- **The header's `gas_used` and `block_gas_limit` keep their meaning**: the gas of the block's transactions.
+  Releases use a separate budget.
 - **The phase stops at the first row that does not fit.** It does not look past it for a lighter one.
 - **Every row examined counts its whole weight**, whether it is released, rescheduled or dropped.
 - **The budget bounds a block's work, not how late a transfer is.** A transfer is released by the block in
   which the weight of the due rows ahead of it has been worked through. Whoever pays for many transfers due
-  in one grid cell makes the releases after them late, never early and never lost; the API shows a transfer
-  as waiting until it is released (4.4).
-- **A reschedule is work its request did not pay for.** A row is rescheduled only to the release point of a
-  longer alert step, so at most once per step of the network's table. A change of `transfer_delay`
-  reschedules nothing: every config change raises the cancel count (3.5), so a row that reaches step 4
-  was requested under the config in force.
+  at the same time makes the releases after them late, never early and never lost; the API reports a null
+  outcome until the release phase records a final result (4.4).
+- Every reschedule consumes release budget. Each moves the deadline to a strictly
+  longer alert duration measured from the request, so each positive level can
+  cause at most one reschedule. Any change to the sender's policy cancels the row.
 
 ### 4.3 The header and the block hash
 
@@ -478,13 +530,14 @@ no guardian can have one (6.1).
 
 **The header gains one field: `release_commitment`, 32 bytes.**
 
-- It is a Merkle root over the phase's outcomes in the order they happened, with the shape of the
-  transaction list's tree (`starknet-pq-p2p/src/merkle.rs`) under leaf, node and empty-list tags of its own.
-  A leaf is one row examined: the transaction's ID (32 bytes), an outcome byte (released, rescheduled,
-  dropped as canceled, dropped for funds), and for a reschedule the new release time (8 bytes). With no row
-  examined it is the constant root of the empty list.
-- A block is invalid when the field is not what the node's own release phase gives. The protocol has no
-  state root (item 5), so without the field two nodes whose release phases disagree would diverge silently.
+- The Merkle root covers final releases in examination order. It uses the transaction list's
+  tree shape (`starknet-pq-p2p/src/merkle.rs`) with separate leaf, node and empty-list tags.
+  Each leaf contains the original 32-byte transaction hash followed by one outcome byte,
+  `0x00` for released or `0x01` for dropped. All other tags are invalid.
+- A reschedule changes the schedule and contributes no leaf. A block with only
+  reschedules has the empty-list root. Both drop reasons produce the same tag.
+- A node rejects a block whose commitment disagrees with the final outcomes it derives.
+  The header cannot distinguish a difference confined to schedules or drop reasons.
 - The block hash covers the header, so it covers the field. `BlockHeader::ENCODED_BYTES` is 156.
 - A path proves that an outcome is in the list, and nothing about its position: the header does not carry
   the number of leaves.
@@ -497,75 +550,106 @@ transaction. A release needs no signature, no record and no proof entry.
 **`spq_getBlock`** gains:
 
 - `release_commitment`: the header's field.
-- `releases`, when asked for with a `releases` parameter, like `bodies`: the phase's outcomes in order.
+- With `releases: true`, the `releases` array has one entry per leaf in commitment order.
 
-  | Field | |
+  | Field | Meaning |
   |---|---|
-  | `hash` | The ID of the transaction that requested the transfer |
-  | `sender` | Its account |
-  | `outcome` | `released`, `rescheduled` or `dropped` |
-  | `reason` | For `dropped`: `canceled` or `insufficient_funds` |
-  | `release_time` | For `rescheduled`: the new one |
+  | `tx_hash` | Original transaction hash |
+  | `outcome` | `released` on payment or `dropped` on cancellation or insufficient funds |
 
-- A transfer in the block's own transaction list gains `effect`: `paid`, or `delayed` with its
-  `release_time`.
+- Each `tx_entries` item has `tx_hash` and, by default, `signer_keys_hash`. This
+  single digest covers the two counted lists of scheme-tagged public keys in
+  sender then guardian order. With `bodies: true` or `raw: true`, the ordered
+  `sender_signers` and `guardian_signers` arrays replace the digest even if the
+  body is missing.
+  With `bodies: true`, an entry has a decoded `body` or `null` in its original
+  position. A known transfer on the current chain also has `effect` alongside
+  `body`. Its value is `paid` or `delayed` according to the inclusion block.
+  This field is derived locally and excluded from both signatures and commitments.
+  With `raw: true`, `raw_bodies` holds the encoded bodies in the same positions.
+  Read the latest release schedule from `spq_getTransactionStatus`.
 
-The node keeps the list per block in a local table, written with the block and removed when the block is
-reverted. It is not state. A node that does not hold it for a block answers `null`, as for bodies.
+The local `block_releases` row keeps every examined hash and its effect, including new deadlines.
+This lets disconnect remove the block's status entries and restore the queue atomically. The
+queue keeps the sender. The RPC returns `[]` for genesis and `null` for blocks off the current
+chain. A missing row on the canonical chain above genesis is an internal error.
 
-**`spq_getTransactionStatus`**: an included transfer that waits gains `delayed`: its state (`waiting`,
-`released`, `dropped` with the reason), its release time, and the block that released or dropped it.
+**`spq_getTransactionStatus`** reports the canonical chain at one head. A transaction outside
+that chain returns `head` and `inclusion: null`, even if the node holds it in the pool.
+Submission reports `pool` or `included` on success.
 
-- **The status index.** A local table, not state, from the transfer's ID and a block to what that block did
-  with it: the request, with the sender and the account's cancel count at the request, and then each
-  outcome. The status is the entry of the latest block. Reverting a block removes that block's entries.
-- **A canceled transfer is reported at once**, as `dropped` with the reason `canceled` and no block yet: the
-  node reads the index entry by ID and then the sender's config row, and a transfer whose latest entry is still
-  its request or a reschedule is canceled when the account's cancel count is no longer the entry's. One
-  that was released or dropped keeps that status. Two point reads; the queue is not read.
+An included transaction has an `inclusion` with the original block hash, height, zero-based
+position and depth. The separate `delayed` field is null for an immediate transaction.
+A delayed transfer keeps its last scheduled `release_at` even after a final outcome.
+While pending, `outcome`, `reason` and `release_block` are null. The final block gives
+`released` on payment or `dropped` with reason `canceled` or `insufficient_funds`.
+The release block has its own hash, height and depth. Both depths count from the respective
+block through the same head, inclusive.
+
+- **The status index.** Each canonical block that requests or examines a delayed transfer
+  contributes an entry keyed by transaction hash and block hash. A request stores tag 0 and its
+  initial release time as a little-endian `u64`. An examination stores tag 1 and the local
+  release effect. Read these entries in chain order to recover the last scheduled time and
+  any final outcome. This lookup reads neither the queue nor the sender's policy.
+- **Cancellation.** A policy change immediately prevents payment. The outcome stays null
+  until a release block records `dropped` with reason `canceled`. Disconnecting that
+  block clears the outcome, reason and release block. If the policy change remains on
+  the chain, the transfer still cannot pay.
 - No Merkle path is served. A client that does not trust its node computes one from the block's `releases`.
 
-**`spq_getAccount`** always returns a `config` object. The `exists` flag reports whether the
-address has an account record. Even when `exists` is false, the wallet can read the initial
-policy. With no config row, `stored` and `in_force` both show that policy, `cancel_count` is
-zero, `pending_change` is null and `transfers_blocked` is false.
+**`spq_getAccount`** returns `policy_state.in_force` and
+`policy_state.pending_change` even for an unused address. Initial keys are null.
+A pending change reports its triplet index, full proposal, request timestamp,
+base deadline (`own_due_at`) and deadline including known watcher raises
+(`expected_activation_at`). Once active it disappears from the pending slot.
+The account's own `alert` is null or contains `level` and `level_set_at`.
 
-The response includes the stored config, the cancel count, the pending change (the fields it changes,
-its signer set, `requested_at`, its own due time, whether an alert holds it and until when, whether it is
-due), the config in force at the tip, whether transfers are blocked: whether a pending change is not due,
-and the account's own last alert (its level, when it was raised and when it expires), for a wallet to show a
-watchtower's alert and when it expires. While it is active, a transfer of an account that names the
-watchtower waits at least the alert's step from its own request, and the account's pending change is held
-until it expires when the alert was raised before the change's own due time (6.3).
+See the [RPC reference](../DEVNET.md) for request parameters, response fields
+and admission errors.
+### Configurable policy replacement in the pool
 
-**Refusals**, each with a code of its own: a transfer with no recipient; a transfer while a config change
-is pending and not due; a config
-change weaker than the pending one; a config change inside the spacing; a signer set the account does not
-allow; a priority fee above its cap; a watchtower that is not on the whitelist; a config that names the
-account itself as its guardian or among its watchtowers; an alert whose level names no step or is not
-above the active one; a recovery on an account whose recovery
-delay is "never".
+Only bids at or above the network minimum can replace a pooled transaction.
+Compare two valid requests with the same sender and nonce. Recheck the pooled
+request at the same head and timestamp before comparing. A stale request
+does not compete. Apply the network bid bounds before comparing offers.
+
+`ReplacementBid` gives ChangePolicy precedence over Alert and Alert over
+Transfer. Between transfers or between policy changes a shorter
+base delay wins regardless of fees. Watcher holds never affect this order.
+A lower-ranked action or longer delay loses. The 300-second spacing rule
+applies only to changes already included on chain.
+
+For equal delays or two alerts, compare only the signed price per gas. The minimum
+replacement bid is the old price plus the larger of one and the percentage increase
+rounded up. If this exceeds the integer range or the applicable network maximum,
+replacement is impossible (27). A bid below a reachable minimum is underpriced (26).
+The total fee can fall when the replacement uses less gas.
+
+After a bid wins, count the new signed transaction against the pool's byte
+limit after deducting the sender's current entry. An exact fit is allowed.
+If the replacement would exceed the limit, the pool keeps the incumbent.
+Reauthorizing a stale copy follows the same rule. Only a new admission can
+evict another sender.
+
+A successful replacement drops the displaced transaction from the local pool.
+The node does not restore it if the replacement fails. A fresh offer must
+pass admission again. Another producer can still include the old transaction.
 
 ### 4.5 The pool, admission and templates
 
 These rules govern local node policy.
 
 - **The pool takes all three actions**, transfers that wait included, one transaction per account.
-- **Admission checks a transaction against the tip's state, with no release phase**, before it verifies the
-  signatures. It misjudges a transaction whose validity the next block's timestamp or release phase
-  changes. A release in the next block that debits the sender: a transaction it makes unpayable is
-  admitted and fails in the template. A release there that credits the sender, from another account's
-  transfer: a transaction it would make payable is refused. A sender's pending change that becomes due in the
-  next block, or whose hold ends there: a transfer it unblocks is refused, and a transaction signed under
-  the replaced config is admitted and fails in the template. The wallet offers a refused one again a
-  block later.
-- **A stronger signer set wins the account's place in the pool.** A transaction of the same account and
-  nonce signed by a stronger signer set replaces the held one whatever the prices. Otherwise both
-  the price and priority fee must rise by at least `replace_bump`.
+- Admission checks against the head without running the next release phase.
+  A release can change the sender's funds in either direction. The block
+  timestamp can also activate a new policy. Recheck candidates at execution.
+  On a stable, synced head, the producer refreshes the template on request
+  ([working design §6.5](WORKING_DESIGN.md#65-when-the-template-is-rebuilt-and-who-mines-it)).
+- Same-nonce competition follows the [pool rule](#configurable-policy-replacement-in-the-pool).
 - **A pool transaction that fails in a template is dropped**, unless it failed only because it did not fit
   the block's gas.
-- **A template runs the release phase and then its selection, once, and the result is reused inside a grid
-  cell**: for the same tip, the same selection and a timestamp in the same cell of `TIME_GRID`.
+- **A template runs the release phase and then its selection.** Reuse that result only with
+  the same head, ordered selection and exact block timestamp.
   - What is kept is what the block holds and what its header carries: the transactions of the selection
     that it includes, its gas, and `release_commitment`.
   - **No state is kept.** What a block's own requests store depends on its exact timestamp (part 1), and a
@@ -577,196 +661,103 @@ These rules govern local node policy.
 
 ### 5.1 Transaction format and gas
 
-An action body starts with version 1, then the network, sender, nonce, price, priority,
-signer set and action. The version byte is part of the signed hash under
-`SNPQ/TX/ACTION/v0`. The decoder rejects unknown versions. The maximum body is 855 bytes.
-
-An immediate transfer to one existing account with one signature has a 135-byte body.
-It costs 53,160 gas at any nonce. Creating a recipient record adds 20,000 gas. For a
-transfer that waits, section 4.2 explains how the request pays for release.
+The [wire format](#policy-transaction-encoding) has one transaction hash per
+body and network. Check byte lengths, triplet and scheme tags, malformed list
+counts, ordering, distinct keys and all signature bytes. Body size, signature
+count and execution effects determine gas. A one-recipient transfer with
+one signature and no metadata has a 109-byte body. For an existing recipient
+it costs 52,744 gas immediately or 72,744 when queued.
 
 ### 5.2 Node and wallet
 
-Genesis funds the original key hashes. Even-indexed devnet accounts can pay immediately.
-The owner of an odd-indexed account installs its delays and guardian at nonce zero. The
-demo wallet offers **Set up guardian** for this change. Once the policy is in force, the
-owner and account 0 co-sign payments. Account 0 can sign without having sent a transaction.
+The wallet must choose a row supported by its available signers. It signs the
+encoded body and sorts keys within each role. The node rechecks the policy at
+execution. On a fresh devnet, compare the signer's fee estimate with inclusion,
+then observe cancellation and an alert-delayed payment through transaction status.
 
-The demo wallet checks `spq_getNetwork.tx_format` against `action_v1` and warns on a
-mismatch. It reads the policy through `spq_getAccount` (4.4). Peers speak protocol 1
-and nodes store the chain in storage format 1.
+With checks off, the demo wallet can submit an unsigned policy draft as a
+decoder test. The test encoder requires the ledger decoder to reject the policy
+or one of its list lengths. The RPC decodes the body before authorization, so
+this path tests the refusal without signing or reserving a nonce. Valid policy
+bodies still follow the usual signing path.
 
 ### 5.3 Authorization and recovery checks
 
-- Check the encoded body, its hash and the signer set against fixed values. Reject a
-  mismatched authorization, an unknown version and a truncated body.
-- Exercise the initial policy with a first payment, a first config change and a guardian
-  with no config row. Revert the change and check that the row disappears.
-- Check a guardian-only recovery with recovery enabled and disabled. Reject changes to
-  fields other than the owner's key hashes and threshold. Check the old and new keys on
-  both sides of the due time, including a change held by an alert.
-- Verify the authorization proof against its pinned keys and the transaction IDs and
-  signer key hashes derived from the same inputs.
-
+Check each optional role disabled and enabled. Exercise guardian-only, shared
+and owner-only rules. Check exact counts and reject duplicated keys within one
+role, unused signatures and a slot the protocol would skip. Changing the
+guardian's own policy can change which keys the guardian must supply.
 ### 5.4 Queue and execution checks
 
-- Property: applying a block and undoing it leaves the state as it was, with a queue, reschedules and config
+- Property: applying a block and undoing it leaves the state as it was, with a queue, reschedules and policy
   changes in the generated blocks, and with timestamps on both sides of a time a change is due.
-- Property: a block changes the total supply by the reward minus the burned fees; releases move amounts and
+- A block increases total supply by the subsidy alone. Releases move amounts and
   create or destroy none.
 - Property: the release phase of any state and timestamp never exceeds its budget and never releases a row
   whose time is above the timestamp or whose count is stale.
-- Property: once the config a change gives is in force, it stays in force at every later block until
-  another change replaces it, with alerts raised, rising and expiring among the blocks. And the config in
-  force is the same for every timestamp of one grid cell that is not
-  before the row's `requested_at`.
-- Property: on one parent state, a block holds the same valid transactions, gives the same outcomes of the
-  release phase and has the same header fields, the timestamp apart, for every timestamp of one grid cell.
-  The states it leaves differ only in what its own requests store: their timestamp and the due times
-  computed from it.
+- Property: once the policy a change gives is in force, it stays in force at every later block until
+  another change replaces it, across alert raises, decreases and clears.
+- Check releases a second before the deadline and at the deadline on the same parent state.
+  A change of timestamp alone can change the release commitment.
 - Differential: both `Storage` implementations on the ordered read.
-- A transfer with no recipient is refused with its typed failure and writes nothing; one with a single
-  recipient is accepted.
+- A transfer with zero recipients advances the nonce and pays the fee once,
+  even when an alert delays it. A listed recipient with a zero amount is refused.
 - The release phase stops at the first row that does not fit: with a heavy due row first and a lighter one
   behind it, on a budget below the heavy row's weight, nothing is released.
-- A due row whose sender cannot pay its amounts is dropped for insufficient funds, with that outcome in the
-  commitment, and nothing is paid, not a part.
-- A request whose balance covers the fee and the amounts exactly is accepted, and one a unit short is
-  refused.
-- The trivial change is valid, raises the cancel count and blocks transfers; a queued transfer it cancels
-  is dropped at its release time.
-- Each row of 3.4 and 3.8, at the boundary: the last second before the time a change is due or the spacing
-  ends, and that time itself.
-- A broken invariant, on a state seeded to break it: a queue row whose sender has no config row gives the
+- A due row whose sender cannot pay the amounts pays nothing. The commitment records
+  `dropped` and the status index records `insufficient_funds`.
+- A transfer that pays in its block is accepted when its balance covers the fee and the amounts
+  exactly, and refused a unit short. A transfer that waits is accepted when its balance covers the
+  fee exactly, whatever its amounts, and refused a unit short.
+- A repeated policy raises the cancellation count and blocks new transfers for
+  its wait. A queued transfer it cancels is dropped at its next examination.
+- Check the boundaries in 3.4 and 3.8.
+- A broken invariant, on a state seeded to break it: a queue row whose sender has no policy row gives the
   typed error and writes nothing.
-- An alert: active at the request and counted in the row's release time; raised after the request and found
-  at the release, which reschedules; expired before the release, which does not; a second, longer step,
-  which reschedules once more; a step equal to the active one and one below it, refused; a level that
-  names no step, refused; an address off the whitelist, refused. A row that has already waited the active
-  step when a block reads it is released, not rescheduled, and no row is rescheduled twice under one step.
-- The boundaries in time, each at the last second before and at the second itself: a row whose release
-  time is the block's timestamp is examined, and one a second later is not; in a block stamped at an
-  alert's expiry the alert is not active, so a ready row is released and not rescheduled, and a change it
-  held is due.
-- The spacing: a second change of the same signer set refused inside it, a stronger one accepted inside it.
-  Against a zero-delay change that an alert holds, a second change of the same signer set is refused in a
-  block stamped before both the hold's end and `due(requested_at, MIN_TRANSFER_DELAY)`, and accepted from
-  the earlier of the two, in one case where the hold ends first and one where the spacing does.
-- A priority fee at the cap accepted, and one above it refused, for a config change and for an alert.
-- The commitment: the root of the empty list, of one outcome and of an odd number of them against exact
-  values; a path that verifies, and the same path refused for another outcome or another header.
+- Check alerts at request and release, including raises that extend an existing
+  deadline. Check an unchanged level, an early decrease, a clear at the first
+  eligible second and a disabled watcher. A reschedule preserves the request time.
+- Check both price boundaries, including alerts above the transfer and policy maximum.
+- Check exact roots for the empty list, one payment and an odd number of final outcomes.
+  A reschedule alone gives the empty root. A proof fails for another hash, outcome or header.
 - The flow on a running devnet (`scripts/verify-devnet.sh`): a delayed transfer that is
   released, one that is canceled by a trivial change, one that is dropped for funds.
 
 ---
 
-## Part 6. The rest of the guardian and delay rules
+## Part 6. Roles and fees
 
 ### 6.1 Accounts with no guardian
 
-- One signer set, `owner`. A transfer waits `transfer_delay`, a config change `owner_delay`.
-  `recovery_delay` must be "never".
-- `transfer_delay ≤ owner_delay` holds as on every account, so an `owner_delay` of zero has a
-  `transfer_delay` of zero.
-- **Neither delay has a lower bound (open, question 12).** Zero is allowed: with no alert active, the
-  transfer pays in its block and the change is in force from its own transaction on (3.3). An active alert
-  of a watchtower the account names makes the transfer wait (6.3) and holds the change (3.6). The upper
-  bounds of part 1 hold.
-- **The first guardian** is set by a config change like any other, after the account's own `owner_delay`.
-  The config it gives must meet the bounds of an account with a guardian.
-- A guardian is an account. Its own keys, threshold and rotation are its own config; an account it guards
-  names its address and is not touched when it rotates.
-- **The guardian's signers are checked under the guardian's own config in force.** A guardian with no
-  config row has its initial config: the one key whose hash is its address, at threshold 1
-  (`AccountDefinition::initial`). So a guardian whose address is the hash of one key, and that never sent a transaction, signs with
-  that key.
+Each configured row needs at least one owner signature when no guardian
+is available. A row may independently delay a transfer or a change.
 
 ### 6.2 Recovery
 
-- A `guardian` change is valid only when `recovery_delay` is not "never", and may replace the owner's key
-  hashes and threshold and nothing else. It cannot change the guardian, the delays or the watchtowers, so
-  these stay as the owner set them: a guardian acting alone cannot name another guardian, shorten the
-  delay of its next recovery, or drop the watchtowers whose alerts hold a change. Recovery is for the
-  owner's keys, and only they move.
-- It cancels the account's delayed transfers and blocks new ones, like every change (3.5).
-- The account pays its fee. The spacing holds a guardian to one recovery change per `MIN_TRANSFER_DELAY`
-  (3.4); the owner ends it with an `owner` change, which the guardian cannot replace, and should name the
-  new guardian in that same change.
-- **The guardian may replace its own pending recovery** once the spacing has passed, as the owner may
-  replace its own pending change: a guardian that named a wrong key corrects it without waiting for the
-  owner. The replacement starts its own `recovery_delay` (3.4). The trivial change withdraws a pending
-  recovery the same way, and blocks transfers for its own delay like every change.
+A change triplet with `guardian_required = true` and `owner_threshold = 0`
+lets the named guardian install replacement keys using its own guardian
+threshold. The existing policy chooses the wait. Losing the owner's keys
+does not create this authority.
 
-### 6.3 Watchtowers and alerts
+### 6.3 Watchers and alerts
 
-- **The steps are a table of the network**: the `AlertDelays`, a network parameter, of at most 3
-  durations, since an alert's level is encoded as 1 to 3, each at least 1, increasing, the longest at most 365 days. The longest step is the most an alert can make a transfer wait after its request (`MAX_DELAY_PERIOD` of the requirements). It is not bound by `MAX_TRANSFER_DELAY`: an alert may hold a transfer longer than its owner could set. An alert names a step by its level, never
-  a duration, and one whose level names no step of the table is invalid.
-- **The whitelist is a parameter of the network**: the addresses that may raise an
-  alert. An alert from any other sender is invalid, and a config may name only addresses on it.
-- **A watchtower's record holds its level and the time it was raised.** The alert is **active** from the
-  block that raised it and expires at `due(raised at, the step)`. An alert that rises while it is active
-  keeps the time it was raised, so only its step, and with it its expiry, moves.
-- **It only rises.** An alert action is valid when its step is above the watchtower's active step, or when
-  no alert is active. Nothing lowers one; it expires.
-- **An alert step is a wait each transfer serves from its own request**, not a freeze. While an alert is
-  active, a transfer of an account whose config in force names the watchtower has the release point
-  `due(requested at, max(transfer_delay, the step))`. With several watchtowers the longest active step
-  counts.
-- **It counts at the request and at the release.** A transfer requested while an alert is active is queued
-  under that release point from the start. One requested before is rescheduled if the alert is active when
-  a block reads it as ready and its release point under the alert's step is above that block's timestamp
-  (4.1, step 4); a row that has already waited the step goes on to its release. One requested before the
-  alert and due after it expired is not delayed.
-- Raising an alert writes the watchtower's own record and nothing else: no config row and no queue row
-  is rewritten. A transfer rescheduled by an alert that has since
-  expired keeps its later time.
-- It acts on releases from the next block on (4.1). It cancels nothing.
-- **An alert can hold a pending config change**, under the conditions of 3.6: it is active, of a watchtower
-  the stored config names, and was raised before the change's own due time. It holds the change until it
-  expires, where a transfer waits from its own request: a change has no row to reschedule. An alert raised
-  at or after the change's own due time cannot hold it.
-
-### 6.4 Fees and tips
+An account opts into issuing alerts by setting a positive watcher threshold.
+Any account may follow it, including itself. Publishing an alert updates one
+watcher row, independent of the number of followers. The level persists
+until an authorized transaction changes it. See [persistent watcher alerts](#persistent-watcher-alerts)
+and [watcher history](#watcher-history).
+### 6.4 Fees
 
 - Every action pays its fee from the sender's balance, in the block that includes it. A transfer that waits
   pays everything then, the weight of its release included (4.2); only its amounts move at the release.
-- **`MAX_CONFIG_CHANGE_TIP` and `MAX_ALERT_TIP` cap the priority fee per unit of gas.** A config change or an
-  alert whose priority fee is above its cap is invalid. It is not lowered to the cap: what a transaction
-  signs is what it pays.
-- The tip goes to the producer, as any tip.
-- **What a stolen owner key can burn, on an account with a guardian.** `owner` changes, one per
-  `MIN_TRANSFER_DELAY` by the spacing (3.4), each costing at most its gas at the base price plus the cap,
-  until the owner and the guardian sign a `both` change. Each also cancels the account's queued transfers
-  (3.5), whose fees were paid at their requests and are not returned. On an account with no guardian the
-  one key signs everything, and nothing bounds what its thief takes.
-- **Recovery is for a lost owner key, not a stolen one.** Whoever holds the owner's key can keep an `owner`
-  change pending, replacing it once each spacing, and a pending `owner` change refuses the weaker
-  `guardian` change (3.4). Against a stolen key the remedy is a `both` change, which the owner, who still
-  has the key, signs with the guardian. A key that is both lost and stolen is not recovered (question 15,
-  every key stolen).
+- The fee is `gas × price`. The block's reward address receives it in full.
+- All actions must meet `min_price`. Transfers and policy changes may bid up to
+  `max_price` inclusive. Alerts have no upper price bound. The network enforces
+  both bounds in admission and block execution.
 
----
+## Part 7. Remaining work
 
-## Part 7. What is open
-
-Each question has the rule the text above follows meanwhile. The numbers are those of the review rounds, so
-they have gaps: the questions decided since are rules above.
-
-| # | Question | Recommendation, followed above | Where |
-|---|---|---|---|
-| 8 | Is there a "maintenance" change that cancels nothing? | Defer: it is a second kind of change, with its own risks. Not designed here | |
-| 12 | Delays of an account with no guardian | No lower bound | 6.1 |
-| 15 | The values of the two tip caps; the default delays a wallet offers; who maintains the watchtower whitelist; several owner keys in one transaction; every key stolen | Open for discussion | Part 1, 6.3, 6.4 |
-| 34 | Is there a cap on the whole queue? | None: gas and `max(MAX_TRANSFER_DELAY, the longest alert step) + TIME_GRID` bound the rows that are not due, and the rows that are due come on top until the release budget reaches them (2.5). One can be added later as one more check at a request | 2.5 |
-
-**Where the rules depart from the proposal, on purpose.**
-
-- A `guardian` change cancels and blocks transfers like the other two (3.5). The cost: whoever holds the
-  guardian's key alone can stop an account's transfers while it keeps a recovery pending. The owner ends
-  that with an `owner` change, and transfers stay blocked until that change is due.
-- An alert or a config change acts on releases from the next block on, not at once (4.1): the release phase
-  depends on nothing a producer chooses but the timestamp.
-- An alert only rises and expires; nothing lowers one (6.3).
-- A replacement of a pending change starts its own delay (3.4).
-- The spacing between two changes of one signer set (3.4), and the caps on tips (6.4).
+Gas prices, block limits and release throughput still need calibration.
+The native verifier checks every supplied signature. The proof path covers
+a subset of authorizations. [WORKING_DESIGN.md](WORKING_DESIGN.md) describes
+the current coverage and the verification needed for other entries.

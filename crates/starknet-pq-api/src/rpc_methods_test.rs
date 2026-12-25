@@ -1,157 +1,155 @@
-use ledger_core::{AlertLevel, SignerSet};
+use starknet_pq_ledger_core::Delay;
 use starknet_pq_p2p::broken_invariant::BrokenInvariant;
-use starknet_pq_p2p::hash::{Address, BlockHash, Digest, TxHash};
-use starknet_pq_p2p::node::ConfigAtTip;
-use starknet_pq_p2p::storage::AccountRecord;
-use starknet_pq_p2p::transaction::{Amount, Nonce};
+use starknet_pq_p2p::hash::{BlockHash, Digest, TxHash};
 use starknet_pq_p2p::units::Height;
 use starknet_pq_pow::work::Work;
 
 use super::*;
 
-/// The sender's account in the turn that refused a transaction: nonce 7, and a transaction
-/// in the pool.
-fn sender_account() -> AccountAtTip {
-    AccountAtTip {
-        tip: ChainTip {
-            hash: BlockHash(Digest([1; 32])),
-            height: Height(9),
-            total_work: Work::from(10),
-        },
-        record: AccountRecord {
-            balance: Amount(5),
-            nonce: Nonce(7),
-            ..AccountRecord::default()
-        },
-        config: Ok(ConfigAtTip::initial(Address::default(), 0)),
-        pool_tx: Some(TxHash(Digest([2; 32]))),
-    }
-}
-
 #[test]
 fn a_refusal_carries_the_nonce_and_the_pool_transaction_of_the_turn_that_refused() {
-    let account = sender_account();
     assert_eq!(
-        refusal_error(Refusal::Expired, &account),
-        ApiError::NonceExpired { expected_nonce: 7 }
+        refusal_error(Refusal::Expired, PolicyAction::Alert, Nonce(7), None),
+        ApiError::NonceTooLow {
+            expected_nonce: Nonce(7)
+        }
     );
     assert_eq!(
-        refusal_error(Refusal::NonceAhead, &account),
-        ApiError::NonceAhead { expected_nonce: 7 }
+        refusal_error(Refusal::NonceTooHigh, PolicyAction::Alert, Nonce(7), None),
+        ApiError::NonceTooHigh {
+            expected_nonce: Nonce(7)
+        }
     );
     assert_eq!(
-        refusal_error(Refusal::MarginNotMet, &account),
-        ApiError::MarginNotMet {
-            pool_tx: Some(TxHash(Digest([2; 32])))
+        refusal_error(
+            Refusal::ReplacementUnderpriced,
+            PolicyAction::Alert,
+            Nonce(7),
+            Some(TxHash(Digest([2; 32])))
+        ),
+        ApiError::ReplacementUnderpriced {
+            pool_tx_hash: Some(TxHash(Digest([2; 32])))
         }
     );
 }
 
 #[test]
 fn every_other_refusal_maps_to_its_own_error() {
-    let account = sender_account();
     for (refusal, error) in [
-        (Refusal::BalanceNotCovered, ApiError::BalanceNotCovered),
+        (Refusal::InsufficientFunds, ApiError::InsufficientFunds),
         (Refusal::PoolFull, ApiError::PoolFull),
-        (Refusal::WaitingFull, ApiError::WaitingFull),
-    ] {
-        assert_eq!(refusal_error(refusal, &account), error, "{refusal:?}");
-    }
-}
-
-#[test]
-fn test_each_refusal_of_the_account_design_has_its_own_error_and_any_other_rule_is_named() {
-    let account = sender_account();
-    let watchtower = Address(Digest([0xa1; 32]));
-    for (failure, error) in [
-        (
-            TxFailure::TransferBlockedByPendingChange,
-            ApiError::TransferBlocked,
-        ),
-        (
-            TxFailure::ChangeWeakerThanPending {
-                pending_signer_set: SignerSet::Both,
-            },
-            ApiError::ChangeWeakerThanPending {
-                pending_signer_set: SignerSet::Both,
-            },
-        ),
-        (
-            TxFailure::ChangeInsideSpacing { spacing_end: 600 },
-            ApiError::ChangeInsideSpacing { spacing_end: 600 },
-        ),
-        (
-            TxFailure::SignerSetNotAllowed {
-                signer_set: SignerSet::Owner,
-            },
-            ApiError::SignerSetNotAllowed {
-                signer_set: SignerSet::Owner,
-            },
-        ),
-        (
-            TxFailure::PriorityFeeAboveCap {
-                priority: Amount(1_001),
-                cap: Amount(1_000),
-            },
-            ApiError::PriorityAboveCap {
-                priority: Amount(1_001),
-                cap: Amount(1_000),
-            },
-        ),
-        (
-            TxFailure::WatchtowerNotOnWhitelist { watchtower },
-            ApiError::WatchtowerNotOnWhitelist { watchtower },
-        ),
-        (TxFailure::ConfigNamesItself, ApiError::ConfigNamesItself),
-        (
-            TxFailure::AlertLevelNamesNoStep {
-                level: AlertLevel::High,
-            },
-            ApiError::AlertLevelNamesNoStep {
-                level: AlertLevel::High,
-            },
-        ),
-        (
-            TxFailure::AlertStepNotAboveActive {
-                active_level: AlertLevel::Low,
-            },
-            ApiError::AlertNotAboveActive {
-                active_level: AlertLevel::Low,
-            },
-        ),
-        (TxFailure::RecoveryOff, ApiError::RecoveryOff),
-        // A rule without a code of its own is named.
-        (
-            TxFailure::NoRecipient,
-            ApiError::RuleNotMet {
-                rule: "NoRecipient".to_owned(),
-            },
-        ),
-        // A rule of the state that is broken is the node's fault, not a rule the transaction
-        // does not meet.
-        (
-            TxFailure::BrokenInvariant(BrokenInvariant::DelayedAmountsOverflow),
-            ApiError::BrokenState {
-                reason: "DelayedAmountsOverflow".to_owned(),
-            },
-        ),
     ] {
         assert_eq!(
-            refusal_error(Refusal::RuleNotMet(failure), &account),
+            refusal_error(refusal, PolicyAction::Alert, Nonce(7), None),
             error,
-            "{failure:?}"
+            "{refusal:?}"
         );
     }
 }
 
 #[test]
-fn a_read_pinned_to_another_block_than_the_tip_fails_and_names_the_tip() {
-    let tip = sender_account().tip;
-    let pinned = |digest| Some(DigestParam(Digest(digest)));
-    assert_eq!(check_pinned(None, tip), Ok(()));
-    assert_eq!(check_pinned(pinned([1; 32]), tip), Ok(()));
+fn test_rule_failures_report_the_matching_rpc_error() {
+    let change = |err| TxFailure::Preparation(PreparationError::ChangePolicy(err));
+    let alert = |err| TxFailure::Preparation(PreparationError::Alert(err));
+    for (failure, error) in [
+        (
+            TxFailure::Preparation(PreparationError::PendingChange),
+            ApiError::TransferBlocked,
+        ),
+        (
+            change(PolicyChangeError::LongerDelay {
+                previous: Delay::SixHours,
+                proposed: Delay::OneDay,
+            }),
+            ApiError::ChangeDelayLongerThanPending,
+        ),
+        (
+            change(PolicyChangeError::TooEarly { allowed_at: 600 }),
+            ApiError::ChangeReplacementTooEarly {
+                replacement_allowed_at: 600,
+            },
+        ),
+        (TxFailure::PriceAboveMaximum, ApiError::PriceAboveMaximum),
+        (
+            TxFailure::Preparation(PreparationError::Signers(SignerError::WatcherDisabled)),
+            ApiError::RoleDisabled {
+                role: Role::Watcher,
+            },
+        ),
+        (
+            TxFailure::Body(TxBodyError::InvalidAlertLevel),
+            ApiError::InvalidAlertLevel,
+        ),
+        (
+            alert(AlertTransitionError::Unchanged {
+                level: Delay::TwoHours,
+            }),
+            ApiError::AlertLevelUnchanged,
+        ),
+        (
+            alert(AlertTransitionError::TooEarly {
+                lowering_allowed_at: 8000,
+            }),
+            ApiError::AlertLoweringTooEarly {
+                lowering_allowed_at: 8000,
+            },
+        ),
+        (
+            TxFailure::Body(TxBodyError::ZeroTransferAmount),
+            ApiError::ZeroTransferAmount,
+        ),
+        (TxFailure::Overflow, ApiError::ArithmeticOverflow),
+    ] {
+        assert_eq!(
+            refusal_error(
+                Refusal::RuleNotMet(failure),
+                PolicyAction::Alert,
+                Nonce(7),
+                None
+            ),
+            error,
+            "{failure:?}"
+        );
+    }
+    let failure = TxFailure::BrokenInvariant(BrokenInvariant::DelayedAmountsOverflow);
+    assert!(matches!(
+        rule_error(PolicyAction::Alert, failure),
+        ApiError::Internal { .. }
+    ));
     assert_eq!(
-        check_pinned(pinned([3; 32]), tip),
-        Err(ApiError::TipMoved { tip: tip.into() })
+        signature_error(
+            PolicyAction::Alert,
+            RoleListError::InvalidSignature(SignaturePosition::Sender(2))
+        ),
+        ApiError::InvalidSignature {
+            role: Role::Watcher,
+            signature_index: 2
+        }
+    );
+    assert_eq!(
+        signature_error(
+            PolicyAction::Alert,
+            RoleListError::DuplicateSigner(SignaturePosition::Guardian(1))
+        ),
+        ApiError::DuplicateSigner {
+            role: Role::Guardian,
+            signature_index: 1
+        }
+    );
+}
+
+#[test]
+fn a_read_pinned_to_another_block_than_the_head_fails_and_names_the_head() {
+    let head = ChainHead {
+        hash: BlockHash(Digest([1; 32])),
+        height: Height(9),
+        total_work: Work::from(10),
+    };
+    let pinned = |digest| Some(DigestParam(Digest(digest)));
+    assert_eq!(check_pinned(None, head), Ok(()));
+    assert_eq!(check_pinned(pinned([1; 32]), head), Ok(()));
+    assert_eq!(
+        check_pinned(pinned([3; 32]), head),
+        Err(ApiError::HeadMoved { head: head.into() })
     );
 }

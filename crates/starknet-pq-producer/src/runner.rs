@@ -16,14 +16,13 @@ use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::hash::{Address, BlockHash};
 use starknet_pq_p2p::node::Node;
-use starknet_pq_p2p::producer::Template;
 use starknet_pq_p2p::rules::ConsensusRules;
-use starknet_pq_p2p::storage::{ChainTip, MemoryStorage, Storage};
+use starknet_pq_p2p::storage::{ChainHead, MemoryStorage, Storage};
 use starknet_pq_p2p::units::Height;
 use tokio::sync::Mutex;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::task::JoinHandle;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 use crate::chain_watch::{ChainBlock, ChainWatch};
 
@@ -46,20 +45,67 @@ const RESOLVE_WARN_EVERY: u32 = 12;
 /// A launched producer and the tasks around it.
 pub struct RunningProducer {
     pub handle: NodeHandle,
-    reward_address: Option<Address>,
     chain_watch: Arc<Mutex<ChainWatch>>,
     tasks: Vec<JoinHandle<()>>,
+}
+
+impl RunningProducer {
+    /// The producer's figures now.
+    ///
+    /// # Errors
+    ///
+    /// The service stopped.
+    pub async fn status(&self) -> Result<Status, ServiceStopped> {
+        let num_peers = self.handle.num_peers().await?;
+        let pool_size = self.handle.pool_size().await?;
+        let metrics = self.handle.metrics().await?;
+        let proven_head = self.handle.proven_head().await?;
+        let chain_watch = self.chain_watch.lock().await;
+        let head = chain_watch.head();
+        Ok(Status {
+            height: chain_watch.height(),
+            head: head.hash,
+            num_peers,
+            pool_size,
+            own_in_chain: chain_watch.own_blocks(),
+            num_reorgs: chain_watch.num_reorgs(),
+            max_reorg_depth: chain_watch.max_reorg_depth(),
+            blocks_with_txs: chain_watch.blocks_with_txs(),
+            txs_pooled: metrics.txs_pooled,
+            proven_height: proven_head.end_height,
+        })
+    }
+
+    /// The main chain as the producer reported it; held while the guard lives, so keep it short.
+    pub async fn chain_watch(&self) -> tokio::sync::MutexGuard<'_, ChainWatch> {
+        self.chain_watch.lock().await
+    }
+
+    /// Stops the service and everything around it. When it returns, the storage is closed, so
+    /// a producer can be launched on the same storage file right away.
+    pub async fn shutdown(self) {
+        let _ = self.handle.shutdown().await;
+        let mut tasks = self.tasks.into_iter();
+        // The first task is the service, which owns the node and its storage: they are dropped
+        // when it ends, not when it is told to.
+        if let Some(service_task) = tasks.next() {
+            let _ = service_task.await;
+        }
+        for task in tasks {
+            task.abort();
+        }
+    }
 }
 
 /// The figures of a running producer at one moment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Status {
     pub height: Height,
-    pub tip: BlockHash,
+    pub head: BlockHash,
     pub num_peers: usize,
     /// Transactions in the pool, waiting for a block.
     pub pool_size: usize,
-    /// Own blocks on the main chain.
+    /// Main-chain blocks this node stored from proofs handed in to it since it started.
     pub own_in_chain: u64,
     pub num_reorgs: u64,
     pub max_reorg_depth: u64,
@@ -73,13 +119,13 @@ pub struct Status {
 
 impl fmt::Display for Status {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let tip = self.tip.to_string();
+        let head = self.head.to_string();
         write!(
             formatter,
-            "h={} tip={} peers={} pool={} in-chain={} reorgs={} (max depth {}) \
+            "h={} head={} peers={} pool={} in-chain={} reorgs={} (max depth {}) \
              blocks-with-txs={} txs-pooled={} proven={}",
             self.height,
-            &tip[..12],
+            &head[..12],
             self.num_peers,
             self.pool_size,
             self.own_in_chain,
@@ -95,8 +141,7 @@ impl fmt::Display for Status {
 /// Why a producer could not be launched or stopped early.
 #[derive(Debug)]
 pub enum RunError {
-    /// The listen socket could not be bound, a thread could not be started, or the status
-    /// could not be written.
+    /// Storage, network or runtime setup failed, or the status could not be written.
     Io(io::Error),
     /// The producer service stopped on its own.
     Stopped,
@@ -144,13 +189,13 @@ where
 
 /// Starts the service on `run.listen` with a producer of `config` on `storage`, dials
 /// `run.peers`, and starts the chain watch. A `storage` that already holds a chain is continued
-/// from its tip and state. The node has `proof_verifier` from the start; with `None` it
+/// from its head and state. The node has `proof_verifier` from the start; with `None` it
 /// verifies no proofs and syncs by signatures (design §8.5).
 ///
 /// # Errors
 ///
-/// The listen socket could not be bound, or the service stopped before the peers were offered
-/// to it.
+/// The stored chain is inconsistent, the listen socket could not be bound, or the service
+/// stopped before the peers were offered to it.
 pub async fn launch_on_storage<S, R>(
     config: NodeConfig,
     storage: S,
@@ -162,87 +207,88 @@ where
     S: Storage + Send + 'static,
     R: ConsensusRules + Clone + Send + 'static,
 {
-    let reward_address = config.producer.map(|producer| producer.reward_address);
+    let produces = config.producer.is_some();
     let network = config.network;
-    let mut node = Node::new(config, storage, rules, now_secs());
+    let mut node = Node::new(config, storage, rules, now_secs())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     // Before the service starts: a handshake handled without the verifier syncs by signatures.
     if let Some(verifier) = proof_verifier {
         node.set_proof_verifier(verifier);
     }
     // Read before the service starts: where the storage left the chain, nothing synced yet.
     // The watch starts on that chain, so the status is right before the first new block.
-    let start_tip = node.tip();
-    let stored_chain = (0..=start_tip.height.0)
-        .map(|height| {
-            let chain = node.chain();
-            let hash = chain
-                .main_chain_at(Height(height))
-                .expect("the main chain has a block at every height up to the tip");
-            let header = chain
-                .get(hash)
-                .expect("a main-chain block is stored")
-                .header;
-            ChainBlock {
-                hash,
-                reward_address: header.reward_address,
-                gas: header.gas,
-                timestamp: header.timestamp,
-            }
-        })
-        .collect();
+    let start_head = node.head();
+    let chain = node.chain();
+    let stored_chain = (0..=start_head.height.0).map(|height| {
+        let hash = chain
+            .main_chain_at(Height(height))
+            .expect("the main chain has a block at every height up to the head");
+        let header = chain
+            .get(hash)
+            .expect("a main-chain block is stored")
+            .header;
+        ChainBlock {
+            hash,
+            reward_address: header.reward_address,
+            gas_used: header.gas_used,
+            timestamp: header.timestamp,
+            // A node remembers its own blocks only from when it started.
+            own: false,
+        }
+    });
+    let chain_watch = Arc::new(Mutex::new(ChainWatch::from_main_chain(stored_chain)));
     let service_config = ServiceConfig::new(network, Some(run.listen));
     let (handle, service_task) = start(node, service_config, NoSessionAuth).await?;
     for peer in &run.peers {
         handle.add_static_peer(*peer).await?;
     }
-    let chain_watch = Arc::new(Mutex::new(ChainWatch::from_main_chain(stored_chain)));
     let mut tasks = vec![
         service_task,
-        spawn_event_log(handle.clone(), Arc::clone(&chain_watch), reward_address),
+        spawn_event_log(handle.clone(), Arc::clone(&chain_watch)),
     ];
     if !run.peer_names.is_empty() {
-        tasks.push(spawn_peer_resolver(handle.clone(), run.peer_names.clone()));
+        tasks.push(spawn_peer_resolver(handle.clone(), run));
     }
     let listen = handle
         .local_addr()
         .map_or_else(|| "none".to_string(), |addr| addr.to_string());
-    match reward_address {
-        Some(reward_address) => info!(
+    if produces {
+        info!(
             target: "producer::runner",
             %listen,
             network = network.0,
-            height = start_tip.height.0,
-            tip = %short(start_tip.hash),
-            reward_address = %short_address(reward_address),
+            height = start_head.height.0,
+            head = %short(start_head.hash),
             "block producer started"
-        ),
-        None => info!(
+        );
+    } else {
+        info!(
             target: "producer::runner",
             %listen,
             network = network.0,
-            height = start_tip.height.0,
-            tip = %short(start_tip.hash),
+            height = start_head.height.0,
+            head = %short(start_head.hash),
             "started without producing blocks"
-        ),
+        );
     }
     Ok(RunningProducer {
         handle,
-        reward_address,
         chain_watch,
         tasks,
     })
 }
 
-/// Keeps the service's static peers on the addresses `names` resolve to now: a new address is
-/// added, one a name no longer resolves to is taken back. While a name does not resolve, its
-/// last addresses stay.
-fn spawn_peer_resolver(handle: NodeHandle, names: Vec<String>) -> JoinHandle<()> {
+/// Keeps dialing fixed peers and the last successful addresses of each peer name.
+fn spawn_peer_resolver(handle: NodeHandle, run: &RunConfig) -> JoinHandle<()> {
+    let names = run.peer_names.clone();
+    let fixed_peers = run.peers.clone();
     tokio::spawn(async move {
         let mut resolved = vec![BTreeSet::new(); names.len()];
         let mut failures = vec![0u32; names.len()];
         let mut ticker = tokio::time::interval(RESOLVE_INTERVAL);
         loop {
             ticker.tick().await;
+            let mut answers = Vec::with_capacity(names.len());
             for (index, name) in names.iter().enumerate() {
                 let now: BTreeSet<SocketAddr> = match tokio::net::lookup_host(name.as_str()).await {
                     Ok(addrs) => addrs.collect(),
@@ -253,28 +299,68 @@ fn spawn_peer_resolver(handle: NodeHandle, names: Vec<String>) -> JoinHandle<()>
                         {
                             warn!(target: "producer::peers", %name, %error, attempts = failures[index], "peer name not resolved");
                         }
+                        answers.push(None);
                         continue;
                     }
                 };
                 failures[index] = 0;
-                for gone in resolved[index].difference(&now) {
-                    if handle.remove_static_peer(*gone).await.is_err() {
-                        return;
-                    }
-                }
                 for addr in now.difference(&resolved[index]) {
                     info!(target: "producer::peers", %name, %addr, "peer name resolved");
-                    if handle.add_static_peer(*addr).await.is_err() {
-                        return;
-                    }
                 }
-                resolved[index] = now;
+                answers.push(Some(now));
+            }
+            let changes = refresh_peers(&fixed_peers, &mut resolved, answers);
+            for addr in changes.removed {
+                if handle.remove_static_peer(addr).await.is_err() {
+                    return;
+                }
+            }
+            for addr in changes.added {
+                if handle.add_static_peer(addr).await.is_err() {
+                    return;
+                }
             }
         }
     })
 }
 
-/// The first 12 hex digits of a hash or an address, as the status line shows a tip.
+#[derive(Debug, PartialEq, Eq)]
+struct PeerChanges {
+    added: Vec<SocketAddr>,
+    removed: Vec<SocketAddr>,
+}
+
+/// Retain the last successful addresses for names whose lookup failed.
+fn refresh_peers(
+    fixed_peers: &[SocketAddr],
+    resolved: &mut [BTreeSet<SocketAddr>],
+    answers: Vec<Option<BTreeSet<SocketAddr>>>,
+) -> PeerChanges {
+    let previous = peer_addresses(fixed_peers, resolved);
+    for (addresses, answer) in resolved.iter_mut().zip(answers) {
+        if let Some(peers) = answer {
+            *addresses = peers;
+        }
+    }
+    let current = peer_addresses(fixed_peers, resolved);
+    PeerChanges {
+        added: current.difference(&previous).copied().collect(),
+        removed: previous.difference(&current).copied().collect(),
+    }
+}
+
+fn peer_addresses(
+    fixed_peers: &[SocketAddr],
+    resolved: &[BTreeSet<SocketAddr>],
+) -> BTreeSet<SocketAddr> {
+    fixed_peers
+        .iter()
+        .chain(resolved.iter().flatten())
+        .copied()
+        .collect()
+}
+
+/// The first 12 hex digits of a hash or an address, as the status line shows a head.
 fn short(hash: impl fmt::Display) -> String {
     let mut text = hash.to_string();
     text.truncate(12);
@@ -287,21 +373,15 @@ fn short_address(address: Address) -> String {
     format!("{}..{}", &text[..6], &text[text.len() - 6..])
 }
 
-/// Logs the producer's events and keeps the chain watch on its tip.
+/// Logs the producer's events and keeps the chain watch on its head.
 ///
-/// One line per tip the producer settles on: a burst of tip changes (a sync, a reorg of
-/// several blocks) is waited out and logged as one line that counts the blocks. The tip the
+/// One line per head the producer settles on: a burst of head changes (a sync, a reorg of
+/// several blocks) is waited out and logged as one line that counts the blocks. The head the
 /// producer started at is in the start line and not logged again: the watch is already on it.
-fn spawn_event_log(
-    handle: NodeHandle,
-    chain_watch: Arc<Mutex<ChainWatch>>,
-    reward_address: Option<Address>,
-) -> JoinHandle<()> {
+fn spawn_event_log(handle: NodeHandle, chain_watch: Arc<Mutex<ChainWatch>>) -> JoinHandle<()> {
     let mut events = handle.subscribe();
     tokio::spawn(async move {
-        // Whether the producer had a template to announce at the last template event.
-        let mut producing = true;
-        // An event taken out of the channel while skipping through a burst of tip changes.
+        // An event taken out of the channel while skipping through a burst of head changes.
         let mut taken = None;
         loop {
             let event = match taken.take() {
@@ -309,13 +389,10 @@ fn spawn_event_log(
                 None => events.recv().await,
             };
             match event {
-                Ok(NodeEvent::TipChanged(mut tip)) => {
-                    let mut template = None;
+                Ok(NodeEvent::HeadChanged(mut head)) => {
                     loop {
                         match events.try_recv() {
-                            Ok(NodeEvent::TipChanged(newer)) => tip = newer,
-                            // Every tip change comes with a template; only the last counts.
-                            Ok(NodeEvent::Template(newer)) => template = Some(newer),
+                            Ok(NodeEvent::HeadChanged(newer)) => head = newer,
                             Ok(other) => {
                                 taken = Some(Ok(other));
                                 break;
@@ -327,13 +404,7 @@ fn spawn_event_log(
                             Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                         }
                     }
-                    log_tip(&handle, &chain_watch, reward_address, tip).await;
-                    if let Some(template) = template {
-                        log_template(template.as_ref(), &mut producing);
-                    }
-                }
-                Ok(NodeEvent::Template(template)) => {
-                    log_template(template.as_ref(), &mut producing);
+                    log_head(&handle, &chain_watch, head).await;
                 }
                 Ok(NodeEvent::PeerConnected {
                     peer,
@@ -356,121 +427,48 @@ fn spawn_event_log(
     })
 }
 
-/// Moves the chain watch to `tip` and logs what the move did: whose block the tip is and how
-/// many transactions it has, and for a reorg how many blocks left the chain.
-async fn log_tip(
-    handle: &NodeHandle,
-    chain_watch: &Mutex<ChainWatch>,
-    reward_address: Option<Address>,
-    tip: ChainTip,
-) {
+/// Updates the chain watch and logs the new head and any reorg.
+#[expect(
+    clippy::await_holding_invalid_type,
+    reason = "a head move reads headers between its steps, and two moves must not interleave"
+)]
+async fn log_head(handle: &NodeHandle, chain_watch: &Mutex<ChainWatch>, head: ChainHead) {
+    let mut chain_watch = chain_watch.lock().await;
     let switch = chain_watch
-        .lock()
-        .await
-        .tip_changed(tip, |block_hash| {
+        .head_changed(head, |block_hash| {
             let handle = handle.clone();
-            async move { handle.header(block_hash).await.unwrap_or(None) }
+            async move {
+                let stored = handle.header(block_hash).await.ok()??;
+                let own = handle.is_own_block(block_hash).await.ok()?;
+                Some((stored, own))
+            }
         })
         .await;
     let switch = match switch {
         Ok(switch) => switch,
         Err(error) => {
-            warn!(target: "producer::chain", %error, "tip not followed");
+            warn!(target: "producer::chain", %error, "head not followed");
             return;
         }
     };
     if switch.added == 0 && switch.dropped == 0 {
         return;
     }
-    let txs = handle
-        .num_block_txs(tip.hash)
-        .await
-        .unwrap_or(None)
-        .unwrap_or(0);
-    let producer = match handle.header(tip.hash).await.unwrap_or(None) {
-        Some(stored) if Some(stored.header.reward_address) == reward_address => "own".to_string(),
-        Some(stored) => short_address(stored.header.reward_address),
-        None => "unknown".to_string(),
+    let new_head = chain_watch.head();
+    drop(chain_watch);
+    let producer = if new_head.own {
+        "own".to_string()
+    } else {
+        short_address(new_head.reward_address)
     };
-    let (height, tip, added) = (switch.height.0, short(tip.hash), switch.added);
+    let (height, head, added) = (switch.height.0, short(head.hash), switch.added);
     if switch.dropped > 0 {
         info!(
             target: "producer::chain",
-            height, %tip, dropped = switch.dropped, added, txs, %producer, "reorg"
+            height, %head, dropped = switch.dropped, added, %producer, "reorg"
         );
     } else {
-        info!(target: "producer::chain", height, %tip, added, txs, %producer, "new tip");
-    }
-}
-
-/// Logs when block production stops for lack of a template (the producer is syncing) and when
-/// it starts again, once each; `producing` is the state at the last call.
-fn log_template(template: Option<&Template>, producing: &mut bool) {
-    match template {
-        None if *producing => {
-            info!(target: "producer::chain", "block production paused: no template");
-        }
-        Some(template) if !*producing => {
-            info!(target: "producer::chain", height = %template.height, "block production resumed");
-        }
-        Some(template) => debug!(
-            target: "producer::chain",
-            height = %template.height,
-            txs = template.tx_list.len(),
-            "new template"
-        ),
-        None => {}
-    }
-    *producing = template.is_some();
-}
-
-impl RunningProducer {
-    /// The producer's figures now.
-    ///
-    /// # Errors
-    ///
-    /// The service stopped.
-    pub async fn status(&self) -> Result<Status, ServiceStopped> {
-        let num_peers = self.handle.num_peers().await?;
-        let pool_size = self.handle.pool_size().await?;
-        let metrics = self.handle.metrics().await?;
-        let proven_tip = self.handle.proven_tip().await?;
-        let chain_watch = self.chain_watch.lock().await;
-        let tip = chain_watch.tip();
-        Ok(Status {
-            height: chain_watch.height(),
-            tip: tip.hash,
-            num_peers,
-            pool_size,
-            own_in_chain: self
-                .reward_address
-                .map_or(0, |address| chain_watch.blocks_by(address)),
-            num_reorgs: chain_watch.num_reorgs(),
-            max_reorg_depth: chain_watch.max_reorg_depth(),
-            blocks_with_txs: chain_watch.blocks_with_txs(),
-            txs_pooled: metrics.txs_pooled,
-            proven_height: proven_tip.end_height,
-        })
-    }
-
-    /// The main chain as the producer reported it; held while the guard lives, so keep it short.
-    pub async fn chain_watch(&self) -> tokio::sync::MutexGuard<'_, ChainWatch> {
-        self.chain_watch.lock().await
-    }
-
-    /// Stops the service and everything around it. When it returns, the storage is closed, so
-    /// a producer can be launched on the same storage file right away.
-    pub async fn shutdown(self) {
-        let _ = self.handle.shutdown().await;
-        let mut tasks = self.tasks.into_iter();
-        // The first task is the service, which owns the node and its storage: they are dropped
-        // when it ends, not when it is told to.
-        if let Some(service_task) = tasks.next() {
-            let _ = service_task.await;
-        }
-        for task in tasks {
-            task.abort();
-        }
+        info!(target: "producer::chain", height, %head, added, %producer, "new head");
     }
 }
 

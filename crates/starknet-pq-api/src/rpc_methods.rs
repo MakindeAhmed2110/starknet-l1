@@ -4,36 +4,43 @@ use std::sync::Arc;
 
 use jsonrpsee::RpcModule;
 use jsonrpsee::core::RegisterMethodError;
-use jsonrpsee::types::error::{INVALID_PARAMS_CODE, INVALID_PARAMS_MSG};
+use jsonrpsee::types::error::ErrorCode;
 use jsonrpsee::types::{ErrorObjectOwned, Params};
-use ledger_core::decode_exact;
-use starknet_pq_net::service::{AccountAtTip, BlockParts, NodeHandle, ServiceStopped};
-use starknet_pq_p2p::node::{Placement, Refusal, SubmitOutcome};
-use starknet_pq_p2p::storage::ChainTip;
-use starknet_pq_p2p::transaction::{MAX_TRANSACTION_BYTES, Transaction};
+use starknet_pq_ledger_core::{
+    AlertTransitionError, DecodeError, PolicyAction, PolicyChangeError, PreparationError,
+    RoleListError, SignaturePosition, SignerError, TxBodyError, decode_exact,
+};
+use starknet_pq_net::service::{BlockParts, NodeHandle, SubmitReport};
+use starknet_pq_p2p::hash::TxHash;
+use starknet_pq_p2p::node::{Refusal, SubmitOutcome};
+use starknet_pq_p2p::storage::ChainHead;
+use starknet_pq_p2p::transaction::{MAX_TRANSACTION_BYTES, Nonce, Transaction};
 use starknet_pq_p2p::tx_execution::TxFailure;
 use tokio::sync::Semaphore;
+use tracing::debug;
 
-use crate::api_error::ApiError;
+use crate::api_error::{ApiError, Role};
 use crate::hex_param::{DigestParam, from_hex};
-use crate::method_params::{AccountParams, BlockParams, StatusParams, SubmitParams};
+use crate::method_params::{AccountParams, BlockParams, ForkParams, StatusParams, SubmitParams};
 use crate::method_results::{
-    AccountResult, BlockResult, StatusName, SubmitResult, TipResult, TxStatusResult,
+    AccountResult, BlockResult, ForksResult, HeadResult, StatusName, SubmitResult, TxStatusResult,
 };
 use crate::network_info::NetworkInfo;
 
 /// The network's parameters and the build.
-pub const GET_NETWORK: &str = "spq_getNetwork";
-/// The tip and the next block's base price.
-pub const GET_TIP: &str = "spq_getTip";
-/// An account's record at the tip, and its pool transaction.
-pub const GET_ACCOUNT: &str = "spq_getAccount";
+pub(crate) const GET_NETWORK: &str = "spq_getNetwork";
+/// The canonical head.
+pub(crate) const GET_HEAD: &str = "spq_getHead";
+/// The current chain and competing blocks at one head.
+const GET_FORKS: &str = "spq_getForks";
+/// An account's record and policy state at one head.
+pub(crate) const GET_ACCOUNT: &str = "spq_getAccount";
 /// Hands the node a transaction.
-pub const SUBMIT_TRANSACTION: &str = "spq_submitTransaction";
+pub(crate) const SUBMIT_TRANSACTION: &str = "spq_submitTransaction";
 /// Where the node holds a transaction.
-pub const GET_TRANSACTION_STATUS: &str = "spq_getTransactionStatus";
+pub(crate) const GET_TRANSACTION_STATUS: &str = "spq_getTransactionStatus";
 /// A stored block's header and transaction list.
-pub const GET_BLOCK: &str = "spq_getBlock";
+pub(crate) const GET_BLOCK: &str = "spq_getBlock";
 
 /// What every method works on.
 pub struct ApiContext {
@@ -42,12 +49,6 @@ pub struct ApiContext {
     /// One permit per signature being verified: a submission waits for one, so submissions
     /// cannot take every core.
     signature_checks: Arc<Semaphore>,
-}
-
-impl From<ServiceStopped> for ApiError {
-    fn from(_: ServiceStopped) -> Self {
-        Self::NodeStopped
-    }
 }
 
 /// The API's methods on `node`, answering `spq_getNetwork` with `network` and verifying at
@@ -72,9 +73,18 @@ pub fn rpc_module(
             Ok::<_, ErrorObjectOwned>(context.network.clone())
         },
     )?;
-    module.register_async_method(GET_TIP, |_params: Params<'static>, context, _| async move {
-        get_tip(&context).await
-    })?;
+    module.register_async_method(
+        GET_HEAD,
+        |_params: Params<'static>, context, _| async move { get_head(&context).await },
+    )?;
+    module.register_async_method(
+        GET_FORKS,
+        |params: Params<'static>, context, _| async move {
+            let range = params.parse::<ForkParams>()?.range;
+            let forks = context.node.forks(range).await.map_err(ApiError::from)?;
+            Ok::<_, ErrorObjectOwned>(ForksResult::from(forks))
+        },
+    )?;
     module.register_async_method(
         GET_ACCOUNT,
         |params: Params<'static>, context, _| async move {
@@ -85,7 +95,10 @@ pub fn rpc_module(
     module.register_async_method(
         SUBMIT_TRANSACTION,
         |params: Params<'static>, context, _| async move {
-            let params = params.parse::<SubmitParams>()?;
+            let params = params.parse::<SubmitParams>().map_err(|error| {
+                debug!(target: "api", ?error, "invalid submission parameters");
+                ErrorCode::InvalidParams
+            })?;
             submit_transaction(&context, params).await
         },
     )?;
@@ -106,31 +119,24 @@ pub fn rpc_module(
     Ok(module)
 }
 
-/// The error of a parameter that parsed as JSON but names no valid value.
-fn invalid_param(name: &str, reason: impl core::fmt::Display) -> ErrorObjectOwned {
-    ErrorObjectOwned::owned(
-        INVALID_PARAMS_CODE,
-        INVALID_PARAMS_MSG,
-        Some(format!("{name}: {reason}")),
-    )
-}
-
-/// Fails a read pinned to `at` when it was made at another tip.
-fn check_pinned(at: Option<DigestParam>, tip: ChainTip) -> Result<(), ApiError> {
+/// Fails a read pinned to `at` when it was made at another head.
+fn check_pinned(at: Option<DigestParam>, head: ChainHead) -> Result<(), ApiError> {
     match at {
-        Some(at) if at.block_hash() != tip.hash => Err(ApiError::TipMoved { tip: tip.into() }),
+        Some(at) if at.block_hash() != head.hash => Err(ApiError::HeadMoved { head: head.into() }),
         _ => Ok(()),
     }
 }
 
-async fn get_tip(context: &ApiContext) -> Result<TipResult, ApiError> {
-    // The tip's header is always in the node's index; without it the node is not sound.
-    let tip = context
+async fn get_head(context: &ApiContext) -> Result<HeadResult, ApiError> {
+    // The head's header is always in the node's index; without it the node is not sound.
+    let head = context
         .node
-        .tip_with_header()
+        .head_with_header()
         .await?
-        .ok_or(ApiError::NodeStopped)?;
-    Ok(tip.into())
+        .ok_or_else(|| ApiError::Internal {
+            reason: "the head header is missing".to_owned(),
+        })?;
+    Ok(head.into())
 }
 
 async fn get_account(
@@ -138,19 +144,19 @@ async fn get_account(
     params: AccountParams,
 ) -> Result<AccountResult, ApiError> {
     let address = params.address.address();
-    let account = context.node.account_at_tip(address).await?;
-    check_pinned(params.at, account.tip)?;
-    AccountResult::new(address, &account, &context.network.delay_params)
+    let account = context.node.account_at_head(address).await?;
+    check_pinned(params.at, account.head)?;
+    Ok(AccountResult::new(address, &account))
 }
 
 async fn get_transaction_status(
     context: &ApiContext,
     params: StatusParams,
 ) -> Result<TxStatusResult, ApiError> {
-    let tx_id = params.hash.tx_hash();
-    let status = context.node.tx_status(tx_id).await?;
-    check_pinned(params.at, status.tip)?;
-    TxStatusResult::new(tx_id, status)
+    let tx_hash = params.hash.tx_hash();
+    let status = context.node.tx_status(tx_hash).await?;
+    check_pinned(params.at, status.head)?;
+    TxStatusResult::new(tx_hash, status)
 }
 
 async fn get_block(
@@ -160,83 +166,163 @@ async fn get_block(
     let parts = BlockParts {
         bodies: params.bodies,
         releases: params.releases,
+        raw: params.raw,
     };
     let block = context
         .node
         .block_contents(params.block_id.0, parts)
         .await?;
-    block
-        .map(|block| BlockResult::new(&block, parts))
-        .transpose()
+    let Some(block) = block else {
+        return Ok(None);
+    };
+    let result = BlockResult::new(&block, parts);
+    if !params.raw {
+        return Ok(Some(result));
+    }
+    let aux_pow = context.node.aux_pow(block.hash).await?;
+    result.with_raw(&block, aux_pow.as_ref()).map(Some)
 }
 
-/// The error of a refused transaction. `sender_account` is the sender's account as the node
-/// held it in the turn that refused the transaction, so the nonce and the pool transaction an
-/// error carries are those the refusal was decided against.
-fn refusal_error(refusal: Refusal, sender_account: &AccountAtTip) -> ApiError {
-    let expected_nonce = sender_account.record.nonce.0;
+/// Use the nonce and pool slot captured when the node refused this submission.
+fn refusal_error(
+    refusal: Refusal,
+    action: PolicyAction,
+    expected_nonce: Nonce,
+    pool_tx_hash: Option<TxHash>,
+) -> ApiError {
     match refusal {
-        Refusal::Expired => ApiError::NonceExpired { expected_nonce },
-        Refusal::NonceAhead => ApiError::NonceAhead { expected_nonce },
-        Refusal::MarginNotMet => ApiError::MarginNotMet {
-            pool_tx: sender_account.pool_tx,
-        },
-        Refusal::BalanceNotCovered => ApiError::BalanceNotCovered,
+        Refusal::Expired => ApiError::NonceTooLow { expected_nonce },
+        Refusal::NonceTooHigh => ApiError::NonceTooHigh { expected_nonce },
+        Refusal::ReplacementNotAllowed => ApiError::ReplacementNotAllowed { pool_tx_hash },
+        Refusal::ReplacementUnderpriced => ApiError::ReplacementUnderpriced { pool_tx_hash },
+        Refusal::InsufficientFunds => ApiError::InsufficientFunds,
         Refusal::PoolFull => ApiError::PoolFull,
-        Refusal::WaitingFull => ApiError::WaitingFull,
-        Refusal::RuleNotMet(failure) => rule_error(failure),
+        Refusal::RuleNotMet(failure) => rule_error(action, failure),
     }
 }
 
-/// The error of a refusal by a rule of execution: a code of its own for each refusal of the
-/// account design (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4), and `RULE_NOT_MET` with the
-/// rule's name for any other; `BROKEN_STATE` for a rule of the state that is broken: the
-/// transaction is refused all the same, but not for what it asks. A transfer with no
-/// recipient is among the refusals of 4.4, and no rule refuses it here: the node refuses it
-/// before any rule, as one no block can include ([`ApiError::NeverIncludable`]).
-fn rule_error(failure: TxFailure) -> ApiError {
-    match failure {
-        TxFailure::TransferBlockedByPendingChange => ApiError::TransferBlocked,
-        TxFailure::ChangeWeakerThanPending { pending_signer_set } => {
-            ApiError::ChangeWeakerThanPending { pending_signer_set }
+fn sender_role(action: PolicyAction) -> Role {
+    match action {
+        PolicyAction::Alert => Role::Watcher,
+        _ => Role::Owner,
+    }
+}
+
+fn location(action: PolicyAction, position: SignaturePosition) -> (Role, usize) {
+    match position {
+        SignaturePosition::Sender(index) => (sender_role(action), index),
+        SignaturePosition::Guardian(index) => (Role::Guardian, index),
+    }
+}
+
+fn signature_error(action: PolicyAction, error: RoleListError) -> ApiError {
+    match error {
+        RoleListError::DuplicateSigner(position) => {
+            let (role, signature_index) = location(action, position);
+            ApiError::DuplicateSigner {
+                role,
+                signature_index,
+            }
         }
-        TxFailure::ChangeInsideSpacing { spacing_end } => {
-            ApiError::ChangeInsideSpacing { spacing_end }
+        RoleListError::InvalidOrder(position) => {
+            let (role, signature_index) = location(action, position);
+            ApiError::InvalidSignatureOrder {
+                role,
+                signature_index,
+            }
         }
-        TxFailure::SignerSetNotAllowed { signer_set } => {
-            ApiError::SignerSetNotAllowed { signer_set }
+        RoleListError::InvalidSignature(position) => {
+            let (role, signature_index) = location(action, position);
+            ApiError::InvalidSignature {
+                role,
+                signature_index,
+            }
         }
-        TxFailure::PriorityFeeAboveCap { priority, cap } => {
-            ApiError::PriorityAboveCap { priority, cap }
+        RoleListError::DisabledScheme(position) => {
+            let (role, signature_index) = location(action, position);
+            ApiError::WrongSignatureScheme {
+                role,
+                signature_index,
+            }
         }
-        TxFailure::WatchtowerNotOnWhitelist { watchtower } => {
-            ApiError::WatchtowerNotOnWhitelist { watchtower }
-        }
-        TxFailure::ConfigNamesItself => ApiError::ConfigNamesItself,
-        TxFailure::AlertLevelNamesNoStep { level } => ApiError::AlertLevelNamesNoStep { level },
-        TxFailure::AlertStepNotAboveActive { active_level } => {
-            ApiError::AlertNotAboveActive { active_level }
-        }
-        TxFailure::RecoveryOff => ApiError::RecoveryOff,
-        TxFailure::BrokenInvariant(invariant) => ApiError::BrokenState {
-            reason: format!("{invariant:?}"),
+    }
+}
+
+fn signer_error(action: PolicyAction, error: SignerError) -> ApiError {
+    match error {
+        SignerError::MissingTriplet { .. } => ApiError::InvalidTripletIndex,
+        SignerError::WatcherDisabled => ApiError::RoleDisabled {
+            role: Role::Watcher,
         },
-        // The rules without a code of their own. Listed, so that a new rule is given its
-        // error here and does not fall under this one unseen.
-        TxFailure::WrongNetwork { .. }
-        | TxFailure::Body(_)
-        | TxFailure::NoRecipient
+        SignerError::WrongGuardian | SignerError::GuardianDisabled => ApiError::RoleDisabled {
+            role: Role::Guardian,
+        },
+        SignerError::SenderCount { expected, actual } => ApiError::SignatureCountMismatch {
+            role: sender_role(action),
+            expected,
+            actual,
+        },
+        SignerError::GuardianCount { expected, actual } => ApiError::SignatureCountMismatch {
+            role: Role::Guardian,
+            expected,
+            actual,
+        },
+        SignerError::UnauthorizedKey(position) => {
+            let (role, signature_index) = location(action, position);
+            ApiError::UnauthorizedKey {
+                role,
+                signature_index,
+            }
+        }
+        SignerError::RepeatedKey(position) => {
+            signature_error(action, RoleListError::DuplicateSigner(position))
+        }
+        SignerError::WrongScheme(position) => {
+            signature_error(action, RoleListError::DisabledScheme(position))
+        }
+    }
+}
+
+fn rule_error(action: PolicyAction, failure: TxFailure) -> ApiError {
+    match failure {
+        TxFailure::PriceBelowMinimum => ApiError::PriceBelowMinimum,
+        TxFailure::Body(TxBodyError::ZeroTransferAmount) => ApiError::ZeroTransferAmount,
+        TxFailure::Body(TxBodyError::SelfTransfer) => ApiError::SelfTransfer,
+        TxFailure::Body(TxBodyError::DuplicateRecipient) => ApiError::DuplicateRecipient,
+        TxFailure::Body(TxBodyError::InvalidRecipientOrder) => ApiError::InvalidRecipientOrder,
+        TxFailure::Body(TxBodyError::InvalidAlertLevel) => ApiError::InvalidAlertLevel,
+        TxFailure::Body(TxBodyError::InvalidPolicy(_)) => ApiError::InvalidAccountPolicy,
+        TxFailure::PriceAboveMaximum => ApiError::PriceAboveMaximum,
+        TxFailure::Preparation(PreparationError::Signers(error)) => signer_error(action, error),
+        TxFailure::Preparation(PreparationError::PendingChange) => ApiError::TransferBlocked,
+        TxFailure::Preparation(PreparationError::ChangePolicy(
+            PolicyChangeError::LongerDelay { .. },
+        )) => ApiError::ChangeDelayLongerThanPending,
+        TxFailure::Preparation(PreparationError::ChangePolicy(PolicyChangeError::TooEarly {
+            allowed_at,
+        })) => ApiError::ChangeReplacementTooEarly {
+            replacement_allowed_at: allowed_at,
+        },
+        TxFailure::Preparation(PreparationError::Alert(AlertTransitionError::Unchanged {
+            ..
+        })) => ApiError::AlertLevelUnchanged,
+        TxFailure::Preparation(PreparationError::Alert(AlertTransitionError::TooEarly {
+            lowering_allowed_at,
+        })) => ApiError::AlertLoweringTooEarly {
+            lowering_allowed_at,
+        },
+        TxFailure::Overflow
+        | TxFailure::Preparation(
+            PreparationError::AmountOverflow
+            | PreparationError::ChangePolicy(PolicyChangeError::CancelCountOverflow),
+        ) => ApiError::ArithmeticOverflow,
+        TxFailure::Balance => ApiError::InsufficientFunds,
+        TxFailure::Preparation(_)
         | TxFailure::Nonce { .. }
-        | TxFailure::DelayNotAllowed(_)
-        | TxFailure::NotAKey { .. }
-        | TxFailure::ThresholdNotMet { .. }
-        | TxFailure::SignersNotOfSignerSet { .. }
-        | TxFailure::ChangeInvalid(_)
         | TxFailure::TimestampPastBound { .. }
-        | TxFailure::PriceBelowBase
-        | TxFailure::Balance
-        | TxFailure::Overflow => ApiError::RuleNotMet {
-            rule: format!("{failure:?}"),
+        | TxFailure::BrokenInvariant(_)
+        | TxFailure::DisabledScheme => ApiError::Internal {
+            reason: format!("unexpected submission error {failure:?}"),
         },
     }
 }
@@ -245,46 +331,100 @@ async fn submit_transaction(
     context: &ApiContext,
     params: SubmitParams,
 ) -> Result<SubmitResult, ErrorObjectOwned> {
-    let bytes = from_hex(&params.transaction, MAX_TRANSACTION_BYTES)
-        .map_err(|error| invalid_param("transaction", error))?;
-    let transaction: Transaction =
-        decode_exact(&bytes).map_err(|error| ApiError::MalformedTransaction {
-            reason: error.to_string(),
-        })?;
+    let bytes = from_hex(&params.transaction, MAX_TRANSACTION_BYTES).map_err(|error| {
+        debug!(target: "api", %error, "invalid transaction hex");
+        ErrorCode::InvalidParams
+    })?;
+    let transaction: Transaction = decode_exact(&bytes).map_err(|error| {
+        debug!(target: "api", %error, "malformed transaction");
+        match error {
+            DecodeError::InvalidPolicySignatures { action, error } => {
+                signature_error(action, error)
+            }
+            DecodeError::Invalid {
+                type_name: "AccountPolicy" | "LogicalKey" | "Triplet",
+                ..
+            } => ApiError::InvalidAccountPolicy,
+            _ => ApiError::MalformedTransaction,
+        }
+    })?;
+    let action = transaction.body.action.policy_action();
+    let network = context.network.network_id;
+    let rules = context.node.admission_rules();
+    rules
+        .check_body(&transaction.body)
+        .map_err(|error| rule_error(action, error))?;
+    // A scheme the network does not accept is named here, with the signature that uses it,
+    // before the node's checks, which would refuse it without saying which signature.
+    transaction
+        .authorization
+        .check_schemes(rules.signature_schemes)
+        .map_err(|error| signature_error(action, error))?;
+    let tx_hash = transaction.tx_hash(network);
+    // Admission's checks before the authorization (design §4.4 steps 2 and 4) come first, as
+    // the node orders them: they read a few rows in one turn of the service loop, where a
+    // signature check takes a permit. A transaction the state refuses, such as one from an
+    // account that cannot pay, is answered without verifying its signatures.
+    if let Some(report) = context
+        .node
+        .outcome_before_authorization(transaction.clone())
+        .await
+        .map_err(ApiError::from)?
+    {
+        return submit_result(tx_hash, action, &report);
+    }
     // The signature is verified here, off the node's service loop, so one that does not verify
     // never takes the loop's time. The node verifies again what it is handed, as it does a
     // transaction from a peer.
     let permit = Arc::clone(&context.signature_checks)
         .acquire_owned()
         .await
-        .map_err(|_| ApiError::NodeStopped)?;
+        .map_err(|_| ApiError::Internal {
+            reason: "signature checks are closed".to_owned(),
+        })?;
     let (transaction, verifies) = tokio::task::spawn_blocking(move || {
-        let verifies = transaction.verify_signatures().is_ok();
+        let verifies = transaction
+            .authorization
+            .verify_signatures(&tx_hash, rules.signature_schemes);
         drop(permit);
         (transaction, verifies)
     })
     .await
-    .map_err(|_| ApiError::NodeStopped)?;
-    if !verifies {
-        return Err(ApiError::InvalidSignature.into());
-    }
-    let tx_id = transaction.tx_hash();
+    .map_err(|error| ApiError::Internal {
+        reason: format!("signature verification task failed: {error}"),
+    })?;
+    verifies.map_err(|error| signature_error(action, error))?;
     let report = context
         .node
         .submit_transaction_reporting(transaction)
         .await
         .map_err(ApiError::from)?;
+    submit_result(tx_hash, action, &report)
+}
+
+/// The answer to a submission of `tx_hash`, whose action is `action`, from the node's `report`.
+fn submit_result(
+    tx_hash: TxHash,
+    action: PolicyAction,
+    report: &SubmitReport,
+) -> Result<SubmitResult, ErrorObjectOwned> {
     let status = match report.outcome {
-        SubmitOutcome::Placed(Placement::Pool) => StatusName::Pool,
-        SubmitOutcome::Placed(Placement::Waiting) => StatusName::Waiting,
+        SubmitOutcome::Pool => StatusName::Pool,
         SubmitOutcome::AlreadyIncluded => StatusName::Included,
-        SubmitOutcome::Placed(Placement::Refused(refusal)) => {
-            return Err(refusal_error(refusal, &report.sender_account).into());
+        SubmitOutcome::Refused(refusal) => {
+            return Err(
+                refusal_error(refusal, action, report.expected_nonce, report.pool_tx).into(),
+            );
         }
-        SubmitOutcome::InvalidSignature => return Err(ApiError::InvalidSignature.into()),
-        SubmitOutcome::NeverIncludable => return Err(ApiError::NeverIncludable.into()),
+        SubmitOutcome::InvalidSignature => {
+            return Err(ApiError::Internal {
+                reason: "the node rejected a signature that passed native verification".to_owned(),
+            }
+            .into());
+        }
+        SubmitOutcome::NeverIncludable(failure) => return Err(rule_error(action, failure).into()),
     };
-    Ok(SubmitResult::new(tx_id, status))
+    Ok(SubmitResult::new(tx_hash, status))
 }
 
 #[cfg(test)]

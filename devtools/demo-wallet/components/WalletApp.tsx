@@ -1,25 +1,28 @@
 "use client";
 
 import { errorText } from "@/lib/errorText";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Activity, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import {
   type AccountChoice,
   type ActiveAccount,
   type OwnAccount,
+  type ReplacementKey,
   fundedKeyRef,
   mergeOwnAccounts,
+  withImportedAccounts,
+  withImportedKeys,
+  mergeReplacementKeys,
+  usableReplacementKeys,
   nextOwnLabel,
-  movedWatched,
   randomSeedHex,
-  staleAddresses,
-  staleWatched,
   withWatched,
 } from "@/lib/accounts";
 import { activityOf, ownRowHashes } from "@/lib/activity";
-import { formatAmount, formatDelta, offeredPrice } from "@/lib/amounts";
-import { type BalanceChange, type BalanceSnapshot, withSnapshot } from "@/lib/balanceHistory";
+import { formatAmount, formatStrkValue, formatDelta } from "@/lib/amounts";
+import { type BalanceChange, type BalanceSnapshot, type TrackedBalance, recoverBalance, rewindBalance, withSnapshot } from "@/lib/balanceHistory";
 import {
+  POLL_MS,
   RECEIVED_LOOKUPS,
   RELEASED_LOOKUPS,
   changeHeights,
@@ -29,25 +32,28 @@ import {
   inWindow,
   lookupIncoming,
   releasedHashes,
-  replacesHeld,
+  replacedFrom,
   summarize,
-  tipHealth,
+  headHealth,
   withBlocks,
 } from "@/lib/chain";
-import { type PeopleAccounts, fundedAccountsSetting, peopleAccounts } from "@/lib/faucet";
+import { DEMO_ACCOUNTS } from "@/lib/faucet";
 import {
   type AccountAlert,
   type AccountState,
-  type DelayParams,
+  type ActivePolicy,
+  type PaymentOrigin,
   type BlockInfo,
   NODE_API_URL,
   NodeApi,
   type NetworkInfo,
-  type Tip,
+  type Head,
   type TxStatus,
-  WALLET_TX_FORMAT,
+  WALLET_TX_VERSION,
 } from "@/lib/nodeApi";
-import { activeAlert, isWatchtower, levelText, longestActiveStep } from "@/lib/alerts";
+import { levelText, longestActiveStep } from "@/lib/alerts";
+import { guardianWallet, signsFor } from "@/lib/guardian";
+import { GuardianApproval } from "./GuardianSigning";
 import { formatDuration } from "@/lib/duration";
 import { parseRecipient, shortAddress } from "@/lib/recipient";
 import {
@@ -55,47 +61,63 @@ import {
   holdsNonce,
   isOpen,
   mergeSentLogs,
-  normalizeSentLog,
-  utcTime,
   withSent,
   withStatuses,
 } from "@/lib/sentLog";
 import { SignerClient } from "@/lib/signer/signerClient";
+import { MAX_CAST_BYTES, type WatchedEntry, castJson, parseCast } from "@/lib/cast";
 import { globalKey, loadJson, networkKey, removeStored, saveJson } from "@/lib/storage";
 
 import { ActivityList } from "./ActivityList";
-import { ChainPanel, StatusStrip } from "./ChainPanel";
+import { ChainPanel, type ExplorerMode, StatusStrip } from "./ChainPanel";
 import { CopyChip, CopyFull } from "./Copy";
 import { Icon } from "./Icons";
 import { AlertNote, AlertSheet } from "./AlertSheet";
-import { ConfigSheet, PendingNote } from "./ConfigSheet";
+import { BlockLink, ExplorerLink, InWalletSheet, explorerTarget } from "./ExplorerLink";
+import { PolicySheet, PendingNote } from "./PolicySheet";
+import { RecoverSheet } from "./RecoverSheet";
 import { MintSheet } from "./MintSheet";
+import { SchemeSelect } from "./SchemeSelect";
 import { SendSheet } from "./SendSheet";
 
 /** The most block reads one refresh runs back to back: one asked during another, or a reorganization's. */
 const MAX_BLOCK_READ_ROUNDS = 3;
-/** How often the wallet reads the tip, in milliseconds. */
-const POLL_MS = 5_000;
 /** The devnet's name, which the API does not report. */
 const NETWORK_LABEL = process.env.NEXT_PUBLIC_NETWORK_LABEL ?? "devnet";
-/** How many accounts the devnet funds, when the node does not say: 512 on dev-01. */
-const NUM_FUNDED_ACCOUNTS = fundedAccountsSetting(process.env.NEXT_PUBLIC_FUNDED_ACCOUNTS);
-/** The scheme to sign with when the API does not name one: dev-01's. */
+/** Wallet preference for a new seed, when enabled by the network. */
 const DEFAULT_SCHEME = process.env.NEXT_PUBLIC_SCHEME ?? "SLH-BLAKE2s-128s";
 
-/** An account on the watch list. */
-interface Watched {
-  address: string;
-  /** Its funded index, when it was added by one. */
-  index: number | undefined;
+/** What the wallet knows of one account: its last read and the changes it saw. */
+interface Tracked extends TrackedBalance {
+  account: AccountState | undefined;
 }
 
-/** What the wallet knows of one account: its last read and the changes it saw. */
-interface Tracked {
-  last: BalanceSnapshot | undefined;
-  account: AccountState | undefined;
-  changes: BalanceChange[];
+/** The balance and nonce observed together at the head of an account read. */
+function snapshotOf(state: AccountState): BalanceSnapshot {
+  return { balance: state.balance, nonce: state.nonce, height: state.headHeight, hash: state.headHash };
 }
+
+/** Each held child also confirms its parent hash, even when the parent body is missing. */
+function linkedHashes(held: ReadonlyMap<number, BlockInfo>, anchor?: Pick<Head, "height" | "hash">) {
+  const hashes = new Map<number, string>();
+  if (!anchor) return hashes;
+  hashes.set(anchor.height, anchor.hash);
+  for (const block of chainWindow(held, anchor)) {
+    if (block.height > 0) hashes.set(block.height - 1, block.parentHash);
+  }
+  return hashes;
+}
+
+/** Accounts whose old release could be counted as income until its receipt is checked. */
+function unresolvedReleases(log: SentTransaction[], pending: Set<string>, statuses?: Map<string, TxStatus>) {
+  return new Set(log.filter((entry) =>
+    pending.has(entry.hash) && !statuses?.has(entry.hash) &&
+    entry.status?.kind === "included" && entry.status.delayed?.state === "released",
+  ).map((entry) => entry.from));
+}
+
+/** The signer reports the scheme of the loaded key, including for funded accounts. */
+type LoadedAccount = ActiveAccount & { scheme: string };
 
 type Theme = "auto" | "light" | "dark";
 
@@ -103,7 +125,7 @@ export function WalletApp() {
   const api = useMemo(() => new NodeApi(), []);
   const [signer, setSigner] = useState<SignerClient>();
   const [network, setNetwork] = useState<NetworkInfo>();
-  const [tip, setTip] = useState<Tip>();
+  const [head, setHead] = useState<Head>();
   // What the poll last failed with: the node does not answer.
   const [nodeError, setNodeError] = useState<string>();
   // A failure of this browser's own work, such as the signer: the node may be fine.
@@ -113,59 +135,74 @@ export function WalletApp() {
   // Heights a block read found no block at, as after a devnet restart to a shorter chain.
   const [unavailable, setUnavailable] = useState<ReadonlySet<number>>(() => new Set());
   const [ownAccounts, setOwnAccounts] = useState<OwnAccount[]>([]);
+  const [replacementKeys, setReplacementKeys] = useState<ReplacementKey[]>([]);
+  const [creatingAccount, setCreatingAccount] = useState(false);
   const [choice, setChoice] = useState<AccountChoice>();
-  const [active, setActive] = useState<ActiveAccount>();
-  const [watched, setWatched] = useState<Watched[]>([]);
+  const [active, setActive] = useState<LoadedAccount>();
+  const [watched, setWatched] = useState<WatchedEntry[]>([]);
+  // What the last import of accounts did, or why it did nothing.
+  const [castNote, setCastNote] = useState<string>();
   const [tracked, setTracked] = useState<Record<string, Tracked>>({});
+  // The policy in force, as last read, of each account this browser holds a replacement key for. It
+  // goes through its text, so a read that changes nothing chooses no key anew.
+  const replacedPoliciesText = JSON.stringify(
+    [...new Set(usableReplacementKeys(replacementKeys).map((each) => each.address))].flatMap((address) => {
+      const inForce = tracked[address]?.account?.policyState.inForce;
+      return inForce === undefined ? [] : [[address, inForce]];
+    }),
+  );
+  const replacedPolicies = useMemo(
+    () => new Map<string, ActivePolicy>(JSON.parse(replacedPoliciesText)),
+    [replacedPoliciesText],
+  );
   const [sent, setSent] = useState<SentTransaction[]>([]);
-  const [sheet, setSheet] = useState<"send" | "receive" | "mint" | "config" | "alert">();
+  const [sheet, setSheet] = useState<"send" | "receive" | "mint" | "policy" | "alert" | "recover" | "approve">();
   // The alerts of the watchtowers the active account follows, by address, as last read.
   const [followedAlerts, setFollowedAlerts] = useState<ReadonlyMap<string, AccountAlert | undefined>>(new Map());
-  // The funded accounts of the people's range that the config sheet and the dashboard's pending
-  // change name, the watchtowers among them, by address; derived once the signer, the network
-  // and the people's range are known, whether or not the sheet is open.
-  const [fundedLabels, setFundedLabels] = useState<ReadonlyMap<string, string>>(new Map());
-  const [theme, setTheme] = useState<Theme>("auto");
+  // Resolve demo labels for policy suggestions and pending changes, even with the sheet closed.
+  const [fundedLabels, setFundedLabels] = useState<ReadonlyMap<string, number>>(new Map());
+
   // Off only until the page reloads: nobody keeps sending broken transactions by forgetting it.
   const [checksOff, setChecksOff] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [loaded, setLoaded] = useState(false);
-  // The blocks the wallet read, by height: the window up to the tip and any read on demand.
+  // The blocks the wallet read, by height: the window up to the head and any read on demand.
   const [held, setHeld] = useState<Map<number, BlockInfo>>(() => new Map());
   // The height of the block that includes each transaction whose delayed transfers a looked-up
   // change's blocks released, by hash: the transfers' recipients and amounts are in its body.
   // `null` for one the node says no block includes, which the wallet gives up on.
-  const [releaseOrigins, setReleaseOrigins] = useState<ReadonlyMap<string, number | null>>(() => new Map());
+  const [releaseOrigins, setReleaseOrigins] = useState<ReadonlyMap<string, PaymentOrigin>>(() => new Map());
   // Counts the reads of those heights that ended, so the effect that asks for them runs again
   // after each, for what was found missing while one ran.
   const [originReadsDone, setOriginReadsDone] = useState(0);
   const [blockGasLimit, setBlockGasLimit] = useState<number>();
-  const [chainOpen, setChainOpen] = useState(false);
-  // The block the chain panel shows; `undefined` follows the tip.
-  const [selectedHeight, setSelectedHeight] = useState<number>();
+  const [view, setView] = useState<"Wallet" | "Explorer">("Wallet");
+  const [explorerMode, setExplorerMode] = useState<ExplorerMode>("Block");
+  const [lookup, setLookup] = useState<ReturnType<typeof explorerTarget>>();
+  // The block the chain panel shows; `undefined` follows the head.
+  const [pickedBlock, setPickedBlock] = useState<number | BlockInfo>();
+  const selectedHeight = typeof pickedBlock === "number" ? pickedBlock : pickedBlock?.height;
 
-  const scheme = network?.scheme || DEFAULT_SCHEME;
-  const numFunded = network?.fundedAccounts ?? NUM_FUNDED_ACCOUNTS;
-  // Unknown until the node says how many accounts it funds: a range from the fallback could
-  // name accounts a smaller devnet does not fund.
-  const people = useMemo(
-    () => (network === undefined ? undefined : peopleAccounts(network.fundedAccounts ?? NUM_FUNDED_ACCOUNTS)),
-    [network],
-  );
-  // The config sheet and the pending change on the dashboard name the network's watchtowers,
-  // which are funded accounts of the people's range of even index: their addresses come from
-  // their keys, derived once per network.
+  const scheme = network === undefined || network.schemes.includes(DEFAULT_SCHEME)
+    ? DEFAULT_SCHEME
+    : network.schemes[0];
+  const activeScheme = active?.scheme ?? scheme;
+  // The scheme a new account's key is of: the one picked, while the network accepts it.
+  const [pickedScheme, setPickedScheme] = useState<string>();
+  const newKeyScheme = pickedScheme !== undefined && network?.schemes.includes(pickedScheme) ? pickedScheme : scheme;
+
+  const people = network === undefined ? undefined : DEMO_ACCOUNTS;
   useEffect(() => {
     if (signer === undefined || network === undefined || people === undefined) return;
     let live = true;
     void (async () => {
-      const labels = new Map<string, string>();
-      for (const index of people.pickable.filter((each) => each % 2 === 0)) {
+      const labels = new Map<string, number>();
+      for (const index of [...people.pickable, people.faucet]) {
         try {
           const info = await signer.loadKey(
-            fundedKeyRef(network.networkId, scheme, index, network.blockIntervalSecs, network.transferDelays),
+            fundedKeyRef(network.networkId, network.schemes, index),
           );
-          labels.set(info.address, `Account ${index}`);
+          labels.set(info.address, index);
         } catch {
           // A key that does not load leaves its address unnamed.
         }
@@ -175,18 +212,17 @@ export function WalletApp() {
     return () => {
       live = false;
     };
-  }, [signer, network, people, scheme]);
+  }, [signer, network, people]);
   const labelOf = useCallback(
-    (address: string) =>
-      fundedLabels.get(address) ??
-      (active?.guardian?.address === address ? active.guardian.label : undefined) ??
-      shortAddress(address),
-    [fundedLabels, active],
+    (address: string, fallback?: string) =>
+      fundedLabels.has(address) ? "Account " + fundedLabels.get(address)
+        : ownAccounts.find((a) => a.address === address)?.label ?? fallback ?? shortAddress(address),
+    [fundedLabels, ownAccounts],
   );
   const storeKey = useCallback(
     (name: string) =>
-      network === undefined ? undefined : networkKey(network.networkId, network.genesisHash ?? scheme, name),
-    [network, scheme],
+      network === undefined ? undefined : networkKey(network.networkId, network.genesisHash, name),
+    [network],
   );
 
   // The signer worker lives as long as the page.
@@ -203,19 +239,6 @@ export function WalletApp() {
     return () => clearInterval(timer);
   }, []);
 
-  // The theme is a per-viewer setting.
-  useEffect(() => {
-    setTheme(loadJson<Theme>(globalKey("theme"), "auto"));
-  }, []);
-  useEffect(() => {
-    if (theme === "auto") {
-      delete document.documentElement.dataset.theme;
-    } else {
-      document.documentElement.dataset.theme = theme;
-    }
-    saveJson(globalKey("theme"), theme);
-  }, [theme]);
-
   // What the wallet kept for this network, once it knows the network.
   useEffect(() => {
     const choiceKey = storeKey("choice");
@@ -223,11 +246,11 @@ export function WalletApp() {
       return;
     }
     setOwnAccounts(loadJson<OwnAccount[]>(storeKey("own-accounts") ?? "", []));
+    setReplacementKeys(loadJson<ReplacementKey[]>(storeKey("replacement-keys") ?? "", []));
     // A choice made while the network was still being read wins over the stored one.
     setChoice((previous) => previous ?? loadJson<AccountChoice | undefined>(choiceKey, undefined));
-    setWatched(loadJson<Watched[]>(storeKey("watched") ?? "", []));
-    // A log stored before a transaction could pay several recipients is converted as it loads.
-    setSent(normalizeSentLog(loadJson<unknown>(storeKey("sent") ?? "", [])));
+    setWatched(loadJson<WatchedEntry[]>(storeKey("watched") ?? "", []));
+    setSent(loadJson<SentTransaction[]>(storeKey("sent") ?? "", []));
     setTracked(loadJson<Record<string, Tracked>>(storeKey("tracked") ?? "", {}));
     setLoaded(true);
   }, [storeKey]);
@@ -250,8 +273,33 @@ export function WalletApp() {
     persist("own-accounts", mergeOwnAccounts(loadJson<OwnAccount[]>(key, []), ownAccounts));
   }, [persist, storeKey, ownAccounts]);
   useEffect(() => {
+    const key = storeKey("replacement-keys") ?? "";
+    persist("replacement-keys", mergeReplacementKeys(loadJson<ReplacementKey[]>(key, []), replacementKeys));
+  }, [persist, storeKey, replacementKeys]);
+  // A replacement key is written to storage at once, not on the next render, since the change that
+  // installs it (a recovery, a key rotation or one that adds keys) is submitted right after. Dropping
+  // one marks it refused, in storage too, since the write above, here or in another tab, merges what
+  // storage holds back in.
+  const keepReplacementKey = useCallback(
+    (key: ReplacementKey) => {
+      const name = storeKey("replacement-keys");
+      if (name !== undefined) saveJson(name, mergeReplacementKeys(loadJson<ReplacementKey[]>(name, []), [key]));
+      setReplacementKeys((previous) => mergeReplacementKeys(previous, [key]));
+    },
+    [storeKey],
+  );
+  const dropReplacementKey = useCallback(
+    (key: ReplacementKey) => {
+      const refused = [{ ...key, refused: true as const }];
+      const name = storeKey("replacement-keys");
+      if (name !== undefined) saveJson(name, mergeReplacementKeys(loadJson<ReplacementKey[]>(name, []), refused));
+      setReplacementKeys((previous) => mergeReplacementKeys(previous, refused));
+    },
+    [storeKey],
+  );
+  useEffect(() => {
     const key = storeKey("sent") ?? "";
-    persist("sent", mergeSentLogs(normalizeSentLog(loadJson<unknown>(key, [])), sent));
+    persist("sent", mergeSentLogs(loadJson<SentTransaction[]>(key, []), sent));
   }, [persist, storeKey, sent]);
 
   // The account the wallet acts as, with its key loaded in the worker.
@@ -263,20 +311,22 @@ export function WalletApp() {
     let cancelled = false;
     void (async () => {
       try {
-        let next: ActiveAccount;
+        let next: LoadedAccount;
         if (choice.kind === "own") {
           const own = ownAccounts.find((account) => account.address === choice.address);
           if (own === undefined) return;
           const key = { kind: "seed", scheme: own.scheme, seed: own.seed } as const;
           const info = await signer.loadKey(key);
-          // A stored address the seed no longer gives is one of an earlier transaction format:
-          // the effect below gives the account its address, and this one runs again.
-          if (info.address !== own.address) return;
-          next = { label: own.label, badge: `M${own.label.replace(/\D/g, "")}`, address: own.address, key };
+          // The wallet never acts under an address its key does not give, nor goes on as the
+          // account it acted as before this one was chosen.
+          if (info.address !== own.address) {
+            if (!cancelled) setActive(undefined);
+            return;
+          }
+          next = { label: own.label, badge: accountBadge(own), address: own.address, scheme: info.scheme, key, ownerKeys: [key], keySlot: info.keySlot };
         } else {
-          // A stored choice the devnet no longer offers (the faucet, or an index past the
-          // accounts it funds) is dropped, from storage too, or the next load of what the wallet
-          // kept would choose it again.
+          // Keep a previously selected shared account active until the user switches away.
+          // Drop invalid choices, including the faucet, so the next load cannot reopen them.
           if (people !== undefined && !people.pickable.includes(choice.index)) {
             const choiceKey = storeKey("choice");
             if (choiceKey !== undefined) removeStored(choiceKey);
@@ -284,19 +334,35 @@ export function WalletApp() {
             return;
           }
           const keyOf = (index: number) =>
-            fundedKeyRef(network.networkId, scheme, index, network.blockIntervalSecs, network.transferDelays);
+            fundedKeyRef(network.networkId, network.schemes, index);
           const key = keyOf(choice.index);
           const info = await signer.loadKey(key);
-          next = { label: `Account ${choice.index}`, badge: String(choice.index), address: info.address, key };
+          next = { label: `Account ${choice.index}`, badge: String(choice.index), address: info.address, scheme: info.scheme, key, ownerKeys: [key], keySlot: info.keySlot };
           if (info.setup) next.setup = info.setup;
-          if (typeof info.guardian === "string") {
-            // A devnet's funded account names funded account 0, whose key anyone can derive.
-            const guardianKey = keyOf(0);
-            const guardianInfo = await signer.loadKey(guardianKey);
-            next.guardian =
-              guardianInfo.address === info.guardian
-                ? { address: info.guardian, label: "Account 0", key: guardianKey }
-                : { address: info.guardian, label: shortAddress(info.guardian), key: undefined };
+        }
+        // After a change in force that gave the account keys made in this browser, by a recovery,
+        // a key rotation or added keys, each of those the account's policy names signs for it
+        // beside the key its address comes from, while the policy still names that one; until
+        // then, and when none of these keys signs, that key alone does.
+        const policy = replacedPolicies.get(next.address);
+        const candidates = usableReplacementKeys(replacementKeys).filter((each) => each.address === next.address);
+        if (policy !== undefined && candidates.length > 0) {
+          const loadedKeys = [{ key: next.key, info: await signer.loadKey(next.key) }];
+          for (const each of [...candidates].reverse()) {
+            const seedKey = { kind: "seed", scheme: each.scheme, seed: each.seed } as const;
+            loadedKeys.push({ key: seedKey, info: await signer.loadKey(seedKey) });
+          }
+          const signingKeys = loadedKeys.filter(({ info }) =>
+            signsFor(network.schemes, next.address, policy, { ...info, keyHash: info.address }));
+          const [first] = signingKeys;
+          if (first !== undefined) {
+            // The account's own key signs first; a replacement may be of another scheme than it.
+            next = first.key === next.key
+              ? { ...next, ownerKeys: signingKeys.map(({ key }) => key) }
+              : {
+                  ...next, key: first.key, keySlot: first.info.keySlot, scheme: first.info.scheme, sender: next.address,
+                  ownerKeys: signingKeys.map(({ key }) => key),
+                };
           }
         }
         if (!cancelled) {
@@ -311,67 +377,14 @@ export function WalletApp() {
     return () => {
       cancelled = true;
     };
-  }, [signer, network, scheme, choice, ownAccounts, people, storeKey]);
+  }, [signer, network, choice, ownAccounts, people, storeKey, replacementKeys, replacedPolicies]);
 
-  // An account's address is derived from its seed, and the stored one may be of an earlier
-  // transaction format, in which an address was its key's hash. Such an account gets the address
-  // the signer derives now, and so does the choice of it.
+  // Follow a rewound head for height navigation. Exact hash results stay separate from the canonical cache.
+  const aboveHead = selectedHeight !== undefined && head !== undefined && selectedHeight > head.height;
+  const selection = aboveHead ? undefined : selectedHeight;
   useEffect(() => {
-    if (signer === undefined || !loaded || ownAccounts.length === 0) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const derived = await staleAddresses(
-          ownAccounts,
-          async (account) => (await signer.loadKey({ kind: "seed", scheme: account.scheme, seed: account.seed })).address,
-        );
-        if (cancelled || derived.size === 0) return;
-        // The lists as they are now, not as they were before the keys were derived.
-        setOwnAccounts((previous) =>
-          previous.map((account) => ({ ...account, address: derived.get(account.address) ?? account.address })),
-        );
-        setChoice((previous) =>
-          previous?.kind === "own" ? { kind: "own", address: derived.get(previous.address) ?? previous.address } : previous,
-        );
-      } catch (error) {
-        if (!cancelled) setAppError(`The signer failed: ${errorText(error)}`);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [signer, loaded, ownAccounts]);
-
-  // A watch entry added by a funded index keeps the address it was added under; when the
-  // signer derives another for that index now, the entry follows, so nobody copies or pays an
-  // address the index no longer names. One added by address stays as it is.
-  useEffect(() => {
-    if (signer === undefined || !loaded || network === undefined) return;
-    if (!watched.some((entry) => entry.index !== undefined)) return;
-    let cancelled = false;
-    void (async () => {
-      // An index the signer cannot derive keeps its address; a signer that fails altogether
-      // says so where the account it acts as is loaded.
-      const derived = await staleWatched(
-        watched,
-        async (index) =>
-          (await signer.loadKey(fundedKeyRef(network.networkId, scheme, index, network.blockIntervalSecs, network.transferDelays))).address,
-      );
-      if (cancelled || derived.size === 0) return;
-      // The list as it is now; an entry that moves onto an address already watched is one entry.
-      setWatched((previous) => movedWatched(previous, derived));
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [signer, loaded, network, scheme, watched]);
-
-  // The block the chain panel shows: none above the tip, which a devnet restart can bring below
-  // a height picked before it; the panel then follows the tip.
-  const selection = selectedHeight !== undefined && tip !== undefined && selectedHeight > tip.height ? undefined : selectedHeight;
-  useEffect(() => {
-    if (tip !== undefined && selectedHeight !== undefined && selectedHeight > tip.height) setSelectedHeight(undefined);
-  }, [tip, selectedHeight]);
+    if (aboveHead && typeof pickedBlock === "number" && !lookup) setPickedBlock(undefined);
+  }, [aboveHead, pickedBlock, lookup]);
 
   // The active account's activity, and the received changes whose senders the wallet looks for:
   // the newest `RECEIVED_LOOKUPS` of the ones Activity shows as received.
@@ -388,6 +401,10 @@ export function WalletApp() {
     [activity],
   );
 
+  // The transactions Activity already shows as the active account's own rows: what it sent, and
+  // its mints. A transfer into it from another account of this browser is still received.
+  const ownRows = useMemo(() => (active === undefined ? new Set<string>() : ownRowHashes(sent, active.address)), [sent, active]);
+
   // The transactions whose delayed transfers the looked-up changes' blocks released, as far as
   // the wallet holds those blocks, newest change first: the first `RELEASED_LOOKUPS` are
   // followed, and the rest given up. Each list keeps its identity while its contents do, so a
@@ -399,12 +416,10 @@ export function WalletApp() {
         ? []
         : [
             ...new Set(
-              lookedUpChanges.flatMap((change) =>
-                releasedHashes(
-                  changeHeights(change).map((height) => held.get(height)),
-                  active.address,
-                ),
-              ),
+              lookedUpChanges.flatMap((change) => {
+                const blocks = changeHeights(change).map((height) => held.get(height));
+                return releasedHashes(blocks, ownRows);
+              }),
             ),
           ];
     const previous = releasedRef.current;
@@ -414,7 +429,7 @@ export function WalletApp() {
     };
     if (next.followed !== previous.followed || next.skipped !== previous.skipped) releasedRef.current = next;
     return releasedRef.current;
-  }, [active, lookedUpChanges, held]);
+  }, [active, lookedUpChanges, held, ownRows]);
   const releasedInLookups = released.followed;
   // The origins the lookup reads: a release past the ones followed is given up, unless its
   // height was read while it was followed, which it keeps.
@@ -433,10 +448,10 @@ export function WalletApp() {
     const heights = new Set<number>();
     lookedUpChanges.forEach((change) => changeHeights(change).forEach((height) => heights.add(height)));
     // Every height read stays wanted while its release is in the looked-up changes, followed or
-    // not: at most the RELEASED_LOOKUPS asked for at each tip.
+    // not: at most the RELEASED_LOOKUPS asked for at each head.
     for (const hash of [...released.followed, ...released.skipped]) {
       const origin = releaseOrigins.get(hash);
-      if (origin !== undefined && origin !== null) heights.add(origin);
+      if (origin) heights.add(origin.height);
     }
     // The panel's block, and its parent for the time between them.
     if (selection !== undefined) {
@@ -448,25 +463,25 @@ export function WalletApp() {
   }, [lookedUpChanges, released, releaseOrigins, selection]);
 
   // The heights of the transactions released in the looked-up changes, asked for the ones
-  // followed; the ones no longer released there, followed or not, are dropped. Each is asked for at most once per tip: one whose read failed
-  // leaves its sender "reading" and is asked again at the next tip, not in a loop. One the node
+  // followed; the ones no longer released there, followed or not, are dropped. Each is asked for at most once per head: one whose read failed
+  // leaves its sender "reading" and is asked again at the next head, not in a loop. One the node
   // gives another status than included is given up. A read that ends runs the effect again, for
   // a hash that appeared while it ran.
   const resolvingOrigins = useRef(false);
   const askedOrigins = useRef(new Map<string, number>());
-  const tipHeight = tip?.height;
+  const headHeight = head?.height;
   useEffect(() => {
-    if (tipHeight === undefined || resolvingOrigins.current) return;
+    if (headHeight === undefined || resolvingOrigins.current) return;
     const wanted = new Set([...released.followed, ...released.skipped]);
     for (const hash of askedOrigins.current.keys()) if (!wanted.has(hash)) askedOrigins.current.delete(hash);
     const missing = releasedInLookups.filter(
-      (hash) => !releaseOrigins.has(hash) && askedOrigins.current.get(hash) !== tipHeight,
+      (hash) => !releaseOrigins.has(hash) && askedOrigins.current.get(hash) !== headHeight,
     );
     if (missing.length === 0) return;
-    for (const hash of missing) askedOrigins.current.set(hash, tipHeight);
+    for (const hash of missing) askedOrigins.current.set(hash, headHeight);
     resolvingOrigins.current = true;
     void api
-      .includedHeights(missing)
+      .paymentOrigins(missing)
       .then((found) => {
         setReleaseOrigins((before) => {
           const kept = [...before].filter(([hash]) => wanted.has(hash));
@@ -480,29 +495,86 @@ export function WalletApp() {
         resolvingOrigins.current = false;
         setOriginReadsDone((count) => count + 1);
       });
-  }, [api, released, releasedInLookups, releaseOrigins, tipHeight, originReadsDone]);
+  }, [api, released, releasedInLookups, releaseOrigins, headHeight, originReadsDone]);
 
   // The poll reads the latest state through a ref, so the interval never sees stale values.
-  const latest = useRef({ network, tip, active, watched, sent, held, wantedHeights, tracked });
-  latest.current = { network, tip, active, watched, sent, held, wantedHeights, tracked };
+  const latest = useRef({ network, active, watched, sent, wantedHeights, tracked });
+  latest.current = { network, active, watched, sent, wantedHeights, tracked };
+
+  // A fork can undo a release even if the original inclusion survives. Include open sends
+  // too, since an earlier poll can still return a final receipt while the blocks are read.
+  const rechecks = useRef(new Set<string>());
+  const requestRead = useRef<() => void>(() => {});
+  const rewindBalances = useCallback((
+    anchor?: Pick<Head, "height" | "hash">,
+    beforeRollback?: Record<string, Tracked>,
+  ) => {
+    // A receipt may need a full recheck even when an earlier balance can still be
+    // matched by hash to the rollback head or one of its linked ancestors.
+    const shared = linkedHashes(heldNow.current, anchor);
+    const head = polledHead.current;
+    // An extension can confirm a newer account read, but only the rollback head
+    // and its ancestors can supply the balance from before the fork.
+    const linkedHead = anchor && head && linkedHashes(heldNow.current, head).get(anchor.height) === anchor.hash
+      ? head.hash
+      : undefined;
+    const seenAt = Date.now();
+    const unresolved = unresolvedReleases(latest.current.sent, rechecks.current);
+    setTracked((previous) => {
+      const next = { ...previous };
+      for (const [address, tracked] of Object.entries(previous)) {
+        const prior = beforeRollback?.[address] ?? tracked;
+        const baseline = rewindBalance(prior, shared, head?.height ?? 0);
+        // An account read can finish while its block is in flight. Recompute the
+        // change from its verified balance, never from a delta across the two branches.
+        const read = tracked.account;
+        const balance = prior !== tracked && read && !unresolved.has(address) &&
+          (shared.get(read.headHeight) === read.headHash || linkedHead === read.headHash)
+          ? withSnapshot(baseline, snapshotOf(read), seenAt)
+          : baseline;
+        next[address] = { ...balance, account: tracked.account };
+      }
+      return next;
+    });
+  }, []);
+
+  const recheckFrom = useCallback((
+    height: number,
+    anchor?: Pick<Head, "height" | "hash">,
+    beforeRollback?: Record<string, Tracked>,
+  ) => {
+    const pending = new Set(rechecks.current);
+    for (const entry of latest.current.sent) {
+      const { status } = entry;
+      if (isOpen(entry) || (status?.kind === "included" && (status.delayed?.blockHeight ?? status.height) >= height)) {
+        pending.add(entry.hash);
+      }
+    }
+    rechecks.current = pending;
+    rewindBalances(anchor, beforeRollback);
+    // Block reads can finish during or after the poll. Wake the serial reader in either case.
+    requestRead.current();
+  }, [rewindBalances]);
 
   // Block reads run one at a time, so no answer applies over a newer one: a read asked for while
   // one runs runs again after it, from the state as it is then. `heldNow` is the held blocks as
-  // the last read left them, which only these reads write, ahead of the next render.
-  const readingBlocks = useRef(false);
+  // the last read or rollback left them, ahead of the next render.
+  const readingBlocks = useRef<Promise<void> | undefined>(undefined);
   const blocksAgain = useRef(false);
   const heldNow = useRef(held);
+  // Polls can run again before React commits the previous head.
+  const polledHead = useRef(head);
 
   // The window's missing or unlinked blocks and the wanted ones, with their bodies; the rest of
   // what the wallet holds is dropped. A failed read leaves them missing, the next tick reads them
   // again, and it never fails the poll: `blockError` shows it.
   const readBlocksOnce = useCallback(
-    async (currentTip: Tip) => {
+    async (currentHead: Head) => {
       const blocks = heldNow.current;
       const wanted = latest.current.wantedHeights;
-      const heights = new Set(heightsToRead(blocks, currentTip));
+      const heights = new Set(heightsToRead(blocks, currentHead));
       for (const height of wanted) {
-        if (height <= currentTip.height && !blocks.has(height)) heights.add(height);
+        if (height <= currentHead.height && !blocks.has(height)) heights.add(height);
       }
       if (heights.size === 0) {
         // Nothing to read: an error from a read of a height no longer wanted no longer holds.
@@ -515,20 +587,40 @@ export function WalletApp() {
         const read = reads.blocks;
         // The heights wanted now, not when this read began: a block picked meanwhile is kept.
         const wantedNow = new Set(latest.current.wantedHeights);
-        // And the window around the tip now: a poll may have moved it during the read.
-        const tipNow = latest.current.tip ?? currentTip;
+        // And the window around the head now: a poll may have moved it during the read.
+        const headNow = polledHead.current ?? currentHead;
         const previous = heldNow.current;
         // After a reorganization, a block kept outside the window may be the old branch's, and
         // nothing links it to the chain: drop those, and the next read takes them again. With one
         // read at a time, a block this read replaces is one an earlier, older read stored.
-        const reorganized = replacesHeld(previous, read);
+        const fork = replacedFrom(previous, read);
+        const reorganized = fork !== undefined;
         const next = withBlocks(
           previous,
           read,
           (height) =>
-            inWindow(height, tipNow.height) || (wantedNow.has(height) && (!reorganized || read.has(height))),
+            inWindow(height, headNow.height) || (wantedNow.has(height) && (!reorganized || read.has(height))),
         );
         heldNow.current = next;
+        // The same read may also have supplied previously missing ancestors.
+        if (reorganized) {
+          const block = read.get(fork);
+          recheckFrom(fork, fork > 0 && block ? { height: fork - 1, hash: block.parentHash } : undefined);
+        } else if (read.size > 0) {
+          // Filling an absent block replaces no held block, but can link a prior rollback.
+          const linked = linkedHashes(next, headNow);
+          const seenAt = Date.now();
+          setTracked((previous) => {
+            let updated = previous;
+            for (const [address, item] of Object.entries(previous)) {
+              const restored = recoverBalance(item, linked, seenAt);
+              if (restored === item) continue;
+              if (updated === previous) updated = { ...previous };
+              updated[address] = { ...restored, account: item.account };
+            }
+            return updated;
+          });
+        }
         setHeld(next);
         setUnavailable((before) => {
           const after = new Set([...before].filter((height) => !next.has(height)));
@@ -539,34 +631,39 @@ export function WalletApp() {
         });
         setBlockError(reads.problem === undefined ? undefined : `Cannot read ${reads.problem}`);
         // Blocks dropped as stale and still wanted are read at once, not at the next tick.
-        if (reorganized) blocksAgain.current = true;
+        // An advancing head can reveal a different parent. Read it now to locate the fork.
+        if (reorganized || heightsToRead(next, headNow).some((height) => next.has(height) && !heights.has(height))) {
+          blocksAgain.current = true;
+        }
       } catch (error) {
         setBlockError(`Cannot read blocks: ${errorText(error)}`);
       }
     },
-    [api],
+    [api, recheckFrom],
   );
 
   const refreshBlocks = useCallback(
-    async (currentTip: Tip) => {
+    (currentHead: Head) => {
       if (readingBlocks.current) {
         blocksAgain.current = true;
-        return;
+        // A rollback must check the held chain after the in-flight read, too.
+        return readingBlocks.current;
       }
-      readingBlocks.current = true;
-      try {
-        let tipToRead = currentTip;
+      const readRounds = async () => {
+        let headToRead = currentHead;
         // At most a few rounds here; a chain that keeps changing under the reads waits for the
         // next poll rather than holding this one up.
         for (let round = 0; round < MAX_BLOCK_READ_ROUNDS; round++) {
           blocksAgain.current = false;
-          await readBlocksOnce(tipToRead);
-          tipToRead = latest.current.tip ?? tipToRead;
+          await readBlocksOnce(headToRead);
+          headToRead = polledHead.current ?? headToRead;
           if (!blocksAgain.current) break;
         }
-      } finally {
-        readingBlocks.current = false;
-      }
+      };
+      readingBlocks.current = readRounds().finally(() => {
+        readingBlocks.current = undefined;
+      });
+      return readingBlocks.current;
     },
     [readBlocksOnce],
   );
@@ -574,35 +671,38 @@ export function WalletApp() {
   // A block newly wanted, such as one picked in the chain panel, is read at once, not at the
   // next tick.
   useEffect(() => {
-    const current = latest.current.tip;
+    const current = polledHead.current;
     if (current !== undefined) void refreshBlocks(current);
   }, [wantedHeights, refreshBlocks]);
 
   const refreshAccounts = useCallback(
-    async (height: number) => {
+    async () => {
       const { active: current, watched: watchList, sent: log, tracked: trackedNow } = latest.current;
       // The watchtowers the account follows, for their alerts: as of the last read of it.
       const followed =
-        current === undefined ? [] : (trackedNow[current.address]?.account?.config?.inForce.watchtowers ?? []);
+        current === undefined ? [] : (trackedNow[current.address]?.account?.policyState.inForce.watchers ?? []);
       const addresses = [...new Set([current?.address, ...watchList.map((entry) => entry.address)])].filter(
         (address): address is string => address !== undefined,
       );
       const followedOnly = followed.filter((address) => !addresses.includes(address));
-      const openHashes = log.filter(isOpen).map((entry) => entry.hash);
+      const pending = rechecks.current;
+      const hashes = log.filter((entry) => isOpen(entry) || pending.has(entry.hash)).map((entry) => entry.hash);
       const [accounts, statuses] = await Promise.all([
         addresses.length > 0
           ? api.accounts([...addresses, ...followedOnly])
           : Promise.resolve(new Map<string, AccountState | Error>()),
-        openHashes.length > 0 ? api.statuses(openHashes) : Promise.resolve(new Map<string, TxStatus>()),
+        hashes.length > 0 ? api.statuses(hashes) : Promise.resolve(new Map<string, TxStatus>()),
       ]);
       const seenAt = Date.now();
-      // The watchtowers the account follows as just read, which a config change may have changed
+      // The watchtowers the account follows as just read, which a policy change may have changed
       // since the last read: those not read with it are read now, not a poll later.
       const readNow = current === undefined ? undefined : accounts.get(current.address);
       const followedNow =
-        readNow === undefined || readNow instanceof Error ? followed : (readNow.config?.inForce.watchtowers ?? []);
+        readNow === undefined || readNow instanceof Error ? followed : readNow.policyState.inForce.watchers;
       const unread = followedNow.filter((address) => !accounts.has(address));
       const towers = unread.length > 0 ? await api.accounts(unread) : new Map<string, AccountState | Error>();
+      // A fork detected during this read already queued a fresh read against the new branch.
+      if (pending !== rechecks.current) return;
       // Each with the alert just read, or the one read before when this read failed: a failed
       // read is no news that an alert ended.
       setFollowedAlerts(
@@ -615,20 +715,26 @@ export function WalletApp() {
             }),
           ),
       );
+      // A stale release would be added back as income. Refresh the displayed balance,
+      // but defer its change until the receipt has also been checked on the new chain.
+      const unresolved = unresolvedReleases(log, pending, statuses);
       setTracked((previous) => {
         const next = { ...previous };
         for (const [address, state] of accounts) {
           if (state instanceof Error || followedOnly.includes(address)) continue;
-          const snapshot = {
-            balance: state.balance,
-            nonce: state.nonce,
-            height: state.tipHeight ?? height,
-            ...(state.tipHash === undefined ? {} : { hash: state.tipHash }),
-          };
-          next[address] = { ...withSnapshot(next[address], snapshot, seenAt), account: state };
+          const prior = next[address];
+          if (prior && unresolved.has(address)) {
+            next[address] = { ...prior, account: state };
+            continue;
+          }
+          next[address] = { ...withSnapshot(prior, snapshotOf(state), seenAt), account: state };
         }
         return next;
       });
+      // Keep failed reads for the next tick. Only a new fork replaces the set.
+      for (const hash of pending) {
+        if (statuses.has(hash) || !hashes.includes(hash)) pending.delete(hash);
+      }
       if (statuses.size > 0) {
         setSent((previous) => withStatuses(previous, statuses));
       }
@@ -639,10 +745,10 @@ export function WalletApp() {
   // Every read behind the tracked balances and statuses goes through the poll, one at a time, so
   // those reads never overlap and the last one applied is the newest. (The sheets read the node
   // for their own forms; they write none of this state.) The accounts are read again until a read succeeds at the
-  // current tip, not only when the tip moves, and at once when a new account or watch entry
-  // asks for it: `readRequests` counts those asks, `readRequestsServed` the ones a read covered.
+  // current head, not only when the head moves. A changed account, watch entry or fork requests
+  // an immediate read. `readRequestsServed` counts the requests a read covered.
   const polling = useRef(false);
-  const refreshedTip = useRef<string | undefined>(undefined);
+  const refreshedHead = useRef<string | undefined>(undefined);
   const readRequests = useRef(0);
   const readRequestsServed = useRef(0);
   const poll = useCallback(async () => {
@@ -655,17 +761,50 @@ export function WalletApp() {
         if (latest.current.network === undefined) {
           setNetwork(await api.network());
         }
-        const nextTip = await api.tip();
-        if (nextTip.hash !== latest.current.tip?.hash) {
-          setTip(nextTip);
+        const nextHead = await api.head();
+        const before = polledHead.current;
+        const changed = nextHead.hash !== before?.hash;
+        const rollback = changed && before !== undefined && nextHead.height <= before.height;
+        const heldHead = heldNow.current.get(nextHead.height);
+        if (rollback) {
+          // Returning to a cached block replaces no held block. Only skip it if it
+          // links to the previous head. An unread branch may have replaced it in between.
+          if (heldHead?.hash === nextHead.hash) {
+            const shared = chainWindow(heldNow.current, before).includes(heldHead);
+            recheckFrom(shared ? nextHead.height + 1 : 0, nextHead);
+          }
+          if (nextHead.height < before.height) {
+            // A return to these heights must read new blocks, even when the shorter
+            // window is complete and readBlocksOnce has nothing to fetch.
+            const kept = new Map([...heldNow.current].filter(([height]) => height <= nextHead.height));
+            heldNow.current = kept;
+            setHeld(kept);
+          }
         }
-        // Not awaited: balances, nonces and Send do not wait on block reads. It never rejects;
-        // its errors go to `blockError`.
-        void refreshBlocks(nextTip);
+        if (changed) {
+          polledHead.current = nextHead;
+          setHead(nextHead);
+        }
+        // Balances and Send do not wait on block reads. If the rollback head was missing,
+        // match its newly read chain against observations from before this poll.
+        const checks = rechecks.current;
+        const prior = latest.current.tracked;
+        void refreshBlocks(nextHead).then(() => {
+          if (!rollback) return;
+          // The new branch may have grown while we read its rollback head.
+          const anchor = heldNow.current.get(nextHead.height)?.hash === nextHead.hash ? nextHead : undefined;
+          if (checks === rechecks.current && heldHead?.hash !== nextHead.hash) {
+            recheckFrom(0, anchor, prior);
+          } else if (anchor) {
+            // A fork detected during the read already queued receipt checks. Revisit
+            // only balances, since a later round may have filled a gap in the chain.
+            rewindBalances(anchor, prior);
+          }
+        });
         const requests = readRequests.current;
-        if (nextTip.hash !== refreshedTip.current || requests !== readRequestsServed.current) {
-          await refreshAccounts(nextTip.height);
-          refreshedTip.current = nextTip.hash;
+        if (nextHead.hash !== refreshedHead.current || requests !== readRequestsServed.current || rechecks.current.size > 0) {
+          await refreshAccounts();
+          refreshedHead.current = nextHead.hash;
           readRequestsServed.current = requests;
           // An ask made during this read is served now, not at the next tick.
           readAgain = readRequests.current !== requests;
@@ -677,12 +816,19 @@ export function WalletApp() {
     } finally {
       polling.current = false;
     }
-  }, [api, refreshAccounts, refreshBlocks]);
+  }, [api, refreshAccounts, refreshBlocks, recheckFrom, rewindBalances]);
 
   useEffect(() => {
+    requestRead.current = () => {
+      readRequests.current += 1;
+      void poll();
+    };
     void poll();
     const timer = setInterval(() => void poll(), POLL_MS);
-    return () => clearInterval(timer);
+    return () => {
+      requestRead.current = () => {};
+      clearInterval(timer);
+    };
   }, [poll]);
 
   // A new account, or a watch entry added or moved to another address, is read at once, not at
@@ -690,84 +836,98 @@ export function WalletApp() {
   // read is tried again next tick.
   const watchedAddresses = watched.map((entry) => entry.address).join(",");
   useEffect(() => {
-    readRequests.current += 1;
-    void poll();
-  }, [active?.address, watchedAddresses, poll]);
+    requestRead.current();
+  }, [active?.address, watchedAddresses]);
 
   const myTracked = active === undefined ? undefined : tracked[active.address];
   const myAccount = myTracked?.account;
-  const [settingUp, setSettingUp] = useState(false);
-  const setup = myAccount?.nonce === 0 && myAccount.config?.inForce.guardian === null ? active?.setup : undefined;
-  const current = active && myAccount?.config?.inForce.guardian === null ? { ...active, guardian: undefined } : active;
+  const balanceText = myAccount === undefined ? "…" : formatStrkValue(myAccount.balance);
+  const [blockNotice, setBlockNotice] = useState<string>();
+  const positions = useRef({ Wallet: 0, Explorer: 0 });
+  useLayoutEffect(() => {
+    const remember = () => { positions.current[view] = window.scrollY; };
+    if (window.scrollY !== positions.current[view]) window.scrollTo({ top: positions.current[view] });
+    window.addEventListener("scroll", remember);
+    return () => window.removeEventListener("scroll", remember);
+  }, [view]);
 
-  // Whether the active account is one of the network's watchtowers, which raise alerts.
-  const myWatchtower =
-    active !== undefined && network?.delayParams !== undefined && isWatchtower(active.address, network.delayParams);
-  const openFromMe = sent.find(
-    (entry) => entry.kind !== "mint" && entry.from === active?.address && holdsNonce(entry),
-  );
-  const setupBusy = settingUp || myAccount?.poolTx !== undefined || openFromMe !== undefined;
-
-  async function installGuardian() {
-    if (!active || !signer || !network || !setup || setupBusy) return;
-    setSettingUp(true);
-    setAppError(undefined);
-    try {
-      const [account, tip] = await Promise.all([api.account(active.address), api.tip()]);
-      if (account.nonce !== 0 || account.poolTx || account.config?.inForce.guardian !== null) {
-        throw new Error("The account changed or already has a transaction in the pool. Wait for the next block.");
+  useEffect(() => {
+    function navigate() {
+      const target = explorerTarget(location.hash);
+      setView(target || location.hash === "#explorer" ? "Explorer" : "Wallet");
+      if (!target) return;
+      positions.current.Explorer = 0;
+      setLookup(target);
+      setExplorerMode(target.kind);
+      setBlockNotice(undefined);
+      if (target.kind === "Block") {
+        setPickedBlock(target.height);
+        if (target.blockHash) setBlockNotice("Looking up block…");
       }
-      const request = {
-        network: network.networkId,
-        nonce: 0,
-        price: offeredPrice(tip.nextBasePrice),
-        priority: "1",
-        signerSet: "owner",
-        action: { kind: "changeDefinition", change: setup },
-      } as const;
-      const preview = await signer.previewAction(active.key, request, {
-        definition: account.config.inForce,
-        balance: account.balance,
-        basePrice: tip.nextBasePrice,
-      });
-      if (preview.balanceAfter === null) throw new Error("Mint enough tokens to cover the setup fee first.");
-      const signed = await signer.signAction(active.key, request);
-      const sentAt = Date.now();
-      const answer = await api.submitSigned(signed.raw, signed.hash);
-      const entry: SentTransaction = {
-        kind: "setup",
-        hash: signed.hash,
-        from: active.address,
-        fromLabel: active.label,
-        nonce: request.nonce,
-        transfers: [],
-        amount: "0",
-        gas: preview.gas,
-        maxFee: preview.maxFee,
-        sentAt,
-        signingMs: Math.round(signed.signingMs),
-        answer,
-        status: undefined,
-      };
-      setSent((previous) => withSent(previous, entry));
-      if (answer.kind === "refused") throw new Error(answer.reason);
-      readRequests.current += 1;
-      await poll();
-    } catch (error) {
-      setAppError(`Guardian setup: ${errorText(error)}`);
-    } finally {
-      setSettingUp(false);
+      if (window.scrollY) window.scrollTo({ top: 0 });
     }
+    const restoration = history.scrollRestoration;
+    history.scrollRestoration = "manual";
+    navigate();
+    window.addEventListener("hashchange", navigate);
+    return () => {
+      window.removeEventListener("hashchange", navigate);
+      history.scrollRestoration = restoration;
+    };
+  }, []);
+
+  function showView(next: "Wallet" | "Explorer") {
+    if (next === view) return;
+    history.pushState(null, "", next === "Explorer" ? "#explorer" : location.pathname + location.search);
+    setView(next);
   }
 
+  // A hash may name a block outside the current chain. Never substitute a height lookup.
+  useEffect(() => {
+    if (lookup?.kind !== "Block" || !lookup.blockHash) return;
+    let live = true;
+    api.blockByHash(lookup.blockHash).then((block) => {
+      if (!live) return;
+      if (block) setPickedBlock(block);
+      setBlockNotice(block ? undefined : "No block found for this hash.");
+    }).catch((error) => {
+      if (live) setBlockNotice(errorText(error));
+    });
+    return () => { live = false; };
+  }, [api, lookup]);
+
+  function changeExplorer(mode: ExplorerMode) {
+    if (explorerTarget(location.hash)) {
+      history.replaceState(history.state, "", "#explorer");
+    }
+    setLookup(undefined);
+    setBlockNotice(undefined);
+    setExplorerMode(mode);
+  }
+
+  const address = myAccount?.policyState.inForce.guardian;
+  const current = active && address ? {
+    ...active, guardian: { address, label: labelOf(address), keys: [] },
+  } : active;
+  const guardians = useMemo(() => network && signer
+    ? guardianWallet(api, signer, network, fundedLabels, ownAccounts, replacementKeys)
+    : undefined, [api, signer, network, fundedLabels, ownAccounts, replacementKeys]);
+  const myWatchtower = myAccount?.policyState.inForce.thresholdAsWatcher != null;
+  const submitted = sent.find(
+    (entry) => entry.kind !== "mint" && entry.from === active?.address && isOpen(entry) && entry.status?.kind !== "included" &&
+      (myAccount === undefined || entry.nonce === myAccount.nonce),
+  );
+  const waiting = !checksOff && submitted !== undefined && holdsNonce(submitted);
+
   async function createAccount() {
-    if (signer === undefined) return;
+    if (!loaded || !signer || !network || creatingAccount) return;
+    setCreatingAccount(true);
     try {
-      const seed = randomSeedHex(await signer.seedLength(scheme));
-      const info = await signer.loadKey({ kind: "seed", scheme, seed });
+      const seed = randomSeedHex(await signer.seedLength(newKeyScheme));
+      const info = await signer.loadKey({ kind: "seed", scheme: newKeyScheme, seed });
       // The label is given in the update below, from the list as it is then.
       const account: Omit<OwnAccount, "label"> = {
-        scheme,
+        scheme: newKeyScheme,
         seed,
         address: info.address,
         createdAt: Date.now(),
@@ -780,120 +940,150 @@ export function WalletApp() {
       setAppError(undefined);
     } catch (error) {
       setAppError(`Could not make an account: ${errorText(error)}`);
+    } finally {
+      setCreatingAccount(false);
+    }
+  }
+
+  // The accounts and keys this browser holds: those of storage with `held`, this tab's, as the
+  // writes above merge them, so what another tab stored since this one loaded is in them too.
+  const browserAccounts = (held: OwnAccount[]) =>
+    mergeOwnAccounts(loadJson<OwnAccount[]>(storeKey("own-accounts") ?? "", []), held);
+  const browserKeys = (held: ReplacementKey[]) =>
+    mergeReplacementKeys(loadJson<ReplacementKey[]>(storeKey("replacement-keys") ?? "", []), held);
+
+  /** Downloads the accounts this browser holds for the network as a JSON file. */
+  function exportCast() {
+    const text = castJson({ ownAccounts: browserAccounts(ownAccounts), watched, replacementKeys: browserKeys(replacementKeys) });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+    link.download = "demo-wallet-accounts.json";
+    link.click();
+    URL.revokeObjectURL(link.href);
+  }
+
+  /**
+   * Adds the accounts of an exported file to those this browser holds. The file is refused whole
+   * if an account's seed does not give its address, since the wallet would never act as it, or if
+   * a replacement key's seed does not load, since the account it signs for could then never load.
+   * What the browser holds wins over the file: a key or an account of the same seed keeps its entry.
+   */
+  async function importCast(file: File) {
+    // Before storage is read, the lists are empty, and its read would replace what this adds.
+    if (signer === undefined || !loaded) return setCastNote("The wallet is not ready yet.");
+    if (file.size > MAX_CAST_BYTES) return setCastNote(`Not imported: the file is over ${MAX_CAST_BYTES} bytes.`);
+    try {
+      const cast = parseCast(await file.text());
+      for (const account of cast.ownAccounts) {
+        const info = await signer.loadKey({ kind: "seed", scheme: account.scheme, seed: account.seed });
+        if (info.address !== account.address) {
+          return setCastNote(`Not imported: the seed of ${account.label} gives another address than its own.`);
+        }
+      }
+      for (const key of cast.replacementKeys) {
+        await signer.loadKey({ kind: "seed", scheme: key.scheme, seed: key.seed });
+      }
+      // Merged into what the browser holds, not this tab alone, so an entry another tab stored
+      // keeps its place over the file's, and a label it took is not taken again.
+      setOwnAccounts((previous) => withImportedAccounts(browserAccounts(previous), cast.ownAccounts));
+      setWatched((previous) => cast.watched.reduce(withWatched, previous));
+      setReplacementKeys((previous) => withImportedKeys(browserKeys(previous), cast.replacementKeys));
+      // Counted on the lists as this render holds them: what the updates above add to them.
+      const heldAccounts = browserAccounts(ownAccounts);
+      const heldKeys = browserKeys(replacementKeys);
+      const accountsAdded = withImportedAccounts(heldAccounts, cast.ownAccounts).length - heldAccounts.length;
+      const watchedAdded = cast.watched.reduce(withWatched, watched).length - watched.length;
+      const keysAdded = withImportedKeys(heldKeys, cast.replacementKeys).length - heldKeys.length;
+      setCastNote(`Added ${accountsAdded} accounts, ${watchedAdded} watched and ${keysAdded} replacement keys.`);
+    } catch (error) {
+      setCastNote(`Not imported: ${errorText(error)}`);
+    }
+  }
+
+  async function resolveAccount(input: string): Promise<WatchedEntry> {
+    const parsed = parseRecipient(input);
+    if (parsed.kind === "invalid") throw new Error(parsed.reason);
+    if (parsed.kind === "address") return { address: parsed.address, index: undefined };
+    if (signer === undefined || network === undefined) throw new Error("The signer is not ready yet.");
+    try {
+      const key = await signer.loadKey(fundedKeyRef(network.networkId, network.schemes, parsed.index));
+      return { address: key.address, index: parsed.index };
+    } catch (error) {
+      throw new Error(`Could not derive account ${parsed.index}: ${errorText(error)}`);
     }
   }
 
   async function addWatch(input: string): Promise<string | undefined> {
-    const parsed = parseRecipient(input, numFunded);
-    if (parsed.kind === "invalid") return parsed.reason;
-    if (parsed.kind === "address") {
-      setWatched((previous) => withWatched(previous, { address: parsed.address, index: undefined }));
-      return undefined;
-    }
-    if (signer === undefined || network === undefined) return "The signer is not ready yet.";
-    let key: { address: string };
     try {
-      key = await signer.loadKey(fundedKeyRef(network.networkId, scheme, parsed.index, network.blockIntervalSecs, network.transferDelays));
+      if (!loaded) return "Wait for the wallet to finish loading.";
+      const text = input.trim();
+      if (text.includes("…") || text.includes("...")) return "Copy the full address using the copy button beside it.";
+      const entry = await resolveAccount(text.replace(/^(?:0x)?([0-9a-f]{64})$/i, "0x$1"));
+      if (withWatched(watched, entry) === watched) return "Already watching this account.";
+      setWatched((previous) => withWatched(previous, entry));
+      return undefined;
     } catch (error) {
-      return `Could not derive account ${parsed.index}: ${errorText(error)}`;
+      return errorText(error);
     }
-    // The list as it is now, not as it was before the key was derived.
-    setWatched((previous) => withWatched(previous, { address: key.address, index: parsed.index }));
-    return undefined;
   }
 
-  const ready = signer !== undefined && network !== undefined && tip !== undefined;
-  const windowBlocks = useMemo(() => (tip === undefined ? [] : chainWindow(held, tip)), [held, tip]);
+  const ready = signer !== undefined && network !== undefined && head !== undefined;
+  const windowBlocks = useMemo(() => (head === undefined ? [] : chainWindow(held, head)), [held, head]);
   const summary = useMemo(() => summarize(windowBlocks, blockGasLimit), [windowBlocks, blockGasLimit]);
-  const health = tipHealth(tip?.timestamp, now, network?.blockIntervalSecs, nodeError === undefined);
+  const health = headHealth(head?.timestamp, now, network?.blockIntervalSeconds, nodeError === undefined);
   const myHashes = useMemo(() => new Set(sent.map((entry) => entry.hash)), [sent]);
-  // The transactions Activity already shows as the active account's own rows: what it sent, and
-  // its mints. A transfer into it from another account of this browser is still received.
-  const ownRows = useMemo(() => (active === undefined ? new Set<string>() : ownRowHashes(sent, active.address)), [sent, active]);
-  const ownAddresses = useMemo(
-    () => new Set([...ownAccounts.map((account) => account.address), ...(active === undefined ? [] : [active.address])]),
-    [ownAccounts, active],
-  );
   const lookedUp = useMemo(
     () => new Set(lookedUpChanges.map((change) => `${change.height}:${change.seenAt}`)),
     [lookedUpChanges],
   );
   const incoming = (change: BalanceChange): IncomingLookup => {
     if (active === undefined || !lookedUp.has(`${change.height}:${change.seenAt}`)) return "too old";
-    // Until the first tip read, a change the wallet will look up is still being read.
-    if (tip === undefined) return "reading";
-    return lookupIncoming(change, held, tip.height, unavailable, active.address, ownRows, lookupOrigins);
-  };
-  const openBlock = (height: number) => {
-    setSelectedHeight(height);
-    setChainOpen(true);
-    globalThis.scrollTo?.({ top: 0, behavior: "smooth" });
+    // Until the first head read, a change the wallet will look up is still being read.
+    if (head === undefined) return "reading";
+    return lookupIncoming(change, held, head.height, unavailable, active.address, ownRows, lookupOrigins);
   };
   const lastChange = myTracked?.changes[0];
-  const shownWatched = watched.filter((entry) => !ownAddresses.has(entry.address));
 
   return (
     <>
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand">
-            <span className="brand-mark" aria-hidden="true">
-              PQ
-            </span>
+            <svg className="brand-mark" width="24" height="24" viewBox="0 0 32 32" aria-hidden="true">
+              <path fill="currentColor" fillRule="evenodd" d="M1 1h14v14H1ZM17 1h14v14H17ZM1 17h14v14H1ZM17 17h14v14H17ZM9 9h14v14H9Z" />
+            </svg>
             <span className="brand-name">Demo wallet</span>
-            <span className="pill wait">{NETWORK_LABEL}</span>
+            <span className="brand-short">PQ</span>
+            <span className="network-label">{NETWORK_LABEL}</span>
           </div>
+          <nav className="wallet-nav" aria-label="Main">
+            {(["Wallet", "Explorer"] as const).map((name) => (
+              <button key={name} aria-pressed={view === name} onClick={() => showView(name)}>{name}</button>
+            ))}
+          </nav>
           <StatusStrip
             health={health}
             networkId={network?.networkId}
-            tip={tip}
+            head={head}
             now={now}
-            summary={summary}
-            window={windowBlocks}
-            open={chainOpen}
-            onToggle={() => setChainOpen((open) => !open)}
+            onLatest={() => {
+              positions.current.Explorer = 0;
+              if (view === "Explorer" && window.scrollY) window.scrollTo({ top: 0 });
+              setPickedBlock(undefined);
+              changeExplorer("Block");
+              showView("Explorer");
+            }}
           />
-          <span className="spacer" />
-          <span className="seg checks" role="group" aria-label="Checks">
-            <span className="seg-label" aria-hidden="true">
-              Checks
-            </span>
-            <button aria-pressed={!checksOff} onClick={() => setChecksOff(false)}>
-              On
-            </button>
-            <button aria-pressed={checksOff} className="off" onClick={() => setChecksOff(true)}>
-              Off
-            </button>
-          </span>
-          <span className="seg" role="group" aria-label="Theme">
-            {(["auto", "light", "dark"] as const).map((option) => (
-              <button key={option} aria-pressed={theme === option} onClick={() => setTheme(option)}>
-                {option === "auto" ? "Auto" : option === "light" ? "Light" : "Dark"}
-              </button>
-            ))}
-          </span>
+          <button className="checks" role="switch" aria-checked={!checksOff} onClick={() => setChecksOff(!checksOff)}>
+            Checks
+          </button>
+          <ThemeToggle />
         </div>
-        {chainOpen && (
-          <ChainPanel
-            tip={tip}
-            now={now}
-            summary={summary}
-            window={windowBlocks}
-            held={held}
-            targetSecs={network?.blockIntervalSecs}
-            blockGasLimit={blockGasLimit}
-            selectedHeight={selection}
-            onSelect={setSelectedHeight}
-            me={active?.address}
-            myHashes={myHashes}
-          />
-        )}
         {checksOff && (
           <div className="checks-band" role="status">
             <Icon name="alert" size={14} />
             <span>
-              Checks off. Send signs and submits what you build, faults included, and the node decides. Mint stays
-              checked. Back on when you reload.
+              Checks off. Faults can be signed and submitted. Mint stays checked. Reload to reset.
             </span>
             <button className="btn link" onClick={() => setChecksOff(false)}>
               Turn on
@@ -906,100 +1096,115 @@ export function WalletApp() {
         {nodeError !== undefined && <div className="banner">{nodeError}</div>}
         {appError !== undefined && <div className="banner">{appError}</div>}
         {blockError !== undefined && nodeError === undefined && <div className="banner">{blockError}</div>}
-        {network?.txFormat !== undefined && network.txFormat !== WALLET_TX_FORMAT && (
+        {network !== undefined && !network.txVersions.includes(WALLET_TX_VERSION) && (
           <div className="banner">
-            The node takes the &ldquo;{network.txFormat}&rdquo; transaction format, and this wallet signs &ldquo;
-            {WALLET_TX_FORMAT}&rdquo;: the node would refuse what it sends. The wallet needs an update.
+            This node does not accept transaction version {WALLET_TX_VERSION}, which this wallet signs.
+            The wallet needs an update.
           </div>
         )}
 
-        <div className="column main">
-          <section className="card" aria-label="Account">
+        <Activity mode={view === "Explorer" ? "visible" : "hidden"}>
+          <ChainPanel
+            linkedTarget={lookup}
+            blockNotice={aboveHead && lookup?.kind === "Block" && lookup.height !== undefined
+              ? "This block is above the current head."
+              : blockNotice}
+            mode={explorerMode}
+            onMode={changeExplorer}
+            resolveAccount={resolveAccount}
+            head={head}
+            now={now}
+            summary={summary}
+            window={windowBlocks}
+            held={held}
+            targetSecs={network?.blockIntervalSeconds}
+            blockGasLimit={blockGasLimit}
+            selectedHeight={selection}
+            onSelect={setPickedBlock}
+            exact={typeof pickedBlock === "object" ? pickedBlock : undefined}
+            unavailable={unavailable}
+            api={api}
+            networkId={network?.networkId}
+            labelOf={labelOf}
+            onClose={() => showView("Wallet")}
+            me={active?.address}
+            myHashes={myHashes}
+          />
+        </Activity>
+        <div className="wallet-layout" hidden={view !== "Wallet"}>
+          <section className="account-panel" aria-label="Account">
             <AccountChooser
               ownAccounts={ownAccounts}
-              people={people}
               choice={choice}
               active={current}
-              canCreate={signer !== undefined && network !== undefined}
+              canCreate={loaded && signer !== undefined && network !== undefined}
+              creatingAccount={creatingAccount}
+              schemes={network?.schemes ?? []}
+              newKeyScheme={newKeyScheme}
+              onNewKeyScheme={setPickedScheme}
               onCreate={() => void createAccount()}
               onChoose={setChoice}
             />
             {active !== undefined && (
               <>
                 <div className="balance-block">
-                  <span className="label large">
+                  <div className="balance-heading">
                     Balance
-                  </span>
-                  <div className="balance-line">
-                    <span className="balance">{myAccount === undefined ? "…" : formatAmount(myAccount.balance)}</span>
-                    <span className="units">units</span>
+                    {myAccount && <span className="mono">Nonce {myAccount.nonce}</span>}
                   </div>
-                  <span className="label large">
-                    {myAccount === undefined ? (
-                      "Reading the account…"
-                    ) : (
-                      <>
-                        Nonce {myAccount.nonce}
-                        {myAccount.exists ? "" : " · no record yet"}
-                        {lastChange !== undefined && (
-                          <>
-                            {" · last change "}
-                            <span className="num" style={{ color: "var(--fg2)" }}>
-                              {formatDelta(BigInt(lastChange.delta))}
-                            </span>
-                            {` in block ${lastChange.height.toLocaleString("en-US")}`}
-                          </>
-                        )}
-                        {` · ${myAccount.poolTx === undefined ? "nothing" : "1 transaction"} in the pool`}
-                      </>
-                    )}
-                  </span>
+                  <div className="balance-line">
+                    <span className={balanceText.length > 16 ? "balance long" : "balance"}>
+                      {balanceText}
+                    </span>
+                    <span className="units">STRK</span>
+                  </div>
+                  {myAccount === undefined ? (
+                    <span className="label">Reading the account…</span>
+                  ) : !myAccount.exists ? (
+                    <span className="label">No on-chain record yet. Use Mint to add tokens.</span>
+                  ) : lastChange && (
+                    <span className="label">
+                      <span className="num">{formatDelta(BigInt(lastChange.delta))}</span>
+                      {" in "}<BlockLink height={lastChange.height}>block {lastChange.height.toLocaleString("en-US")}</BlockLink>
+                    </span>
+                  )}
                 </div>
-                {myAccount?.config?.pendingChange !== undefined && !myAccount.config.pendingChange.due && (
-                  <PendingNote pending={myAccount.config.pendingChange} labelOf={labelOf} />
+                {myAccount?.policyState.pendingChange !== undefined && (
+                  <PendingNote now={now} pending={myAccount.policyState.pendingChange} labelOf={labelOf} />
                 )}
-                {myWatchtower && myAccount?.config !== undefined && network?.delayParams !== undefined && (
-                  <AlertNote alert={myAccount.alert} now={myAccount.config.timestamp} params={network.delayParams} />
+                {myWatchtower && myAccount !== undefined && (
+                  <AlertNote alert={myAccount.alert} />
                 )}
-                {myAccount?.config !== undefined && network?.delayParams !== undefined && (
+                {myAccount !== undefined && (
                   <FollowedAlertsNote
                     alerts={followedAlerts}
-                    followed={myAccount.config.inForce.watchtowers}
-                    now={myAccount.config.timestamp}
-                    params={network.delayParams}
+                    followed={myAccount.policyState.inForce.watchers}
                     labelOf={labelOf}
                   />
                 )}
-                {myAccount !== undefined && myAccount.balance === "0" && (
+                {myAccount?.exists && myAccount.balance === "0" && (
                   <p className="note" style={{ marginTop: 16, marginBottom: 0 }}>
-                    No tokens yet: mint some from the devnet&apos;s faucet.
+                    Use Mint to add tokens from the devnet&apos;s faucet.
                   </p>
                 )}
-                {setup && (
-                  <p className="note">
-                    Before sending, sign a one-time transaction to make Account 0 your guardian.
-                    Transfers and owner changes will wait {setup.transferDelaySeconds} seconds.
-                  </p>
+                {submitted && (
+                  <div className="pending-line" role="status">
+                    <Icon name="clock" size={18} />
+                    <span>
+                      <strong>{submitted.kind === "transfer" ? "Transfer" : submitted.kind === "alert" ? "Alert" : "Policy change"} pending</strong>
+                      <span>{submitted.change?.find((line) => line.startsWith("Guardian · "))?.concat(" · ")}
+                        {submitted.answer.kind === "unconfirmed" ? "Submission unconfirmed" : "Waiting for inclusion"}</span>
+                    </span>
+                    <ExplorerLink className="btn link" kind="tx" value={submitted.hash}>
+                      View transaction <Icon name="right" size={15} />
+                    </ExplorerLink>
+                  </div>
                 )}
-                <div className="actions">
-                  {setup ? (
-                    <button
-                      className="btn primary"
-                      disabled={!ready || setupBusy || myAccount?.balance === "0"}
-                      onClick={() => void installGuardian()}
-                    >
-                      {setupBusy ? "Setting up…" : "Set up guardian"}
-                    </button>
-                  ) : (
-                    <button
-                      className="btn primary"
-                      onClick={() => setSheet("send")}
-                      disabled={!ready || myAccount === undefined || myAccount.balance === "0"}
-                    >
-                      <Icon name="out" />
-                      Send
-                    </button>
-                  )}
+                <div className="actions account-actions">
+                  <button className="btn primary" onClick={() => setSheet("send")}
+                    disabled={!ready || waiting || myAccount === undefined || (!checksOff && myAccount.balance === "0")}>
+                    <Icon name="out" /> Send
+                  </button>
                   <button className="btn" onClick={() => setSheet("receive")}>
                     <Icon name="in" />
                     Receive
@@ -1014,22 +1219,22 @@ export function WalletApp() {
                   </button>
                   <button
                     className="btn"
-                    onClick={() => setSheet("config")}
-                    // The rules of a change need the network's delay bounds, its transfer delays among them.
-                    // While the guardian setup waits, its change takes nonce 0: another change there would
-                    // spend it and leave the account without the guardian the wallet co-signs with.
-                    disabled={
-                      !ready ||
-                      setup !== undefined ||
-                      myAccount === undefined ||
-                      network?.delayParams === undefined ||
-                      network.transferDelays === undefined
-                    }
+                    onClick={() => setSheet("policy")}
+                    disabled={!ready || waiting || myAccount === undefined || network === undefined}
                   >
-                    Config
+                    <Icon name="shield" /> Policy
                   </button>
-                  {myWatchtower && (
-                    <button className="btn" onClick={() => setSheet("alert")} disabled={!ready || myAccount === undefined}>
+                  {current?.guardian !== undefined && (
+                    <button
+                      className="btn"
+                      onClick={() => setSheet("recover")}
+                      disabled={!ready || waiting || myAccount === undefined || network === undefined}
+                    >
+                      Recover
+                    </button>
+                  )}
+                  {(myWatchtower || checksOff) && (
+                    <button className="btn" onClick={() => setSheet("alert")} disabled={!ready || waiting || myAccount === undefined}>
                       Alert
                     </button>
                   )}
@@ -1041,91 +1246,129 @@ export function WalletApp() {
           {active !== undefined && (
             <ActivityList
               items={activity}
-              senderNonce={myAccount?.nonce}
-              tipHeight={tip?.height}
+              incompleteThrough={myTracked?.incompleteThrough}
+              sender={myAccount}
+              headHeight={head?.height}
               now={now}
               incoming={incoming}
-              onOpenBlock={openBlock}
+              labelOf={labelOf}
+              held={held}
             />
           )}
-        </div>
-
-        <aside className="column side">
-          <section className="card" aria-label="Watching">
-            <div className="card-head">
-              <h2>Watching</h2>
-              <span className="label">
-                {shownWatched.length} {shownWatched.length === 1 ? "account" : "accounts"}
-              </span>
-            </div>
-            <WatchList
-              watched={shownWatched}
-              faucetIndex={people?.faucet}
-              tracked={tracked}
-              onAdd={addWatch}
-              onRemove={(address) => setWatched((previous) => previous.filter((entry) => entry.address !== address))}
-            />
-          </section>
-
-          <section className="card" aria-label="Node">
-            <h2>Node</h2>
-            <div className="facts-list">
-              <Fact label="Endpoint" value={NODE_API_URL.replace(/^https?:\/\//, "")} />
-              <Fact label="Network" value={network === undefined ? "…" : `${network.networkId} · ${NETWORK_LABEL}`} />
-              <Fact label="Signature scheme" value={scheme} />
-              <Fact
-                label="Target block time"
-                value={network?.blockIntervalSecs === undefined ? "–" : `${network.blockIntervalSecs} s`}
+          <aside className="side">
+            <section className="watching" aria-label="Watching">
+              <div className="card-head">
+                <h2>Watching</h2>
+                <span className="watch-count">{watched.length}</span>
+              </div>
+              <WatchList
+                watched={watched}
+                labelOf={labelOf}
+                tracked={tracked}
+                onAdd={addWatch}
+                onRemove={(address) => setWatched((previous) => previous.filter((entry) => entry.address !== address))}
               />
-              <div>
-                <span className="label large">
-                  Genesis
-                </span>
-                {network?.genesisHash === undefined ? (
-                  <span className="value">–</span>
-                ) : (
-                  <CopyChip value={network.genesisHash} what="genesis hash" />
-                )}
-              </div>
-              <div>
-                <span className="label large">
-                  Node commit
-                </span>
-                {network?.nodeCommit === undefined ? (
-                  <span className="value">not reported</span>
-                ) : (
-                  <CopyChip value={network.nodeCommit} what="node commit" />
-                )}
-              </div>
-            </div>
-          </section>
+            </section>
 
-          <p className="footnote">
-            For testing Starknet L1 on a devnet. Signing runs in this browser on the node&apos;s own code, compiled to
-            WebAssembly. New accounts keep their key in this browser: clearing site data loses them. Funded keys come
-            from public seeds, so never use any of this for something of value.
-          </p>
-        </aside>
+            <details className="node">
+              <summary>
+                <Icon name="layers" /> Node
+                <span>{NETWORK_LABEL}</span>
+                <Icon name="down" />
+              </summary>
+              <div className="facts-list">
+                <Fact label="Endpoint" value={NODE_API_URL.replace(/^https?:\/\//, "")} />
+                <Fact label="Network" value={network === undefined ? "…" : `${network.networkId} · ${NETWORK_LABEL}`} />
+                <Fact label="Signature scheme" value={activeScheme} />
+                {active?.sender !== undefined && <Fact label="Signing key" value="A replacement, made in this browser" />}
+                {active !== undefined && active.ownerKeys.length > 1 && (
+                  <Fact label="Owner keys" value={`${active.ownerKeys.length} in this browser`} />
+                )}
+                <Fact
+                  label="Target block time"
+                  value={network?.blockIntervalSeconds === undefined ? "–" : `${network.blockIntervalSeconds} s`}
+                />
+                <div>
+                  <span className="label large">
+                    Genesis
+                  </span>
+                  {network?.genesisHash === undefined ? (
+                    <span className="value">–</span>
+                  ) : (
+                    <CopyChip explore="block" value={network.genesisHash} what="genesis hash" />
+                  )}
+                </div>
+                <div>
+                  <span className="label large">
+                    Node commit
+                  </span>
+                  {network?.nodeCommit === undefined ? (
+                    <span className="value">not reported</span>
+                  ) : (
+                    <CopyChip value={network.nodeCommit} what="node commit" />
+                  )}
+                </div>
+              </div>
+              {/* Before an account is chosen, the picker beside Create an account sets the same scheme. */}
+              {choice !== undefined && network !== undefined && network.schemes.length > 1 && (
+                <SchemeSelect id="node-new-scheme" label="Scheme of new accounts" schemes={network.schemes}
+                  value={newKeyScheme} onChange={setPickedScheme} />
+              )}
+            </details>
+
+            {current && guardians && (
+              <button className="btn link" onClick={() => setSheet("approve")}>Approve as guardian</button>
+            )}
+            <p className="footnote">
+              Devnet only. Signing happens in this browser. Clearing site data deletes local keys.
+              Funded accounts use public seeds. Never use them for anything of value.
+            </p>
+            <div className="footnote">
+              {/* Until storage is read, the lists are empty and so would the file be. */}
+              <button className="btn link" onClick={exportCast} disabled={!loaded}>
+                Export accounts
+              </button>
+              {" · "}
+              <label className="btn link">
+                Import accounts
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  hidden
+                  disabled={!loaded}
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (file !== undefined) void importCast(file);
+                  }}
+                />
+              </label>
+              {" · "}Exports contain local account seeds.
+              {castNote !== undefined && <p>{castNote}</p>}
+            </div>
+          </aside>
+        </div>
       </main>
 
-      {sheet === "send" && !setup && current !== undefined && myAccount !== undefined && tip !== undefined && signer !== undefined && network !== undefined && (
+      <InWalletSheet.Provider value>
+      {sheet === "approve" && current && guardians && (
+        <GuardianApproval key={current.address} wallet={guardians} me={current} labelOf={labelOf}
+          onClose={() => setSheet(undefined)} />
+      )}
+      {sheet === "send" && current !== undefined && myAccount !== undefined && head !== undefined && signer !== undefined && network !== undefined && (
         <SendSheet
+          key={current.address}
+          guardians={guardians}
+          scheme={activeScheme}
           api={api}
           signer={signer}
           networkId={network.networkId}
-          scheme={scheme}
-          blockIntervalSecs={network.blockIntervalSecs}
-          transferDelays={network.transferDelays}
-          delayParams={network.delayParams}
-          numFundedAccounts={numFunded}
+          feeParams={network.feeParams}
+          schemes={network.schemes}
+
           me={current}
           myAccount={myAccount}
-          nextBasePrice={tip.nextBasePrice}
-          blockedReason={
-            openFromMe === undefined
-              ? undefined
-              : "Your last transaction is still waiting for a block. The pool holds one transaction per account, so send the next one once it is in."
-          }
+          submission={submitted}
           checksOff={checksOff}
           onClose={() => setSheet(undefined)}
           onSent={(entry) => setSent((previous) => withSent(previous, entry))}
@@ -1137,10 +1380,10 @@ export function WalletApp() {
           api={api}
           signer={signer}
           networkId={network.networkId}
-          scheme={scheme}
+          feeParams={network.feeParams}
+          schemes={network.schemes}
           faucetIndex={people.faucet}
-          blockIntervalSecs={network.blockIntervalSecs}
-          transferDelays={network.transferDelays}
+          blockIntervalSeconds={network.blockIntervalSeconds}
           me={active}
           meExists={myAccount?.exists ?? false}
           onClose={() => setSheet(undefined)}
@@ -1148,52 +1391,83 @@ export function WalletApp() {
         />
       )}
 
-      {sheet === "config" &&
-        !setup &&
-        active !== undefined &&
+      {sheet === "policy" &&
+        current !== undefined &&
         myAccount !== undefined &&
-        tip !== undefined &&
+        head !== undefined &&
         signer !== undefined &&
-        network?.delayParams !== undefined &&
-        network.transferDelays !== undefined && (
-          <ConfigSheet
-            // The form starts from the config in force: one that arrives after the sheet opened
-            // starts it again, so Review never builds a change from an empty form. Another
-            // account starts a sheet of its own, so a review never signs as an account it did not show.
-            key={`${active.address}:${myAccount.config === undefined ? "unreported" : "reported"}`}
+        network !== undefined && (
+          <PolicySheet
+            guardians={guardians}
+            guardianChoices={[...ownAccounts.map((account) => account.address), ...fundedLabels.keys()]}
+            watcherChoices={[...fundedLabels.keys()]}
+
+            timestamp={head.timestamp}
+            // Another account starts a sheet of its own, so a review never signs as an account it did not show.
+            key={current.address}
             api={api}
             signer={signer}
             networkId={network.networkId}
-            scheme={scheme}
-            transferDelays={network.transferDelays}
-            delayParams={network.delayParams}
-            me={active}
+          feeParams={network.feeParams}
+            scheme={activeScheme}
+            schemes={network.schemes}
+            me={current}
             myAccount={myAccount}
-            nextBasePrice={tip.nextBasePrice}
+            submission={submitted}
             checksOff={checksOff}
             labelOf={labelOf}
             onClose={() => setSheet(undefined)}
             onSent={(entry) => setSent((previous) => withSent(previous, entry))}
+            onKeepReplacementKey={keepReplacementKey}
+            onDropReplacementKey={dropReplacementKey}
+          />
+        )}
+
+      {sheet === "recover" &&
+        current !== undefined &&
+        myAccount !== undefined &&
+        head !== undefined &&
+        signer !== undefined &&
+        network !== undefined && (
+          <RecoverSheet
+            guardians={guardians}
+            // Another account starts a sheet of its own, so a review never signs for an account it did not show.
+            key={current.address}
+            api={api}
+            signer={signer}
+            networkId={network.networkId}
+          feeParams={network.feeParams}
+            scheme={activeScheme}
+            schemes={network.schemes}
+            me={current}
+            myAccount={myAccount}
+            submission={submitted}
+            checksOff={checksOff}
+            onClose={() => setSheet(undefined)}
+            onSent={(entry) => setSent((previous) => withSent(previous, entry))}
+            onKeepReplacementKey={keepReplacementKey}
+            onDropReplacementKey={dropReplacementKey}
           />
         )}
 
       {sheet === "alert" &&
         active !== undefined &&
         myAccount !== undefined &&
-        tip !== undefined &&
+        head !== undefined &&
         signer !== undefined &&
-        network?.delayParams !== undefined && (
+        network !== undefined && (
           <AlertSheet
+            timestamp={head.timestamp}
             // Another account starts a sheet of its own, so a review never signs as an account it did not show.
             key={active.address}
             api={api}
             signer={signer}
             networkId={network.networkId}
-            scheme={scheme}
-            delayParams={network.delayParams}
+          feeParams={network.feeParams}
+            scheme={activeScheme}
             me={active}
             myAccount={myAccount}
-            nextBasePrice={tip.nextBasePrice}
+            submission={submitted}
             checksOff={checksOff}
             onClose={() => setSheet(undefined)}
             onSent={(entry) => setSent((previous) => withSent(previous, entry))}
@@ -1201,7 +1475,43 @@ export function WalletApp() {
         )}
 
       {sheet === "receive" && active !== undefined && <ReceiveSheet me={active} onClose={() => setSheet(undefined)} />}
+      </InWalletSheet.Provider>
     </>
+  );
+}
+
+function ThemeToggle() {
+  const [theme, setTheme] = useState<Theme>();
+  const [deviceDark, setDeviceDark] = useState(false);
+  useLayoutEffect(() => {
+    const saved = loadJson<Theme>(globalKey("theme"), "auto");
+    setTheme(saved === "light" || saved === "dark" ? saved : "auto");
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!media) return;
+    const syncDevice = () => setDeviceDark(media.matches);
+    syncDevice();
+    media.addEventListener("change", syncDevice);
+    return () => media.removeEventListener("change", syncDevice);
+  }, []);
+  useLayoutEffect(() => {
+    if (theme === undefined) return;
+    if (theme === "auto") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
+  if (theme === undefined) return <span className="theme" aria-hidden="true" />;
+  const dark = theme === "auto" ? deviceDark : theme === "dark";
+  const label = dark ? "Switch to light mode" : "Switch to dark mode";
+  function toggleTheme() {
+    // Switching back to the device's appearance resumes following its changes.
+    const next = dark !== deviceDark ? "auto" : dark ? "light" : "dark";
+    setTheme(next);
+    saveJson(globalKey("theme"), next);
+  }
+  return (
+    <button className="theme" type="button" title={label} aria-label={label} onClick={toggleTheme}>
+      <Icon name={dark ? "sun" : "moon"} size={18} />
+    </button>
   );
 }
 
@@ -1218,155 +1528,249 @@ function Fact(props: { label: string; value: string }) {
 
 function AccountChooser(props: {
   ownAccounts: OwnAccount[];
-  /** The funded accounts left to people, which a person may pick; `undefined` until the node says. */
-  people: PeopleAccounts | undefined;
   choice: AccountChoice | undefined;
   active: ActiveAccount | undefined;
   canCreate: boolean;
+  creatingAccount: boolean;
+  /** The schemes the network accepts; empty until the node says. */
+  schemes: string[];
+  /** The scheme a new account's key is of. */
+  newKeyScheme: string;
+  onNewKeyScheme: (scheme: string) => void;
   onCreate: () => void;
   onChoose: (choice: AccountChoice) => void;
 }) {
-  const choose = (value: string) => {
-    if (value === "new") {
-      props.onCreate();
-    } else if (value.startsWith("own:")) {
-      props.onChoose({ kind: "own", address: value.slice(4) });
-    } else if (value.startsWith("funded:")) {
-      props.onChoose({ kind: "funded", index: Number(value.slice(7)) });
-    }
-  };
-  const options = (
-    <>
-      {props.ownAccounts.length > 0 && (
-        <optgroup label="Made in this browser">
-          {props.ownAccounts.map((account) => (
-            <option key={account.address} value={`own:${account.address}`}>
-              {account.label}
-            </option>
-          ))}
-        </optgroup>
-      )}
-      {props.people !== undefined && (
-        <optgroup label={`Funded at genesis (${props.people.first} to ${props.people.last}, not the faucet)`}>
-          {props.people.pickable.map((index) => (
-            <option key={index} value={`funded:${index}`}>
-              Account {index}
-              {index % 2 === 1 ? " (guardian: account 0)" : ""}
-            </option>
-          ))}
-        </optgroup>
-      )}
-      <option value="new">New account</option>
-    </>
+  const createLabel = props.choice ? <span>New<span className="account-word"> account</span></span> : "Create an account";
+  const createButton = (
+    <button
+      type="button"
+      className={props.choice ? "btn new-account" : "btn primary new-account"}
+      onClick={props.onCreate}
+      disabled={!props.canCreate || props.creatingAccount}
+      aria-busy={props.creatingAccount}
+      aria-label={props.choice && !props.creatingAccount ? "New account" : undefined}
+    >
+      {!props.creatingAccount && <Icon name="plus" />}
+      {props.creatingAccount ? "Creating…" : createLabel}
+    </button>
+  );
+  const selectedAddress = props.choice?.kind === "own" ? props.choice.address : undefined;
+  const canSwitch = props.ownAccounts.some((account) => account.address !== selectedAddress);
+  const name = props.active?.label ?? "Loading…";
+  const picker = canSwitch && (
+    <AccountMenu
+      accounts={props.ownAccounts}
+      selected={selectedAddress}
+      name={props.choice ? name : undefined}
+      disabled={props.creatingAccount}
+      onChoose={(address) => props.onChoose({ kind: "own", address })}
+    />
   );
 
   if (props.choice === undefined) {
     return (
       <div className="chooser">
-        <h2>Start with an account</h2>
-        <p className="small">
-          A new key, made and kept in this browser. It starts empty: mint tokens into it from the devnet&apos;s faucet.
-        </p>
-        <div className="actions">
-          <button className="btn primary big" onClick={props.onCreate} disabled={!props.canCreate}>
-            Create an account
-          </button>
+        <div className="account">
+          <AccountTile badge="M1" />
+          <h2>Start with an account</h2>
         </div>
-        <div className="field" style={{ marginTop: 20 }}>
-          <label htmlFor="account-pick">Or use an account funded at genesis</label>
-          <select
-            id="account-pick"
-            defaultValue=""
-            disabled={props.people === undefined}
-            onChange={(event) => choose(event.target.value)}
-          >
-            <option value="" disabled>
-              {props.people === undefined
-                ? "Reading the node…"
-                : `Account ${props.people.first} to ${props.people.last}`}
-            </option>
-            {options}
-          </select>
-          <span className="hint">
-            Pick one nobody else uses: two people on one account race each other&apos;s nonces. One of odd
-            index uses account 0 as its guardian after setup: the wallet co-signs its transfers with account 0&apos;s key,
-            and they wait out the account&apos;s transfer delay before they are paid.
-          </span>
-        </div>
+        <p>Your key stays in this browser. Use Mint to add tokens.</p>
+        {props.schemes.length > 1 && (
+          <SchemeSelect id="new-scheme" label="Signature scheme" schemes={props.schemes}
+            value={props.newKeyScheme} onChange={props.onNewKeyScheme} />
+        )}
+        {createButton}
+        {picker}
       </div>
     );
   }
-  const value = props.choice.kind === "own" ? `own:${props.choice.address}` : `funded:${props.choice.index}`;
   return (
     <div className="account">
-      <div className="avatar" aria-hidden="true">
-        {props.active?.badge ?? "…"}
-      </div>
+      <AccountTile badge={props.active?.badge ?? ""} />
       <div className="account-id">
-        <div className="account-name">{props.active?.label ?? "Loading…"}</div>
+        {picker || <span className="account-picker account-name">{name}</span>}
         {props.active === undefined ? (
           <span className="label">Loading the key…</span>
         ) : (
-          <CopyChip value={props.active.address} what="my address" />
+          <CopyChip explore="account" value={props.active.address} what="my address" />
         )}
         {props.active?.guardian !== undefined && (
-          <span className="label">Guardian: {props.active.guardian.label}, which co-signs its transfers</span>
+          <span className="label">Guardian · <ExplorerLink kind="account" value={props.active.guardian.address}>{props.active.guardian.label}</ExplorerLink></span>
         )}
       </div>
-      <span className="spacer" />
-      <select aria-label="Switch account" value={value} onChange={(event) => choose(event.target.value)} className="account-switch">
-        {options}
-      </select>
+      {createButton}
     </div>
   );
 }
 
+function accountBadge(account: OwnAccount) {
+  return `M${account.label.replace(/\D/g, "")}`;
+}
+
+function AccountMenu(props: {
+  accounts: OwnAccount[];
+  selected: string | undefined;
+  name: string | undefined;
+  disabled: boolean;
+  onChoose: (address: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const welcome = props.name === undefined;
+  const label = welcome ? "Or open an existing account" : "Switch account";
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const panel = menu.current!;
+    const current = panel.querySelector<HTMLButtonElement>('[aria-checked="true"]');
+    (current ?? panel.querySelector("button"))?.focus();
+    function dismissOutside(event: Event) {
+      const target = event.target as Node;
+      if (!panel.contains(target) && !trigger.current?.contains(target)) setOpen(false);
+    }
+    document.addEventListener("pointerdown", dismissOutside);
+    document.addEventListener("focusin", dismissOutside);
+    return () => {
+      document.removeEventListener("pointerdown", dismissOutside);
+      document.removeEventListener("focusin", dismissOutside);
+    };
+  }, [open]);
+
+  function close() {
+    setOpen(false);
+    trigger.current?.focus();
+  }
+
+  return (
+    <div className={welcome ? "account-menu welcome-menu" : "account-menu"}>
+      <button
+        type="button"
+        className="account-picker"
+        ref={trigger}
+        aria-label={label}
+        aria-description={props.name}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        disabled={props.disabled}
+        onClick={() => setOpen(!open)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            setOpen(true);
+          }
+        }}
+      >
+        <span className="account-name">{props.name ?? label}</span>
+        <Icon name="down" size={15} />
+      </button>
+      {open && (
+        <div
+          className="account-options"
+          role="menu"
+          aria-label={label}
+          ref={menu}
+          onKeyDown={(event) => {
+            if (event.key === "Tab") {
+              close();
+              return;
+            }
+            const items = Array.from(event.currentTarget.querySelectorAll("button"));
+            const index = items.findIndex((item) => item === event.target);
+            if (event.key === "Escape") close();
+            else if (event.key === "ArrowDown") items[(index + 1) % items.length]?.focus();
+            else if (event.key === "ArrowUp") items.at(index - 1)?.focus();
+            else if (event.key === "Home") items[0]?.focus();
+            else if (event.key === "End") items.at(-1)?.focus();
+            else return;
+            event.preventDefault();
+          }}
+        >
+          {props.accounts.map((account) => (
+            <button
+              type="button"
+              role="menuitemradio"
+              title={account.address}
+              aria-checked={props.selected === account.address}
+              key={account.address}
+              tabIndex={-1}
+              onClick={() => {
+                close();
+                if (props.selected !== account.address) props.onChoose(account.address);
+              }}
+            >
+              <AccountTile badge={accountBadge(account)} />
+              <span>{account.label}<span className="mono">{shortAddress(account.address)}</span></span>
+              {props.selected === account.address && <Icon name="check" size={19} />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Mirror three columns of pixels to give each account badge a consistent tile. */
+function AccountTile({ badge }: { badge: string }) {
+  const pattern = Number.parseInt(badge, 36) * 23477;
+  return (
+    <svg className="account-tile" aria-hidden="true" viewBox="0 0 5 5" fill="currentColor">
+      {Array.from({ length: 25 }, (_, index) => {
+        const x = index % 5;
+        const y = Math.floor(index / 5);
+        const bit = y * 3 + Math.min(x, 4 - x);
+        return (pattern >> bit) & 1 ? <rect key={index} x={x} y={y} width="1" height="1" /> : null;
+      })}
+    </svg>
+  );
+}
+
 function WatchList(props: {
-  watched: Watched[];
-  /** The faucet's funded index, the example in the input; `undefined` until the node says. */
-  faucetIndex: number | undefined;
+  watched: WatchedEntry[];
+  labelOf: (address: string, fallback: string) => string;
   tracked: Record<string, Tracked>;
   onAdd: (input: string) => Promise<string | undefined>;
   onRemove: (address: string) => void;
 }) {
   const [input, setInput] = useState("");
   const [error, setError] = useState<string>();
+  const [addingWatch, setAddingWatch] = useState(false);
   async function add() {
+    if (addingWatch) return;
+    setAddingWatch(true);
     const problem = await props.onAdd(input);
+    setAddingWatch(false);
     setError(problem);
     if (problem === undefined) setInput("");
   }
   return (
     <>
-      {props.watched.length === 0 ? (
-        <p className="empty">Watch any account to see its balance change, block by block.</p>
-      ) : (
+      {props.watched.length > 0 && (
         <div>
           {props.watched.map((entry) => {
             const info = props.tracked[entry.address];
             const last = info?.changes[0];
-            const name = entry.index === undefined ? "Address" : `Account ${entry.index}`;
+            const name = entry.index === undefined
+              ? props.labelOf(entry.address, "Address")
+              : `Account ${entry.index}`;
             return (
               <div key={entry.address} className="watch-row">
-                <span className="watch-avatar" aria-hidden="true">
-                  {entry.index === undefined ? "0x" : entry.index}
-                </span>
                 <div className="row-main">
                   <div className="watch-head">
-                    <span style={{ fontWeight: 500 }}>{name}</span>
+                    <span>{name}</span>
                     <span className="num" style={{ fontWeight: 600 }}>
                       {info?.account === undefined ? "" : formatAmount(info.account.balance)}
                     </span>
                   </div>
                   <span>
-                    <CopyChip value={entry.address} what={`${name} address`} />
+                    <CopyChip explore="account" value={entry.address} what={`${name} address`} />
                   </span>
                   <span className="label">
                     {info?.account === undefined
                       ? "Reading…"
                       : last === undefined
-                        ? `Nonce ${info.account.nonce} · no change seen yet`
-                        : `${formatDelta(BigInt(last.delta))} in block ${last.height.toLocaleString("en-US")} · nonce ${info.account.nonce}`}
+                        ? `Nonce ${info.account.nonce}${info.incompleteThrough === undefined ? "" : " · incomplete history"}`
+                        : <>{formatDelta(BigInt(last.delta))} in block <BlockLink height={last.height} /> · nonce {info.account.nonce}</>}
                   </span>
                 </div>
                 <button
@@ -1385,21 +1789,26 @@ function WatchList(props: {
       <div className="inline">
         <input
           aria-label="Account to watch"
-          placeholder={`${props.faucetIndex ?? "An index"}, or an address`}
+          placeholder="Address or account #"
+          autoComplete="off"
+          readOnly={addingWatch}
+          spellCheck={false}
+          autoCapitalize="none"
+          aria-invalid={error !== undefined}
           value={input}
-          onChange={(event) => setInput(event.target.value)}
+          onChange={(event) => {
+            setInput(event.target.value);
+            setError(undefined);
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter") void add();
           }}
         />
-        <button className="btn" onClick={() => void add()}>
+        <button className="btn" disabled={addingWatch} onClick={() => void add()}>
           Watch
         </button>
       </div>
-      {error !== undefined && <p className="error">{error}</p>}
-      <p className="label" style={{ margin: "8px 0 0" }}>
-        Your own accounts are in the account menu.
-      </p>
+      {error !== undefined && <p role="alert" className="error">{error}</p>}
     </>
   );
 }
@@ -1410,7 +1819,7 @@ function ReceiveSheet(props: { me: ActiveAccount; onClose: () => void }) {
       <div className="sheet">
         <h2 id="receive-title">Receive</h2>
         <div className="step">{props.me.label}</div>
-        <CopyFull value={props.me.address} what="my address" />
+        <CopyFull explore="account" value={props.me.address} what="my address" />
         <p className="small">Anyone on the devnet can pay this address.</p>
         <div className="sheet-actions">
           <button className="btn primary" onClick={props.onClose}>
@@ -1429,27 +1838,24 @@ function ReceiveSheet(props: { me: ActiveAccount; onClose: () => void }) {
 function FollowedAlertsNote(props: {
   alerts: ReadonlyMap<string, AccountAlert | undefined>;
   followed: readonly string[];
-  now: number;
-  params: DelayParams;
   labelOf: (address: string) => string;
 }) {
   const active = props.followed.flatMap((address) => {
-    const alert = activeAlert(props.alerts.get(address), props.now);
+    const alert = props.alerts.get(address);
     return alert === undefined ? [] : [{ address, alert }];
   });
   const longest = longestActiveStep(
     active.map((each) => each.alert),
-    props.now,
-    props.params,
   );
   if (active.length === 0 || longest === undefined) return null;
   return (
     <p className="note warn">
-      {active
-        .map(({ address, alert }) => `${props.labelOf(address)} raised an alert, ${levelText(alert.level, props.params)}, until ${utcTime(alert.expiresAt)}`)
-        .join(". ")}
-      . Until then, this account&apos;s transfers wait at least {formatDuration(longest)} from their request, and a
-      config change not yet due when the alert was raised, and due before then, waits until the alert expires.
+      {active.map(({ address, alert }, index) => (
+        <span key={address}>
+          {index > 0 && ". "}<ExplorerLink kind="account" value={address}>{props.labelOf(address)}</ExplorerLink> · {levelText(alert.level)}
+        </span>
+      ))}
+      . Transfers and policy changes wait at least {formatDuration(longest)} from their request.
     </p>
   );
 }

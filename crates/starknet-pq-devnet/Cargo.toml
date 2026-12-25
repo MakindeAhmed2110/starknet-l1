@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "The spq-devnet and spq-miner binaries: a block producer, the transaction simulator or a miner of a Starknet L1 development network, the block producer library with the devnet's parameters, funded accounts and signed fabricated transactions"
+description = "The spq-devnet and spq-miner binaries: a block producer or a miner of a Starknet L1 development network, the block producer library with the devnet's parameters and funded accounts"
 
 [[bin]]
 name = "spq-devnet"
@@ -27,8 +27,8 @@ starknet-pq-pow = { path = "../starknet-pq-pow" }
 starknet-pq-producer = { path = "../starknet-pq-producer" }
 starknet-pq-proof-verifier = { path = "../starknet-pq-proof-verifier" }
 starknet-pq-storage = { path = "../starknet-pq-storage" }
-starknet-pq-wallet = { path = "../starknet-pq-wallet" }
-ledger_core = { path = "../ledger_core" }
+starknet-pq-devnet-accounts = { path = "../starknet-pq-devnet-accounts" }
+starknet-pq-ledger-core = { path = "../starknet-pq-ledger-core" }
 starknet-pq-p2p = { path = "../starknet-pq-p2p" }
 tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
 # Wipes a mining password given on the command line from memory when it is dropped.
@@ -37,7 +37,8 @@ tracing = { version = "0.1.0", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 
 [dev-dependencies]
+num-traits = { workspace = true }
+serde_json = { version = "1.0.140", default-features = false, features = ["std"] }
 # The stored row of a proof of work is read as bytes, past the storage crate's decoder.
 redb = { version = "4.5.0", default-features = false, features = ["std"] }
-serde_json = { version = "1.0.140", default-features = false, features = ["std"] }
 tempfile = "3.27.0"

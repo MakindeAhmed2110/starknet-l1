@@ -20,3 +20,6 @@ export function formatDuration(seconds: number): string {
   const restHours = hours % 24;
   return restHours === 0 ? `${days} days` : `${days} days ${restHours} h`;
 }
+
+/** Wire tags in starknet_pq_ledger_core::Delay, in seconds. */
+export const DELAY_SECONDS = [0, 600, 1800, 7200, 21600, 86400, 172800, 345600, 604800, 1209600, 2419200, 4838400];

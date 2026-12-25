@@ -1,8 +1,13 @@
 //! The authorization list digest: its exact preimage.
 
+#![expect(
+    clippy::disallowed_types,
+    reason = "pins the list hash a circuit reproduces to BLAKE2s itself"
+)]
+
 use blake2::{Blake2s256, Digest as _};
-use ledger_core::hash::domain_prefix;
-use ledger_core::{DecodeError, Digest, Encode, KeyHash, Reader, TxHash};
+use starknet_pq_ledger_core::hash::domain_prefix;
+use starknet_pq_ledger_core::{DecodeError, Digest, Encode, KeyHash, Reader, TxHash};
 
 use crate::authorization_proof::{
     AUTHORIZATION_ENTRY_BYTES, AUTHORIZATION_LIST_TAG, AuthorizationEntry,
@@ -17,7 +22,7 @@ fn test_list_tag_framing_is_the_tag_length_then_the_tag() {
 }
 
 #[test]
-fn test_entry_bytes_are_the_transaction_id_then_the_key_hash() {
+fn test_entry_bytes_are_the_transaction_hash_then_the_key_hash() {
     let first = entry(1, 2);
     let mut expected = [1u8; AUTHORIZATION_ENTRY_BYTES];
     expected[32..].fill(2);
@@ -61,9 +66,9 @@ fn test_empty_list_hash_is_the_hash_of_the_framing_alone() {
     );
 }
 
-fn entry(tx_id_byte: u8, key_hash_byte: u8) -> AuthorizationEntry {
+fn entry(tx_hash_byte: u8, key_hash_byte: u8) -> AuthorizationEntry {
     AuthorizationEntry {
-        tx_id: TxHash(Digest([tx_id_byte; 32])),
+        tx_hash: TxHash(Digest([tx_hash_byte; 32])),
         key_hash: KeyHash(Digest([key_hash_byte; 32])),
     }
 }

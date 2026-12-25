@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use ledger_core::{Amount, Transfer, Transfers};
 use proptest::prelude::*;
+use starknet_pq_ledger_core::{Amount, Transfer, Transfers};
 
 use crate::delayed_queue_in_block::{DelayedQueueError, DelayedQueueInBlock};
 use crate::hash::{Address, Digest, TxHash};
@@ -36,8 +36,8 @@ fn transfer(sender_byte: u8) -> DelayedTransfer {
     .expect("one record for one transfer")
 }
 
-/// A tip whose queue holds `rows` and whose counter is at `next_sequence_number`.
-fn tip_with(
+/// A head whose queue holds `rows` and whose counter is at `next_sequence_number`.
+fn head_with(
     rows: &[(DelayedTransferKey, DelayedTransfer)],
     next_sequence_number: u64,
 ) -> MemoryStorage {
@@ -77,7 +77,7 @@ fn rows_in_order(
     rows
 }
 
-/// What the block wrote, each row as it is now and as it was at the tip, in key order.
+/// What the block wrote, each row as it is now and as it was at the head, in key order.
 fn written_in_key_order(queue: DelayedQueueInBlock) -> Vec<(StateRow, StateRow)> {
     let mut written: Vec<(StateRow, StateRow)> = queue.into_written().collect();
     written.sort_by_key(|(row, _)| row.key());
@@ -85,13 +85,13 @@ fn written_in_key_order(queue: DelayedQueueInBlock) -> Vec<(StateRow, StateRow)>
 }
 
 #[test]
-fn test_a_queue_in_a_block_that_wrote_nothing_reads_as_the_tip_s_and_has_written_nothing() {
+fn test_a_queue_in_a_block_that_wrote_nothing_reads_as_the_head_s_and_has_written_nothing() {
     let rows = [
         (key(120, 1), transfer(1)),
         (key(120, 2), transfer(2)),
         (key(180, 0), transfer(3)),
     ];
-    let storage = tip_with(&rows, 3);
+    let storage = head_with(&rows, 3);
     let queue = DelayedQueueInBlock::new();
     assert_eq!(rows_in_order(&queue, &storage), rows);
     // A key that holds a row gives that row, a key between two rows gives the next, and a
@@ -107,16 +107,16 @@ fn test_a_queue_in_a_block_that_wrote_nothing_reads_as_the_tip_s_and_has_written
     assert_eq!(queue.first_at_or_after(key(180, 1), &storage), None);
     assert_eq!(written_in_key_order(queue), vec![]);
 
-    let empty_tip = MemoryStorage::new();
+    let empty_head = MemoryStorage::new();
     let queue = DelayedQueueInBlock::new();
-    assert_eq!(queue.first_at_or_after(LEAST_KEY, &empty_tip), None);
+    assert_eq!(queue.first_at_or_after(LEAST_KEY, &empty_head), None);
 }
 
 #[test]
-fn test_a_row_put_in_takes_the_next_sequence_number_and_reads_in_key_order_among_the_tip_s() {
-    let storage = tip_with(&[(key(120, 0), transfer(1)), (key(180, 1), transfer(2))], 2);
+fn test_a_row_put_in_takes_the_next_sequence_number_and_reads_in_key_order_among_the_head_s() {
+    let storage = head_with(&[(key(120, 0), transfer(1)), (key(180, 1), transfer(2))], 2);
     let mut queue = DelayedQueueInBlock::new();
-    // Between the tip's rows, before them, and after one of the same release time.
+    // Between the head's rows, before them, and after one of the same release time.
     assert_eq!(queue.push(150, transfer(3), &storage), Ok(key(150, 2)));
     assert_eq!(queue.push(100, transfer(4), &storage), Ok(key(100, 3)));
     assert_eq!(queue.push(180, transfer(5), &storage), Ok(key(180, 4)));
@@ -130,13 +130,13 @@ fn test_a_row_put_in_takes_the_next_sequence_number_and_reads_in_key_order_among
             (key(180, 4), transfer(5)),
         ]
     );
-    // The tip is as it was: nothing reaches the storage from the block.
+    // The head is as it was: nothing reaches the storage from the block.
     assert_eq!(storage.next_delayed_sequence_number(), 2);
     assert_eq!(
         storage.first_delayed_transfer(LEAST_KEY),
         Some((key(120, 0), transfer(1)))
     );
-    // The block wrote its three rows, which the tip did not hold, and moved the counter.
+    // The block wrote its three rows, which the head did not hold, and moved the counter.
     assert_eq!(
         written_in_key_order(queue),
         vec![
@@ -158,8 +158,8 @@ fn test_a_row_put_in_takes_the_next_sequence_number_and_reads_in_key_order_among
 }
 
 #[test]
-fn test_a_deleted_row_is_stepped_past_whether_the_tip_held_it_or_the_block_put_it_in() {
-    let storage = tip_with(
+fn test_a_deleted_row_is_stepped_past_whether_the_head_held_it_or_the_block_put_it_in() {
+    let storage = head_with(
         &[
             (key(120, 0), transfer(1)),
             (key(120, 1), transfer(2)),
@@ -169,7 +169,7 @@ fn test_a_deleted_row_is_stepped_past_whether_the_tip_held_it_or_the_block_put_i
     );
     let mut queue = DelayedQueueInBlock::new();
     assert_eq!(queue.push(150, transfer(4), &storage), Ok(key(150, 3)));
-    // The head, which the tip holds, then the row the block put in.
+    // The front of the queue, which the head holds, then the row the block put in.
     assert_eq!(queue.delete(key(120, 0), &storage), Ok(()));
     assert_eq!(
         queue.first_at_or_after(LEAST_KEY, &storage),
@@ -190,7 +190,7 @@ fn test_a_deleted_row_is_stepped_past_whether_the_tip_held_it_or_the_block_put_i
     assert_eq!(queue.delete(key(180, 2), &storage), Ok(()));
     assert_eq!(queue.first_at_or_after(LEAST_KEY, &storage), None);
     assert_eq!(rows_in_order(&queue, &storage), vec![]);
-    // A row the tip held is absent now and was there at the tip; the one the block put in
+    // A row the head held is absent now and was there at the head; the one the block put in
     // and deleted is absent on both sides. A sequence number that was taken stays taken.
     assert_eq!(
         written_in_key_order(queue),
@@ -218,11 +218,11 @@ fn test_a_deleted_row_is_stepped_past_whether_the_tip_held_it_or_the_block_put_i
 
 #[test]
 fn test_a_rollback_takes_back_the_rows_put_in_and_deleted_and_the_sequence_numbers_taken() {
-    let storage = tip_with(&[(key(120, 0), transfer(1))], 1);
+    let storage = head_with(&[(key(120, 0), transfer(1))], 1);
     let mut queue = DelayedQueueInBlock::new();
     assert_eq!(queue.push(150, transfer(2), &storage), Ok(key(150, 1)));
     queue.checkpoint();
-    // A transaction that fails after it put a row in, deleted the tip's row and deleted the
+    // A transaction that fails after it put a row in, deleted the head's row and deleted the
     // row from before the checkpoint.
     assert_eq!(queue.push(100, transfer(3), &storage), Ok(key(100, 2)));
     assert_eq!(queue.delete(key(120, 0), &storage), Ok(()));
@@ -236,7 +236,7 @@ fn test_a_rollback_takes_back_the_rows_put_in_and_deleted_and_the_sequence_numbe
         rows_in_order(&queue, &storage),
         vec![(key(120, 0), transfer(1)), (key(150, 1), transfer(2))]
     );
-    // The key whose row was rolled back reads as the tip's queue has it: with no row.
+    // The key whose row was rolled back reads as the head's queue has it: with no row.
     assert_eq!(
         queue.first_at_or_after(key(100, 2), &storage),
         Some((key(120, 0), transfer(1)))
@@ -261,7 +261,7 @@ fn test_a_rollback_takes_back_the_rows_put_in_and_deleted_and_the_sequence_numbe
 
 #[test]
 fn test_a_rollback_with_no_checkpoint_takes_back_every_write_of_the_queue() {
-    let storage = tip_with(&[(key(120, 0), transfer(1))], 1);
+    let storage = head_with(&[(key(120, 0), transfer(1))], 1);
     let mut queue = DelayedQueueInBlock::new();
     assert_eq!(queue.push(150, transfer(2), &storage), Ok(key(150, 1)));
     assert_eq!(queue.delete(key(120, 0), &storage), Ok(()));
@@ -277,7 +277,7 @@ fn test_a_rollback_with_no_checkpoint_takes_back_every_write_of_the_queue() {
 fn test_the_last_sequence_number_is_taken_and_a_row_after_it_is_refused() {
     // The counter is the number after the last one given out, so the last a row takes is
     // one below the greatest `u64`.
-    let storage = tip_with(&[], u64::MAX - 1);
+    let storage = head_with(&[], u64::MAX - 1);
     let mut queue = DelayedQueueInBlock::new();
     assert_eq!(
         queue.push(120, transfer(1), &storage),
@@ -307,11 +307,11 @@ fn test_the_last_sequence_number_is_taken_and_a_row_after_it_is_refused() {
         ]
     );
 
-    // At a tip whose counter is already at the end, the first row is refused.
-    let exhausted_tip = tip_with(&[], u64::MAX);
+    // At a head whose counter is already at the end, the first row is refused.
+    let exhausted_head = head_with(&[], u64::MAX);
     let mut queue = DelayedQueueInBlock::new();
     assert_eq!(
-        queue.push(120, transfer(1), &exhausted_tip),
+        queue.push(120, transfer(1), &exhausted_head),
         Err(DelayedQueueError::SequenceNumbersExhausted)
     );
     assert_eq!(written_in_key_order(queue), vec![]);
@@ -321,7 +321,7 @@ fn test_the_last_sequence_number_is_taken_and_a_row_after_it_is_refused() {
 fn test_a_row_under_the_key_a_new_row_would_take_is_refused_and_nothing_is_written() {
     // A state seeded to break the invariant: the counter is at a sequence number that a row
     // of the queue has.
-    let storage = tip_with(&[(key(120, 5), transfer(1))], 5);
+    let storage = head_with(&[(key(120, 5), transfer(1))], 5);
     let mut queue = DelayedQueueInBlock::new();
     assert_eq!(
         queue.push(120, transfer(2), &storage),
@@ -336,7 +336,7 @@ fn test_a_row_under_the_key_a_new_row_would_take_is_refused_and_nothing_is_writt
 
 #[test]
 fn test_deleting_a_row_the_queue_does_not_hold_is_refused_and_nothing_is_written() {
-    let storage = tip_with(&[(key(120, 0), transfer(1))], 1);
+    let storage = head_with(&[(key(120, 0), transfer(1))], 1);
     let mut queue = DelayedQueueInBlock::new();
     // A key beside the one that holds a row, and a key of an empty part of the queue.
     for absent_key in [key(120, 1), key(119, 0), key(u64::MAX, u64::MAX)] {
@@ -382,12 +382,12 @@ fn test_each_queue_error_says_what_is_wrong() {
 }
 
 /// The release times of the generated rows: the least, the greatest and two between, so that
-/// rows of the tip and of the block share release times and the ends of the key space are
+/// rows of the head and of the block share release times and the ends of the key space are
 /// among them.
 const RELEASE_TIMES: [u64; 4] = [0, 120, 180, u64::MAX];
 
-/// The sequence numbers of a generated tip's rows are below this, and its counter is here.
-const NUM_TIP_SEQUENCE_NUMBERS: u64 = 6;
+/// The sequence numbers of a generated head's rows are below this, and its counter is here.
+const NUM_HEAD_SEQUENCE_NUMBERS: u64 = 6;
 
 /// One step of a block on the queue.
 #[derive(Clone, Debug)]
@@ -418,7 +418,7 @@ fn generated_step() -> impl Strategy<Value = QueueStep> {
             QueueStep::Push { release_time, sender_byte }
         }),
         3 => any::<proptest::sample::Index>().prop_map(|position| QueueStep::Delete { position }),
-        1 => (release_time(), 0..2 * NUM_TIP_SEQUENCE_NUMBERS).prop_map(
+        1 => (release_time(), 0..2 * NUM_HEAD_SEQUENCE_NUMBERS).prop_map(
             |(release_time, sequence_number)| QueueStep::DeleteKey {
                 release_time,
                 sequence_number,
@@ -429,11 +429,11 @@ fn generated_step() -> impl Strategy<Value = QueueStep> {
     ]
 }
 
-/// The rows of a tip's queue: each sequence number below [`NUM_TIP_SEQUENCE_NUMBERS`] is
+/// The rows of a head's queue: each sequence number below [`NUM_HEAD_SEQUENCE_NUMBERS`] is
 /// free or has a row at one of [`RELEASE_TIMES`].
-fn generated_tip_rows() -> impl Strategy<Value = BTreeMap<DelayedTransferKey, DelayedTransfer>> {
+fn generated_head_rows() -> impl Strategy<Value = BTreeMap<DelayedTransferKey, DelayedTransfer>> {
     proptest::collection::btree_map(
-        0..NUM_TIP_SEQUENCE_NUMBERS,
+        0..NUM_HEAD_SEQUENCE_NUMBERS,
         (
             proptest::sample::select(RELEASE_TIMES.to_vec()),
             any::<u8>(),
@@ -460,19 +460,19 @@ proptest! {
     /// Model: after every step of a block (rows put in, rows deleted, checkpoints and
     /// rollbacks) the queue in the block reads, from every key around its rows, as a plain
     /// ordered map given the same steps. Committed, the block's rows leave the storage
-    /// holding that map; the rows as they were at the tip then put the storage back.
+    /// holding that map; the rows as they were at the head then put the storage back.
     #[test]
     fn test_the_queue_in_a_block_reads_as_an_ordered_map_and_its_rows_commit_and_undo(
-        tip_rows in generated_tip_rows(),
+        head_rows in generated_head_rows(),
         steps in proptest::collection::vec(generated_step(), 0..24),
     ) {
-        let tip_rows: Vec<(DelayedTransferKey, DelayedTransfer)> = tip_rows.into_iter().collect();
-        let mut storage = tip_with(&tip_rows, NUM_TIP_SEQUENCE_NUMBERS);
-        let rows_at_tip = storage.state_rows();
+        let head_rows: Vec<(DelayedTransferKey, DelayedTransfer)> = head_rows.into_iter().collect();
+        let mut storage = head_with(&head_rows, NUM_HEAD_SEQUENCE_NUMBERS);
+        let rows_at_head = storage.state_rows();
         let mut queue = DelayedQueueInBlock::new();
         let mut model = QueueModel {
-            rows: tip_rows.into_iter().collect(),
-            next_sequence_number: NUM_TIP_SEQUENCE_NUMBERS,
+            rows: head_rows.into_iter().collect(),
+            next_sequence_number: NUM_HEAD_SEQUENCE_NUMBERS,
         };
         let mut model_at_checkpoint = model.clone();
 
@@ -553,8 +553,8 @@ proptest! {
             .chain([StateRow::DelayedSequence(model.next_sequence_number)])
             .collect();
         prop_assert_eq!(storage.state_rows(), expected_rows);
-        // Undone: the storage is as it was at the tip.
+        // Undone: the storage is as it was at the head.
         storage.write(rows_before.into_iter().map(WriteOp::PutStateRow).collect());
-        prop_assert_eq!(storage.state_rows(), rows_at_tip);
+        prop_assert_eq!(storage.state_rows(), rows_at_head);
     }
 }

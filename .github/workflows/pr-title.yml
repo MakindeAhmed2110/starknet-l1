@@ -84,6 +84,39 @@ jobs:
             printf '%s\n\n%s\n' "$PR_TITLE" "$PR_BODY" | python3 .github/scripts/pr_text.py --label "this PR" || rc=1
           fi
           exit "$rc"
+      # The squash commit copies the co-author trailers of the PR's commits under the description.
+      - name: No agent attribution in the commits
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          set -euo pipefail
+          if [ ! -f .github/scripts/pr_commits.py ]; then
+            echo "::notice::The base has no pr_commits.py yet; it checks from the next PR on."
+            exit 0
+          fi
+          python3 -m unittest discover -s .github/scripts -p 'pr_commits_test.py'
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            mapfile -t pr_numbers < <(echo "$HEAD_REF" | grep -oE 'pr-[0-9]+' | grep -oE '[0-9]+' | sort -u)
+            if [ "${#pr_numbers[@]}" -eq 0 ]; then
+              # Fail open, as the title's step does: the pull_request run already checked the commits.
+              echo "::warning::Could not parse any pr-<N> from merge_group head_ref '$HEAD_REF'; the commits are not re-checked (fail-open)."
+              exit 0
+            fi
+          else
+            pr_numbers=("$PR_NUMBER")
+          fi
+          rc=0
+          for pr in "${pr_numbers[@]}"; do
+            # Read into variables first, so a call that fails fails the step. The listing stops
+            # at 250 commits, so the script gets the PR's count and refuses a shorter listing.
+            num_commits=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" -q .commits)
+            commits=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr/commits" --paginate \
+              -q '.[] | {sha, message: .commit.message} | @json')
+            python3 .github/scripts/pr_commits.py --label "PR #$pr" --count "$num_commits" <<<"$commits" || rc=1
+          done
+          exit "$rc"
       - name: Title and description within their word limits
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
