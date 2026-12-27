@@ -233,7 +233,7 @@ Matching is off-chain and settles in proven batches ([10](./10-settlement-pq.md)
 - Applying fills is a pure function: `new_position = netting(old_position, fill)`. The batch proof recomputes exactly this transition from `prev_root` plus the batch's fills, fees, and funding ([10](./10-settlement-pq.md)).
 - `last_applied_seq` makes application idempotent and ordered: a fill is applied to a position once, in per-market sequence order. A batch replay cannot double-apply a fill.
 - If a batch proof is rejected, the settled position does not move. The live overlay may be rebuilt from the last settled position plus still-valid unsettled fills; it may not rewrite settled history.
-- If batches stop, forced exit values the **settled** position at the last committed valid mark ([03](./03-collateral-vault.md)). Unsettled fills that never entered an accepted batch are not paid out.
+- If batches stop, forced exit values the **settled** position at the last committed valid mark ([03](./03-collateral-vault.md), [16](./16-forced-exit.md)). Unsettled fills that never entered an accepted batch are not paid out.
 
 ---
 
@@ -288,3 +288,4 @@ commitment = H(
 - Funding settlement and liquidation fills: [09 — Funding & liquidations](./09-funding-liquidations.md)
 - Session authorization and idempotency: [02 — Accounts & auth](./02-accounts-auth.md)
 - Batch proof of position transitions: [10 — Settlement & PQ L1](./10-settlement-pq.md), [15 — Batch proof statement](./15-batch-proof.md)
+- Forced exit of settled positions: [16](./16-forced-exit.md)

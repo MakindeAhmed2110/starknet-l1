@@ -142,21 +142,22 @@ No account is left with silent negative equity after a liquidation settles.
 
 ## Forced-exit valuation
 
-If batches stop being accepted for longer than `escape_delay` ([10](./10-settlement-pq.md)), users exit directly from the **last accepted root**:
+If batches stop being accepted for longer than `escape_delay`, users exit from the **last accepted root**. The full claim, valuation, delay, and payment rules are in [16](./16-forced-exit.md).
 
 ```text
-1. Start from the user’s settled_cash and settled_positions in the last accepted root.
-2. Value open positions at the last committed valid mark for each market.
-3. Compute exit_equity = max(0, settled_cash + sum(position_pnl(last_committed_mark))).
-4. User authorizes forced exit with the funds account (L1 PQ account).
-5. Vault pays exit_equity to the recorded exit address after the escape delay.
+1. Start from the user’s settled cash, positions, and rests in the last accepted root.
+2. Cancel settled rests and unlock. Cancel realizes no PnL.
+3. Value open positions at the last committed valid mark for each market.
+4. Compute exit_equity = max(0, settled equity after those closes).
+5. User authorizes forced exit with the funds account (L1 PQ account).
+6. Vault pays exit_equity to the recorded exit address after the claim delay.
 ```
 
 Rules:
 
 - Unsettled fills that never made it into an accepted batch are **not** included in forced-exit valuation.
 - Open positions are closed/valued deterministically from the last committed valid mark — not from an operator quote.
-- If a valid newer batch lands before the escape delay expires and supersedes the claim under published rules, the newer root governs.
+- If a valid newer batch lands before payment and supersedes the claim under published rules, the newer root governs.
 
 ---
 
@@ -168,5 +169,5 @@ Rules:
 4. Withdrawals debit `settled_free_equity` only and require funds-account authorization.
 5. Unproven matches and unrealized PnL are never withdrawable.
 6. Maker rebates are funded from the fee pool; bad debt is funded from the insurance fund.
-7. Forced exit values open positions from the last accepted root and the last committed valid mark.
+7. Forced exit values open positions from the last accepted root and the last committed valid mark ([16](./16-forced-exit.md)).
 8. Collateral haircuts and depeg halts ([05](./05-risk-margin.md)) apply before any equity counts as margin or withdrawable value.

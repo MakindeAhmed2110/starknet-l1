@@ -167,16 +167,16 @@ A withdrawal cannot use unmatched profit that exists only on the live matcher. U
 
 ## Forced exit
 
-If batches stop being accepted for longer than `escape_delay`:
+If batches stop being accepted for longer than `escape_delay`, users leave from the last accepted root. The claim, valuation, delay, and payment rules are in [16 — Forced exit](./16-forced-exit.md).
 
 ```text
 user submits forced withdrawal against the last accepted root
-  → claim settled free equity recorded for that account
+  → claim settled equity recorded for that account
   → delay window, aligned with L1 deliberation where applicable
   → pay if no valid newer root supersedes the claim under the escape rules
 ```
 
-Forced exit pays from the last proven state. It does not pay from the operator’s latest unmatched book. Open positions in that proven state are closed or valued by the escape rules published with the market, using the last committed valid mark. The operator cannot block the claim by refusing to sign a new batch.
+Forced exit pays from the last proven state. It does not pay from the operator’s latest unmatched book. Open positions in that proven state value at the last committed valid mark. The operator cannot block the claim by refusing to sign a new batch.
 
 `escape_delay` is a published parameter. It gives a late honest batch time to land, and it gives the user a bounded wait. The delay is not an operator veto.
 
@@ -225,7 +225,7 @@ Migration changes who signs custody. It does not change the batch, the proof sta
 4. Session keys cannot deposit, withdraw, or change the exit address.
 5. Deposits credit once, and only after finality.
 6. Withdrawals debit settled free equity only.
-7. Forced exit uses the last accepted root, not the live matcher state.
+7. Forced exit uses the last accepted root, not the live matcher state ([16](./16-forced-exit.md)).
 8. Conservation holds across deposits, withdrawals, fees, funding, PnL, and insurance.
 9. L1 authorization proofs and CircuitX matching proofs stay separate statements.
 10. The operator can delay settlement. The operator cannot make an invalid batch the accepted state.

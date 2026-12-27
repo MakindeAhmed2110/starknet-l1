@@ -79,6 +79,7 @@ A market matches on the CLOB, settles in accepted STARK batches, and lets a user
 ## Related
 
 - Settlement: [10](./10-settlement-pq.md)
+- Forced exit: [16](./16-forced-exit.md)
 - Accounts: [02](./02-accounts-auth.md)
 - Market models: [01](./01-market-models.md)
 - Parent phases: [`../ARCHITECTURE.md`](../ARCHITECTURE.md)

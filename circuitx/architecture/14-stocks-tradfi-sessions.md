@@ -85,7 +85,7 @@ Outside the session, do not invent a crypto-style continuous print ([04](./04-or
 - The **close mark** may be held for display of existing unrealized PnL.
 - That held mark is **not** a fresh liquidation mark. Liquidations stay paused until the next opening window confirms a live print.
 - New risk stays rejected. A trader cannot add size against Friday’s close on Saturday.
-- Withdrawals still use **settled** free equity. A held close mark can freeze withdrawals if risk treats the mark as invalid for margin. Forced exit still uses the last accepted root and the last **committed valid** mark ([03](./03-collateral-vault.md)).
+- Withdrawals still use **settled** free equity. A held close mark can freeze withdrawals if risk treats the mark as invalid for margin. Forced exit still uses the last accepted root and the last **committed valid** mark ([03](./03-collateral-vault.md), [16](./16-forced-exit.md)).
 
 A stale last print that fails freshness is not a close mark. If the session feed dies during the open, the market halts under the same invalid-mark rules as crypto. The close-mark hold applies only after a clean session close.
 

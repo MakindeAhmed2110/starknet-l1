@@ -252,7 +252,7 @@ A breach that recovered inside the window is not a liquidation and charges no pe
 - A withdrawal debits only settled free equity, after position margin and resting locks.
 - The withdrawal carries funds-account authorization. A session signature is not enough.
 - The destination is the recorded exit address, or a one-time destination the funds account authorized.
-- While the mark is invalid, ordinary withdrawals follow the freeze rule in [03](./03-collateral-vault.md). Forced exit is a separate path against the last accepted root, after `escape_delay`.
+- While the mark is invalid, ordinary withdrawals follow the freeze rule in [03](./03-collateral-vault.md). Forced exit is a separate path against the last accepted root, after `escape_delay` ([16](./16-forced-exit.md)).
 
 The batch proof shows the debit was legal. The L1 release still needs L1 authorization. Settlement of the debit and payment of the asset stay distinct steps ([10](./10-settlement-pq.md)).
 
@@ -357,7 +357,7 @@ The replay applies the same order and the same integer rules. A private matcher 
 
 ## Related
 
-- Settlement flow, deposits, withdrawals, forced exit: [10](./10-settlement-pq.md)
+- Settlement flow, deposits, withdrawals, forced exit: [10](./10-settlement-pq.md), [16](./16-forced-exit.md)
 - Matching rules the proof recomputes: [07](./07-clob-matching.md)
 - Orders, fills, netting, commitments: [08](./08-orders-positions.md)
 - Session grants and what each signer may do: [02](./02-accounts-auth.md)

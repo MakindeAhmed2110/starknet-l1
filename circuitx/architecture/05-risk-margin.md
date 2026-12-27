@@ -42,7 +42,7 @@ equity = collateral_value + realized cash + unrealized_pnl(mark) - fees - fundin
 
 Unrealized profit increases equity only through the confirmed mark. Unrealized loss reduces it the same way. Profit is not withdrawable until the position is reduced and the result is realized, except for the free amount left after initial margin.
 
-A withdrawal cannot take equity that backs positions or resting orders. It also cannot take equity while the mark is invalid, except a forced exit of already settled free balance under the settlement rules.
+A withdrawal cannot take equity that backs positions or resting orders. It also cannot take equity while the mark is invalid, except a forced exit of already settled free balance under the settlement rules ([16](./16-forced-exit.md)).
 
 ## Core checks
 

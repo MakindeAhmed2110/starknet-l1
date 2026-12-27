@@ -4,7 +4,7 @@ Component plans for the first native **post-quantum perpetual DEX** on Starknet.
 
 Matching starts **off-chain** on a central limit order book. Fills settle in **STARK-proven batches**. Custody exits use **Starknet L1** post-quantum authorization.
 
-The book is not stored on L1. L1 holds and moves assets. A fill is not withdrawable equity until its batch is accepted.
+The book is not stored on L1. L1 holds and moves assets. A fill is not withdrawable equity until its batch is accepted. If batches stop, users leave from the last accepted root.
 
 Crypto markets run continuously. Stock and TradFi markets follow a session calendar. They share the same vault, risk, fill schema, and settlement path.
 
@@ -25,6 +25,7 @@ Crypto markets run continuously. Stock and TradFi markets follow a session calen
 | [09 — Funding & liquidations](./09-funding-liquidations.md) | Funding rates, partial/full liqs, liq bands, insurance, backstop |
 | [10 — Settlement & PQ L1](./10-settlement-pq.md) | Off-chain batches, STARK proofs, deposits, withdrawals, forced exit |
 | [15 — Batch proof statement](./15-batch-proof.md) | What the STARK must show for a batch to become the next accepted root |
+| [16 — Forced exit](./16-forced-exit.md) | How a user leaves from the last accepted root when batches stop |
 | [11 — Migration path](./11-migration-path.md) | Current rails to native PQ custody, without a trading rewrite |
 
 Parent thesis / summary: [`../README.md`](../README.md), [`../ARCHITECTURE.md`](../ARCHITECTURE.md).
