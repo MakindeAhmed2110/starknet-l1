@@ -113,7 +113,7 @@ Witness, not required as L1 storage:
 - session-key signatures
 - book queues at each match
 
-Privacy of size and side is a later phase. The first settlement circuit may keep position fields in the witness while the accepted root still binds the resulting balances. A later privacy circuit can hide those fields without changing the settlement interface: same roots, same deposit and withdrawal rules.
+Privacy of size and side is a later phase. The first settlement circuit may keep position fields in the witness while the accepted root still binds the resulting balances. A later privacy circuit can hide those fields without changing the settlement interface: same roots, same deposit and withdrawal rules. See [17](./17-position-privacy.md).
 
 ## Verification and acceptance
 

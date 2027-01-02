@@ -308,7 +308,7 @@ It may not include new risk, funding on that mark, or liquidations on that mark 
 | The UI book matched the matcher | Display is a projection of events |
 | An L1 transfer has confirmed | Custody payment is a later authorized movement |
 | The operator chose a fair mark | The proof uses the committed mark and its validity flags. Feed construction stays in [04](./04-oracle-marks.md) and [13](./13-pragma-feeds.md) |
-| Position size and side are hidden | Privacy is a later circuit. The first statement may keep those fields in the witness |
+| Position size and side are hidden | Privacy is a later circuit ([17](./17-position-privacy.md)). The first statement may keep those fields in the witness |
 
 A valid proof can still describe a slow operator. It cannot describe an illegal successor state.
 
@@ -351,7 +351,7 @@ The replay applies the same order and the same integer rules. A private matcher 
 9. Conservation holds across users, fee pool, insurance, and backstop.
 10. A failed proof does not move the accepted root.
 11. L1 authorization proofs and CircuitX batch proofs stay separate statements.
-12. Privacy may later hide witness fields. It may not change this successor relation.
+12. Privacy may later hide witness fields. It may not change this successor relation ([17](./17-position-privacy.md)).
 
 ---
 
@@ -366,3 +366,4 @@ The replay applies the same order and the same integer rules. A private matcher 
 - Margin and the liquidation test: [05](./05-risk-margin.md)
 - Funding, liquidations, insurance, ADL: [09](./09-funding-liquidations.md)
 - Session clocks and corporate actions: [14](./14-stocks-tradfi-sessions.md)
+- Position privacy: [17](./17-position-privacy.md)

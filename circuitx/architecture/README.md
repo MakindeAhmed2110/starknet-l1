@@ -22,6 +22,7 @@ Crypto markets run continuously. Stock and TradFi markets follow a session calen
 | [07 — CLOB matching](./07-clob-matching.md) | Book, priority, match loop, bands, fees, liquidations on the book |
 | [12 — Market makers](./12-market-makers.md) | Quoting, inventory, margin, incentives, bootstrap |
 | [08 — Orders & positions](./08-orders-positions.md) | Orders, netting, fills, commitments |
+| [17 — Position privacy](./17-position-privacy.md) | Public vs hidden fields, private open/close/liquidation, owner view |
 | [09 — Funding & liquidations](./09-funding-liquidations.md) | Funding rates, partial/full liqs, liq bands, insurance, backstop |
 | [10 — Settlement & PQ L1](./10-settlement-pq.md) | Off-chain batches, STARK proofs, deposits, withdrawals, forced exit |
 | [15 — Batch proof statement](./15-batch-proof.md) | What the STARK must show for a batch to become the next accepted root |

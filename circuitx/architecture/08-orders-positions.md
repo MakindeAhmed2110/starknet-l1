@@ -255,7 +255,7 @@ commitment = H(
 ```
 
 - **Exact `H` and field encoding are open decision #3** in [`../ARCHITECTURE.md`](../ARCHITECTURE.md) — which STARK-friendly hash, fixed-point scales, and endianness. This chapter fixes *what* is committed; the hash choice does not change any netting rule.
-- **Phased privacy.** Settlement comes first: the initial batch circuit keeps position fields in the witness while the accepted root binds the resulting balances ([10](./10-settlement-pq.md)). The privacy phase (P3) hides size, side, exact margin, and entry behind the commitment and proves each transition instead. It implements the netting rules in this chapter — it does not get different position math.
+- **Phased privacy.** Settlement comes first: the initial batch circuit keeps position fields in the witness while the accepted root binds the resulting balances ([10](./10-settlement-pq.md)). The privacy phase (P3) hides size, side, exact margin, and entry behind the commitment and proves each transition instead. It implements the netting rules in this chapter — it does not get different position math. Full public/hidden split, transition proofs, and residual CLOB leakage are in [17](./17-position-privacy.md).
 - **Public minimum:** commitment id, market, update sequence, and the fee postings the vault must account for. Size, side, entry, and margin are private-phase fields.
 - **The user always sees their own position in full.** Privacy hides positions from the public and from other traders, not from their owner. The account's own fill history is enough to reconstruct every field above.
 - Position witness data (fields + nonce) is private user data: it is not broadcast, and nonces/seeds are never logged ([02](./02-accounts-auth.md) secrets rules apply).
@@ -289,3 +289,4 @@ commitment = H(
 - Session authorization and idempotency: [02 — Accounts & auth](./02-accounts-auth.md)
 - Batch proof of position transitions: [10 — Settlement & PQ L1](./10-settlement-pq.md), [15 — Batch proof statement](./15-batch-proof.md)
 - Forced exit of settled positions: [16](./16-forced-exit.md)
+- Position privacy: [17](./17-position-privacy.md)

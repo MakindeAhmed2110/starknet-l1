@@ -91,4 +91,5 @@ Operator / matcher can be wrong on **speed**. It must not be able to **silently 
 - Settlement: [10](./10-settlement-pq.md)
 - Batch proof statement: [15](./15-batch-proof.md)
 - Forced exit: [16](./16-forced-exit.md)
+- Position privacy: [17](./17-position-privacy.md)
 - Parent summary: [`../ARCHITECTURE.md`](../ARCHITECTURE.md)

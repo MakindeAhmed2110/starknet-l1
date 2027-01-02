@@ -218,7 +218,7 @@ User submits order intent (market / limit / trigger)
 Public vs private:
 
 - **Public minimum:** market id, commitment id, time, fee paid (as required for integrity).
-- **Private (phase goal):** size, side, exact margin, entry — behind commitment + proof.
+- **Private (phase goal):** size, side, exact margin, entry — behind commitment + proof. See [architecture/17-position-privacy.md](./architecture/17-position-privacy.md).
 
 ### 6.3 Liquidation
 
@@ -377,7 +377,7 @@ Record resolutions here when made; do not leave silent forks.
 1. **Collateral on Track B** — bridged USDC representation vs PQ-native stable.
 2. **Matching locus** — off-chain CLOB matching, with on-chain ZK-STARK settlement. See [architecture/07-clob-matching.md](./architecture/07-clob-matching.md), [architecture/10-settlement-pq.md](./architecture/10-settlement-pq.md), and [architecture/15-batch-proof.md](./architecture/15-batch-proof.md).
 3. **Commitment hash** — which STARK-friendly hash and encoding endianness.
-4. **Privacy timing** — P3 before or after native settlement volume.
+4. **Privacy timing** — P3 follows native settlement (P2). Public vs hidden fields and private transition proofs are in [architecture/17-position-privacy.md](./architecture/17-position-privacy.md).
 5. **Oracle set** — Pragma spot median for listed crypto, with consumer checks, confirmation, and TWAP as a lagging bound. Stocks and TradFi use their own session feeds. See [architecture/13-pragma-feeds.md](./architecture/13-pragma-feeds.md) and [architecture/14-stocks-tradfi-sessions.md](./architecture/14-stocks-tradfi-sessions.md).
 6. **Escape hatch delay** — deliberation window aligned with L1 account alert model where applicable. The claim and valuation rules are in [architecture/16-forced-exit.md](./architecture/16-forced-exit.md). Exact durations remain published parameters.
 

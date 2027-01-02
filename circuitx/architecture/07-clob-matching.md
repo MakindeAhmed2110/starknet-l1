@@ -324,6 +324,8 @@ OrderUpdate { order_id, status, remaining, seq }
 
 L2 / UI books are projections of these events. They are not a second matching engine.
 
+After the privacy phase, the public tape drops `maker_account` and `taker_account`. The witness still carries them so netting and self-trade prevention can be proved. See [17](./17-position-privacy.md).
+
 Depth snapshots are convenience. The event log plus the order store is the authority.
 
 ## Failure and halt
@@ -369,4 +371,5 @@ Whatever the host, a fill that could not have been produced by this spec is inva
 - Marks and bands: [04](./04-oracle-marks.md)
 - Current rails to native PQ custody: [11](./11-migration-path.md)
 - Stock and TradFi session clocks: [14](./14-stocks-tradfi-sessions.md)
+- Position privacy and the public tape: [17](./17-position-privacy.md)
 - Batch proof of matching: [15](./15-batch-proof.md)

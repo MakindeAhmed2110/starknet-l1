@@ -238,3 +238,4 @@ Migration changes who signs the claim. It does not change the root, the marks, o
 - Batch proof and heartbeat roots: [15](./15-batch-proof.md)
 - Insurance and bad debt: [09](./09-funding-liquidations.md)
 - Migration of custody signatures: [11](./11-migration-path.md)
+- Opening a private settled position on forced exit: [17](./17-position-privacy.md)
